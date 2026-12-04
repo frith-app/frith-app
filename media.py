@@ -112,7 +112,9 @@ def _checked_image(data, width=None):
     except Exception:
         raise MediaError("not an image")
     if fmt not in IMAGE_FORMATS:
-        # e.g. AVIF/BMP/TIFF: re-encode to something every browser shows
+        # e.g. ICO/AVIF/BMP/TIFF: re-encode to something every browser shows (PNG keeps transparency)
+        if im.mode in ("RGBA", "LA", "P", "PA"):
+            return "image/png", _encode(im.convert("RGBA"), width, "PNG")
         return "image/jpeg", _encode(im, width, "JPEG")
     animated = getattr(im, "is_animated", False)
     if width and im.width > width and not animated:
@@ -186,7 +188,12 @@ def ingest(name, mime, data):
     if mime == "application/pdf" or ext == "pdf" or head.startswith(b"%PDF-"):
         try:
             reader = PdfReader(io.BytesIO(data))
-            pages = [f"[page {i + 1}]\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages)]
+            pages = []
+            for i, p in enumerate(reader.pages):
+                if i >= 600:
+                    pages.append(f"[the rest of the {len(reader.pages)} pages were not read]")
+                    break
+                pages.append(f"[page {i + 1}]\n{(p.extract_text() or '').strip()}")
         except Exception:
             raise MediaError("this PDF can't be read")
         text = "\n\n".join(pages).strip()

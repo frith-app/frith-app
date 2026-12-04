@@ -127,8 +127,14 @@ class AccessVerifier:
             if force and time.time() - self.fetched < 30:
                 return  # don't hammer the certs endpoint with unknown kids
             url = f"https://{self.team}/cdn-cgi/access/certs"
-            with urllib.request.urlopen(url, timeout=10) as r:
-                data = json.load(r)
+            try:
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    data = json.load(r)
+            except Exception as e:
+                # keep using the keys we have; try again in a minute rather than on every request
+                sys.stderr.write(f"Access certs fetch failed: {e}\n")
+                self.fetched = time.time() - 3600 + 60 if self.keys else time.time() - 3600 + 30
+                return
             keys = {}
             for k in data.get("keys", []):
                 if k.get("kty") == "RSA":
@@ -364,6 +370,8 @@ def fold_events(events):
             m["thinkMs"] = ev["think_ms"]
         if ev.get("tps"):
             m["tps"] = ev["tps"]
+        if ev.get("truncated"):
+            m["truncated"] = True
         if ev.get("tool"):
             m["steps"].append(dict(ev["tool"]))
         if ev.get("tool_done"):
@@ -436,7 +444,6 @@ class Job:
         self.conn = None
         self.cond = threading.Condition()
         self.last_save = 0.0
-        self.title = None
 
     def emit(self, ev, final=False):
         with self.cond:
@@ -451,10 +458,10 @@ class Job:
 
     def cancel(self):
         self.cancelled = True
-        conn = self.conn
-        if conn and conn.sock:
+        sock = getattr(self.conn, "sock", None)
+        if sock:
             try:
-                conn.sock.shutdown(socket.SHUT_RDWR)
+                sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -466,14 +473,16 @@ class Job:
         self.tps = None
         self.think_start = self.think_ms = None
         self.content_len = 0
-        title_thread = None
-        if title_for is not None:
-            title_thread = threading.Thread(target=lambda: setattr(self, "title", make_title(title_for)),
-                                            daemon=True, name=f"title-{self.id}")
-            title_thread.start()
-        toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else [])
+        # Hosts the user named or search results showed: fetch_url may send query strings only to these,
+        # so a prompt-injected page can't smuggle the conversation out in a URL.
+        self.hosts = set()
+        for m in messages:
+            c = m.get("content")
+            if m.get("role") == "user":
+                self.hosts.update(tools.hosts_in(c if isinstance(c, str) else json.dumps(c)[:200000]))
         rounds = trims = 0
         try:
+            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else [])
             while True:
                 body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
                 if toolset and rounds < MAX_TOOL_ROUNDS:
@@ -486,6 +495,8 @@ class Job:
                         trims += 1
                         continue
                     raise
+                if finish == "length" and not self.cancelled:
+                    self.emit({"truncated": True})
                 if self.cancelled or not calls or finish != "tool_calls":
                     break
                 rounds += 1
@@ -511,9 +522,12 @@ class Job:
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:
-                        text, ui = tools.run_tool(name, args, safesearch=self.safesearch)
+                        text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
+                                                  should_stop=lambda: self.cancelled, allowed_hosts=self.hosts)
                     self.emit({"tool_done": {"id": call["id"], **ui}})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
+                    if name == "web_search" and ui.get("ok"):
+                        self.hosts.update(tools.hosts_in(text))
                 if self.cancelled:
                     break
         except UpstreamError as e:
@@ -534,16 +548,31 @@ class Job:
                 self.emit({"think_ms": int((time.time() - self.think_start) * 1000)})
             if self.tps:
                 self.emit({"tps": round(self.tps, 1)})
-            if title_thread:
-                title_thread.join(timeout=20)
             rev = self.store_result({"done": True, "status": status, "error": err})
             done = {"done": True, "status": status, "error": err}
             if rev:
                 done["rev"] = rev
-            if self.title:
-                done["title"] = self.title
             self.emit(done, final=True)
             self.save()
+            if title_for is not None and status != "error":
+                self._store_title(title_for)
+
+    def _store_title(self, chat):
+        """Names a new chat once its first reply is written (after, so it never delays the reply)."""
+        title = make_title(chat)
+        if not title:
+            return
+
+        def apply(doc):
+            if not doc.get("autoTitle"):
+                return False
+            doc["title"] = title
+            doc.pop("autoTitle", None)
+            return True
+        try:
+            STORE.update_chat(self.account, self.chat_id, apply)
+        except Exception as e:
+            sys.stderr.write(f"job {self.id}: could not store title: {e}\n")
 
     @staticmethod
     def _trim(messages):
@@ -582,19 +611,14 @@ class Job:
             return None
         fields = fold_events(self.events + [final_ev])
         fields["jobId"] = self.id
-        title = self.title
-
         def apply(doc):
             for m in doc["messages"]:
                 if m.get("id") == self.msg_id and m.get("role") == "assistant":
-                    for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped"):
+                    for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
                         m.pop(k, None)
                     m.update(fields)
                     m.pop("reconnecting", None)
                     m.pop("thinkingLive", None)
-                    if title and doc.get("autoTitle"):
-                        doc["title"] = title
-                        doc.pop("autoTitle", None)
                     return True
             return False
         try:
@@ -806,8 +830,20 @@ class Handler(BaseHTTPRequestHandler):
             return False, None
         return True, claims.get("email")
 
+    def _same_origin(self):
+        """Blocks cross-site writes: a browser always sends Sec-Fetch-Site, and a cross-site page
+        can't set a JSON content type or a custom header without a CORS preflight we never answer."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site and site not in ("same-origin", "none"):
+            return False
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        return self.command in ("PUT", "DELETE") or ctype == "application/json" or bool(self.headers.get("X-File-Name"))
+
     def _body(self, limit=MAX_BODY):
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
         if length <= 0 or length > limit:
             return None
         return self.rfile.read(length)
@@ -884,6 +920,8 @@ class Handler(BaseHTTPRequestHandler):
         ok, email = self._authorize()
         if not ok:
             return
+        if not self._same_origin():
+            return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/jobs":
@@ -906,6 +944,8 @@ class Handler(BaseHTTPRequestHandler):
         ok, email = self._authorize()
         if not ok:
             return
+        if not self._same_origin():
+            return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/settings":
@@ -939,6 +979,8 @@ class Handler(BaseHTTPRequestHandler):
         ok, email = self._authorize()
         if not ok:
             return
+        if not self._same_origin():
+            return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/chats":
@@ -972,7 +1014,10 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     return m.group(0)
                 return f'{m.group(1)}{m.group(2)}?v={v}"'
-            html = re.sub(r'((?:src|href)=")([\w./-]+\.(?:js|css))"', stamp, data.decode())
+            html = data.decode()
+            html = re.sub(r'<(?:script src|link rel="stylesheet" href)="([\w./-]+\.(?:js|css))"[^>]*>(?:</script>)?\n?',
+                          lambda m: m.group(0) if os.path.isfile(os.path.join(STATIC, m.group(1))) else "", html)
+            html = re.sub(r'((?:src|href)=")([\w./-]+\.(?:js|css))"', stamp, html)
             return self._send(200, html.encode(), ctype, {"Cache-Control": "no-store", **PAGE_HEADERS})
         # vendor/ files carry their version in their path, so they can be cached for good
         versioned = "v=" in url.query or path.startswith("/vendor/")
@@ -1046,14 +1091,18 @@ class Handler(BaseHTTPRequestHandler):
         req = self._json_body()
         if req is None:
             return
+        if not isinstance(req, dict):
+            return self._json(400, {"error": "Request must be an object."})
         chat, msg_id = req.get("chat"), req.get("assistant_id")
-        if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list) or not msg_id:
+        if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list) or not msg_id \
+                or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in chat["messages"]):
             return self._json(400, {"error": "This page is out of date. Reload it to get the latest version."})
         msgs = chat["messages"]
         idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg_id), -1)
         if idx < 1 or msgs[idx].get("role") != "assistant" or idx != len(msgs) - 1:
             return self._json(400, {"error": "Nothing to reply to."})
-        body = {k: v for k, v in (req.get("params") or {}).items() if k in ALLOWED_CHAT_FIELDS and k != "messages"}
+        params = req.get("params") if isinstance(req.get("params"), dict) else {}
+        body = {k: v for k, v in params.items() if k in ALLOWED_CHAT_FIELDS and k != "messages"}
         web = req.get("web", True) is not False
         lora = body.get("lora")
         if lora is not None:
@@ -1073,7 +1122,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._json(400, {"error": str(e)})
         settings = STORE.get_settings(owner)
-        messages, has_docs = build_messages(owner, chat, idx, settings, web)
+        try:
+            messages, has_docs = build_messages(owner, chat, idx, settings, web)
+        except Exception as e:
+            sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
+            return self._json(400, {"error": "This chat has a message the server can't read."})
         job = Job(secrets.token_urlsafe(12), email, chat["id"], msg_id)
 
         def mark(doc):

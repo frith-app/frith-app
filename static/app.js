@@ -1,259 +1,529 @@
+// The app shell (modes, routing, theme) and the chat view.
+// Chats live on the server per account (see api.js); this file keeps a working copy.
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const els = {
-    drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), userLine: $("#userLine"),
-    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"),
+    drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), search: $("#chatSearch"), userLine: $("#userLine"),
+    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effort: $("#effort"),
     lora: $("#loraToggle"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
-    dot: $("#statusDot"), model: $("#modelName"),
+    dot: $("#statusDot"), model: $("#modelName"), toast: $("#toast"), drop: $("#dropHint"),
   };
-  const STORE = "qwen.chats.v1", SETTINGS = "qwen.settings.v1";
   const coarse = matchMedia("(pointer: coarse)").matches;
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-  let chats = load(STORE, []);
-  let settings = Object.assign({ effort: "high", lora: false, web: true }, load(SETTINGS, {}));
-  let current = null;          // chat object
-  let pending = [];            // data URLs waiting to be sent
-  const followers = new Map();  // assistant message -> follower state
+  let list = [];                 // [{id, title, created, updated, pinned, rev}]
+  const docs = new Map();        // id -> full chat
+  let current = null;            // open chat (may not be on the server yet)
+  let pending = [];              // attachments in the composer
+  const followers = new Map();   // assistant message -> follower state
+  const openSteps = new Set();   // step ids the user expanded
   let loraAvailable = false;
+  let signedOut = false;
 
-  function load(key, fallback) {
-    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-  }
-  function saveSettings() { localStorage.setItem(SETTINGS, JSON.stringify(settings)); }
-  function saveChats() {
-    try { localStorage.setItem(STORE, JSON.stringify(chats)); }
-    catch {
-      // Out of browser storage: drop images from other chats, then try again.
-      for (const c of chats) if (c !== current) for (const m of c.messages) if (m.images?.length) { m.images = []; m.imagesDropped = true; }
-      try { localStorage.setItem(STORE, JSON.stringify(chats)); } catch { console.warn("Chat history is too large to save."); }
-    }
-  }
-  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const S = () => window.Api.settings;
 
   // ---------------------------------------------------------------- icons
   const icon = {
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     retry: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0113.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 01-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>',
+    edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
     chevron: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+    left: '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
     x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+    photo: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-8 8"/></svg>',
+    film: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/></svg>',
     page: '<svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>',
     warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+    pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
+    tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
   };
 
-  // ---------------------------------------------------------------- server status
+  // ================================================================ shell
+  function applyDisplay() {
+    const d = S().display || {};
+    const root = document.documentElement;
+    const theme = d.theme === "light" || d.theme === "dark" ? d.theme : "system";
+    root.dataset.theme = theme;
+    const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+    const was = root.dataset.resolvedTheme;
+    root.dataset.resolvedTheme = dark ? "dark" : "light";
+    root.dataset.font = d.font === "sans" ? "sans" : "serif";
+    root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
+    for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#1D1B19" : "#F4F1EC";
+    if (was && was !== root.dataset.resolvedTheme && current) renderThread(); // diagrams follow the theme
+  }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyDisplay);
+
+  let mode = null;
+  function setMode(m, { fromRoute = false } = {}) {
+    m = m === "image" ? "image" : "chat";
+    if (!fromRoute) {
+      if (m === "image" && !location.hash.startsWith("#image")) location.hash = "image";
+      if (m === "chat" && location.hash.startsWith("#image")) location.hash = current ? "c=" + current.id : "";
+      return;
+    }
+    for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
+    if (mode === m) return;
+    mode = m;
+    document.body.dataset.mode = m;
+    $("#view-chat").hidden = m !== "chat";
+    $("#view-image").hidden = m !== "image";
+    closeDrawer();
+    window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
+  }
+  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => (location.hash = "settings") };
+  for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
+
+  function showSettings(on) {
+    document.body.dataset.page = on ? "settings" : "";
+    $("#view-settings").hidden = !on;
+    if (on) { closeDrawer(); window.SettingsView?.open(); }
+  }
+
+  function route() {
+    const h = location.hash;
+    if (h === "#settings") { showSettings(true); return; }
+    showSettings(false);
+    if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
+    setMode("chat", { fromRoute: true });
+    const id = h.match(/^#c=([\w-]+)/)?.[1];
+    if (id) { if (current?.id !== id) openChat(id); }
+    else if (current) newChat({ keepHash: true });
+  }
+  addEventListener("hashchange", route);
+
+  let toastTimer = null;
+  function toast(text, { error = false, ms = 3500 } = {}) {
+    els.toast.textContent = text;
+    els.toast.classList.toggle("error", error);
+    els.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+  }
+
+  // ================================================================ server status
   async function refreshConfig() {
     try {
-      const r = await fetch("/api/config", { cache: "no-store" });
-      const c = await r.json();
+      const c = await window.Api.req("GET", "/api/config");
       els.dot.className = "status-dot " + (c.online ? "on" : "off");
       els.dot.title = c.online ? "Model is running" : "Model server is not responding";
       els.model.textContent = c.model || "Qwen";
       loraAvailable = !!c.lora_available;
       els.lora.hidden = !loraAvailable;
-      els.userLine.textContent = c.user ? `Signed in as ${c.user}` : "";
-    } catch {
+      els.userLine.textContent = c.user || "This Mac";
+      els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
+    } catch (e) {
       els.dot.className = "status-dot off";
+      if (e.signedOut) noteSignedOut();
     }
   }
+  function noteSignedOut() {
+    if (signedOut) return;
+    signedOut = true;
+    toast("You've been signed out. Reload the page to sign in again.", { error: true, ms: 60000 });
+  }
 
-  // ---------------------------------------------------------------- chat list
+  // ================================================================ chat list
+  function saveCache() {
+    clearTimeout(saveCache.t);
+    saveCache.t = setTimeout(() => {
+      const recent = [...list].sort((a, b) => b.updated - a.updated).slice(0, 12);
+      const d = {};
+      for (const c of recent) if (docs.has(c.id)) d[c.id] = window.Api.clean(docs.get(c.id));
+      for (const [id, c] of Object.entries(d)) c.rev = docs.get(id).rev;
+      window.Api.writeCache({ list, docs: d });
+    }, 400);
+  }
+
+  function upsertMeta(chat) {
+    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, rev: chat.rev || 0 };
+    const i = list.findIndex((c) => c.id === chat.id);
+    if (i >= 0) list[i] = meta; else list.push(meta);
+    saveCache();
+  }
+
   function renderList() {
     const now = Date.now(), day = 864e5;
-    const groups = [["Today", []], ["Previous 7 days", []], ["Older", []]];
-    for (const c of [...chats].sort((a, b) => b.updated - a.updated)) {
+    const q = els.search.value.trim().toLowerCase();
+    const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
+    for (const c of [...list].sort((a, b) => b.updated - a.updated)) {
+      if (q && !(c.title || "").toLowerCase().includes(q)) continue;
       const age = now - c.updated;
-      groups[age < day ? 0 : age < 7 * day ? 1 : 2][1].push(c);
+      groups[c.pinned ? 0 : age < day ? 1 : age < 7 * day ? 2 : 3][1].push(c);
     }
     els.chatList.innerHTML = "";
-    for (const [label, list] of groups) {
-      if (!list.length) continue;
-      const h = document.createElement("div");
-      h.className = "chat-group"; h.textContent = label;
-      els.chatList.append(h);
-      for (const c of list) {
-        const row = document.createElement("div");
-        row.className = "chat-item" + (current && c.id === current.id ? " active" : "");
-        const a = document.createElement("a");
-        a.href = "#c=" + c.id; a.textContent = c.title || "New chat";
-        const del = document.createElement("button");
-        del.className = "del"; del.type = "button"; del.innerHTML = icon.trash;
-        del.setAttribute("aria-label", `Delete chat "${c.title}"`);
-        del.onclick = () => deleteChat(c.id);
-        row.append(a, del);
-        els.chatList.append(row);
-      }
+    for (const [label, items] of groups) {
+      if (!items.length) continue;
+      els.chatList.append(el("div", "chat-group", label));
+      for (const c of items) els.chatList.append(chatRow(c));
     }
+    if (!els.chatList.children.length) els.chatList.append(el("p", "chat-none", q ? "No chats match." : "Your chats will appear here."));
   }
 
-  function deleteChat(id) {
-    const c = chats.find((x) => x.id === id);
-    if (!c || !confirm(`Delete "${c.title}"? This can't be undone.`)) return;
-    chats = chats.filter((x) => x.id !== id);
-    saveChats();
+  function chatRow(c) {
+    const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
+    const a = el("a", null, c.title || "New chat");
+    a.href = "#c=" + c.id;
+    if (current && c.id === current.id) a.setAttribute("aria-current", "page");
+    const tools = el("span", "chat-tools");
+    const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }));
+    pin.classList.toggle("on", !!c.pinned);
+    const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
+    const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
+    tools.append(pin, ren, del);
+    row.append(a, tools);
+    return row;
+  }
+
+  function startRename(row, c) {
+    const input = el("input", "rename");
+    input.value = c.title || ""; input.setAttribute("aria-label", "Chat name"); input.maxLength = 120;
+    row.replaceChildren(input);
+    input.focus(); input.select();
+    let done = false;
+    const finish = (save) => {
+      if (done) return; done = true;
+      const t = input.value.trim();
+      if (save && t && t !== c.title) mutateChat(c.id, (d) => { d.title = t; delete d.autoTitle; });
+      else renderList();
+    };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
+    input.addEventListener("blur", () => finish(true));
+  }
+
+  async function loadDoc(id) {
+    if (docs.has(id) && docs.get(id)._loaded) return docs.get(id);
+    const d = await window.Api.getChat(id);
+    d._loaded = true;
+    adopt(d);
+    return docs.get(id);
+  }
+
+  // Replaces our copy of a chat with the server's, keeping the same object (others hold references).
+  function adopt(serverDoc) {
+    const local = docs.get(serverDoc.id);
+    if (local) {
+      for (const k of Object.keys(local)) if (k !== "_loaded") delete local[k];
+      Object.assign(local, serverDoc, { _loaded: true });
+    } else docs.set(serverDoc.id, Object.assign(serverDoc, { _loaded: true }));
+    const c = docs.get(serverDoc.id);
+    upsertMeta(c);
+    return c;
+  }
+
+  // Applies a change to a chat and saves it; if another device changed it first, applies it to theirs.
+  async function mutateChat(id, fn) {
+    try {
+      let chat = await loadDoc(id);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        fn(chat);
+        if (attempt === 0) { upsertMeta(chat); renderList(); }
+        const r = await window.Api.putChat(chat);
+        if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Qwen"; return; }
+        chat = adopt(r.conflict);
+      }
+      throw new Error("This chat keeps changing on another device. Try again.");
+    } catch (e) { toast(e.message, { error: true }); refreshList(); }
+  }
+
+  async function deleteChat(id) {
+    const c = list.find((x) => x.id === id);
+    if (!c || !confirm(`Delete "${c.title || "this chat"}"? This can't be undone.`)) return;
+    try { await window.Api.deleteChat(id); }
+    catch (e) { toast(e.message, { error: true }); return; }
+    list = list.filter((x) => x.id !== id);
+    docs.delete(id);
+    saveCache();
     if (current?.id === id) newChat(); else renderList();
   }
 
-  function openChat(id) {
-    const c = chats.find((x) => x.id === id);
-    if (!c) return newChat();
-    current = c;
+  let refreshing = null;
+  async function refreshList() {
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      try {
+        const server = await window.Api.listChats();
+        const ids = new Set(server.map((c) => c.id));
+        // chats only this page knows about (not saved yet) stay
+        const localOnly = list.filter((c) => !ids.has(c.id) && current?.id === c.id && !current.rev);
+        list = [...server, ...localOnly];
+        for (const id of [...docs.keys()]) if (!ids.has(id) && !(current?.id === id && !current.rev)) docs.delete(id);
+        // pull chats that changed elsewhere
+        for (const meta of server) {
+          const d = docs.get(meta.id);
+          if (!d || (d.rev || 0) >= meta.rev) continue;
+          if (d.messages.some((m) => followers.has(m))) continue; // we're streaming it ourselves
+          if (d === current || d._loaded) {
+            const fresh = await window.Api.getChat(meta.id);
+            adopt(fresh);
+            if (d === current) { renderThread(); followAll(current); updateBusy(); }
+          }
+        }
+        if (current && current.rev && !ids.has(current.id)) { toast("This chat was deleted on another device."); newChat(); }
+        renderList(); saveCache();
+      } catch (e) { if (e.signedOut) noteSignedOut(); }
+      finally { refreshing = null; }
+    })();
+    return refreshing;
+  }
+
+  // ================================================================ opening chats
+  async function openChat(id) {
+    const cached = docs.get(id);
+    current = cached || { id, title: list.find((c) => c.id === id)?.title || "", messages: [], _loading: true };
     renderThread(); renderList(); closeDrawer(); updateBusy();
     scrollToBottom(true);
+    try {
+      const d = await loadDoc(id);
+      if (location.hash !== "#c=" + id) return;
+      current = d;
+      document.title = d.title || "Qwen";
+      renderThread(); renderList(); updateBusy(); scrollToBottom(true);
+      followAll(d);
+    } catch (e) {
+      if (e.status === 404) { toast("That chat doesn't exist anymore."); newChat(); }
+      else if (!cached) { current._error = e.message; renderThread(); }
+    }
   }
 
-  function newChat() {
+  function newChat({ keepHash = false } = {}) {
     current = null;
-    if (location.hash) history.replaceState(null, "", location.pathname);
+    document.title = "Qwen";
+    if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
-    els.input.focus({ preventScroll: true });
+    if (!coarse) els.input.focus({ preventScroll: true });
   }
 
-  // ---------------------------------------------------------------- thread rendering
+  // ================================================================ thread rendering
   function renderThread() {
     els.messages.innerHTML = "";
     const msgs = current?.messages || [];
-    els.empty.hidden = msgs.length > 0;
-    msgs.forEach((m, i) => els.messages.append(renderMessage(m, i === msgs.length - 1)));
+    els.empty.hidden = msgs.length > 0 || !!current?._loading || !!current?._error;
+    if (!msgs.length) updateGreeting();
+    if (current?._loading && !msgs.length) els.messages.append(el("p", "note center", "Opening chat…"));
+    if (current?._error) els.messages.append(el("p", "error center", current._error));
+    msgs.forEach((m, i) => {
+      let node;
+      try { node = renderMessage(m, i); }
+      catch (e) {
+        console.error(e);
+        node = el("div", "msg " + (m.role || ""));
+        node.append(el("div", "body plain", m.text || m.content || ""));
+      }
+      els.messages.append(node);
+    });
   }
 
-  function renderMessage(m, isLast) {
-    const wrap = document.createElement("div");
-    wrap.className = "msg " + m.role;
+  function updateGreeting() {
+    const name = (S().profile?.name || "").trim().split(/\s+/)[0];
+    const h = new Date().getHours();
+    const part = h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+    els.greeting.textContent = name ? `${part}, ${name}.` : "Ask anything.";
+  }
+
+  function renderMessage(m, i) {
+    const wrap = el("div", "msg " + m.role);
+    wrap.dataset.id = m.id || "";
     if (m.role === "user") {
-      if (m.images?.length) {
-        const imgs = document.createElement("div");
-        imgs.className = "imgs";
-        for (const src of m.images) { const im = new Image(); im.src = src; im.alt = "Attached image"; imgs.append(im); }
+      if (m.files?.length) wrap.append(window.Media.messageFiles(m.files));
+      if (m.images?.length) {   // chats saved before files moved to the server
+        const imgs = el("div", "msg-files");
+        for (const src of m.images) { const b = el("span", "mf-img"); const im = new Image(); im.src = src; im.alt = "Attached image"; b.append(im); imgs.append(b); }
         wrap.append(imgs);
       }
-      const b = document.createElement("div");
-      b.className = "bubble";
-      b.textContent = m.text + (m.imagesDropped ? "\n[images removed to save space]" : "");
-      wrap.append(b);
+      if (m.text) wrap.append(el("div", "bubble", m.text));
+      const a = el("div", "actions user-actions");
+      a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
+      if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
+      wrap.append(a);
       return wrap;
     }
-    fillAssistant(wrap, m, isLast);
+    fillAssistant(wrap, m, i === current.messages.length - 1);
     return wrap;
   }
 
   function fillAssistant(wrap, m, isLast) {
     wrap.innerHTML = "";
+    wrap._len = -1;
+    const parts = {
+      thinking: el("div", "slot-thinking"), steps: el("div", "slot-steps"), results: el("div", "slot-results"),
+      body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"), foot: el("div", "slot-foot"),
+    };
+    wrap._parts = parts;
+    wrap.append(parts.thinking, parts.steps, parts.results, parts.body, parts.status, parts.foot);
+    updateAssistant(wrap, m, isLast, true);
+  }
+
+  // Updates only what changed, so expanded sections, scroll positions and selections survive streaming.
+  function updateAssistant(wrap, m, isLast, full = false) {
+    const p = wrap._parts;
+    // thinking
     if (m.reasoning) {
-      const d = document.createElement("details");
+      let d = p.thinking.firstChild;
+      if (!d) {
+        d = el("details", "thinking");
+        d.innerHTML = `<summary>${icon.chevron}<span></span></summary>`;
+        d.append(el("div", "thoughts"));
+        d.ontoggle = () => { m.thinkingOpen = d.open; };
+        if (m.thinkingOpen) d.open = true;
+        p.thinking.append(d);
+      }
       d.className = "thinking" + (m.thinkingLive ? " live" : "");
-      if (m.thinkingOpen) d.open = true;
-      d.ontoggle = () => { m.thinkingOpen = d.open; };
       const secs = m.thinkMs ? Math.max(1, Math.round(m.thinkMs / 1000)) : 0;
-      const label = m.thinkingLive ? "Thinking" : secs ? `Thought for ${secs}s` : "Thoughts";
-      d.innerHTML = `<summary>${icon.chevron}<span>${label}</span></summary>`;
-      const t = document.createElement("div");
-      t.className = "thoughts"; t.textContent = m.reasoning.trim();
-      d.append(t);
-      wrap.append(d);
+      d.querySelector("summary span").textContent = m.thinkingLive ? "Thinking" : secs ? `Thought for ${secs}s` : "Thoughts";
+      const t = d.querySelector(".thoughts");
+      if (t.textContent.length !== m.reasoning.trim().length) t.textContent = m.reasoning.trim();
+    } else p.thinking.innerHTML = "";
+
+    // steps and their media
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress]));
+    if (full || sig !== wrap._stepSig) {
+      wrap._stepSig = sig;
+      p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps)] : []));
+      p.results.replaceChildren(...renderResults(m.steps || []));
     }
-    if (m.steps?.length) wrap.append(renderSteps(m.steps));
-    const body = document.createElement("div");
-    body.className = "body" + (m.streaming ? " pending" : "");
-    body.innerHTML = window.renderMarkdown(m.content || "");
-    wrap.append(body);
-    if (m.reconnecting) {
-      const n = document.createElement("p");
-      n.className = "note"; n.textContent = m.reconnecting;
-      wrap.append(n);
+
+    // body
+    if (full || (m.content || "").length !== wrap._len) {
+      wrap._len = (m.content || "").length;
+      p.body.innerHTML = window.renderMarkdown(m.content || "");
+      window.enhanceMarkdown(p.body, { final: !m.streaming });
     }
-    if (m.error) {
-      const e = document.createElement("p");
-      e.className = "error"; e.textContent = m.error;
-      wrap.append(e);
-    }
-    if (!m.streaming) {
-      const a = document.createElement("div");
-      a.className = "actions";
-      if (m.content) a.append(actionBtn(icon.copy, "Copy reply", (btn) => copy(m.content, btn)));
-      if (isLast) a.append(actionBtn(icon.retry, "Retry", retry));
-      if (m.tps) { const s = document.createElement("span"); s.className = "stat"; s.textContent = `${m.tps.toFixed(0)} tok/s`; a.append(s); }
-      if (m.lora) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "Uncensored"; a.append(t); }
-      if (m.stopped) { const s = document.createElement("span"); s.className = "stat"; s.textContent = "Stopped"; a.append(s); }
-      wrap.append(a);
+    p.body.className = "body" + (m.streaming ? " pending" : "");
+
+    // status
+    p.status.replaceChildren();
+    if (m.reconnecting) p.status.append(el("p", "note", m.reconnecting));
+    if (m.error) p.status.append(el("p", "error", m.error));
+    if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Qwen to continue."));
+
+    // footer: sources + actions
+    if (full || !m.streaming) {
+      p.foot.replaceChildren();
+      if (!m.streaming) {
+        const chips = window.Media.sourceChips(sourcesOf(m));
+        if (chips) p.foot.append(chips);
+        p.foot.append(actionsFor(m, isLast));
+      }
     }
   }
 
-  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+  function sourcesOf(m) {
+    const out = [];
+    const linked = new Set([...(m.content || "").matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((x) => x[1]));
+    for (const st of m.steps || []) {
+      if (st.ok === false) continue;
+      if (st.name === "fetch_url") out.push(...(st.sources || []));
+      if (st.name === "web_search") out.push(...(st.sources || []).filter((s) => linked.has(s.url)));
+    }
+    return out;
+  }
+
+  function actionsFor(m, isLast) {
+    const a = el("div", "actions");
+    const total = (m.alts?.length || 0) + 1;
+    if (total > 1) {
+      const n = m.n || 1, nums = [n, ...m.alts.map((x) => x.n)].sort((x, y) => x - y);
+      const pos = nums.indexOf(n);
+      const v = el("span", "versions");
+      const prev = btn(icon.left, "Previous version", () => switchVersion(m, nums[pos - 1]));
+      const next = btn(icon.chevron, "Next version", () => switchVersion(m, nums[pos + 1]));
+      prev.disabled = pos === 0; next.disabled = pos === nums.length - 1;
+      v.append(prev, el("span", "vnum", `${pos + 1} / ${total}`), next);
+      a.append(v);
+    }
+    if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
+    if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
+    if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
+    if (m.lora) a.append(el("span", "tag", "Uncensored"));
+    if (m.stopped) a.append(el("span", "stat", "Stopped"));
+    return a;
+  }
+
+  const host = (u) => window.Media.host(u) || u;
 
   function renderSteps(steps) {
-    const box = document.createElement("div");
-    box.className = "steps";
+    const box = el("div", "steps");
     for (const st of steps) {
-      const d = document.createElement("details");
-      d.className = "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : "");
-      const sum = document.createElement("summary");
-      const label = document.createElement("span");
-      label.className = "step-label";
-      if (st.name === "web_search") {
-        sum.innerHTML = st.ok === false ? icon.warn : icon.search;
-        label.textContent = `${st.running ? "Searching" : "Searched"} “${st.args?.query || ""}”`;
-      } else if (st.name === "fetch_url") {
-        sum.innerHTML = st.ok === false ? icon.warn : icon.page;
-        label.textContent = `${st.running ? "Reading" : "Read"} ${host(st.args?.url || "")}`;
-      } else {
-        sum.innerHTML = icon.page;
-        label.textContent = st.name;
+      if (st.name === "generate_image" && window.renderImageStep) {
+        try { const node = window.renderImageStep(st); if (node) { box.append(node); continue; } } catch (e) { console.error(e); }
       }
+      const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
+      if (openSteps.has(st.id)) d.open = true;
+      d.ontoggle = () => { if (d.open) openSteps.add(st.id); else openSteps.delete(st.id); };
+      const sum = el("summary");
+      const label = el("span", "step-label");
+      const kind = st.args?.type;
+      let ico = icon.page;
+      if (st.name === "web_search") {
+        ico = kind === "images" ? icon.photo : kind === "videos" ? icon.film : icon.search;
+        const what = kind === "images" ? "photos of" : kind === "videos" ? "videos of" : "";
+        label.textContent = `${st.running ? "Searching" : "Searched"} ${what} “${st.args?.query || ""}”`.replace("  ", " ");
+      } else if (st.name === "fetch_url") {
+        label.textContent = `${st.running ? "Reading" : "Read"} ${host(st.args?.url || "")}`;
+      } else if (st.name === "read_file") {
+        label.textContent = `${st.running ? "Reading" : "Read"} ${st.summary || "your document"}`;
+      } else { ico = icon.tool; label.textContent = st.name.replace(/_/g, " "); }
+      sum.innerHTML = st.ok === false ? icon.warn : ico;
       sum.append(label);
-      const meta = document.createElement("span");
-      meta.className = "step-meta";
-      meta.textContent = st.running ? "" : st.ok === false ? (st.error || "failed") : (st.summary || "");
+      const meta = el("span", "step-meta", st.running ? "" : st.ok === false ? (st.error || "failed") : st.name === "read_file" ? "" : (st.summary || ""));
       sum.append(meta);
       d.append(sum);
       if (st.sources?.length) {
-        const ul = document.createElement("ul");
-        ul.className = "sources";
+        const ul = el("ul", "sources");
         for (const src of st.sources) {
-          const li = document.createElement("li");
-          const a = document.createElement("a");
+          const li = el("li");
+          const a = el("a", null, src.title || src.url);
           a.href = /^https?:/i.test(src.url) ? src.url : "#";
           a.target = "_blank"; a.rel = "noopener noreferrer";
-          a.textContent = src.title || src.url;
-          const h = document.createElement("span");
-          h.textContent = host(src.url);
-          li.append(a, h);
+          li.append(a, el("span", null, host(src.url)));
           ul.append(li);
         }
         d.append(ul);
-      } else {
-        sum.classList.add("bare");
-      }
+      } else sum.classList.add("bare");
       box.append(d);
     }
     return box;
   }
 
-  function actionBtn(svg, label, fn) {
-    const b = document.createElement("button");
+  // All photos from a reply's searches in one grid, all videos in one row.
+  function renderResults(steps) {
+    const photos = [], videos = [], seenP = new Set(), seenV = new Set();
+    for (const st of steps) for (const it of st.media || []) {
+      if (it.type === "image" && it.image && !seenP.has(it.image)) { seenP.add(it.image); photos.push(it); }
+      if (it.type === "video" && it.url && !seenV.has(it.url)) { seenV.add(it.url); videos.push(it); }
+    }
+    const out = [];
+    if (photos.length) out.push(window.Media.gallery(photos));
+    if (videos.length) out.push(window.Media.videoRow(videos));
+    return out;
+  }
+
+  function btn(svg, label, fn) {
+    const b = el("button");
     b.type = "button"; b.innerHTML = svg; b.title = label; b.setAttribute("aria-label", label);
-    b.onclick = () => fn(b);
+    b.onclick = (e) => { e.preventDefault(); fn(b); };
     return b;
   }
 
-  async function copy(text, btn) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
+  async function copy(text, b) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
       const ta = document.createElement("textarea");
       ta.value = text; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
     }
-    if (btn) {
-      const old = btn.innerHTML;
-      btn.innerHTML = btn.dataset.copy !== undefined ? "Copied" : icon.check;
-      setTimeout(() => { btn.innerHTML = old; }, 1400);
+    if (b) {
+      const old = b.innerHTML;
+      b.innerHTML = b.dataset.copy !== undefined ? "Copied" : icon.check;
+      setTimeout(() => { b.innerHTML = old; }, 1400);
     }
   }
-
   els.messages.addEventListener("click", (e) => {
     const b = e.target.closest("[data-copy]");
     if (b) copy(b.closest(".code").querySelector("code").textContent, b);
@@ -265,136 +535,227 @@
     const t = els.thread;
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
   }, { passive: true });
-  function scrollToBottom(force) {
-    if (force || stick) els.thread.scrollTop = els.thread.scrollHeight;
-  }
+  function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
 
-  // ---------------------------------------------------------------- sending
-  function apiMessages(msgs) {
-    const out = [];
-    for (const m of msgs) {
-      if (m.role === "user") {
-        if (m.images?.length) {
-          out.push({ role: "user", content: [
-            ...m.images.map((url) => ({ type: "image_url", image_url: { url } })),
-            { type: "text", text: m.text },
-          ] });
-        } else out.push({ role: "user", content: m.text });
-      } else if (m.content) {
-        const a = { role: "assistant", content: m.content };
-        if (m.reasoning) a.reasoning_content = m.reasoning;
-        out.push(a);
-      }
-    }
-    return out;
-  }
-
+  // ================================================================ sending
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
   const chatBusy = (chat) => { const m = lastMsg(chat); return !!(m && m.role === "assistant" && m.streaming); };
 
+  function params() {
+    const d = S().defaults || {};
+    const p = { reasoning_effort: d.effort || "high" };
+    if (p.reasoning_effort === "off") Object.assign(p, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
+    if (loraAvailable) p.lora = [{ id: 0, scale: d.lora ? 1.0 : 0.0 }];
+    return p;
+  }
+
   async function submit() {
     if (chatBusy(current)) { stop(lastMsg(current)); return; }
+    if (pending.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return; }
     const text = els.input.value.trim();
-    if (!text && !pending.length) return;
+    const ready = pending.filter((a) => a.state === "ready");
+    if (!text && !ready.length) return;
+    const files = ready.map((a) => (a.kind === "video"
+      ? { id: a.frames[0].id, kind: "video", name: a.name, duration: a.duration, frames: a.frames }
+      : window.Api.fileRef(a.file)));
     if (!current) {
-      current = { id: uid(), title: (text || "Image").replace(/\s+/g, " ").slice(0, 60), created: Date.now(), updated: Date.now(), messages: [] };
-      chats.push(current);
+      const now = Date.now();
+      const title = (text || ready[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
+      current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true };
+      docs.set(current.id, current);
+      upsertMeta(current);
       history.replaceState(null, "", "#c=" + current.id);
+      document.title = title;
     }
-    current.messages.push({ role: "user", text, images: pending });
+    for (const a of pending) if (a.preview) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();
     els.input.value = ""; autosize();
-    await generate();
+    await reply(current, (chat) => {
+      chat.messages.push({ id: uid(), role: "user", text, files });
+      return newAssistant(chat);
+    });
   }
 
-  function retry() {
-    if (!current || chatBusy(current)) return;
-    if (lastMsg(current)?.role === "assistant") current.messages.pop();
-    generate();
-  }
-
-  function friendly(err) {
-    return err.message === "Failed to fetch" || err.message === "Load failed" || err.name === "TypeError"
-      ? "Couldn't reach the server. Check your connection and try again."
-      : err.message;
-  }
-
-  // Starts a reply as a job on the server. The server keeps writing it even if
-  // this page closes; follow() streams it and reconnects whenever it can.
-  async function generate() {
-    const chat = current;
-    const msgs = apiMessages(chat.messages);
-    const useLora = loraAvailable && settings.lora;
-    const m = { role: "assistant", content: "", reasoning: "", streaming: true, lora: useLora, seen: 0 };
+  function newAssistant(chat) {
+    const m = { id: uid(), role: "assistant", content: "", reasoning: "", streaming: true, lora: loraAvailable && !!S().defaults?.lora };
     chat.messages.push(m);
-    chat.updated = Date.now();
-    renderThread(); renderList(); scrollToBottom(true); updateBusy();
-
-    const body = { messages: msgs, reasoning_effort: settings.effort };
-    if (settings.effort === "off") Object.assign(body, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
-    if (loraAvailable) body.lora = [{ id: 0, scale: useLora ? 1.0 : 0.0 }];
-    body.web = settings.web;
-
-    try {
-      const r = await fetch("/api/jobs", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      });
-      if (!r.ok) {
-        let msg = `The server returned ${r.status}.`;
-        try { msg = (await r.json()).error || msg; } catch {}
-        throw new Error(msg);
-      }
-      m.jobId = (await r.json()).id;
-      saveChats();
-    } catch (err) {
-      m.streaming = false; m.error = friendly(err);
-      saveChats(); paintMsg(chat, m); updateBusy(); refreshConfig();
-      return;
-    }
-    follow(chat, m);
+    return m;
   }
 
-  function paintMsg(chat, m) {
+  // prepare(chat) adds the messages for this turn and returns the assistant placeholder.
+  // If another device changed the chat meanwhile, prepare runs again on the newer copy.
+  async function reply(chat, prepare) {
+    let m = prepare(chat);
+    chat.updated = Date.now();
+    upsertMeta(chat);
+    renderThread(); renderList(); scrollToBottom(true); updateBusy();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params());
+        if (r.conflict) {
+          adopt(r.conflict);
+          toast("This chat changed on another device; your message was added to the latest version.");
+          m = prepare(chat);
+          renderThread();
+          continue;
+        }
+        m.jobId = r.id;
+        upsertMeta(chat); renderList();
+        follow(chat, m);
+        return;
+      } catch (err) {
+        m.streaming = false; m.error = err.message;
+        if (err.signedOut) noteSignedOut();
+        paintMsg(chat, m, true); updateBusy(); refreshConfig();
+        return;
+      }
+    }
+    m.streaming = false; m.error = "This chat keeps changing on another device. Try again.";
+    paintMsg(chat, m, true); updateBusy();
+  }
+
+  function regenerate() {
+    const chat = current;
+    if (!chat || chatBusy(chat)) return;
+    const last = lastMsg(chat);
+    reply(chat, (c) => {
+      const m = lastMsg(c);
+      if (m?.role === "assistant") {
+        if (m.content || m.steps?.length) {
+          const snap = { n: m.n || 1 };
+          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"]) if (m[k] !== undefined) snap[k] = m[k];
+          m.alts = [...(m.alts || []), snap];
+          m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
+        }
+        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen"]) delete m[k];
+        Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && !!S().defaults?.lora });
+        return m;
+      }
+      return newAssistant(c);
+    });
+    void last;
+  }
+
+  function switchVersion(m, n) {
+    const i = (m.alts || []).findIndex((x) => x.n === n);
+    if (i < 0 || m.streaming) return;
+    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"];
+    const cur = { n: m.n || 1 };
+    for (const k of keys) if (m[k] !== undefined) cur[k] = m[k];
+    const next = m.alts[i];
+    for (const k of keys) delete m[k];
+    Object.assign(m, next);
+    m.alts = [...m.alts.slice(0, i), cur, ...m.alts.slice(i + 1)];
+    paintMsg(current, m, true);
+    const chat = current;
+    mutateLocal(chat);
+  }
+
+  // Saves a change already made to the open chat (no re-apply on conflict: the server copy wins).
+  async function mutateLocal(chat) {
+    try {
+      const r = await window.Api.putChat(chat);
+      if (r.conflict) { adopt(r.conflict); if (chat === current) renderThread(); }
+      upsertMeta(chat);
+    } catch (e) { toast(e.message, { error: true }); }
+  }
+
+  function editMessage(wrap, m) {
+    if (chatBusy(current)) return;
+    const chat = current;
+    const ed = el("div", "edit-box");
+    const ta = el("textarea");
+    ta.value = m.text || ""; ta.setAttribute("aria-label", "Edit message"); ta.rows = 2;
+    const row = el("div", "edit-actions");
+    const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button";
+    const save = el("button", "btn-primary", "Send"); save.type = "button";
+    row.append(el("span", "edit-hint", "Replies after this message will be replaced."), cancel, save);
+    ed.append(ta, row);
+    const bubble = wrap.querySelector(".bubble"), acts = wrap.querySelector(".user-actions");
+    if (bubble) bubble.replaceWith(ed); else wrap.insertBefore(ed, acts);
+    acts.hidden = true;
+    const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.5) + "px"; };
+    ta.addEventListener("input", grow); grow(); ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    cancel.onclick = () => renderThread();
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") renderThread();
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse && S().display?.enterSends !== false) { e.preventDefault(); save.click(); }
+    });
+    save.onclick = () => {
+      const text = ta.value.trim();
+      if (!text && !m.files?.length) return;
+      const id = m.id;
+      reply(chat, (c) => {
+        let i = c.messages.findIndex((x) => x.id === id);
+        if (i < 0) { c.messages.push({ id: uid(), role: "user", text, files: m.files || [] }); return newAssistant(c); }
+        c.messages[i] = { ...c.messages[i], text, edited: true };
+        c.messages.length = i + 1;
+        return newAssistant(c);
+      });
+    };
+  }
+
+  function paintMsg(chat, m, full = false) {
     if (current !== chat) return;
     const idx = chat.messages.indexOf(m);
     const node = els.messages.children[idx];
     if (!node) return;
-    fillAssistant(node, m, idx === chat.messages.length - 1);
+    if (full || !node._parts) fillAssistant(node, m, idx === chat.messages.length - 1);
+    else updateAssistant(node, m, idx === chat.messages.length - 1);
     scrollToBottom();
   }
 
-  function apply(m, ev) {
-    if (ev.r) { m.reasoning += ev.r; if (!m.content) m.thinkingLive = true; }
-    if (ev.c) { m.thinkingLive = false; m.content += ev.c; }
+  function apply(chat, m, ev) {
+    if (ev.r) { m.reasoning = (m.reasoning || "") + ev.r; if (!m.content) m.thinkingLive = true; }
+    if (ev.c) { m.thinkingLive = false; m.content = (m.content || "") + ev.c; }
     if (ev.think_ms) { m.thinkMs = ev.think_ms; m.thinkingLive = false; }
     if (ev.tps) m.tps = ev.tps;
+    if (ev.truncated) m.truncated = true;
     if (ev.tool) { (m.steps ||= []).push({ ...ev.tool, running: true }); m.thinkingLive = false; }
+    if (ev.tool_progress) {
+      const st = (m.steps || []).find((x) => x.id === ev.tool_progress.id);
+      if (st) Object.assign(st, ev.tool_progress);
+    }
     if (ev.tool_done) {
       const st = (m.steps || []).find((x) => x.id === ev.tool_done.id);
-      if (st) Object.assign(st, ev.tool_done, { running: false });
+      if (st) { Object.assign(st, ev.tool_done); delete st.running; }
     }
     if (ev.done) {
       m.streaming = false; m.thinkingLive = false;
       if (ev.status === "cancelled") m.stopped = true;
       if (ev.status === "error") m.error = ev.error || "The model stopped with an error.";
+      if (ev.rev) chat.rev = ev.rev;
     }
   }
 
   const sleep = (ms, f) => new Promise((res) => { const t = setTimeout(res, ms); f.wake = () => { clearTimeout(t); res(); }; });
 
+  function followAll(chat) { for (const m of chat.messages) if (m.role === "assistant" && m.streaming && m.jobId) follow(chat, m); }
+
   async function follow(chat, m) {
     if (followers.has(m) || !m.jobId) return;
     const f = { stopped: false, fetchCtl: null, wake: null };
     followers.set(m, f);
-    let raf = 0, failures = 0, lastSave = Date.now();
+    m.seen = 0;
+    // a reply resumed from the server: start from its events, not the stale stored text
+    const resumed = !!(m.content || m.reasoning || m.steps?.length);
+    let raf = 0, failures = 0;
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paintMsg(chat, m); }); };
+    if (resumed) { m.content = ""; m.reasoning = ""; m.steps = []; }
 
     while (m.streaming && !f.stopped) {
       f.fetchCtl = new AbortController();
       try {
-        const r = await fetch(`/api/jobs/${m.jobId}/events?from=${m.seen || 0}`, { signal: f.fetchCtl.signal, cache: "no-store" });
+        const r = await fetch(`/api/jobs/${m.jobId}/events?from=${m.seen || 0}`, { signal: f.fetchCtl.signal, cache: "no-store", redirect: "manual" });
+        if (r.type === "opaqueredirect" || r.status === 401 || r.status === 403) {
+          noteSignedOut();
+          m.reconnecting = "You've been signed out. Reload the page to sign in again; the reply keeps being written on your Mac.";
+          schedule();
+          break;
+        }
         if (r.status === 404) {
-          apply(m, { done: true, status: "error", error: "This reply was lost because the server restarted. Retry to write it again." });
+          apply(chat, m, { done: true, status: "error", error: "This reply was lost. Regenerate to write it again." });
           break;
         }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -413,12 +774,11 @@
             if (line.startsWith("id:")) id = parseInt(line.slice(3), 10);
             else if (line.startsWith("data:")) {
               let ev; try { ev = JSON.parse(line.slice(5)); } catch { continue; }
-              apply(m, ev);
+              apply(chat, m, ev);
               m.seen = (id ?? m.seen) + 1;
               schedule();
             }
           }
-          if (Date.now() - lastSave > 2000) { saveChats(); lastSave = Date.now(); }
         }
         if (m.streaming) throw new Error("stream ended early");
       } catch (err) {
@@ -426,7 +786,7 @@
         if (err.name === "AbortError") continue;  // woken by reconnectAll(): retry now
         failures++;
         m.reconnecting = failures > 3
-          ? "Can't reach the server. Still trying — the reply keeps being written on your Mac. If this lasts, reload the page."
+          ? "Can't reach the server. Still trying — the reply keeps being written on your Mac."
           : "Reconnecting…";
         schedule();
         await sleep(Math.min(1000 * 2 ** (failures - 1), 15000), f);
@@ -434,34 +794,45 @@
     }
     followers.delete(m);
     if (raf) cancelAnimationFrame(raf);
-    m.reconnecting = null;
-    delete m.thinkingOpen;
+    if (!m.reconnecting?.startsWith("You've been signed out")) m.reconnecting = null;
+    delete m.thinkingOpen; delete m.seen;
     chat.updated = Date.now();
-    saveChats();
-    paintMsg(chat, m);
-    if (current === chat) updateBusy();
+    upsertMeta(chat); renderList();
+    paintMsg(chat, m, true);
+    if (current === chat) { updateBusy(); renderUserActions(); }
     if (m.error) refreshConfig();
+    // the server names new chats right after the first reply
+    if (chat.autoTitle && !m.error) setTimeout(() => refreshList(), 4000);
+  }
+
+  // edit buttons appear only when nothing is being written
+  function renderUserActions() {
+    if (!current) return;
+    current.messages.forEach((m, i) => {
+      if (m.role !== "user") return;
+      const node = els.messages.children[i];
+      const acts = node?.querySelector(".user-actions");
+      if (acts && !acts.querySelector('[aria-label="Edit message"]')) acts.append(btn(icon.edit, "Edit message", () => editMessage(node, m)));
+    });
   }
 
   async function stop(m) {
     const f = followers.get(m);
     try {
-      const r = await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST" });
+      const r = await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });
       if (r.ok) return;  // the follower receives the "cancelled" event and finishes
     } catch {}
-    // Server unreachable: stop following here; the reply may still finish on the server.
     if (f) { f.stopped = true; f.fetchCtl?.abort(); f.wake?.(); }
     m.streaming = false; m.stopped = true;
-    saveChats(); paintMsg(current, m); updateBusy();
+    paintMsg(current, m, true); updateBusy();
   }
 
   // Phones suspend background tabs and drop their connections; reconnect at once on return.
-  function reconnectAll() {
-    for (const f of followers.values()) { f.fetchCtl?.abort(); f.wake?.(); }
-  }
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reconnectAll(); });
-  addEventListener("online", reconnectAll);
+  function reconnectAll() { for (const f of followers.values()) { f.fetchCtl?.abort(); f.wake?.(); } }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { reconnectAll(); refreshList(); } });
+  addEventListener("online", () => { reconnectAll(); refreshList(); });
   addEventListener("pageshow", (e) => { if (e.persisted) reconnectAll(); });
+  addEventListener("focus", () => refreshList());
 
   function updateBusy() {
     const b = chatBusy(current);
@@ -470,46 +841,100 @@
     updateSend();
   }
   function updateSend() {
-    els.send.disabled = !chatBusy(current) && !els.input.value.trim() && !pending.length;
+    const uploading = pending.some((a) => a.state === "uploading");
+    els.send.disabled = !chatBusy(current) && (uploading || (!els.input.value.trim() && !pending.some((a) => a.state === "ready")));
   }
 
-  // ---------------------------------------------------------------- composer
+  // ================================================================ composer
   function autosize() {
     els.input.style.height = "auto";
     els.input.style.height = Math.min(els.input.scrollHeight, innerHeight * 0.4) + "px";
   }
   els.input.addEventListener("input", () => { autosize(); updateSend(); });
   els.input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse) { e.preventDefault(); submit(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse && S().display?.enterSends !== false) { e.preventDefault(); submit(); }
   });
   els.form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 
-  els.effort.value = settings.effort;
-  els.effort.addEventListener("change", () => { settings.effort = els.effort.value; saveSettings(); });
+  function paintControls() {
+    const d = S().defaults || {};
+    els.effort.value = d.effort || "high";
+    els.web.setAttribute("aria-pressed", String(d.web !== false));
+    els.lora.setAttribute("aria-pressed", String(!!d.lora));
+  }
+  const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
+  els.effort.addEventListener("change", () => setDefault({ effort: els.effort.value }));
+  els.web.addEventListener("click", () => setDefault({ web: S().defaults?.web === false }));
+  els.lora.addEventListener("click", () => setDefault({ lora: !S().defaults?.lora }));
 
-  const paintWeb = () => els.web.setAttribute("aria-pressed", String(settings.web));
-  paintWeb();
-  els.web.addEventListener("click", () => { settings.web = !settings.web; saveSettings(); paintWeb(); });
-
-  const paintLora = () => els.lora.setAttribute("aria-pressed", String(settings.lora));
-  paintLora();
-  els.lora.addEventListener("click", () => { settings.lora = !settings.lora; saveSettings(); paintLora(); });
-
-  // images: downscale on the device before sending
-  els.file.addEventListener("change", async () => {
-    for (const f of els.file.files) {
-      try { pending.push(await downscale(f, 1536)); } catch { console.warn("Couldn't read", f.name); }
-    }
-    els.file.value = "";
-    renderAttachments(); updateSend();
-  });
-  els.input.addEventListener("paste", async (e) => {
-    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  // ---------------------------------------------------------------- attachments
+  els.file.addEventListener("change", () => { addFiles([...els.file.files]); els.file.value = ""; });
+  els.input.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])];
     if (!files.length) return;
     e.preventDefault();
-    for (const f of files) pending.push(await downscale(f, 1536));
-    renderAttachments(); updateSend();
+    addFiles(files);
   });
+  let dragDepth = 0;
+  addEventListener("dragenter", (e) => { if (mode === "chat" && e.dataTransfer?.types?.includes("Files")) { dragDepth++; els.drop.hidden = false; } });
+  addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; els.drop.hidden = true; } });
+  addEventListener("dragover", (e) => { if (mode === "chat" && e.dataTransfer?.types?.includes("Files")) e.preventDefault(); });
+  addEventListener("drop", (e) => {
+    dragDepth = 0; els.drop.hidden = true;
+    if (mode !== "chat" || !e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    addFiles([...e.dataTransfer.files]);
+  });
+
+  function kindOf(f) {
+    if (f.type.startsWith("image/") || /\.(heic|heif|avif|webp|png|jpe?g|gif)$/i.test(f.name)) return "image";
+    if (f.type.startsWith("video/") || /\.(mov|mp4|m4v|webm)$/i.test(f.name)) return "video";
+    if (f.type.startsWith("audio/")) return "audio";
+    return "document";
+  }
+
+  function addFiles(files) {
+    for (const f of files) {
+      const kind = kindOf(f);
+      const a = { key: uid(), kind, name: f.name || (kind === "image" ? "Pasted image.jpg" : "file"), state: "uploading" };
+      if (kind === "audio") { a.kind = "document"; a.state = "error"; a.error = "Audio isn't supported yet"; }
+      pending.push(a);
+      if (a.state === "uploading") process(a, f);
+    }
+    renderAttachments(); updateSend();
+  }
+
+  async function process(a, file) {
+    const done = (patch) => { Object.assign(a, patch); if (pending.includes(a)) { renderAttachments(); updateSend(); } };
+    try {
+      if (a.kind === "image") {
+        let blob = null;
+        try { blob = await downscale(file, 1536); } catch {}
+        if (blob) { a.preview = URL.createObjectURL(blob); renderAttachments(); }
+        const info = await window.Api.upload(blob || file, a.name);
+        if (!pending.includes(a)) return;
+        done({ state: "ready", file: info });
+      } else if (a.kind === "video") {
+        a.progress = "Reading video…"; renderAttachments();
+        const { frames, duration } = await sampleFrames(file);
+        a.duration = duration;
+        a.preview = URL.createObjectURL(frames[0].blob); renderAttachments();
+        const out = [];
+        for (const [i, fr] of frames.entries()) {
+          if (!pending.includes(a)) return;
+          a.progress = `Uploading frame ${i + 1} of ${frames.length}`; renderAttachments();
+          const info = await window.Api.upload(fr.blob, `${a.name} @${fr.t.toFixed(1)}s.jpg`, { "X-Video-Frame": String(fr.t) });
+          out.push({ id: info.id, t: fr.t });
+        }
+        done({ state: "ready", frames: out });
+      } else {
+        const info = await window.Api.upload(file, a.name);
+        done({ state: "ready", file: info });
+      }
+    } catch (e) {
+      done({ state: "error", error: e.message || "Couldn't upload this file" });
+    }
+  }
 
   async function downscale(file, max) {
     const bmp = await createImageBitmap(file);
@@ -517,55 +942,103 @@
     const c = document.createElement("canvas");
     c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-    return c.toDataURL("image/jpeg", 0.85);
+    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), "image/jpeg", 0.86));
+  }
+
+  // The model can't take video, so it gets still frames spread over the clip.
+  async function sampleFrames(file) {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
+    const wait = (ev, ms = 15000) => new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("This video couldn't be read in the browser")), ms);
+      v.addEventListener(ev, () => { clearTimeout(t); res(); }, { once: true });
+      v.addEventListener("error", () => { clearTimeout(t); rej(new Error("This video format can't be read in the browser")); }, { once: true });
+    });
+    try {
+      await wait("loadeddata");
+      const duration = v.duration;
+      if (!isFinite(duration) || duration <= 0) throw new Error("This video has no length");
+      const n = Math.max(1, Math.min(8, Math.ceil(duration / 8)));
+      const times = n === 1 ? [Math.min(0.5, duration / 2)] : Array.from({ length: n }, (_, i) => +(duration * (i + 0.5) / n).toFixed(2));
+      const side = 896, k = Math.min(1, side / Math.max(v.videoWidth, v.videoHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+      const ctx = c.getContext("2d");
+      const frames = [];
+      for (const t of times) {
+        v.currentTime = t;
+        await wait("seeked");
+        ctx.drawImage(v, 0, 0, c.width, c.height);
+        const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.82));
+        if (blob) frames.push({ blob, t });
+      }
+      if (!frames.length) throw new Error("No frames could be read from this video");
+      return { frames, duration };
+    } finally { URL.revokeObjectURL(url); }
   }
 
   function renderAttachments() {
     els.attachments.hidden = !pending.length;
-    els.attachments.innerHTML = "";
-    pending.forEach((src, i) => {
-      const t = document.createElement("div");
-      t.className = "thumb";
-      const im = new Image(); im.src = src; im.alt = `Attachment ${i + 1}`;
-      const x = document.createElement("button");
-      x.type = "button"; x.innerHTML = icon.x; x.setAttribute("aria-label", `Remove attachment ${i + 1}`);
-      x.onclick = () => { pending.splice(i, 1); renderAttachments(); updateSend(); };
-      t.append(im, x);
-      els.attachments.append(t);
-    });
+    els.attachments.replaceChildren(...pending.map((a) => window.Media.attachmentChip(a, () => {
+      if (a.preview) URL.revokeObjectURL(a.preview);
+      pending = pending.filter((x) => x !== a);
+      renderAttachments(); updateSend();
+    })));
   }
 
-  // ---------------------------------------------------------------- drawer
+  // ================================================================ drawer
   function openDrawer() { els.drawer.classList.add("open"); els.scrim.hidden = false; }
   function closeDrawer() { els.drawer.classList.remove("open"); els.scrim.hidden = true; }
   $("#openDrawer").onclick = openDrawer;
   $("#closeDrawer").onclick = closeDrawer;
   els.scrim.onclick = closeDrawer;
-  $("#newChatTop").onclick = newChat;
-  $("#newChatSide").onclick = newChat;
-  addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+  $("#newChatTop").onclick = () => { setMode("chat"); newChat(); };
+  $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") location.hash = ""; newChat(); };
+  els.search.addEventListener("input", renderList);
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDrawer();
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); location.hash = ""; newChat(); }
+  });
 
-  // ---------------------------------------------------------------- routing
-  function route() {
-    const id = location.hash.match(/^#c=([\w]+)/)?.[1];
-    if (id) { if (current?.id !== id) openChat(id); }
-    else if (current) newChat();
-  }
-  addEventListener("hashchange", route);
+  // ================================================================ start
+  window.ChatApp = {
+    async deleteAll() {
+      await window.Api.deleteAllChats();
+      list = []; docs.clear(); saveCache();
+      newChat();
+    },
+    refresh: refreshList,
+  };
 
-  // ---------------------------------------------------------------- start
-  // drop chats left with no messages
-  chats = chats.filter((c) => c.messages?.length);
-  for (const c of chats) for (const m of c.messages) {
-    delete m.reconnecting;
-    if (m.streaming && !m.jobId) { m.streaming = false; m.stopped = true; delete m.thinkingLive; }
+  async function start() {
+    applyDisplay();
+    paintControls();
+    // instant first paint from the local copy
+    const cache = window.Api.readCache();
+    list = Array.isArray(cache.list) ? cache.list : [];
+    for (const [id, d] of Object.entries(cache.docs || {})) docs.set(id, d);
+    renderList();
+    route();
+    if (!current) renderThread();
+    updateBusy(); autosize();
+
+    window.Api.onSettings(() => { applyDisplay(); paintControls(); if (!current?.messages?.length) updateGreeting(); });
+    refreshConfig();
+    setInterval(refreshConfig, 60000);
+    try { await window.Api.loadSettings(); }
+    catch (e) { if (e.signedOut) noteSignedOut(); }
+
+    // chats that only existed in this browser move to the account, once
+    try {
+      const n = await window.Api.importLocalChats();
+      if (n) toast(`Moved ${n} chat${n === 1 ? "" : "s"} from this browser to your account.`);
+    } catch (e) { console.warn("import", e); }
+
+    await refreshList();
+    if (current?.id && current.rev !== undefined && !current._loaded) openChat(current.id);
+    else if (current) followAll(current);
+    setInterval(() => { if (document.visibilityState === "visible") refreshList(); }, 60000);
   }
-  renderList();
-  route();
-  if (!current) renderThread();
-  for (const c of chats) for (const m of c.messages) if (m.streaming && m.jobId) follow(c, m);
-  updateBusy();
-  refreshConfig();
-  setInterval(refreshConfig, 60000);
-  autosize(); updateSend();
+  start();
 })();

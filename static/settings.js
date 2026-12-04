@@ -52,10 +52,80 @@
     return s;
   }
 
+  // ------------------------------------------------------------ section nav
+  // A list beside the sections on wide screens, a strip above them on narrow ones. It follows
+  // the scroll, and hides entries for sections that are hidden (Code and Coding agents show
+  // only for some accounts).
+  function sectionNav(entries) {
+    const nav = el("nav", "set-nav");
+    nav.setAttribute("aria-label", "Settings sections");
+    const list = el("ul");
+    nav.append(list);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    let clicked = null;   // the entry just picked: stays current until the page is scrolled by hand
+    const items = entries.map(([label, sec]) => {
+      const b = el("button", null, label); b.type = "button";
+      b.addEventListener("click", () => {
+        clicked = sec; mark(sec);
+        sec.scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "start" });
+        const h = sec.querySelector("h2");
+        if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+      });
+      const li = el("li"); li.append(b);
+      list.append(li);
+      return { sec, li, b };
+    });
+
+    function mark(sec) {
+      for (const it of items) {
+        const on = it.sec === sec;
+        if (on) it.b.setAttribute("aria-current", "true"); else it.b.removeAttribute("aria-current");
+        if (on && list.scrollWidth > list.clientWidth) {   // narrow strip: keep the current one in view
+          const l = it.li.offsetLeft, r = l + it.li.offsetWidth;
+          if (l < list.scrollLeft) list.scrollLeft = l - 12;
+          else if (r > list.scrollLeft + list.clientWidth) list.scrollLeft = r - list.clientWidth + 12;
+        }
+      }
+    }
+    function spy() {
+      const shown = items.filter((it) => !it.sec.hidden);
+      if (!shown.length) return;
+      if (clicked && !clicked.hidden) { mark(clicked); return; }
+      clicked = null;
+      const box = root.getBoundingClientRect();
+      let cur = shown[0].sec;
+      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2) cur = shown[shown.length - 1].sec;
+      else {
+        const line = box.top + Math.min(160, root.clientHeight / 3);
+        for (const it of shown) if (it.sec.getBoundingClientRect().top <= line) cur = it.sec;
+      }
+      mark(cur);
+    }
+    let frame = 0;
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; spy(); }); };
+    // scrolling by hand lets go of the picked entry
+    const release = () => { clicked = null; };
+    nav.attach = () => {
+      root.onscroll = onScroll;
+      root.onwheel = root.ontouchstart = release;
+      root.onkeydown = (e) => { if (!nav.contains(e.target)) release(); };
+      root.onpointerdown = (e) => { if (e.target === root) release(); };   // the scrollbar
+      sync();
+    };
+    function sync() {
+      for (const it of items) it.li.hidden = it.sec.hidden;
+      spy();
+    }
+    const watch = new MutationObserver(sync);
+    for (const it of items) watch.observe(it.sec, { attributes: true, attributeFilter: ["hidden"] });
+    return nav;
+  }
+
   function build() {
     const s = S();
     root.replaceChildren();
     const page = el("div", "settings");
+    const main = el("div", "set-main");
 
     const head = el("header", "set-head");
     const back = el("a", "icon-btn set-back");
@@ -66,17 +136,16 @@
     const status = el("p", "set-status"); status.setAttribute("role", "status");
     head.append(back, h1, status);
     page.append(head);
-    page.append(el("p", "set-intro", "These follow your account to every device you sign in on."));
+    main.append(el("p", "set-intro", "These follow your account to every device you sign in on."));
 
     // you
     const name = el("input"); name.type = "text"; name.maxLength = 80; name.autocomplete = "given-name";
     name.value = s.profile?.name || "";
     name.addEventListener("input", () => set("profile", { name: name.value }));
-    page.append(section("You", field("What should Qwen call you?", null, name)));
-
-    page.append(profilesSection());
+    const you = section("You", field("What should Qwen call you?", null, name));
+    const profiles = profilesSection();
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
-    page.append(codeSec);
+    main.append(you, profiles, codeSec);
 
     // defaults
     const effort = el("select");
@@ -90,19 +159,19 @@
       if (c.code) codeSection(codeSec);
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
-    page.append(section("Replies",
+    const replies = section("Replies",
       field("Thinking", "How long Qwen thinks before answering. You can also change this next to the message box.", effort),
-      sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v }))));
+      sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
+    main.append(replies);
 
     // appearance
     const d = s.display || {};
-    page.append(section("Appearance",
+    const appearance = section("Appearance",
       labelled("Theme", choice("theme", [["system", "Match device"], ["light", "Light"], ["dark", "Dark"]], d.theme || "system", (v) => set("display", { theme: v }))),
       labelled("Reply text", choice("font", [["serif", "Serif"], ["sans", "Sans serif"]], d.font || "serif", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
-      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v }))));
-
-    page.append(agents);
+      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })));
+    main.append(appearance, agents);
 
     // data
     const exp = el("a", "btn-quiet", "Download all chats");
@@ -118,9 +187,14 @@
     });
     const acct = el("p", "field-hint account-line");
     const row = el("div", "btn-row"); row.append(exp, del);
-    page.append(section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct));
+    const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
+    main.append(data);
 
+    const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
+      ["Appearance", appearance], ["Coding agents", agents], ["Your data", data]]);
+    page.append(nav, main);
     root.append(page);
+    nav.attach();
     function paintAccount() { acct.textContent = account ? `Signed in as ${account}.` : "Signed in on this Mac without an account (Cloudflare Access is off)."; }
     paintAccount();
 
@@ -395,7 +469,7 @@
     try { [status, plug] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/plugins")]); }
     catch (e) { sec.hidden = false; sec.replaceChildren(el("h2", null, "Code"), el("p", "field-hint", e.message)); return; }
     sec.hidden = false;
-    let paths = status.projects.map((p) => p.path);
+    let paths = status.projects.filter((p) => !p.container).map((p) => p.path);
     const projList = el("ul", "code-set-list");
     const addIn = el("input"); addIn.type = "text"; addIn.placeholder = "~/Projects/my-app"; addIn.autocapitalize = "off"; addIn.spellcheck = false;
     const addBtn = el("button", "btn-quiet", "Add"); addBtn.type = "button";
@@ -403,7 +477,7 @@
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
         const li = el("li"); li.append(el("span", "code-set-path", p));
-        const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2;
+        const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container);
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));
@@ -423,6 +497,47 @@
     });
     paintProjects();
     const addRow = el("div", "code-set-add field"); addRow.append(addIn, addBtn); addIn.setAttribute("aria-label", "Folder to add");
+
+    // GitHub repos: cloned into throwaway containers on the Mac, added and removed on their own
+    let repos = status.projects.filter((p) => p.container);
+    const repoList = el("ul", "code-set-list");
+    const repoIn = el("input"); repoIn.type = "text"; repoIn.placeholder = "owner/name or github.com link"; repoIn.autocapitalize = "off"; repoIn.spellcheck = false;
+    repoIn.setAttribute("aria-label", "GitHub repository to add");
+    const repoBtn = el("button", "btn-quiet", "Add"); repoBtn.type = "button";
+    const paintRepos = (cloning = []) => {
+      const rows = repos.map((p) => {
+        const li = el("li");
+        const t = el("span", "code-set-path"); t.append(el("strong", null, p.repo || p.name), el("span", "field-hint", ` ${p.branch || ""}`));
+        const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
+        rm.addEventListener("click", async () => {
+          if (!confirm(`Remove ${p.repo || p.name}? Its container on the Mac is deleted, with any work that wasn't pushed to GitHub.`)) return;
+          rm.disabled = true;
+          try { await api("DELETE", "/api/code/repos?path=" + encodeURIComponent(p.path)); repos = repos.filter((x) => x !== p); paintRepos(); }
+          catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
+        });
+        li.append(t, rm); return li;
+      });
+      for (const j of cloning) rows.push(el("li", "field-hint", j.state === "error" ? `${j.repo}: couldn't clone (${j.error})` : `${j.repo}: cloning…`));
+      repoList.replaceChildren(...(rows.length ? rows : [el("li", "field-hint", "None yet.")]));
+    };
+    const pollRepos = async () => {
+      for (let i = 0; i < 450; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        let s; try { s = await api("GET", "/api/code/status"); } catch { continue; }
+        repos = s.projects.filter((p) => p.container); paintRepos(s.cloning || []);
+        if (!(s.cloning || []).some((j) => j.state === "cloning")) return;
+      }
+    };
+    repoBtn.addEventListener("click", async () => {
+      const v = repoIn.value.trim(); if (!v) return;
+      repoBtn.disabled = true;
+      try { const r = await api("POST", "/api/code/repos", { repo: v }); repoIn.value = ""; paintRepos([{ repo: r.repo, state: "cloning" }]); pollRepos(); }
+      catch (e) { window.appShell.toast(e.message, { error: true }); }
+      finally { repoBtn.disabled = false; }
+    });
+    repoIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); repoBtn.click(); } });
+    paintRepos(status.cloning || []);
+    const repoRow = el("div", "code-set-add field"); repoRow.append(repoIn, repoBtn);
 
     const plugList = el("ul", "code-set-list");
     const paintPlugins = (items) => {
@@ -453,8 +568,12 @@
     sec.replaceChildren(el("h2", null, "Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Folders Qwen Code can work in. Edits inside them go ahead; everything else asks you first. Saving restarts Code mode: sessions in progress stop, their history stays."),
-      projList, addRow, el("div", "btn-row", null), el("h3", null, "Plugins"),
+      el("p", "field-hint", "Folders on your Mac Qwen Code can work in. What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
+      projList, addRow, el("div", "btn-row", null),
+      el("h3", null, "GitHub repos"),
+      el("p", "field-hint", "Repos Qwen Code works on as if on a cloud machine: each is cloned into its own throwaway container on the Mac (in Library/Caches), never into your folders. Pushes use the Mac's GitHub sign-in. Removing one deletes its container."),
+      repoList, repoRow,
+      el("h3", null, "Plugins"),
       el("p", "field-hint", "Abilities Qwen Code installed with your approval."), plugList,
       ...(log.childNodes.length ? [el("h3", null, "Recent installs"), log] : []));
     sec.querySelector(".btn-row").append(save);

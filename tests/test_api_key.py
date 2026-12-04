@@ -28,8 +28,8 @@ class ApiKeyEndpoint(unittest.TestCase):
         cfg = {**server.CFG, "api_public_url": "https://api.example.com", "api_key_viewers": ["owner@example.com"]}
         for p in (mock.patch.object(server, "CFG", cfg),
                   mock.patch.object(server, "read_api_key", return_value="sk-test-123"),
-                  mock.patch.object(server, "upstream_json",
-                                    return_value=(200, {"data": [{"id": "qwen4-35b-a3b"}]}))):
+                  mock.patch.object(server, "list_api_models",
+                                    return_value=["qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"])):
             p.start()
             self.addCleanup(p.stop)
 
@@ -44,7 +44,8 @@ class ApiKeyEndpoint(unittest.TestCase):
         st, cache, body = self.get(ADMIN)
         self.assertEqual(st, 200)
         self.assertEqual(cache, "no-store")
-        self.assertEqual(body, {"url": "https://api.example.com", "key": "sk-test-123", "model": "qwen4-35b-a3b"})
+        self.assertEqual(body, {"url": "https://api.example.com", "key": "sk-test-123", "model": "qwen4-35b-a3b",
+                                "models": ["qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"]})
 
     def test_other_accounts_get_404(self):
         st, _, body = self.get("someone@else.com")

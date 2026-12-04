@@ -19,7 +19,8 @@ Standard library only. Config: ~/.config/qwen4/webui.json
     "cf_aud": "<Application Audience (AUD) tag>",
     "require_access": true,
     "api_public_url": "https://api.example.com",   (optional) public address of the model API
-    "api_key_viewers": ["you@example.com"]         (optional) accounts shown the API key in Settings
+    "api_key_viewers": ["you@example.com"],        (optional) accounts shown the API key in Settings
+    "api_models_from": "http://127.0.0.1:8081"     (optional) where Settings lists model names (api_proxy.py)
   }
 
 Accounts: each Cloudflare Access email has its own settings, chats and files (store.py),
@@ -27,7 +28,7 @@ so they follow the user to every device. Without Access everything belongs to "l
 
 API (all JSON):
   GET  /api/config                     server status
-  GET  /api/api-key                    {"url", "key", "model"} for coding agents; accounts in
+  GET  /api/api-key                    {"url", "key", "model", "models"} for coding agents; accounts in
                                        api_key_viewers only (404 for everyone else)
   GET  /api/settings | PUT (partial)   per-account settings; PUT merges top-level keys
   GET  /api/chats                      chat list {id, title, updated, pinned, rev}
@@ -112,6 +113,20 @@ def read_api_key():
     """The key as it is on disk now, so Settings shows a rotated key without a restart."""
     with open(KEY_PATH) as f:
         return f.readline().strip()
+
+
+def list_api_models():
+    """Model names coding agents can pick: from api_proxy.py when it's configured (it adds names
+    that turn LoRA adapters on), else from llama-server itself."""
+    base = (CFG.get("api_models_from") or CFG["upstream"]).rstrip("/")
+    req = urllib.request.Request(base + "/v1/models", headers={"Authorization": f"Bearer {read_api_key()}"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # local address: no system proxy
+    try:
+        with opener.open(req, timeout=5) as r:
+            data = json.load(r)
+        return [m["id"] for m in data.get("data") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 def can_view_api_key(email):
@@ -1351,14 +1366,9 @@ class Handler(BaseHTTPRequestHandler):
         # A secret in a GET: refuse anything a browser marks as coming from another site.
         if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             return self._json(403, {"error": "Cross-site request refused."})
-        model = None
-        try:
-            st, models = upstream_json("/v1/models")
-            if st == 200 and isinstance(models, dict) and models.get("data"):
-                model = models["data"][0].get("id")
-        except OSError:
-            pass
-        self._json(200, {"url": CFG.get("api_public_url") or "", "key": read_api_key(), "model": model})
+        models = list_api_models()
+        self._json(200, {"url": CFG.get("api_public_url") or "", "key": read_api_key(),
+                         "model": models[0] if models else None, "models": models})
 
     def _start(self, email, owner):
         req = self._json_body()

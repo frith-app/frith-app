@@ -35,6 +35,7 @@
   const fmtSecs = (s) => s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")} s`;
   const fmtSize = (b) => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
   const loraLabel = (n) => n.replace(/\.safetensors$/, "");
+  const clip = (t, n = 48) => (t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t);   // native dropdown lists don't truncate
   const ICON = {
     x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     dice: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/></svg>',
@@ -308,7 +309,7 @@
     if (!s.loras.length) ctl.loraList.append(h("p", { class: "muted small", text: cfg.loras.length ? "None in use." : "No LoRAs installed yet." }));
     ctl.loraPick.innerHTML = "";
     ctl.loraPick.append(h("option", { value: "" }, cfg.loras.length ? "Add a LoRA…" : "No LoRAs installed"));
-    for (const l of cfg.loras) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name }, l.title || loraLabel(l.name)));
+    for (const l of cfg.loras) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
     ctl.loraPick.disabled = !cfg.loras.length;
     ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : "";
   }

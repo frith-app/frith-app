@@ -71,6 +71,7 @@ import media  # noqa: E402
 import store  # noqa: E402
 import profiles  # noqa: E402  (Normal / Uncensored / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
+import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
@@ -1011,6 +1012,7 @@ SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "qwen4-webui"
+    SECURITY = SECURITY_HEADERS
     sys_version = ""
 
     def log_message(self, fmt, *args):
@@ -1095,6 +1097,8 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(url.query)
         if imagegen.handle(self, "GET", path, q, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
+        if codemode.handle(self, "GET", path, q, email, owner, self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/api-key":
@@ -1149,6 +1153,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if imagegen.handle(self, "POST", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
+        if codemode.handle(self, "POST", path, {}, email, owner, self._json_body):
+            return
         if path == "/api/jobs":
             return self._start(email, owner)
         if path == "/api/files":
@@ -1185,6 +1191,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if codemode.handle(self, "PUT", path, {}, email, owner, self._json_body):
+            return
         if path == "/api/settings":
             patch = self._json_body(store.MAX_SETTINGS_BYTES)
             if patch is None:
@@ -1226,6 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
         if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
+            return
+        if codemode.handle(self, "DELETE", path, {}, email, owner, self._json_body):
             return
         if path == "/api/chats":
             STORE.delete_all_chats(owner)
@@ -1349,6 +1359,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- model
     def _config(self, email):
         info = {"model": "Qwen4 35B", "lora_available": False, "user": email, "online": False,
+                "code": codemode.allowed(email, CFG),
                 "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email)}
         try:
             st, _ = upstream_json("/v1/models")
@@ -1481,6 +1492,7 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     recover_jobs()
+    codemode.configure(CFG, STORE)
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"

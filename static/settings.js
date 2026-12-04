@@ -148,7 +148,7 @@
     open() {
       // rebuild each time so values come from the latest settings (another device may have changed them)
       build();
-      root.querySelector(".set-back")?.focus({ preventScroll: true });
+      root.scrollTop = 0;
     },
   };
 })();

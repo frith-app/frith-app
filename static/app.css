@@ -647,3 +647,4 @@ body[data-mode="image"] .chat-only { visibility: hidden; }
   border: 2px dashed var(--accent); border-radius: 1.2rem; background: color-mix(in srgb, var(--paper) 85%, transparent);
 }
 .drop-hint p { font: 1.3rem var(--serif); color: var(--accent); }
+body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { display: none !important; }

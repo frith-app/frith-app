@@ -79,7 +79,7 @@ KEEP_MEMORY_S = 3600               # finished jobs stay in memory this long
 KEEP_DISK_S = 7 * 86400            # ...and on disk this long
 PING_S = 15                        # keep-alive under Cloudflare's 100 s idle limit
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
-MAX_TOOL_ROUNDS = 16               # model -> tools -> model cycles per reply
+MAX_TOOL_ROUNDS = 24               # model -> tools -> model cycles per reply (~1.2K tokens each)
 
 ALLOWED_CHAT_FIELDS = {
     "messages", "reasoning_effort", "temperature", "top_p", "top_k", "min_p",
@@ -540,6 +540,22 @@ class UpstreamError(Exception):
 
 CONTEXT_ERR = re.compile(r"context|too long|exceed", re.I)
 TRIMMED = "[This earlier tool result was removed to fit the context window. Run the tool again if you need it.]"
+# Out of tool rounds, the model still sees its tools (so the prompt cache holds) but may not call them.
+# Without this note it often writes another call as plain text and the reply ends there.
+TOOL_LIMIT_NOTE = ("\n\n[Tool limit reached: no more tool calls are possible in this reply. Write your final "
+                   "answer now from the results above, and say what you could not check.]")
+TOOL_TAG = "<tool_call>"   # how Qwen writes a call; seen in content only when it wasn't parsed as one
+STOPPED_AT_LIMIT = (f"*[Stopped: the model wanted to search again after using all {MAX_TOOL_ROUNDS} rounds of "
+                    "tools. Ask it to continue, or to answer from what it found.]*")
+STOPPED_BAD_CALL = "*[Stopped: the model tried to use a tool, but the call could not be read. Ask it to continue.]*"
+
+
+def held_back(piece):
+    """How much of the end of streamed text to hold until the next piece: a possible start of
+    TOOL_TAG, and the whitespace before it (so hidden call text leaves no blank lines behind)."""
+    k = next((k for k in range(min(len(TOOL_TAG) - 1, len(piece)), 0, -1) if piece.endswith(TOOL_TAG[:k])), 0)
+    head = piece[:len(piece) - k]
+    return k + len(head) - len(head.rstrip())
 
 
 class Job:
@@ -596,11 +612,14 @@ class Job:
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web) \
                 + (profiles.TOOLS if memory else [])
             while True:
+                final = rounds >= MAX_TOOL_ROUNDS
                 body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
-                if toolset and rounds < MAX_TOOL_ROUNDS:
+                if toolset:
                     body["tools"] = toolset
+                    if final:
+                        body["tool_choice"] = "none"
                 try:
-                    content, reasoning, calls, finish = self._round(json.dumps(body).encode())
+                    content, reasoning, calls, finish, stray = self._round(json.dumps(body).encode())
                 except UpstreamError as e:
                     # A long tool loop can outgrow the context: drop the oldest tool results and retry.
                     if CONTEXT_ERR.search(str(e)) and trims < 8 and self._trim(messages):
@@ -609,7 +628,11 @@ class Job:
                     raise
                 if finish == "length" and not self.cancelled:
                     self.emit({"truncated": True})
-                if self.cancelled or not calls or finish != "tool_calls":
+                if stray and not calls and not self.cancelled:
+                    note = STOPPED_AT_LIMIT if final else STOPPED_BAD_CALL
+                    self.emit({"c": ("\n\n" if self.content_len else "") + note})
+                    self.content_len += len(note)
+                if self.cancelled or final or not calls or finish != "tool_calls":
                     break
                 rounds += 1
                 assistant = {"role": "assistant", "content": content or "", "tool_calls": calls}
@@ -648,6 +671,9 @@ class Job:
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
                 if self.cancelled:
                     break
+                if rounds >= MAX_TOOL_ROUNDS and messages[-1].get("role") == "tool" \
+                        and isinstance(messages[-1].get("content"), str):
+                    messages[-1]["content"] += TOOL_LIMIT_NOTE
         except UpstreamError as e:
             status, err = "error", str(e)
             if CONTEXT_ERR.search(err):
@@ -763,8 +789,19 @@ class Job:
             sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
             return None
 
+    def _emit_content(self, piece, first):
+        if self.think_start is not None and self.think_ms is None:
+            self.think_ms = int((time.time() - self.think_start) * 1000)
+            self.emit({"think_ms": self.think_ms})
+        text = piece
+        if first and self.content_len:
+            text = "\n\n" + text.lstrip("\n")   # separate text from an earlier round
+        self.content_len += len(text)
+        self.emit({"c": text})
+
     def _round(self, body):
-        """One streamed model call. Returns (content, reasoning, tool_calls, finish_reason)."""
+        """One streamed model call. Returns (content, reasoning, tool_calls, finish_reason, stray), where
+        stray means the model wrote a tool call as text; that text is not shown and not returned."""
         if self.cancelled:
             raise ConnectionAbortedError
         self.conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=900)
@@ -783,6 +820,7 @@ class Job:
         content, reasoning, finish = "", "", None
         calls = {}
         first_content = True
+        pending, stray = "", False   # text held back in case it starts a TOOL_TAG; one was seen
         for line in sse_lines(r):
             if self.cancelled:
                 break
@@ -807,17 +845,19 @@ class Job:
                     self.think_start = time.time()
                 reasoning += delta["reasoning_content"]
                 self.emit({"r": delta["reasoning_content"]})
-            if delta.get("content"):
-                if self.think_start is not None and self.think_ms is None:
-                    self.think_ms = int((time.time() - self.think_start) * 1000)
-                    self.emit({"think_ms": self.think_ms})
-                text = delta["content"]
-                if first_content and self.content_len:
-                    text = "\n\n" + text.lstrip("\n")   # separate text from an earlier round
-                first_content = False
-                content += delta["content"]
-                self.content_len += len(text)
-                self.emit({"c": text})
+            if delta.get("content") and not stray:
+                piece, pending = pending + delta["content"], ""
+                cut = piece.find(TOOL_TAG)
+                if cut >= 0:
+                    stray, piece = True, piece[:cut].rstrip()
+                else:
+                    keep = held_back(piece)
+                    if keep:
+                        piece, pending = piece[:-keep], piece[-keep:]
+                if piece:
+                    self._emit_content(piece, first_content)
+                    first_content = False
+                    content += piece
             for tc in delta.get("tool_calls") or []:
                 c = calls.setdefault(tc.get("index", 0), {"id": None, "type": "function",
                                                            "function": {"name": "", "arguments": ""}})
@@ -832,13 +872,16 @@ class Job:
             if t.get("predicted_per_second"):
                 self.tps = t["predicted_per_second"]
         self.conn.close()
+        if pending and not stray and not self.cancelled:
+            self._emit_content(pending, first_content)
+            content += pending
         out = []
         for i in sorted(calls):
             c = calls[i]
             c["id"] = c["id"] or f"call_{secrets.token_hex(4)}"
             if c["function"]["name"]:
                 out.append(c)
-        return content, reasoning, out, finish
+        return content, reasoning, out, finish, stray
 
     def save(self):
         self.last_save = time.time()

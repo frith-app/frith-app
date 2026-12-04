@@ -728,7 +728,7 @@ def save_image(j, png_bytes):
     th = im.convert("RGB")
     th.thumbnail((512, 512), Image.Resampling.LANCZOS)
     th.save(os.path.join(d, img_id + ".thumb.webp"), format="WEBP", quality=82, method=4)
-    meta = {"id": img_id, "created": time.time(), "source": j.source,
+    meta = {"id": img_id, "created": time.time(), "source": j.source, "job": j.id,
             "duration": round(time.time() - (j.started or time.time()), 1),
             "checkpoint": CFG["checkpoint"], **j.params}
     with open(os.path.join(d, img_id + ".json"), "w") as f:

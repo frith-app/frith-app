@@ -355,6 +355,7 @@ textarea::placeholder { color: var(--muted); }
 }
 .pill .ico { display: none; width: 15px; height: 15px; }
 @media (max-width: 440px) { .pill .ico { display: block; } }
+#webToggle .ico { display: block; }   /* the globe is the Search toggle's state: accent when on */
 @media (max-width: 440px) {
   .controls { gap: .25rem; }
   .attach { width: 2rem; }

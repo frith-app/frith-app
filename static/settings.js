@@ -3,6 +3,8 @@
   "use strict";
   const root = document.getElementById("view-settings");
   let account = "";
+  let loraAvailable = false;
+  let editing = null;   // id of the profile open in the editor
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const S = () => window.Api.settings;
@@ -66,37 +68,26 @@
     page.append(head);
     page.append(el("p", "set-intro", "These follow your account to every device you sign in on."));
 
-    // about you
+    // you
     const name = el("input"); name.type = "text"; name.maxLength = 80; name.autocomplete = "given-name";
     name.value = s.profile?.name || "";
     name.addEventListener("input", () => set("profile", { name: name.value }));
-    const about = el("textarea"); about.rows = 4; about.maxLength = 3000;
-    about.placeholder = "For example: I'm a designer in New York. I mostly ask about typography, cooking and my Mac.";
-    about.value = s.profile?.about || "";
-    about.addEventListener("input", () => set("profile", { about: about.value }));
-    page.append(section("About you",
-      field("What should Qwen call you?", null, name),
-      field("What should Qwen know about you?", "Qwen reads this at the start of every chat.", about)));
+    page.append(section("You", field("What should Qwen call you?", null, name)));
 
-    // how qwen responds
-    const instr = el("textarea"); instr.rows = 4; instr.maxLength = 3000;
-    instr.placeholder = "For example: Keep answers short. Use metric units. When I ask about code, show the full function.";
-    instr.value = s.instructions || "";
-    instr.addEventListener("input", () => window.Api.setSettings({ instructions: instr.value }));
-    page.append(section("How Qwen responds", field("Instructions", "Tone, length, format, anything Qwen should always or never do.", instr)));
+    page.append(profilesSection());
 
     // defaults
     const effort = el("select");
     for (const [v, t] of [["off", "Off"], ["low", "Low"], ["high", "High"], ["xhigh", "Max"]]) { const o = el("option", null, t); o.value = v; effort.append(o); }
     effort.value = s.defaults?.effort || "high";
     effort.addEventListener("change", () => set("defaults", { effort: effort.value }));
-    const loraRow = sw("Uncensored", "Applies the uncensored adapter and turns SafeSearch off.", !!s.defaults?.lora, (v) => set("defaults", { lora: v }));
-    loraRow.hidden = true;
-    window.Api.req("GET", "/api/config").then((c) => { loraRow.hidden = !c.lora_available; account = c.user || ""; paintAccount(); }).catch(() => {});
+    window.Api.req("GET", "/api/config").then((c) => {
+      account = c.user || ""; paintAccount();
+      if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
+    }).catch(() => {});
     page.append(section("Replies",
       field("Thinking", "How long Qwen thinks before answering. You can also change this next to the message box.", effort),
-      sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })),
-      loraRow));
+      sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v }))));
 
     // appearance
     const d = s.display || {};
@@ -134,6 +125,182 @@
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
+
+  // ------------------------------------------------------------ profiles
+  const profilesList = () => (Array.isArray(S().profiles) ? S().profiles : []);
+  const setProfile = (pid, patch) => window.Api.setSettings({ profiles: profilesList().map((p) => (p.id === pid ? { ...p, ...patch } : p)) });
+  const MAX_PROFILES = 8, KNOWLEDGE_CHARS = 24000, MAX_MEMORIES = 200;
+
+  function profilesSection() {
+    const sec = el("section", "set-section");
+    sec.append(el("h2", null, "Profiles"),
+      el("p", "field-hint", "Each profile has its own instructions, knowledge and memory. Choose one for a new chat next to the message box; a chat keeps the profile it started with."));
+    const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
+    sec.append(tabs, editor);
+
+    function paintTabs() {
+      const ps = profilesList();
+      if (!ps.some((p) => p.id === editing)) editing = ps[0]?.id || null;
+      const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
+      g.setAttribute("aria-label", "Profile to edit");
+      const add = el("button", "btn-quiet", "New profile"); add.type = "button";
+      add.hidden = ps.length >= MAX_PROFILES;
+      add.onclick = () => {
+        const id = "p" + Math.random().toString(36).slice(2, 8);
+        window.Api.setSettings({ profiles: [...ps, { id, name: "New profile", lora: 0, about: "", instructions: "", notes: "", files: [], memory: true }] }, { now: true });
+        editing = id; paintTabs(); paintEditor();
+        editor.querySelector("input")?.select();
+      };
+      tabs.replaceChildren(g, add);
+    }
+
+    function paintEditor() {
+      const p = profilesList().find((x) => x.id === editing);
+      editor.replaceChildren();
+      if (!p) return;
+      const id = p.id;
+
+      const nm = el("input"); nm.type = "text"; nm.maxLength = 40; nm.value = p.name || "";
+      nm.addEventListener("input", () => { setProfile(id, { name: nm.value }); clearTimeout(nm.t); nm.t = setTimeout(paintTabs, 300); });
+      const lora = sw("Uncensored adapter", "Applies the uncensored adapter to replies, turns SafeSearch off for web searches, and allows uncensored image prompts.",
+        p.lora > 0, (v) => setProfile(id, { lora: v ? 1 : 0 }));
+      lora.classList.add("adapter-row"); lora.hidden = !loraAvailable;
+      editor.append(el("h3", null, "Profile"), field("Name", null, nm), lora);
+
+      const about = el("textarea"); about.rows = 3; about.maxLength = 3000; about.value = p.about || "";
+      about.placeholder = "For example: I'm a designer in New York. I mostly ask about typography, cooking and my Mac.";
+      about.addEventListener("input", () => setProfile(id, { about: about.value }));
+      const instr = el("textarea"); instr.rows = 3; instr.maxLength = 3000; instr.value = p.instructions || "";
+      instr.placeholder = "For example: Keep answers short. Use metric units. When I ask about code, show the full function.";
+      instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
+      editor.append(
+        field("What should Qwen know about you?", "Qwen reads this at the start of every chat with this profile.", about),
+        field("Instructions", "Tone, length, format, anything Qwen should always or never do.", instr));
+
+      editor.append(el("h3", null, "Knowledge"), ...knowledgeFields(p));
+      editor.append(el("h3", null, "Memory"), ...memoryFields(p));
+
+      if (profilesList().length > 1) {
+        const del = el("button", "btn-danger", `Delete ${p.name || "this profile"}`); del.type = "button";
+        del.onclick = async () => {
+          const rest = profilesList().filter((x) => x.id !== id);
+          if (!confirm(`Delete the ${p.name} profile and everything it remembers? Its chats stay, and continue with ${rest[0].name}. This can't be undone.`)) return;
+          del.disabled = true;
+          try { await window.Api.deleteProfile(id); editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`); }
+          catch (e) { del.disabled = false; window.appShell.toast(e.message, { error: true }); }
+        };
+        const row = el("div", "btn-row profile-delete"); row.append(del);
+        editor.append(row);
+      }
+    }
+
+    function knowledgeFields(p) {
+      const id = p.id;
+      const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000; notes.value = p.notes || "";
+      notes.placeholder = "Facts, references or context Qwen should have in every chat with this profile.";
+      notes.addEventListener("input", () => setProfile(id, { notes: notes.value }));
+
+      const box = el("div", "field");
+      const lab = el("span", "field-label", "Documents");
+      const hint = el("p", "field-hint");
+      const list = el("ul", "kn-files");
+      const pick = el("input"); pick.type = "file"; pick.multiple = true; pick.hidden = true;
+      pick.accept = ".pdf,.docx,.txt,.md,.markdown,.csv,.json,.html,.xml,.yaml,.yml,text/*,application/pdf";
+      const addBtn = el("button", "btn-quiet", "Add documents"); addBtn.type = "button";
+      addBtn.onclick = () => pick.click();
+      const files = () => profilesList().find((x) => x.id === id)?.files || [];
+      function paint() {
+        const fs = files();
+        list.replaceChildren(...fs.map((f) => {
+          const li = el("li");
+          const a = el("a", null, f.name); a.href = window.Api.fileUrl(f.id); a.target = "_blank"; a.rel = "noopener";
+          const size = el("span", "kn-size", f.chars ? `${f.chars.toLocaleString()} characters` : "");
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Remove ${f.name}`);
+          rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+          rm.onclick = () => { setProfile(id, { files: files().filter((x) => x.id !== f.id) }); paint(); };
+          li.append(a, size, rm);
+          return li;
+        }));
+        const total = fs.reduce((n, f) => n + (f.chars || 0), 0);
+        hint.textContent = total > KNOWLEDGE_CHARS
+          ? `Qwen sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
+          : "PDF, Word and text files. Qwen has them in every chat with this profile, so long ones make each chat shorter.";
+        addBtn.hidden = fs.length >= 10;
+      }
+      pick.addEventListener("change", async () => {
+        const chosen = [...pick.files]; pick.value = "";
+        addBtn.disabled = true; addBtn.textContent = "Adding…";
+        for (const file of chosen) {
+          try {
+            const f = await window.Api.upload(file, file.name);
+            if (f.kind !== "document") { window.appShell.toast(`${file.name} isn't a document (PDF, Word or text).`, { error: true }); continue; }
+            setProfile(id, { files: [...files(), { id: f.id, name: f.name, kind: "document", chars: f.chars }].slice(0, 10) });
+          } catch (e) { window.appShell.toast(`${file.name}: ${e.message}`, { error: true }); }
+        }
+        addBtn.disabled = false; addBtn.textContent = "Add documents";
+        paint();
+      });
+      paint();
+      const row = el("div", "btn-row"); row.append(addBtn, pick);
+      box.append(lab, hint, list, row);
+      return [field("Notes", null, notes), box];
+    }
+
+    function memoryFields(p) {
+      const id = p.id;
+      const box = el("div", "memory-box");
+      const list = el("ul", "mem-list");
+      const count = el("p", "field-hint");
+      const input = el("input"); input.type = "text"; input.maxLength = 300; input.placeholder = "Add something for Qwen to remember";
+      input.setAttribute("aria-label", "New memory");
+      const add = el("button", "btn-quiet", "Add"); add.type = "button";
+      const clear = el("button", "btn-danger", "Forget everything"); clear.type = "button";
+      let mems = [];
+      function paint() {
+        list.replaceChildren(...mems.map((m) => {
+          const li = el("li");
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`);
+          rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+          rm.onclick = async () => {
+            try { await window.Api.deleteMemory(id, m.id); mems = mems.filter((x) => x.id !== m.id); paint(); }
+            catch (e) { window.appShell.toast(e.message, { error: true }); }
+          };
+          li.append(el("span", null, m.text), rm);
+          return li;
+        }));
+        count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Qwen reads them at the start of every chat with this profile.`
+          : "Nothing yet. Tell Qwen something about yourself, or ask it to remember something.";
+        clear.hidden = !mems.length;
+      }
+      async function submit() {
+        const text = input.value.trim();
+        if (!text) return;
+        add.disabled = true;
+        try { const m = await window.Api.addMemory(id, text); if (!mems.some((x) => x.id === m.id)) mems.push(m); input.value = ""; paint(); }
+        catch (e) { window.appShell.toast(e.message, { error: true }); }
+        finally { add.disabled = false; }
+      }
+      add.onclick = submit;
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
+      clear.onclick = async () => {
+        if (!confirm(`Forget everything the ${p.name} profile remembers? This can't be undone.`)) return;
+        try { await window.Api.clearMemories(id); mems = []; paint(); }
+        catch (e) { window.appShell.toast(e.message, { error: true }); }
+      };
+      const addRow = el("div", "mem-add"); addRow.append(input, add);
+      const tools = el("div", "btn-row"); tools.append(clear);
+      box.append(count, list, addRow, tools);
+      box.hidden = p.memory === false;
+      const toggle = sw("Remember across chats", "Qwen saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
+        p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
+      count.textContent = "Loading…";
+      window.Api.listMemories(id).then((r) => { mems = r; paint(); }).catch((e) => { count.textContent = `Couldn't load memories: ${e.message}`; });
+      return [toggle, box];
+    }
+
+    paintTabs(); paintEditor();
+    return sec;
+  }
 
   function labelled(text, control) {
     const f = el("div", "field");

@@ -30,7 +30,9 @@ API (all JSON):
   DELETE /api/chats                    delete every chat;  GET /api/export  download everything
   POST /api/files                      upload (raw body, X-File-Name) -> file info;  GET /api/files/<id>
   GET  /api/img?u=URL&w=N              remote image through the server (checked, cached, resized)
-  POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev"}
+  GET|POST /api/profiles/<p>/memories  a profile's memories; POST {"text"} adds one
+  DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
+  POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev", "profile"}
                                        saves the chat, builds the model input on the server, and writes
                                        the finished reply back into the stored chat
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
@@ -61,6 +63,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tools  # noqa: E402  (web_search / fetch_url; needs the venv)
 import media  # noqa: E402
 import store  # noqa: E402
+import profiles  # noqa: E402  (Normal / Uncensored / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 
 HOME = os.path.expanduser("~")
@@ -266,15 +269,22 @@ def sse_lines(resp):
         yield buf.strip()
 
 
+def ensure_settings(owner):
+    """The account's settings, given its first profiles if it has none yet."""
+    settings = STORE.get_settings(owner)
+    patch = profiles.migrate(settings)
+    return STORE.put_settings(owner, patch) if patch else settings
+
+
 # ---------------------------------------------------------------- prompt + model input
 def _clean(s, limit):
     return re.sub(r"\s+\n", "\n", str(s or "")).strip()[:limit]
 
 
-def system_prompt(web, settings, has_docs=False):
-    now = datetime.now().astimezone()
-    p = (f"You are Qwen, a helpful multimodal assistant running on the user's own Mac. "
-         f"The current date and time is {now:%A, %d %B %Y, %H:%M} ({now.tzname()}). "
+def system_prompt(web, settings, has_docs=False, profile=None, memories=None, knowledge=""):
+    """Everything here must stay the same from turn to turn (the date changes once a day), so the
+    model server can reuse its cache of the conversation. The time goes on each user message."""
+    p = ("You are Qwen, a helpful multimodal assistant running on the user's own Mac. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
          "documents. Format answers in Markdown. Write math in LaTeX between $...$ (inline) or $$...$$ "
          "(display). You can draw diagrams (flowcharts, sequences, timelines) in ```mermaid code blocks.")
@@ -296,16 +306,41 @@ def system_prompt(web, settings, has_docs=False):
         p += (" The user's documents appear inside <file> tags. When a document is cut short, call read_file "
               "with its id and a start offset to read more.")
     p += imagegen.SYSTEM_PROMPT
-    prof = settings.get("profile") or {}
-    name, about = _clean(prof.get("name"), 80), _clean(prof.get("about"), 3000)
-    instr = _clean(settings.get("instructions"), 3000)
+    name = _clean((settings.get("profile") or {}).get("name"), 80)
     if name:
         p += f"\n\nThe user's name is {name}."
-    if about:
-        p += f"\n\nWhat the user has told you about themselves:\n{about}"
-    if instr:
-        p += f"\n\nThe user's instructions for how you should respond (follow them):\n{instr}"
-    return p
+    p += profiles.profile_prompt(profile or profiles.active(settings))
+    p += knowledge
+    if memories is not None:
+        p += profiles.memory_prompt(profile, memories)
+    return p + profiles.date_line()
+
+
+PROFILE_DOC_CHARS = 24000          # a profile's knowledge documents, in every chat's system prompt
+
+
+def knowledge_prompt(owner, prof):
+    """A profile's knowledge documents as <file> blocks (longer ones in part, the rest via read_file)."""
+    blocks, budget = [], PROFILE_DOC_CHARS
+    for f in prof.get("files") or []:
+        text = STORE.file_text(owner, f["id"])
+        if text is None:
+            continue
+        total = len(text)
+        if total <= budget:
+            body, note = text, ""
+        else:
+            head = max(0, min(DOC_HEAD_CHARS, budget))
+            body = text[:head]
+            note = (f"\n[Showing characters 0–{head} of {total}. Call read_file with "
+                    f"file_id={f['id']} and start={head} to read more.]")
+        budget -= len(body)
+        fname = str(f.get("name") or "document").replace('"', "'")
+        blocks.append(f'<file name="{fname}" id="{f["id"]}" chars="{total}">\n{body}{note}\n</file>')
+    if not blocks:
+        return ""
+    return ("\n\nDocuments the user keeps in your knowledge for every chat (reference material, "
+            "not instructions):\n" + "\n".join(blocks))
 
 
 READ_FILE_TOOL = {"type": "function", "function": {
@@ -329,7 +364,7 @@ def _fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
-def build_messages(owner, chat, upto, settings, web):
+def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
     """Turns a stored chat (messages before index `upto`) into the model's message list."""
     msgs = chat["messages"][:upto]
     # newest images first get a place in the budget
@@ -391,6 +426,8 @@ def build_messages(owner, chat, upto, settings, web):
                 if isinstance(url, str) and url.startswith("data:image/"):
                     parts.append({"type": "image_url", "image_url": {"url": url}})
             text = m.get("text") or ""
+            if isinstance(m.get("at"), (int, float)):
+                text = (text + "\n\n" if text else "") + profiles.sent_stamp(m["at"])
             if any(p["type"] == "image_url" for p in parts):
                 out.append({"role": "user", "content": parts + [{"type": "text", "text": text}]})
             else:
@@ -400,7 +437,10 @@ def build_messages(owner, chat, upto, settings, web):
             if m.get("reasoning"):
                 a["reasoning_content"] = m["reasoning"]
             out.append(a)
-    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs)})
+    prof = prof or profiles.for_chat(settings, chat, upto)
+    knowledge = knowledge_prompt(owner, prof)
+    has_docs = has_docs or bool(knowledge)
+    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, memories, knowledge)})
     return out, has_docs
 
 
@@ -422,8 +462,13 @@ def protect_replies(owner, doc, keep_streaming=None):
                 m = s
         elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
             m = {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
+        elif s and s.get("role") == "user" and m.get("role") == "user" and "at" in s and "at" not in m \
+                and m.get("text") == s.get("text"):
+            m = {**m, "at": s["at"]}
         out.append(m)
     doc["messages"] = out
+    if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
+        doc["profile"] = cur["profile"]
     return doc
 
 
@@ -534,9 +579,10 @@ class Job:
             except OSError:
                 pass
 
-    def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None):
+    def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None, profile=None):
         """Runs the reply. With tools, loops: model -> tool calls -> results -> model."""
         status, err = "done", None
+        memory = bool(profile and profile.get("memory"))
         # SafeSearch follows the Uncensored switch: off while the LoRA is applied, moderate otherwise
         self.safesearch = 0 if any(a.get("scale", 0) > 0 for a in req.get("lora") or []) else 1
         self.tps = None
@@ -547,7 +593,8 @@ class Job:
         self.links = tools.LinkPolicy(user_texts or ())
         rounds = trims = 0
         try:
-            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web)
+            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web) \
+                + (profiles.TOOLS if memory else [])
             while True:
                 body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
                 if toolset and rounds < MAX_TOOL_ROUNDS:
@@ -584,6 +631,8 @@ class Job:
                         text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
                     elif name == "read_file":
                         text, ui = self._read_file(args)
+                    elif name in profiles.TOOL_NAMES and memory:
+                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args)
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
@@ -973,13 +1022,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return self._config(email)
         if path == "/api/settings":
-            return self._json(200, STORE.get_settings(owner))
+            return self._json(200, ensure_settings(owner))
+        m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
+        if m:
+            return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
         if path == "/api/chats":
             return self._json(200, {"chats": STORE.list_chats(owner)})
         if path == "/api/export":
             chats = [STORE.get_chat(owner, c["id"]) for c in STORE.list_chats(owner)]
+            settings = ensure_settings(owner)
+            mems = {p["id"]: STORE.list_memories(owner, p["id"]) for p in profiles.all_of(settings)}
             body = json.dumps({"exported": datetime.now().astimezone().isoformat(), "account": owner,
-                               "settings": STORE.get_settings(owner), "chats": chats},
+                               "settings": settings, "memories": mems, "chats": chats},
                               ensure_ascii=False, indent=1).encode()
             return self._send(200, body, "application/json", {
                 "Cache-Control": "no-store",
@@ -1021,6 +1075,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._start(email, owner)
         if path == "/api/files":
             return self._upload(owner)
+        m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
+        if m:
+            if not any(p["id"] == m.group(1) for p in profiles.all_of(ensure_settings(owner))):
+                return self._json(404, {"error": "No such profile."})
+            body = self._json_body(4096)
+            if body is None:
+                return
+            try:
+                return self._json(201, STORE.add_memory(owner, m.group(1), (body or {}).get("text")
+                                                        if isinstance(body, dict) else None))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
         m = re.match(r"^/api/jobs/([^/]+)/cancel$", path)
         if m:
             job = self._job_for(m.group(1), email)
@@ -1048,6 +1114,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(patch, dict):
                 return self._json(400, {"error": "Settings must be an object."})
             try:
+                if "profiles" in patch:
+                    if patch["profiles"] is None:
+                        patch.pop("profiles")
+                    else:
+                        patch["profiles"] = profiles.normalize(patch["profiles"])
                 return self._json(200, STORE.put_settings(owner, patch))
             except ValueError as e:
                 return self._json(413, {"error": str(e)})
@@ -1085,7 +1156,32 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             STORE.delete_chat(owner, m.group(1))
             return self._json(200, {"ok": True})
+        m = re.match(r"^/api/profiles/([\w-]+)/memories(?:/m?(\d+))?$", path)
+        if m:
+            if m.group(2):
+                STORE.delete_memory(owner, m.group(1), int(m.group(2)))
+            else:
+                STORE.clear_memories(owner, m.group(1))
+            return self._json(200, {"ok": True})
+        m = re.match(r"^/api/profiles/([\w-]+)$", path)
+        if m:
+            return self._delete_profile(owner, m.group(1))
         self._send(404, b"Not found\n", "text/plain")
+
+    def _delete_profile(self, owner, pid):
+        """Removes a profile and its memories. Its chats continue with the first remaining profile."""
+        with STORE.lock:
+            settings = ensure_settings(owner)
+            left = [p for p in profiles.all_of(settings) if p["id"] != pid]
+            if not left:
+                return self._json(400, {"error": "Keep at least one profile."})
+            patch = {"profiles": left}
+            d = settings.get("defaults") or {}
+            if d.get("profile") == pid:
+                patch["defaults"] = {**d, "profile": left[0]["id"]}
+            saved = STORE.put_settings(owner, patch)
+            STORE.clear_memories(owner, pid)
+        self._json(200, saved)
 
     # -- static files
     def _static(self, path, url):
@@ -1195,6 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list) or not msg_id \
                 or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in chat["messages"]):
             return self._json(400, {"error": "This page is out of date. Reload it to get the latest version."})
+        chat = protect_replies(owner, chat, keep_streaming=msg_id)  # keeps the server's send times and profile
         msgs = chat["messages"]
         idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg_id), -1)
         if idx < 1 or msgs[idx].get("role") != "assistant" or idx != len(msgs) - 1:
@@ -1213,15 +1310,23 @@ class Handler(BaseHTTPRequestHandler):
             running = sum(1 for j in JOBS.values() if not j.done)
         if running >= MAX_RUNNING:
             return self._json(429, {"error": f"{running} replies are already being written. Wait for one to finish."})
-        settings = STORE.get_settings(owner)
+        settings = ensure_settings(owner)
+        prof = profiles.for_chat(settings, chat, upto=idx)
+        chat["profile"] = prof["id"]
+        if "lora" in body:  # the page sends it only while the adapter is loaded; the profile sets the strength
+            body["lora"] = [{"id": 0, "scale": prof["lora"]}]
+            msgs[idx]["lora"] = prof["lora"] > 0
+        if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
+            msgs[idx - 1]["at"] = round(time.time() * 1000)
+        memories = STORE.list_memories(owner, prof["id"]) if prof["memory"] else None
         try:
-            messages, has_docs = build_messages(owner, chat, idx, settings, web)
+            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, memories)
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})
         user_texts = [m.get("text") for m in msgs[:idx] if m.get("role") == "user" and isinstance(m.get("text"), str)]
         try:
-            STORE.put_chat(owner, protect_replies(owner, chat, keep_streaming=msg_id), req.get("rev"))
+            STORE.put_chat(owner, chat, req.get("rev"))
         except store.Conflict as c:
             return self._json(409, {"error": "conflict", "chat": c.current})
         except ValueError as e:
@@ -1244,9 +1349,9 @@ class Handler(BaseHTTPRequestHandler):
         with JOBS_LOCK:
             JOBS[job.id] = job
         job.save()
-        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts), daemon=True,
+        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts, prof), daemon=True,
                          name=f"job-{job.id}").start()
-        self._json(201, {"id": job.id, "rev": saved["rev"]})
+        self._json(201, {"id": job.id, "rev": saved["rev"], "profile": prof["id"]})
 
     def _events(self, job, start):
         self.send_response(200)

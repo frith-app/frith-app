@@ -91,10 +91,10 @@
                     title="Let Qwen search the web, read pages and show photos and videos">
               <span class="knob" aria-hidden="true"></span>Web
             </button>
-            <button type="button" class="pill toggle" id="loraToggle" aria-pressed="false" hidden
-                    title="Apply the uncensored adapter and turn SafeSearch off for web searches">
-              <span class="knob" aria-hidden="true"></span>Uncensored
-            </button>
+            <label class="pill profile-pill" id="profilePill" hidden>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0114 0"/></svg>
+              <select id="profileSel" aria-label="Profile"></select>
+            </label>
             <button type="submit" class="send" id="send" aria-label="Send" disabled>
               <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
               <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>

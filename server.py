@@ -588,7 +588,8 @@ class Job:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
                             uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}))
+                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                            links=self.links)
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:

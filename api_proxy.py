@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Model-name proxy in front of llama-server, for coding agents (api.feng.works).
+
+Coding agents let you pick a model by name but can't add llama-server's per-request
+"lora" field. This proxy maps model names to LoRA settings, for example
+  qwen4-35b-a3b              -> the model with the adapter off
+  qwen4-35b-a3b-uncensored   -> the same model with the uncensored adapter on
+and lists the extra names on GET /v1/models. A request that sets "lora" itself keeps it.
+This works on the OpenAI API (/v1/chat/completions, /v1/completions). llama-server's Anthropic
+API (/v1/messages) ignores per-request adapters, so names that need one are refused there.
+Everything else (paths, headers, streaming) passes through untouched. The proxy never
+adds the API key: llama-server still checks the caller's Authorization / x-api-key.
+
+Standard library only. Config: ~/.config/qwen4/api-proxy.json (QWEN4_API_PROXY_CONFIG overrides)
+  {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080",
+   "models": {
+     "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
+     "qwen4-35b-a3b-uncensored": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
+Adapter ids are the ones llama-server lists on GET /lora-adapters.
+"""
+import copy
+import http.client
+import json
+import os
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONFIG_PATH = os.environ.get("QWEN4_API_PROXY_CONFIG") or os.path.expanduser("~/.config/qwen4/api-proxy.json")
+MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
+# Hop-by-hop headers, and ones this proxy sets itself.
+SKIP_REQUEST = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer",
+                "upgrade", "expect", "host", "content-length"}
+SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
+
+
+def load_config(path=CONFIG_PATH):
+    cfg = {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080", "models": {}}
+    if os.path.exists(path):
+        with open(path) as f:
+            cfg.update(json.load(f))
+    return cfg
+
+
+def lora_mode(path):
+    """How a request on this path can carry a LoRA setting.
+    llama-server's Anthropic endpoint ignores a per-request "lora" (checked against build 12977:
+    scales 0, 1 and 2 give identical replies), so a name that needs an adapter is refused there
+    rather than quietly answered by the base model."""
+    if path == "/v1/messages":
+        return "refuse"
+    if path.startswith("/v1/messages/"):  # count_tokens: no reply, adapters don't matter
+        return "drop"
+    return "send"
+
+
+def rewrite_request(body, models, mode="send"):
+    """(body to send upstream, error or None): a configured name becomes its real model plus its LoRA setting."""
+    if not isinstance(body, dict) or not isinstance(body.get("model"), str):
+        return body, None
+    name = body["model"]
+    entry = models.get(name)
+    if not isinstance(entry, dict):
+        return body, None
+    out = dict(body)
+    if entry.get("model"):
+        out["model"] = entry["model"]
+    lora = entry.get("lora")
+    if lora is not None and "lora" not in body:
+        if mode == "send":
+            out["lora"] = lora
+        elif mode == "refuse" and any(isinstance(a, dict) and a.get("scale") for a in lora):
+            return body, (f"{name} needs a LoRA adapter, which this server can't apply on the Anthropic API "
+                          f"(/v1/messages). Use the OpenAI API (/v1/chat/completions) for {name}, "
+                          f"or {out['model']} here.")
+    return out, None
+
+
+def add_aliases(listing, models):
+    """Adds the configured names to llama-server's /v1/models reply ("data" for OpenAI clients,
+    "models" for llama-server's own), each a copy of the model it stands for."""
+    if not isinstance(listing, dict):
+        return listing
+    for key, name_field in (("data", "id"), ("models", "name")):
+        items = listing.get(key)
+        if not isinstance(items, list):
+            continue
+        known = {i.get(name_field) for i in items if isinstance(i, dict)}
+        for name, entry in models.items():
+            target = (entry or {}).get("model")
+            base = next((i for i in items if isinstance(i, dict) and i.get(name_field) == target), None)
+            if name in known or base is None:
+                continue
+            alias = copy.deepcopy(base)
+            alias[name_field] = name
+            if key == "models":
+                alias["model"] = name
+            items.append(alias)
+    return listing
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "qwen4-api-proxy"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            pass  # the client (cloudflared) dropped an idle keep-alive connection
+
+    def do_GET(self):
+        self._proxy()
+
+    do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_GET
+
+    def _error(self, status, message, anthropic=False):
+        err = ({"type": "error", "error": {"type": "invalid_request_error", "message": message}} if anthropic
+               else {"error": {"message": message, "code": status}})
+        data = json.dumps(err).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _proxy(self):
+        cfg = self.server.cfg
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._error(400, "Bad Content-Length.")
+        if length < 0 or length > MAX_BODY:
+            return self._error(413, "Request too large.")
+        body = self.rfile.read(length) if length else b""
+        path = urllib.parse.urlsplit(self.path).path
+        if body and self.command == "POST":
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                doc = None
+            new, err = rewrite_request(doc, cfg["models"], lora_mode(path))
+            if err:
+                return self._error(400, err, anthropic=path.startswith("/v1/messages"))
+            if new is not doc:
+                body = json.dumps(new, ensure_ascii=False).encode()
+
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+        if body or self.command in ("POST", "PUT", "PATCH"):
+            headers["Content-Length"] = str(len(body))
+        up = urllib.parse.urlsplit(cfg["upstream"])
+        conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=10)
+        try:
+            conn.connect()
+            conn.sock.settimeout(None)  # replies can take minutes; the client hanging up ends them
+            conn.request(self.command, self.path, body=body or None, headers=headers)
+            resp = conn.getresponse()
+        except OSError as e:
+            conn.close()
+            return self._error(502, f"The model server isn't answering ({e.__class__.__name__}).")
+        try:
+            if self.command == "GET" and path == "/v1/models" and resp.status == 200:
+                data = resp.read()
+                try:
+                    data = json.dumps(add_aliases(json.loads(data), cfg["models"])).encode()
+                except ValueError:
+                    pass
+                self._start(resp, length=len(data))
+                self.wfile.write(data)
+            else:
+                self._relay(resp)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True  # closing upstream below makes llama-server stop the reply
+        finally:
+            conn.close()
+
+    def _start(self, resp, length=None, chunked=False):
+        self.send_response(resp.status, resp.reason)
+        for k, v in resp.getheaders():
+            if k.lower() not in SKIP_RESPONSE:
+                self.send_header(k, v)
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        elif length is not None:
+            self.send_header("Content-Length", str(length))
+        self.end_headers()
+
+    def _relay(self, resp):
+        no_body = self.command == "HEAD" or resp.status in (204, 304) or 100 <= resp.status < 200
+        cl = resp.getheader("Content-Length")
+        if no_body:
+            self._start(resp, length=cl)
+            return
+        if cl is not None:
+            self._start(resp, length=cl)
+            while chunk := resp.read1(65536):
+                self.wfile.write(chunk)
+            return
+        self._start(resp, chunked=True)  # streamed replies: pass each piece on as it arrives
+        while chunk := resp.read1(65536):
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+
+
+def make_server(host, port, cfg):
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    httpd.cfg = {"models": {}, **cfg}
+    return httpd
+
+
+def main():
+    cfg = load_config()
+    httpd = make_server(cfg["listen"], cfg["port"], cfg)
+    print(f"qwen4-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
+          f"[{', '.join(cfg['models']) or 'no model names'}]", flush=True)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

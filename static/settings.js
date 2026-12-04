@@ -178,7 +178,21 @@
       const fields = [];
       if (info.url) fields.push(copyField("Address", `Tools that speak the OpenAI API need ${info.url}/v1. Tools that speak the Anthropic API use it as is.`, info.url));
       fields.push(copyField("API key", "Send it as a bearer token, or as x-api-key for the Anthropic API.", info.key, true));
-      if (info.model) fields.push(copyField("Model", null, info.model));
+      const models = info.models?.length ? info.models : info.model ? [info.model] : [];
+      if (models.length === 1) fields.push(copyField("Model", null, models[0]));
+      else if (models.length > 1) {
+        const box = el("div", "field");
+        box.append(el("span", "field-label", "Models"),
+          el("p", "field-hint", "The same model under different names: pick one in your tool. Names that turn on an adapter, like -uncensored, work with OpenAI-API tools such as Qwen Code, Cursor and Cline, not with Claude Code."));
+        for (const m of models) {
+          const row = el("div", "copy-row");
+          const c = el("button", "btn-quiet", "Copy"); c.type = "button"; c.setAttribute("aria-label", `Copy ${m}`);
+          c.onclick = () => copy(m, `Copied ${m}.`);
+          row.append(el("code", "copy-value", m), c);
+          box.append(row);
+        }
+        fields.push(box);
+      }
       if (info.url) {
         const env = [`ANTHROPIC_BASE_URL=${info.url}`, `ANTHROPIC_AUTH_TOKEN=${info.key}`]
           .concat(info.model ? [`ANTHROPIC_MODEL=${info.model}`, `ANTHROPIC_SMALL_FAST_MODEL=${info.model}`] : []);

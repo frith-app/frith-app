@@ -2,33 +2,8 @@
 #view-code { display: flex; flex-direction: column; min-height: 0; }
 #view-code[hidden] { display: none; }
 
-.code-bar {
-  display: flex; align-items: flex-end; gap: .5rem;
-  max-width: var(--col); width: 100%; margin: 0 auto;
-  padding: .35rem 1.25rem .5rem;
-}
-.code-pick { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
-.code-pick.grow { flex: 1; }
-.code-pick-lbl { font-size: .72rem; color: var(--muted); letter-spacing: .02em; }
-.code-select {
-  appearance: none; -webkit-appearance: none;
-  font: inherit; font-size: .92rem; color: var(--ink);
-  background: var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236B645B' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E") no-repeat right .45rem center / 14px;
-  border: 1px solid var(--rule); border-radius: .7rem;
-  padding: .45rem 1.7rem .45rem .7rem; min-height: 2.5rem;
-  max-width: 100%; text-overflow: ellipsis;
-}
-.code-pick:not(.grow) .code-select { max-width: 11rem; }
-.code-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.code-new {
-  display: inline-flex; align-items: center; gap: .3rem;
-  min-height: 2.5rem; padding: 0 .8rem;
-  font: inherit; font-size: .92rem; color: var(--ink);
-  background: var(--raised); border: 1px solid var(--rule); border-radius: .7rem; cursor: pointer;
-}
-.code-new svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.code-new:hover { background: var(--sunk); }
-.code-new:disabled { opacity: .5; cursor: default; }
+/* a session that is working right now, in the sidebar list */
+.code-busy-dot { display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); margin-right: .45rem; vertical-align: .1em; }
 
 .code-banner {
   display: flex; align-items: center; gap: .75rem; justify-content: space-between;
@@ -90,10 +65,6 @@
 .code-where { font-size: .82rem; color: var(--muted); margin-right: auto; padding-left: .35rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 560px) {
-  .code-bar { padding: .3rem .75rem .45rem; }
-  .code-pick:not(.grow) .code-select { max-width: 8.5rem; }
-  .code-new span { display: none; }
-  .code-new { padding: 0 .65rem; }
   .code-banner { width: calc(100% - 1.5rem); }
   .code-detail { margin-left: .9rem; }
 }

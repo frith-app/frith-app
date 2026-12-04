@@ -22,21 +22,22 @@
 <div class="shell">
   <aside class="drawer" id="drawer" aria-label="Chats">
     <div class="drawer-head">
-      <span class="drawer-title">Chats</span>
+      <span class="drawer-title" id="drawerTitle">Chats</span>
       <button class="icon-btn only-narrow" id="closeDrawer" aria-label="Close chat list">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <div class="profile-modes" id="profileModes" role="radiogroup" aria-label="Profile" hidden></div>
-    <button class="new-chat" id="newChatSide">
+    <div class="profile-modes chat-part" id="profileModes" role="radiogroup" aria-label="Profile" hidden></div>
+    <button class="new-chat chat-part" id="newChatSide">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       New chat
     </button>
-    <label class="chat-search">
+    <label class="chat-search chat-part">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
       <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
     </label>
-    <nav class="chat-list" id="chatList"></nav>
+    <nav class="chat-list chat-part" id="chatList"></nav>
+    <div class="drawer-code" id="drawerCode"></div>
     <a class="account" href="#settings">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
       <span class="account-text"><span>Settings</span><span class="account-user" id="userLine"></span></span>
@@ -46,7 +47,7 @@
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn only-narrow chat-only" id="openDrawer" aria-label="Open chat list">
+      <button class="icon-btn only-narrow list-only" id="openDrawer" aria-label="Open chat list">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
       </button>
       <nav class="modes" aria-label="Mode">
@@ -58,7 +59,7 @@
         <span class="status-dot" id="statusDot" aria-hidden="true"></span>
         <span id="modelName">Qwen4 35B</span>
       </div>
-      <button class="icon-btn chat-only" id="newChatTop" aria-label="New chat" title="New chat">
+      <button class="icon-btn list-only" id="newChatTop" aria-label="New chat" title="New chat">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
       </button>
     </header>

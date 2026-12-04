@@ -222,6 +222,18 @@ class Hub:
             s.add({"type": "busy", "busy": True})
         return r or {}
 
+    def delete(self, sid):
+        """Ends the session if it is live, then deletes its history in the daemon."""
+        with self.lock:
+            s = self.sessions.pop(sid, None)
+        if s:
+            s.closed = True
+            with s.cond:
+                s.cond.notify_all()
+        self.daemon.call("DELETE", f"/session/{sid}", timeout=15)
+        st, r = self.daemon.call("POST", "/sessions/delete", {"sessionIds": [sid]}, timeout=30)
+        return st == 200 and sid in ((r or {}).get("removed") or [])
+
     def cancel(self, sid):
         st, r = self.daemon.call("POST", f"/session/{sid}/cancel", {})
         return st in (200, 202, 204)

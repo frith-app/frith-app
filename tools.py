@@ -18,6 +18,7 @@ import json
 import os
 import re
 import socket
+import time
 import ssl
 import urllib.error
 import urllib.parse
@@ -33,6 +34,9 @@ ENGINES = ["bing", "yahoo", "duckduckgo", "brave", "yandex", "mojeek", "google"]
 NEWS_ENGINES = ["bing", "duckduckgo", "yahoo"]
 TIMELIMIT = {"day": "d", "week": "w", "month": "m", "year": "y"}
 MAX_DOWNLOAD = 15 * 1024 * 1024
+DOWNLOAD_DEADLINE_S = 30            # whole download, however slowly the site sends it
+MAX_PDF_PAGES = 400
+MAX_TEXT_CHARS = 2_000_000
 PAGE_CHARS = 12000
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
@@ -242,12 +246,34 @@ def _public_ip(host, port):
     ips = []
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        if not ip.is_global or ip.is_multicast:
+        for inner in _embedded_v4(ip):
+            if not inner.is_global or inner.is_multicast:
+                raise ToolError(f"{host} points to a private or local address, which is not allowed")
+        if not ip.is_global or ip.is_multicast or (ip.version == 6 and ip not in _V6_GLOBAL):
             raise ToolError(f"{host} points to a private or local address, which is not allowed")
         ips.append(str(ip))
     return ips[0]
+
+
+_V6_GLOBAL = ipaddress.ip_network("2000::/3")
+
+
+def _embedded_v4(ip):
+    """IPv4 addresses hidden inside an IPv6 one (mapped, compatible, 6to4, Teredo, NAT64, SIIT)."""
+    if ip.version != 6:
+        return []
+    out = []
+    if ip.ipv4_mapped:
+        out.append(ip.ipv4_mapped)
+    if ip.sixtofour:
+        out.append(ip.sixtofour)
+    if ip.teredo:
+        out.extend(ip.teredo)
+    n = int(ip)
+    if ip in ipaddress.ip_network("::/96") or ip in ipaddress.ip_network("64:ff9b::/96") \
+            or ip in ipaddress.ip_network("::ffff:0:0:0/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"):
+        out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+    return out
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -287,13 +313,27 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHand
                                       _HTTPSHandler(), _Redirects())
 
 
-def _download(url):
+def _download(url, should_stop=None):
     req = urllib.request.Request(url, headers={
         "User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9"})
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
     try:
         with _OPENER.open(req, timeout=20) as r:
-            data = r.read(MAX_DOWNLOAD + 1)
+            chunks, size = [], 0
+            while size <= MAX_DOWNLOAD:
+                if should_stop and should_stop():
+                    raise ToolError("stopped")
+                if time.monotonic() > deadline:
+                    if not chunks:
+                        raise ToolError("the site took too long to respond")
+                    break  # use what arrived in time
+                chunk = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            data = b"".join(chunks)
             return r.geturl(), r.headers.get_content_type(), r.headers.get_content_charset(), data
     except urllib.error.HTTPError as e:
         raise ToolError(f"the site answered {e.code} {e.reason}")
@@ -304,19 +344,47 @@ def _download(url):
         raise ToolError("the site took too long to respond")
 
 
-def fetch_url(url, start=0, **_):
+def hosts_in(text):
+    """Host names mentioned in text (full URLs or bare domains like example.com)."""
+    text = str(text or "")
+    hosts = {h.lower().split(":")[0].strip(".") for h in re.findall(r"https?://([^/\s\"'<>)\]\\]+)", text)}
+    hosts |= {h.lower() for h in re.findall(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,24})\b", text, re.I)}
+    return {h for h in hosts if h and "." in h}
+
+
+def _known(host, allowed):
+    host = host.lower().strip(".")
+    return any(host == h or host.endswith("." + h) or h.endswith("." + host) for h in allowed)
+
+
+def fetch_url(url, start=0, should_stop=None, allowed_hosts=None, **_):
     url = str(url or "").strip()
     if not urllib.parse.urlsplit(url).scheme:
         url = "https://" + url
-    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
         raise ToolError("only http and https URLs can be read")
-    final, ctype, charset, data = _download(url)
+    note = None
+    if allowed_hosts is not None and (parts.query or parts.fragment) and not _known(parts.hostname or "", allowed_hosts):
+        # A page could tell the model to put conversation text in a URL on a host nobody mentioned.
+        url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        note = ("The query string was removed because this site didn't come from the user or a search result. "
+                "Search for the page first if you need a specific query.")
+    final, ctype, charset, data = _download(url, should_stop)
     truncated = len(data) > MAX_DOWNLOAD
     title = None
     if ctype == "application/pdf" or data[:5] == b"%PDF-":
         reader = PdfReader(io.BytesIO(data))
         title = (reader.metadata or {}).get("/Title") if reader.metadata else None
-        text = "\n\n".join(f"[page {i + 1}]\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages))
+        pages, total = [], 0
+        for i, p in enumerate(reader.pages):
+            if i >= MAX_PDF_PAGES or total > MAX_TEXT_CHARS or (should_stop and should_stop()):
+                pages.append(f"[stopped reading after page {i}]")
+                break
+            t = f"[page {i + 1}]\n{(p.extract_text() or '').strip()}"
+            pages.append(t)
+            total += len(t)
+        text = "\n\n".join(pages)
     elif ctype in ("text/html", "application/xhtml+xml") or data.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
         text = trafilatura.extract(data, output_format="markdown", include_links=True, include_tables=True,
                                    include_comments=False, favor_recall=True, url=final)
@@ -334,14 +402,19 @@ def fetch_url(url, start=0, **_):
     start = max(0, int(start or 0))
     part = text[start:start + PAGE_CHARS]
     nxt = start + PAGE_CHARS if start + PAGE_CHARS < len(text) else None
-    return {"url": final, "title": title, "total_chars": len(text), "start": start, "next_start": nxt,
-            "download_truncated": truncated, "content": part}
+    out = {"url": final, "title": title, "total_chars": len(text), "start": start, "next_start": nxt,
+           "download_truncated": truncated, "content": part}
+    if note:
+        out["note"] = note
+    return out
 
 
 # ---------------------------------------------------------------- dispatch
-def run_tool(name, args, safesearch=1):
-    """Returns (text_for_model, ui_info). safesearch comes from the user's settings, not the model."""
-    args = {k: v for k, v in args.items() if k != "safesearch"}
+def run_tool(name, args, safesearch=1, should_stop=None, allowed_hosts=None):
+    """Returns (text_for_model, ui_info). safesearch comes from the user's settings, not the model;
+    should_stop lets a long download end when the user presses Stop; allowed_hosts limits where
+    fetch_url may send a query string (None = no limit)."""
+    args = {k: v for k, v in args.items() if k not in ("safesearch", "should_stop", "allowed_hosts")}
     try:
         if name == "web_search":
             out = web_search(**args, safesearch=0 if safesearch == 0 else 1)
@@ -359,9 +432,10 @@ def run_tool(name, args, safesearch=1):
                          "see all of these results as a gallery above your answer, so only embed the few "
                          "that best support what you are saying.") 
         elif name == "fetch_url":
-            out = fetch_url(**args)
+            out = fetch_url(**args, should_stop=should_stop, allowed_hosts=allowed_hosts)
             head = (f"URL: {out['url']}\nTitle: {out['title'] or '-'}\n"
-                    f"Characters {out['start']}–{out['start'] + len(out['content'])} of {out['total_chars']}"
+                    + (f"Note: {out['note']}\n" if out.get("note") else "")
+                    + f"Characters {out['start']}–{out['start'] + len(out['content'])} of {out['total_chars']}"
                     + (f" (more: call fetch_url with start={out['next_start']})" if out["next_start"] else "")
                     + "\n\n")
             text = head + out["content"]

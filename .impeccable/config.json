@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "static/index.html"
+        ],
+        "createdAt": "2026-12-04T10:53:20.533Z",
+        "reason": "Claude: pre-existing loading shimmer on live Thinking/step labels (app.css .thinking.live/.step.live), functional progress indicator from the original design, not decorative heading text"
+      }
+    ]
+  }
+}

@@ -11,10 +11,12 @@
 <title>Qwen</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="manifest" href="manifest.webmanifest">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="stylesheet" href="vendor/katex-0.19.1/katex.min.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="image.css">
 </head>
-<body>
+<body data-mode="chat">
 <div class="shell">
   <aside class="drawer" id="drawer" aria-label="Chats">
     <div class="drawer-head">
@@ -27,70 +29,100 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       New chat
     </button>
+    <label class="chat-search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+      <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
+    </label>
     <nav class="chat-list" id="chatList"></nav>
-    <p class="drawer-foot" id="userLine"></p>
+    <a class="account" href="#settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
+      <span class="account-text"><span>Settings</span><span class="account-user" id="userLine"></span></span>
+    </a>
   </aside>
   <div class="scrim" id="scrim" hidden></div>
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn only-narrow" id="openDrawer" aria-label="Open chat list">
+      <button class="icon-btn only-narrow chat-only" id="openDrawer" aria-label="Open chat list">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
       </button>
-      <div class="model">
+      <nav class="modes" aria-label="Mode">
+        <button type="button" data-mode="chat" aria-current="true">Chat</button>
+        <button type="button" data-mode="image" aria-current="false">Image</button>
+      </nav>
+      <div class="model chat-only">
         <span class="status-dot" id="statusDot" aria-hidden="true"></span>
         <span id="modelName">Qwen4 35B</span>
       </div>
-      <button class="icon-btn" id="newChatTop" aria-label="New chat">
+      <button class="icon-btn chat-only" id="newChatTop" aria-label="New chat" title="New chat">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
       </button>
     </header>
 
-    <section class="thread" id="thread" aria-live="polite">
-      <div class="column" id="messages"></div>
-      <div class="empty" id="empty">
-        <h1>Ask anything.</h1>
-        <p>Qwen4 35B, running on your Mac. Chats are saved in this browser only.</p>
-      </div>
+    <section class="view" data-view="chat" id="view-chat">
+      <section class="thread" id="thread" aria-live="polite">
+        <div class="column" id="messages"></div>
+        <div class="empty" id="empty">
+          <h1 id="greeting">Ask anything.</h1>
+          <p>Qwen4 35B, running on your Mac. It can search the web, show you photos and videos, and read the images, videos and documents you attach. Your chats are saved to your account.</p>
+        </div>
+      </section>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="box">
+          <div class="attachments" id="attachments" hidden></div>
+          <textarea id="input" rows="1" placeholder="Message Qwen" enterkeyhint="send" aria-label="Message"></textarea>
+          <div class="controls">
+            <label class="icon-btn attach" aria-label="Attach photos, videos or files" title="Attach photos, videos or files">
+              <input type="file" id="fileInput" multiple hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
+            </label>
+            <label class="pill" title="How much the model thinks before answering">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
+              <span class="lbl">Thinking</span>
+              <select id="effort" aria-label="Thinking level">
+                <option value="off">Off</option>
+                <option value="low">Low</option>
+                <option value="high">High</option>
+                <option value="xhigh">Max</option>
+              </select>
+            </label>
+            <button type="button" class="pill toggle" id="webToggle" aria-pressed="true"
+                    title="Let Qwen search the web, read pages and show photos and videos">
+              <span class="knob" aria-hidden="true"></span>Web
+            </button>
+            <button type="button" class="pill toggle" id="loraToggle" aria-pressed="false" hidden
+                    title="Apply the uncensored adapter and turn SafeSearch off for web searches">
+              <span class="knob" aria-hidden="true"></span>Uncensored
+            </button>
+            <button type="submit" class="send" id="send" aria-label="Send" disabled>
+              <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+              <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </button>
+          </div>
+        </div>
+      </form>
+      <div class="drop-hint" id="dropHint" hidden><p>Drop to attach</p></div>
     </section>
 
-    <form class="composer" id="composer" autocomplete="off">
-      <div class="box">
-        <div class="attachments" id="attachments" hidden></div>
-        <textarea id="input" rows="1" placeholder="Message Qwen" enterkeyhint="send" aria-label="Message"></textarea>
-        <div class="controls">
-          <label class="icon-btn attach" aria-label="Attach images" title="Attach images">
-            <input type="file" id="fileInput" accept="image/*" multiple hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
-          </label>
-          <label class="pill" title="How much the model thinks before answering">
-            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
-            <span class="lbl">Thinking</span>
-            <select id="effort" aria-label="Thinking level">
-              <option value="off">Off</option>
-              <option value="low">Low</option>
-              <option value="high">High</option>
-              <option value="xhigh">Max</option>
-            </select>
-          </label>
-          <button type="button" class="pill toggle" id="webToggle" aria-pressed="true"
-                  title="Let Qwen search the web and read pages">
-            <span class="knob" aria-hidden="true"></span>Web
-          </button>
-          <button type="button" class="pill toggle" id="loraToggle" aria-pressed="false" hidden
-                  title="Apply the uncensored adapter and turn SafeSearch off for web searches">
-            <span class="knob" aria-hidden="true"></span>Uncensored
-          </button>
-          <button type="submit" class="send" id="send" aria-label="Send" disabled>
-            <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-            <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
-          </button>
-        </div>
+    <section class="view" data-view="settings" id="view-settings" hidden></section>
+
+    <section class="view" data-view="image" id="view-image" hidden>
+      <div class="view-placeholder">
+        <h1>Image</h1>
+        <p>Image generation is being set up and will appear here.</p>
       </div>
-    </form>
+    </section>
   </main>
 </div>
+<p class="toast" id="toast" role="status" hidden></p>
+<script src="vendor/katex-0.19.1/katex.min.js"></script>
+<script src="vendor/highlight-11.12.0.min.js"></script>
+<script src="api.js"></script>
 <script src="markdown.js"></script>
+<script src="media.js"></script>
+<script src="settings.js"></script>
 <script src="app.js"></script>
+<script src="image.js"></script>
 </body>
 </html>

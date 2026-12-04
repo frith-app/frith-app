@@ -10,7 +10,7 @@ The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models 
 After a while with nothing to render, the models are freed so Qwen keeps its memory.
 
 Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG.
-Civitai API key (optional, needed for some downloads): ~/.config/qwen4/civitai-api-key
+Civitai API key (optional, needed for some downloads): ~/.config/qwen4/civitai-api-key, set in Settings
 """
 import base64
 import hashlib
@@ -719,6 +719,52 @@ def _civitai_key():
         return None
 
 
+CIVITAI_KEY = re.compile(r"[A-Za-z0-9_-]{16,128}")
+
+
+def civitai_key_status():
+    """What Settings may show about the key: whether there is one, and its last 4 characters."""
+    key = _civitai_key()
+    return {"set": bool(key), "hint": key[-4:] if key else None}
+
+
+def save_civitai_key(key):
+    """Checks a key with Civitai, then stores it where only this Mac user can read it.
+    A key Civitai rejects is not stored; if Civitai can't be reached it is stored unchecked."""
+    key = str(key or "").strip()
+    if not CIVITAI_KEY.fullmatch(key):
+        raise ImageError("That doesn't look like a Civitai API key. Copy it again from civitai.com → "
+                         "Account settings → API keys.")
+    user, checked = None, False
+    req = urllib.request.Request(CIVITAI + "/me", headers={
+        "User-Agent": UA, "Accept": "application/json", "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.load(r)
+        user, checked = (data.get("username") if isinstance(data, dict) else None), True
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ImageError("Civitai didn't accept this key. Check that you copied all of it, "
+                             "and that it hasn't been deleted on civitai.com.")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        pass  # Civitai unreachable: keep the key; downloads will tell if it's wrong
+    os.makedirs(os.path.dirname(CIVITAI_KEY_PATH), mode=0o700, exist_ok=True)
+    tmp = CIVITAI_KEY_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key + "\n")
+    os.replace(tmp, CIVITAI_KEY_PATH)
+    os.chmod(CIVITAI_KEY_PATH, 0o600)
+    return {**civitai_key_status(), "user": user, "checked": checked}
+
+
+def delete_civitai_key():
+    try:
+        os.remove(CIVITAI_KEY_PATH)
+    except FileNotFoundError:
+        pass
+
+
 def _civitai_get(path, params=None, timeout=20):
     url = CIVITAI + path + ("?" + urllib.parse.urlencode(params, doseq=True) if params else "")
     headers = {"User-Agent": UA, "Accept": "application/json"}
@@ -914,8 +960,8 @@ def _download(dl, info, sha):
                 open(part, "wb") as out:
             ctype = r.headers.get_content_type()
             if ctype in ("text/html", "application/json"):
-                raise ImageError("Civitai wants you to sign in for this download. Add an API key "
-                                 "(civitai.com → Account settings → API keys) to ~/.config/qwen4/civitai-api-key.")
+                raise ImageError("Civitai wants you to sign in for this download. Add your Civitai API key "
+                                 "in Settings → Image (civitai.com → Account settings → API keys).")
             last = 0
             while True:
                 chunk = r.read(1 << 20)
@@ -1237,6 +1283,8 @@ def handle(h, method, path, query, owner, get_settings, read_json):
             elif sub == "civitai/thumb":
                 mime, data = civitai_thumb((query.get("u") or [""])[0])
                 h._send(200, data, mime, {"Cache-Control": "private, max-age=604800"})
+            elif sub == "civitai-key":
+                h._json(200, civitai_key_status())
             elif sub == "civitai/search":
                 nsfw = (query.get("nsfw") or ["0"])[0] == "1"
                 h._json(200, {"items": civitai_search((query.get("q") or [""])[0], nsfw=nsfw, limit=24)})
@@ -1261,6 +1309,11 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 h._json(200, {"ok": True})
             elif sub == "warm":
                 h._json(200, {"warming": SERVICE.warm()})
+            elif sub == "civitai-key":
+                body = read_json()
+                if body is None:
+                    return True
+                h._json(200, save_civitai_key(body.get("key") if isinstance(body, dict) else None))
             elif sub == "loras":
                 body = read_json()
                 if body is None:
@@ -1276,6 +1329,9 @@ def handle(h, method, path, query, owner, get_settings, read_json):
             elif m := re.fullmatch(r"loras/(.+)", sub):
                 delete_lora(urllib.parse.unquote(m.group(1)))
                 h._json(200, {"ok": True})
+            elif sub == "civitai-key":
+                delete_civitai_key()
+                h._json(200, civitai_key_status())
             elif m := re.fullmatch(r"downloads/([\w-]+)", sub):
                 d = SERVICE.downloads.items.get(m.group(1))
                 if d and d["owner"] == owner and d["status"] != "downloading":

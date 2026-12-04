@@ -28,6 +28,7 @@ class Fake:
         self.prompts = []
         self.connects = []        # Last-Event-ID of each SSE connect
         self.drop_after = None    # close the stream once after sending this id
+        self.load_extra = {}
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -63,7 +64,7 @@ class Fake:
                     fake.prompts.append(body)
                     return self._json(202, {"promptId": "p1"})
                 if self.path == "/session/s1/load":
-                    return self._json(200, {"sessionId": "s1", "clientId": "c2"})
+                    return self._json(200, dict({"sessionId": "s1", "clientId": "c2"}, **fake.load_extra))
                 self._json(404, {})
 
             def do_GET(self):
@@ -223,10 +224,51 @@ class Bridge(unittest.TestCase):
         self.assertEqual(len(set(ns)), len(ns))
         self.assertEqual([f["n"] for f in self.s.since(ns[2])], ns[3:])
 
+    def test_prompt_marks_busy_until_turn_complete(self):
+        self.assertFalse(self.s.busy)
+        self.hub.prompt("s1", "hello")
+        self.assertTrue(self.s.busy)
+        self.fake.push("turn_complete", {"sessionId": "s1", "stopReason": "end_turn"})
+        self.assertTrue(wait_for(lambda: not self.s.busy))
+
     def test_prompt(self):
         r = self.hub.prompt("s1", "hello")
         self.assertEqual(r.get("promptId"), "p1")
         self.assertEqual(self.fake.prompts, [{"prompt": [{"type": "text", "text": "hello"}]}])
+
+
+class Reopen(unittest.TestCase):
+    def test_open_seeds_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            P = os.path.realpath(tmp)
+            fake = Fake(P)
+            def env(i, t, d):
+                return {"id": i, "v": 1, "type": t, "data": d}
+            fake.load_extra = {"lastEventId": 50, "compactedReplay": [
+                env(2, "session_update", {"update": {"sessionUpdate": "user_message_chunk",
+                                                     "content": {"type": "text", "text": "hi"}}}),
+                env(12, "permission_request", {"requestId": "r9", "toolCall": shell_call("ls"), "options": OPTS}),
+                env(9, "permission_resolved", {"requestId": "r9", "outcome": {"outcome": "selected", "optionId": "proceed_once"}}),
+                env(13, "permission_request", {"requestId": "r11", "toolCall": edit_call(P + "/a.txt"), "options": OPTS}),
+                env(14, "permission_resolved", {"requestId": "r11", "outcome": {"outcome": "selected", "optionId": "proceed_once"}}),
+            ], "liveJournal": [
+                env(49, "permission_request", {"requestId": "r10", "toolCall": shell_call("make"), "options": OPTS}),
+            ]}
+            hub = cb.Hub(cb.Daemon(fake.base, TOKEN), retry=(0.05, 0.2))
+            try:
+                s = hub.open("s1", P)
+                self.assertEqual(s.client_id, "c2")
+                self.assertIn("user_message_chunk", json.dumps([f.get("data") for f in s.frames]))
+                self.assertEqual(list(s.pending), ["r10"])
+                autos = [f.get("requestId") for f in s.frames if f["type"] == "auto_approved"]
+                self.assertEqual(autos, ["r11"])
+                self.assertTrue(wait_for(lambda: fake.connects))
+                self.assertEqual(fake.connects[0], 50)
+                time.sleep(0.2)
+                self.assertEqual(fake.votes, [])
+            finally:
+                hub.close_all()
+                fake.close()
 
 
 class Compaction(unittest.TestCase):

@@ -95,10 +95,11 @@
 
   let mode = null;
   function setMode(m, { fromRoute = false } = {}) {
-    m = m === "image" ? "image" : "chat";
+    m = m === "image" || m === "code" ? m : "chat";
     if (!fromRoute) {
       if (m === "image" && !location.hash.startsWith("#image")) location.hash = "image";
-      if (m === "chat" && location.hash.startsWith("#image")) location.hash = current ? "c=" + current.id : "";
+      if (m === "code" && !location.hash.startsWith("#code")) location.hash = "code";
+      if (m === "chat" && /^#(image|code)/.test(location.hash)) location.hash = current ? "c=" + current.id : "";
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
@@ -107,6 +108,7 @@
     document.body.dataset.mode = m;
     $("#view-chat").hidden = m !== "chat";
     $("#view-image").hidden = m !== "image";
+    $("#view-code").hidden = m !== "code";
     closeDrawer();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
@@ -124,6 +126,7 @@
     if (h === "#settings") { showSettings(true); return; }
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
+    if (h.startsWith("#code")) { setMode("code", { fromRoute: true }); return; }
     setMode("chat", { fromRoute: true });
     autosize();
     const id = h.match(/^#c=([\w-]+)/)?.[1];

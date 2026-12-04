@@ -153,10 +153,13 @@ class Hub:
         st, r = self.daemon.call("POST", f"/session/{sid}/load", {"cwd": project}, timeout=60)
         if st not in (200, 201) or not isinstance(r, dict):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-        return self._start(sid, r.get("workspaceCwd") or project, r.get("clientId"))
+        history = [e for e in (r.get("compactedReplay") or []) + (r.get("liveJournal") or []) if isinstance(e, dict)]
+        last = r.get("lastEventId") if isinstance(r.get("lastEventId"), int) else 0
+        return self._start(sid, r.get("workspaceCwd") or project, r.get("clientId"), history, last)
 
-    def _start(self, sid, project, client_id):
+    def _start(self, sid, project, client_id, history=(), last_id=0):
         s = Session(sid, project, client_id)
+        self._seed(s, history, last_id)
         with self.lock:
             old = self.sessions.get(sid)
             if old:
@@ -182,6 +185,9 @@ class Hub:
                                  headers=hdr)
         if st not in (200, 202):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+        if s:
+            s.busy = True
+            s.add({"type": "busy", "busy": True})
         return r or {}
 
     def cancel(self, sid):
@@ -211,6 +217,19 @@ class Hub:
         st, _ = self.daemon.call("POST", f"/session/{s.id}/permission/{rid}",
                                  {"outcome": {"outcome": "selected", "optionId": opt}}, headers=hdr)
         return st == 200
+
+    def _seed(self, s, history, last_id):
+        """Replays a loaded session's history. Requests already answered are shown, not voted on."""
+        resolved = {(e.get("data") or {}).get("requestId") for e in history if e.get("type") == "permission_resolved"}
+        for env in history:
+            d = env.get("data") or {}
+            if env.get("type") == "permission_request" and d.get("requestId") in resolved:
+                s.add(env)
+                if code_policy.auto_allow(d.get("toolCall") or {}, s.project):
+                    s.add({"type": "auto_approved", "requestId": d["requestId"]})
+                continue
+            self._handle(s, {k: v for k, v in env.items() if k != "id"})
+        s.last_id = last_id
 
     # -- event stream
     def _follow(self, s):
@@ -292,7 +311,7 @@ class Hub:
                     pass
         elif t in ("session_died", "session_closed"):
             s.alive = False
-        elif t == "turn_complete":
+        elif t in ("turn_complete", "turn_cancelled", "turn_error"):
             s.busy = False
         elif t in ("pending_prompt_started",):
             s.busy = True

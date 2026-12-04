@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="vendor/katex-0.19.1/katex.min.css">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="image.css">
+<link rel="stylesheet" href="code.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
@@ -51,6 +52,7 @@
       <nav class="modes" aria-label="Mode">
         <button type="button" data-mode="chat" aria-current="true">Chat</button>
         <button type="button" data-mode="image" aria-current="false">Image</button>
+        <button type="button" data-mode="code" aria-current="false" hidden>Code</button>
       </nav>
       <div class="model chat-only">
         <span class="status-dot" id="statusDot" aria-hidden="true"></span>
@@ -109,6 +111,8 @@
 
     <section class="view" data-view="settings" id="view-settings" hidden></section>
 
+    <section class="view" data-view="code" id="view-code" hidden></section>
+
     <section class="view" data-view="image" id="view-image" hidden>
       <div class="view-placeholder">
         <h1>Image</h1>
@@ -126,5 +130,6 @@
 <script src="settings.js"></script>
 <script src="app.js"></script>
 <script src="image.js"></script>
+<script src="code.js"></script>
 </body>
 </html>

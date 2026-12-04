@@ -67,6 +67,9 @@ class Store:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
                 text TEXT NOT NULL, created REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS memories_owner ON memories(owner, profile);
+            CREATE TABLE IF NOT EXISTS code_installs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, at REAL NOT NULL,
+                session TEXT, command TEXT, target TEXT, outcome TEXT);
         """)
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
@@ -212,6 +215,19 @@ class Store:
     def clear_memories(self, owner, profile):
         with self.lock:
             self.db.execute("DELETE FROM memories WHERE owner=? AND profile=?", (owner, profile))
+
+    # ------------------------------------------------------------ Code mode installs
+    def add_install(self, owner, session, command, target, outcome):
+        """Records an answered install request in Code mode (what, when, which session, allowed or not)."""
+        with self.lock:
+            self.db.execute("INSERT INTO code_installs(owner, at, session, command, target, outcome) VALUES(?,?,?,?,?,?)",
+                            (owner, time.time(), session, str(command)[:2000], str(target)[:300], outcome))
+
+    def list_installs(self, owner, limit=100):
+        with self.lock:
+            rows = self.db.execute("SELECT at, session, command, target, outcome FROM code_installs WHERE owner=? "
+                                   "ORDER BY id DESC LIMIT ?", (owner, int(limit))).fetchall()
+        return [dict(zip(("at", "session", "command", "target", "outcome"), r)) for r in rows]
 
     # ------------------------------------------------------------ files
     def _owner_dir(self, owner):

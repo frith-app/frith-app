@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import code_policy as cp  # noqa: E402
+import store  # noqa: E402
 
 
 def edit(path, tool="write_file", kind="edit", where=("locations", "rawInput", "content")):
@@ -106,6 +107,23 @@ class PickOption(unittest.TestCase):
         self.assertEqual(cp.pick_option(self.OPTS, False), "cancel")
         self.assertIsNone(cp.pick_option(self.OPTS[:2], True))
         self.assertIsNone(cp.pick_option([], False))
+
+
+class InstallLog(unittest.TestCase):
+    def test_install_log_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = store.Store(d)
+            st.add_install("a@x", "s1", "npm install foo", "foo", "allowed")
+            st.add_install("a@x", "s2", "brew install jq", "jq", "rejected")
+            st.add_install("b@x", "s3", "pip install rich", "rich", "allowed")
+            rows = st.list_installs("a@x")
+            self.assertEqual([r["target"] for r in rows], ["jq", "foo"])
+            self.assertEqual(rows[0]["outcome"], "rejected")
+            self.assertEqual(rows[1]["session"], "s1")
+            self.assertEqual(rows[1]["command"], "npm install foo")
+            self.assertIsInstance(rows[0]["at"], float)
+            self.assertEqual([r["target"] for r in st.list_installs("b@x")], ["rich"])
+            self.assertEqual(len(st.list_installs("a@x", limit=1)), 1)
 
 
 if __name__ == "__main__":

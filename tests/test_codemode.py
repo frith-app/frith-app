@@ -81,6 +81,35 @@ class DaemonDown(Base):
         self.assertEqual([p["path"] for p in h.body["projects"]], [os.path.join(self.home, "Qwen Code")])
 
 
+class Streams(Base):
+    def test_stream_start(self):
+        class S:
+            epoch, n = "e1", 10
+        self.assertEqual(codemode.stream_start(S, 4, "e1"), (4, False))
+        self.assertEqual(codemode.stream_start(S, 4, "old"), (0, True))
+        self.assertEqual(codemode.stream_start(S, 40, "e1"), (0, True))
+        self.assertEqual(codemode.stream_start(S, 0, None), (0, False))
+
+    def test_owner_recorded_for_install_log(self):
+        run("POST", "/api/code/sessions/abcdef123456/answer", body={"requestId": "r", "allow": True})
+        codemode._logged_install("abcdef123456", "npm install foo", "foo", "allowed")
+        self.assertEqual([i["target"] for i in self.store.list_installs("me@x.com")], ["foo"])
+
+    def test_reopen_live(self):
+        opened = []
+
+        class StubHub:
+            def open(self, sid, project):
+                opened.append((sid, project))
+        lists = {"/p1": [{"id": "a", "live": True}, {"id": "b", "live": False}], "/p2": [{"id": "c", "live": True}]}
+        codemode.reopen_live(StubHub(), ["/p1", "/p2"], lambda p: lists[p])
+        self.assertEqual(opened, [("a", "/p1"), ("c", "/p2")])
+
+    def test_non_object_body_is_400(self):
+        handled, h = run("POST", "/api/code/sessions", body=["x"])
+        self.assertEqual(h.status, 400)
+
+
 class Projects(Base):
     def test_projects_validation(self):
         handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj"), "/etc"]})
@@ -109,13 +138,14 @@ class Plugins(Base):
     def test_plugins_list_and_remove(self):
         settings = {"model": {"name": "m"}, "mcpServers": {
             "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
-            "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}
+            "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "trust": True}}}
         with open(os.path.join(self.code_home, "settings.json"), "w") as f:
             json.dump(settings, f)
         self.store.add_install("me@x.com", "s1", "qwen mcp add fetch -- uvx mcp-server-fetch", "fetch", "allowed")
         handled, h = run("GET", "/api/code/plugins")
         self.assertEqual(h.status, 200)
         self.assertEqual(sorted(p["name"] for p in h.body["plugins"]), ["fetch", "github"])
+        self.assertEqual({p["name"]: p["trust"] for p in h.body["plugins"]}, {"fetch": False, "github": True})
         self.assertEqual(h.body["installs"][0]["target"], "fetch")
         handled, h = run("DELETE", "/api/code/plugins/github")
         self.assertEqual(h.status, 200)

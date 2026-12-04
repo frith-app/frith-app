@@ -83,7 +83,7 @@
   function autosize() { els.input.style.height = "auto"; els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px"; }
 
   // ---------------------------------------------------------------- state
-  const st = { started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
+  const st = { epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), sending: false };
 
   async function start() {
@@ -167,7 +167,7 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
+    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
     paintSessions();
     els.msgs.replaceChildren(h("p", { class: "note code-loading", text: "Opening session…" }));
     els.empty.hidden = true;
@@ -176,10 +176,15 @@
 
   function connect() {
     const sid = st.sid;
-    const es = new EventSource(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}`);
+    const es = new EventSource(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}&epoch=${st.epoch}`);
     st.es = es;
     es.addEventListener("state", (e) => {
-      try { const s = JSON.parse(e.data); st.busy = s.busy; st.alive = s.alive; } catch {}
+      try {
+        const s = JSON.parse(e.data);
+        // a different copy of the session on the server: redraw from the frames that follow
+        if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
+        st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
+      } catch {}
       schedule();
     });
     es.onmessage = (e) => {
@@ -209,7 +214,7 @@
       case "permission_request": {
         const tc = d.toolCall || {};
         const t = tool(tc.toolCallId || d.requestId, tc);
-        t.perm = { rid: d.requestId, install: f.install || null, state: "pending", toolCall: tc };
+        t.perm = { rid: d.requestId, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending", toolCall: tc };
         return;
       }
       case "auto_approved": { const t = byRid(f.requestId); if (t) { t.perm.state = "auto"; } return; }
@@ -352,6 +357,10 @@
     if (newL.length > 120) lines.push(h("span", { class: "more", text: `… ${newL.length - 120} more lines` }));
     return h("div", { class: "code-diff" }, h("div", { class: "code-path", text: diff.path || "" }), h("pre", {}, ...lines.flatMap((x) => [x, "\n"])));
   }
+  function unified(text) {
+    const lines = text.split("\n").map((l) => h("span", { class: l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : l.startsWith("@@") ? "more" : "", text: l }));
+    return h("div", { class: "code-diff" }, h("pre", { class: "code-unified" }, ...lines.flatMap((x) => [x, "\n"])));
+  }
   function toolDetail(t) {
     const box = h("div", { class: "code-detail" });
     if (t.kind === "execute" && cmdOf(t)) box.append(h("pre", { class: "code-cmd", text: "$ " + cmdOf(t) }));
@@ -382,9 +391,10 @@
     const [title, what] = cardTitle(t);
     const body = h("div", { class: "code-card-body" });
     if (t.kind === "execute") body.append(h("pre", { class: "code-cmd", text: cmdOf(t) || t.title }));
-    else if (t.kind === "edit") body.append(diffOf(t.perm.toolCall?.content) || h("div", { class: "code-path", text: pathOf(t) }));
+    else if (t.kind === "edit") body.append(t.perm.diff ? unified(t.perm.diff) : h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
     if (t.input?.description) body.append(h("p", { class: "code-why", text: t.input.description }));
+    if (t.perm.trust) body.append(h("p", { class: "code-warn", text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Qwen to install it without --trust." }));
     const allow = h("button", { type: "button", class: "code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "code-reject", text: t.perm.install ? "Decline" : "Reject" });
     const answer = async (yes) => {

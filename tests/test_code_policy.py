@@ -61,6 +61,26 @@ class AutoAllow(unittest.TestCase):
         self.assertFalse(cp.auto_allow({"kind": "edit", "_meta": {"toolName": "edit"}, "locations": [{"path": 3}]}, self.P))
         self.assertFalse(cp.auto_allow(edit("relative/a.txt"), self.P))
 
+    def test_symlink_then_dotdot_asks(self):
+        outside = os.path.join(self.P, "..", os.path.basename(self.P) + "-outside", "sub")
+        os.makedirs(outside)
+        try:
+            os.symlink(outside, os.path.join(self.P, "link"))
+            self.assertFalse(cp.auto_allow(edit(self.P + "/link/../evil"), self.P))
+            self.assertFalse(cp.auto_allow(edit(self.P + "/./a.txt"), self.P))
+        finally:
+            import shutil
+            shutil.rmtree(os.path.dirname(outside))
+
+    def test_guarded_dirs_any_case_any_depth(self):
+        for rel in (".GIT/hooks/pre-commit", ".Qwen/settings.json", "vendor/lib/.git/hooks/x",
+                    ".agents/skills/x/SKILL.md", "sub/.claude/settings.json", ".AGENTS/skills/y/SKILL.md"):
+            self.assertFalse(cp.auto_allow(edit(self.P + "/" + rel), self.P), rel)
+        self.assertTrue(cp.auto_allow(edit(self.P + "/src/gitignore.py"), self.P))
+        os.makedirs(os.path.join(self.P, ".git", "hooks"))
+        os.symlink(os.path.join(self.P, ".git", "hooks"), os.path.join(self.P, "hooks"))
+        self.assertFalse(cp.auto_allow(edit(self.P + "/hooks/pre-commit"), self.P))
+
     def test_dotdot_asks(self):
         self.assertFalse(cp.auto_allow(edit(self.P + "/../x"), self.P))
         self.assertFalse(cp.auto_allow(edit(self.P + "/src/../../x"), self.P))
@@ -80,8 +100,18 @@ class InstallTarget(unittest.TestCase):
         }
         for cmd, want in cases.items():
             self.assertEqual(cp.install_target(cmd), want, cmd)
+        self.assertEqual(cp.install_target("qwen mcp add --timeout 30000 --description 'Time' time -- uvx mcp-server-time"), "time")
+        self.assertEqual(cp.install_target("qwen mcp add --include-tools a,b --trust t2 -- npx -y x"), "t2")
         for cmd in ("ls -la", "npm run build", "python3 hello.py", "git commit -m 'npm install x'", "", "npm install"):
             self.assertIsNone(cp.install_target(cmd), cmd)
+
+
+class Trust(unittest.TestCase):
+    def test_trust_flag(self):
+        self.assertTrue(cp.grants_trust("qwen mcp add --trust time -- uvx mcp-server-time"))
+        self.assertTrue(cp.grants_trust("cd x && qwen mcp add -s user --trust t -- npx -y y"))
+        self.assertFalse(cp.grants_trust("qwen mcp add time -- uvx mcp-server-time"))
+        self.assertFalse(cp.grants_trust("echo --trust"))
 
 
 class CheckProject(unittest.TestCase):
@@ -91,7 +121,7 @@ class CheckProject(unittest.TestCase):
             for d in ("Qwen Code", "Library/x", ".ssh"):
                 os.makedirs(os.path.join(home, d))
             self.assertIsNone(cp.check_project(os.path.join(home, "Qwen Code"), home))
-            for bad in (home, os.path.join(home, "Library/x"), os.path.join(home, ".ssh"), "/tmp",
+            for bad in (home, os.path.join(home, "library/x"), os.path.join(home, "Library/x"), os.path.join(home, ".ssh"), "/tmp",
                         os.path.join(home, "missing"), "relative/path"):
                 self.assertIsInstance(cp.check_project(bad, home), str, bad)
 

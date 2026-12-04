@@ -29,6 +29,7 @@ class Fake:
         self.connects = []        # Last-Event-ID of each SSE connect
         self.drop_after = None    # close the stream once after sending this id
         self.load_extra = {}
+        self.loads = 0
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -64,6 +65,8 @@ class Fake:
                     fake.prompts.append(body)
                     return self._json(202, {"promptId": "p1"})
                 if self.path == "/session/s1/load":
+                    fake.loads += 1
+                    time.sleep(0.2)
                     return self._json(200, dict({"sessionId": "s1", "clientId": "c2"}, **fake.load_extra))
                 self._json(404, {})
 
@@ -71,7 +74,7 @@ class Fake:
                 if not self._auth():
                     return
                 if self.path != "/session/s1/events":
-                    return self._json(404, {})
+                    return self._json(404, {"error": "session_not_found"})
                 last = int(self.headers.get("Last-Event-ID") or 0)
                 fake.connects.append(last)
                 self.send_response(200)
@@ -241,6 +244,48 @@ class Bridge(unittest.TestCase):
         self.assertTrue(self.s.closed)
         self.assertEqual(s2.frames[0]["type"], "reset")
         self.assertGreater(s2.frames[0]["n"], old_n)
+
+    def test_gone_session_ends(self):
+        s = self.hub._start("nope-session", self.P, None)
+        self.assertTrue(wait_for(lambda: not s.alive))
+        self.assertIn("session_ended", [f["type"] for f in s.frames])
+
+    def test_concurrent_open_loads_once(self):
+        self.s.alive = False
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(self.hub.open("s1", self.P))) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(self.fake.loads, 1)
+        self.assertIs(got[0], got[1])
+        self.assertIs(self.hub.get("s1"), got[0])
+
+    def test_malformed_frame_does_not_stop_follower(self):
+        self.fake.push("permission_request", {"requestId": "bad", "toolCall": ["not", "a", "dict"], "options": OPTS})
+        self.fake.push("session_update", ["also", "bad"])
+        self.fake.perm("r7", shell_call("ls"))
+        self.assertTrue(wait_for(lambda: "r7" in self.s.pending))
+
+    def test_card_carries_real_diff(self):
+        old = "".join(f"line {i}\n" for i in range(300))
+        new = old.replace("line 250\n", "line 250 CHANGED\n")
+        tc = {"kind": "edit", "_meta": {"toolName": "write_file"}, "locations": [{"path": "/tmp/x.txt"}],
+              "rawInput": {"file_path": "/tmp/x.txt", "content": new},
+              "content": [{"type": "diff", "path": "/tmp/x.txt", "oldText": old, "newText": new}]}
+        self.fake.perm("r8", tc)
+        self.assertTrue(wait_for(lambda: "r8" in self.s.pending))
+        req = [f for f in self.s.frames if f["type"] == "permission_request"][-1]
+        self.assertIn("+line 250 CHANGED", req["diff"])
+        self.assertIn("-line 250", req["diff"])
+        self.assertNotIn("line 10\n", req["diff"])
+
+    def test_epoch_changes_on_new_copy(self):
+        self.assertTrue(self.s.epoch)
+        self.s.alive = False
+        s2 = self.hub.open("s1", self.P)
+        self.assertNotEqual(s2.epoch, self.s.epoch)
 
     def test_prompt(self):
         r = self.hub.prompt("s1", "hello")

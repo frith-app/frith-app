@@ -10,15 +10,17 @@ import re
 import shlex
 
 EDIT_TOOLS = {"write_file", "edit", "notebook_edit"}
-# Inside a project, writes here can run code later (git hooks) or grant Qwen Code new
-# permissions (workspace settings), so they always ask.
-GUARDED_DIRS = {".git", ".qwen"}
+# Inside a project, writes here can run code later (git hooks), grant Qwen Code new
+# permissions (workspace settings) or add skills with their own allowed tools and hooks,
+# so they always ask - at any depth and in any letter case (APFS ignores case).
+GUARDED_DIRS = {".git", ".qwen", ".agents", ".claude"}
 
 
 def _resolve(path):
-    """Real absolute path, following symlinks through the deepest part that exists."""
-    path = os.path.normpath(path)
-    head, tail = path, []
+    """Real absolute path, following symlinks through the deepest part that exists.
+    The path must not contain "." or ".." parts (checked by the caller): the OS follows a
+    symlink before applying "..", so a textual normpath would check the wrong folder."""
+    head, tail = path.rstrip("/") or "/", []
     while not os.path.lexists(head):
         parent = os.path.dirname(head)
         if parent == head:
@@ -48,6 +50,9 @@ def _paths(tool_call):
 
 def inside(path, project):
     """True if path is inside project (after resolving symlinks) and not under a guarded folder."""
+    parts = path.split("/")
+    if any(p in (".", "..") for p in parts) or "//" in path.rstrip("/")[1:]:
+        return False
     root = os.path.realpath(project)
     real = _resolve(path)
     try:
@@ -56,7 +61,13 @@ def inside(path, project):
     except ValueError:
         return False
     rel = os.path.relpath(real, root)
-    return rel != "." and rel.split(os.sep)[0] not in GUARDED_DIRS
+    if rel == ".":
+        return False
+    raw_rel = []
+    for prefix in {project.rstrip("/") + "/", root.rstrip("/") + "/"}:
+        if path.startswith(prefix):
+            raw_rel = path[len(prefix):].split("/")
+    return not any(p.casefold() in GUARDED_DIRS for p in rel.split(os.sep) + raw_rel)
 
 
 def auto_allow(tool_call, project):
@@ -91,6 +102,28 @@ def _first_arg(args):
     return None
 
 
+_MCP_VALUE_FLAGS = {"--scope", "-s", "--transport", "-t", "-e", "--env", "-H", "--header", "--timeout",
+                    "--description", "--include-tools", "--exclude-tools", "--oauth-client-id",
+                    "--oauth-client-secret", "--oauth-redirect-uri", "--oauth-authorization-url",
+                    "--oauth-token-url", "--oauth-scopes"}
+
+
+def grants_trust(command):
+    """True if a command adds an MCP server with --trust (its tools would then run without asking)."""
+    if not isinstance(command, str):
+        return False
+    for seg in _SPLIT.split(command):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            return "--trust" in seg
+        if words[:3] == ["qwen", "mcp", "add"] or (words[:1] == ["sudo"] and words[1:4] == ["qwen", "mcp", "add"]):
+            args = words[3:]
+            if "--trust" in (args[:args.index("--")] if "--" in args else args):
+                return True
+    return False
+
+
 def _segment_target(words):
     if not words:
         return None
@@ -106,7 +139,7 @@ def _segment_target(words):
             if skip_next:
                 skip_next = False
                 continue
-            if a in ("--scope", "-s", "--transport", "-t", "-e", "--env", "-H", "--header"):
+            if a in _MCP_VALUE_FLAGS:
                 skip_next = True
                 continue
             if not a.startswith("-"):
@@ -159,7 +192,7 @@ def check_project(path, home):
     except ValueError:
         return "Projects must be inside your home folder."
     first = os.path.relpath(real, home).split(os.sep)[0]
-    if first == "Library" or first.startswith("."):
+    if first.casefold() == "library" or first.startswith("."):
         return "Folders in Library or hidden folders can't be projects."
     if not os.path.isdir(real):
         return "That folder doesn't exist."

@@ -430,6 +430,7 @@
       plugList.replaceChildren(...items.map((p) => {
         const li = el("li");
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.name), el("span", "field-hint", ` ${[p.command, ...(p.args || [])].join(" ")}`));
+        if (p.trust) t.append(el("span", "code-warn", " Trusted: its tools run without asking you."));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
           if (!confirm(`Remove the plugin “${p.name}”? Qwen Code stops using it right away.`)) return;

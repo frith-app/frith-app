@@ -62,7 +62,9 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "fetch_url",
         "description": "Read a web page or PDF and return its main text as Markdown. Long documents "
-                       "come in parts: call again with start set to next_start to continue reading.",
+                       "come in parts: call again with start set to next_start to continue reading. "
+                       "Only addresses from the user, from search results or from pages you have read "
+                       "can be opened, so search first rather than guessing URLs.",
         "parameters": {"type": "object", "properties": {
             "url": {"type": "string", "description": "An http or https URL."},
             "start": {"type": "integer", "minimum": 0, "description": "Character offset to read from. Default 0."},
@@ -128,6 +130,8 @@ def _searxng(query, kind, max_results, time_range, safesearch):
         if not url or url in seen:
             continue
         seen.add(url)
+        if not _web_url(url):
+            continue
         if kind == "images":
             src = i.get("img_src")
             if not _web_url(src):
@@ -138,7 +142,7 @@ def _searxng(query, kind, max_results, time_range, safesearch):
                         "source": i.get("source") or None})
         elif kind == "videos":
             out.append({"title": i.get("title"), "url": url, "snippet": (i.get("content") or "")[:300] or None,
-                        "thumbnail": i.get("thumbnail") or i.get("img_src") or None,
+                        "thumbnail": next((t for t in (i.get("thumbnail"), i.get("img_src")) if _web_url(t)), None),
                         "embed": embed_url(i.get("iframe_src") or url),
                         "duration": _duration(i.get("length")), "author": i.get("author") or None,
                         "date": i.get("publishedDate") if i.get("publishedDate") not in (None, "None") else None})
@@ -172,8 +176,9 @@ def _ddgs_media(query, kind, n, tl, safesearch, errors):
         d = DDGS(timeout=10)
         if kind == "images":
             raw = d.images(query, max_results=n, safesearch=ss)
-            res = [{"title": r.get("title"), "url": r.get("url"), "image": r.get("image"),
-                    "thumbnail": r.get("thumbnail"),
+            res = [{"title": r.get("title"), "url": r.get("url") if _web_url(r.get("url")) else r.get("image"),
+                    "image": r.get("image"),
+                    "thumbnail": r.get("thumbnail") if _web_url(r.get("thumbnail")) else None,
                     "size": f"{r['width']}x{r['height']}" if r.get("width") and r.get("height") else None,
                     "source": r.get("source")} for r in raw if _web_url(r.get("image"))]
         else:
@@ -185,7 +190,8 @@ def _ddgs_media(query, kind, n, tl, safesearch, errors):
                     continue
                 img = r.get("images") or {}
                 res.append({"title": r.get("title"), "url": url, "snippet": (r.get("description") or "")[:300] or None,
-                            "thumbnail": img.get("medium") or img.get("small"), "embed": embed_url(url),
+                            "thumbnail": next((t for t in (img.get("medium"), img.get("small")) if _web_url(t)), None),
+                            "embed": embed_url(url),
                             "duration": r.get("duration") or None, "author": r.get("publisher") or None,
                             "date": r.get("published")})
         if res:
@@ -344,6 +350,44 @@ def _download(url, should_stop=None):
         raise ToolError("the site took too long to respond")
 
 
+def _norm(u):
+    p = urllib.parse.urlsplit(u.strip())
+    return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/") or "/", p.query, ""))
+
+
+def urls_in(text, base=None):
+    """Absolute http(s) URLs in text, including Markdown links (resolved against base)."""
+    text = str(text or "")
+    out = set()
+    for u in re.findall(r"https?://[^\s\"'<>\]\\]+", text):
+        out.add(u.rstrip(".,;:!?)"))
+        out.add(u.rstrip(".,;:!?"))
+    if base:
+        for u in re.findall(r"\]\(([^)\s]+)\)", text):
+            if not u.startswith(("http://", "https://", "#", "mailto:", "javascript:", "data:")):
+                out.add(urllib.parse.urljoin(base, u))
+    return {u for u in out if urllib.parse.urlsplit(u).scheme in ("http", "https")}
+
+
+class LinkPolicy:
+    """Which addresses fetch_url may open, so a prompt-injected page can't make the model send
+    conversation text somewhere by building a URL out of it. Allowed: any page on a site the
+    user typed, and exact links that came from the user, a search result or a page already read."""
+
+    def __init__(self, user_texts=()):
+        self.hosts, self.urls = set(), set()
+        for t in user_texts:
+            self.hosts |= hosts_in(t)
+            self.urls |= {_norm(u) for u in urls_in(t)}
+
+    def learn(self, text, base=None):
+        self.urls |= {_norm(u) for u in urls_in(text, base)}
+
+    def allows(self, url):
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        return _known(host, self.hosts) or _norm(url) in self.urls
+
+
 def hosts_in(text):
     """Host names mentioned in text (full URLs or bare domains like example.com)."""
     text = str(text or "")
@@ -357,25 +401,27 @@ def _known(host, allowed):
     return any(host == h or host.endswith("." + h) or h.endswith("." + host) for h in allowed)
 
 
-def fetch_url(url, start=0, should_stop=None, allowed_hosts=None, **_):
+def fetch_url(url, start=0, should_stop=None, links=None, **_):
     url = str(url or "").strip()
     if not urllib.parse.urlsplit(url).scheme:
         url = "https://" + url
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):
         raise ToolError("only http and https URLs can be read")
+    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+    if links is not None and not links.allows(url):
+        raise ToolError("this address didn't come from the user, a search result or a page you read, so it "
+                        "can't be opened. Search for the page first, then open a link from the results")
     note = None
-    if allowed_hosts is not None and (parts.query or parts.fragment) and not _known(parts.hostname or "", allowed_hosts):
-        # A page could tell the model to put conversation text in a URL on a host nobody mentioned.
-        url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-        note = ("The query string was removed because this site didn't come from the user or a search result. "
-                "Search for the page first if you need a specific query.")
     final, ctype, charset, data = _download(url, should_stop)
     truncated = len(data) > MAX_DOWNLOAD
     title = None
     if ctype == "application/pdf" or data[:5] == b"%PDF-":
         reader = PdfReader(io.BytesIO(data))
-        title = (reader.metadata or {}).get("/Title") if reader.metadata else None
+        try:
+            title = str(reader.metadata.title or "") or None if reader.metadata else None
+        except Exception:
+            title = None
         pages, total = [], 0
         for i, p in enumerate(reader.pages):
             if i >= MAX_PDF_PAGES or total > MAX_TEXT_CHARS or (should_stop and should_stop()):
@@ -389,7 +435,7 @@ def fetch_url(url, start=0, should_stop=None, allowed_hosts=None, **_):
         text = trafilatura.extract(data, output_format="markdown", include_links=True, include_tables=True,
                                    include_comments=False, favor_recall=True, url=final)
         meta = trafilatura.extract_metadata(data)
-        title = meta.title if meta else None
+        title = str(meta.title) if meta and meta.title else None
         if not text:
             text = trafilatura.html2txt(data) or ""
     elif ctype.startswith("text/") or ctype in ("application/json", "application/xml", "application/rss+xml"):
@@ -410,15 +456,17 @@ def fetch_url(url, start=0, should_stop=None, allowed_hosts=None, **_):
 
 
 # ---------------------------------------------------------------- dispatch
-def run_tool(name, args, safesearch=1, should_stop=None, allowed_hosts=None):
+def run_tool(name, args, safesearch=1, should_stop=None, links=None):
     """Returns (text_for_model, ui_info). safesearch comes from the user's settings, not the model;
-    should_stop lets a long download end when the user presses Stop; allowed_hosts limits where
-    fetch_url may send a query string (None = no limit)."""
-    args = {k: v for k, v in args.items() if k not in ("safesearch", "should_stop", "allowed_hosts")}
+    should_stop lets a long download end when the user presses Stop; links (a LinkPolicy) limits
+    which addresses fetch_url may open, and learns the links each result offers (None = no limit)."""
+    args = {k: v for k, v in args.items() if k not in ("safesearch", "should_stop", "links")}
     try:
         if name == "web_search":
             out = web_search(**args, safesearch=0 if safesearch == 0 else 1)
             text = json.dumps(out, ensure_ascii=False)
+            if links is not None:
+                links.learn(text)
             kind = args.get("type") if args.get("type") in ("images", "videos") else None
             ui = {"summary": f"{len(out['results'])} {kind or 'results'}",
                   "sources": [{"title": r.get("title") or r["url"], "url": r["url"]} for r in out["results"]]}
@@ -432,7 +480,10 @@ def run_tool(name, args, safesearch=1, should_stop=None, allowed_hosts=None):
                          "see all of these results as a gallery above your answer, so only embed the few "
                          "that best support what you are saying.") 
         elif name == "fetch_url":
-            out = fetch_url(**args, should_stop=should_stop, allowed_hosts=allowed_hosts)
+            out = fetch_url(**args, should_stop=should_stop, links=links)
+            if links is not None:
+                links.learn(out["url"])
+                links.learn(out["content"], base=out["url"])
             head = (f"URL: {out['url']}\nTitle: {out['title'] or '-'}\n"
                     + (f"Note: {out['note']}\n" if out.get("note") else "")
                     + f"Characters {out['start']}–{out['start'] + len(out['content'])} of {out['total_chars']}"

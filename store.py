@@ -18,7 +18,7 @@ import time
 
 CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
 FILE_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
-MAX_CHAT_BYTES = 8 * 1024 * 1024
+MAX_CHAT_BYTES = 24 * 1024 * 1024
 MAX_SETTINGS_BYTES = 256 * 1024
 
 

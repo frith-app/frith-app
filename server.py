@@ -41,6 +41,7 @@ Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
 """
 import base64
 import hashlib
+import hmac
 import http.client
 import json
 import mimetypes
@@ -98,6 +99,49 @@ UP = urllib.parse.urlsplit(CFG["upstream"])
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
+
+
+def _load_secret(path):
+    try:
+        with open(path, "rb") as f:
+            key = f.read()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_bytes(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key)
+    return key
+
+
+# The image proxy only fetches addresses this server handed out (signed), so a reply can't make
+# the page load an attacker's URL with conversation text in it.
+IMG_KEY = _load_secret(os.path.join(DATA_DIR, "secret"))
+YT_THUMB = re.compile(r"^https://i\.ytimg\.com/vi/[\w-]{11}/hqdefault\.jpg$")
+
+
+def img_sig(url):
+    return hmac.new(IMG_KEY, url.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def proxied(url):
+    return f"/api/img?u={urllib.parse.quote(url, safe='')}&s={img_sig(url)}"
+
+
+def sign_ui(ui):
+    """Adds proxy addresses (…_p) for the pictures a tool result offers."""
+    for it in ui.get("media") or []:
+        for k in ("image", "thumbnail"):
+            if isinstance(it.get(k), str) and it[k].startswith(("http://", "https://")):
+                it[k + "_p"] = proxied(it[k])
+    for src in ui.get("sources") or []:
+        src["title"] = str(src.get("title") or src.get("url") or "")
+        host = urllib.parse.urlsplit(str(src.get("url") or "")).hostname
+        if host and re.fullmatch(r"[a-z0-9.-]+", host, re.I):
+            src["icon_p"] = proxied(f"https://icons.duckduckgo.com/ip3/{host}.ico")
+    return ui
 
 
 # ---------------------------------------------------------------- Access JWT
@@ -358,6 +402,29 @@ def build_messages(owner, chat, upto, settings, web):
     return out, has_docs
 
 
+def protect_replies(owner, doc, keep_streaming=None):
+    """A client copy may hold an out-of-date version of a reply the server already finished
+    (or is writing). The server's copy of those messages wins. Placeholders with no job are
+    closed so no device shows them as still being written."""
+    cur = STORE.get_chat(owner, doc.get("id")) if isinstance(doc.get("id"), str) else None
+    stored = {m.get("id"): m for m in (cur or {}).get("messages", []) if isinstance(m, dict)}
+    out = []
+    for m in doc.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        s = stored.get(m.get("id"))
+        if s and s.get("role") == "assistant" and s.get("jobId") and m.get("streaming") \
+                and m.get("jobId") in (None, s.get("jobId")) and m.get("id") != keep_streaming:
+            job = get_job(s["jobId"])
+            if not s.get("streaming") or (job and not job.done):
+                m = s
+        elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
+            m = {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
+        out.append(m)
+    doc["messages"] = out
+    return doc
+
+
 def fold_events(events):
     """The stored form of an assistant message, from its job's events (mirrors the page's apply())."""
     m = {"content": "", "reasoning": "", "steps": []}
@@ -465,7 +532,7 @@ class Job:
             except OSError:
                 pass
 
-    def run(self, req, web, messages, has_docs=False, title_for=None):
+    def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None):
         """Runs the reply. With tools, loops: model -> tool calls -> results -> model."""
         status, err = "done", None
         # SafeSearch follows the Uncensored switch: off while the LoRA is applied, moderate otherwise
@@ -473,13 +540,9 @@ class Job:
         self.tps = None
         self.think_start = self.think_ms = None
         self.content_len = 0
-        # Hosts the user named or search results showed: fetch_url may send query strings only to these,
-        # so a prompt-injected page can't smuggle the conversation out in a URL.
-        self.hosts = set()
-        for m in messages:
-            c = m.get("content")
-            if m.get("role") == "user":
-                self.hosts.update(tools.hosts_in(c if isinstance(c, str) else json.dumps(c)[:200000]))
+        # Where fetch_url may go: sites the user typed, and exact links from the user, search results
+        # and pages already read — so a prompt-injected page can't smuggle the conversation out in a URL.
+        self.links = tools.LinkPolicy(user_texts or ())
         rounds = trims = 0
         try:
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else [])
@@ -523,11 +586,9 @@ class Job:
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:
                         text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
-                                                  should_stop=lambda: self.cancelled, allowed_hosts=self.hosts)
-                    self.emit({"tool_done": {"id": call["id"], **ui}})
+                                                  should_stop=lambda: self.cancelled, links=self.links)
+                    self.emit({"tool_done": {"id": call["id"], **sign_ui(ui)}})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
-                    if name == "web_search" and ui.get("ok"):
-                        self.hosts.update(tools.hosts_in(text))
                 if self.cancelled:
                     break
         except UpstreamError as e:
@@ -540,20 +601,32 @@ class Job:
                 status, err = "error", "Lost the connection to the model server."
                 sys.stderr.write(f"job {self.id}: {type(e).__name__}: {e}\n")
         finally:
-            if self.conn:
-                self.conn.close()
+            try:
+                if self.conn:
+                    self.conn.close()
+            except Exception:
+                pass
             if self.cancelled:
                 status, err = "cancelled", None
-            if self.think_start is not None and self.think_ms is None:
-                self.emit({"think_ms": int((time.time() - self.think_start) * 1000)})
-            if self.tps:
-                self.emit({"tps": round(self.tps, 1)})
+            try:
+                if self.think_start is not None and self.think_ms is None:
+                    self.emit({"think_ms": int((time.time() - self.think_start) * 1000)})
+                if self.tps:
+                    self.emit({"tps": round(self.tps, 1)})
+            except Exception:
+                pass
             rev = self.store_result({"done": True, "status": status, "error": err})
+            if rev == "too_large":
+                rev, status = None, "error"
+                err = "This chat is too large to save any more. Start a new chat."
             done = {"done": True, "status": status, "error": err}
             if rev:
                 done["rev"] = rev
             self.emit(done, final=True)
-            self.save()
+            try:
+                self.save()
+            except Exception as e:
+                sys.stderr.write(f"job {self.id}: could not save: {e}\n")
             if title_for is not None and status != "error":
                 self._store_title(title_for)
 
@@ -614,6 +687,8 @@ class Job:
         def apply(doc):
             for m in doc["messages"]:
                 if m.get("id") == self.msg_id and m.get("role") == "assistant":
+                    if m.get("jobId") not in (None, self.id):
+                        return False  # a newer reply has taken this message over
                     for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
                         m.pop(k, None)
                     m.update(fields)
@@ -624,6 +699,9 @@ class Job:
         try:
             doc = STORE.update_chat(self.account, self.chat_id, apply)
             return doc["rev"] if doc else None
+        except ValueError as e:
+            sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
+            return "too_large"
         except Exception as e:
             sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
             return None
@@ -715,9 +793,9 @@ class Job:
             with open(tmp, "w") as f:
                 json.dump({"owner": self.owner, "chat_id": self.chat_id, "msg_id": self.msg_id,
                            "created": self.created, "finished": self.finished,
-                           "status": self.status, "events": events}, f)
+                           "status": self.status, "events": events}, f, default=str)
             os.replace(tmp, path)
-        except OSError as e:
+        except (OSError, TypeError, ValueError) as e:
             sys.stderr.write(f"could not save job {self.id}: {e}\n")
 
     @classmethod
@@ -827,6 +905,9 @@ class Handler(BaseHTTPRequestHandler):
         claims = VERIFIER.verify(token) if token else None
         if not claims:
             self._send(403, b"Forbidden: sign in through Cloudflare Access.\n", "text/plain")
+            return False, None
+        if not claims.get("email"):
+            self._send(403, b"Forbidden: this sign-in has no email address.\n", "text/plain")
             return False, None
         return True, claims.get("email")
 
@@ -967,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(doc, dict) or doc.get("id") != m.group(1):
                 return self._json(400, {"error": "Chat id doesn't match."})
             try:
-                saved = STORE.put_chat(owner, doc, req.get("rev"))
+                saved = STORE.put_chat(owner, protect_replies(owner, doc), req.get("rev"))
             except store.Conflict as c:
                 return self._json(409, {"error": "conflict", "chat": c.current})
             except ValueError as e:
@@ -1027,6 +1108,9 @@ class Handler(BaseHTTPRequestHandler):
     # -- media
     def _proxy(self, q):
         u = (q.get("u") or [""])[0]
+        sig = (q.get("s") or [""])[0]
+        if not (YT_THUMB.match(u) or (sig and hmac.compare_digest(sig, img_sig(u)))):
+            return self._send(403, b"This image address wasn't issued by this server.\n", "text/plain")
         try:
             w = int((q.get("w") or ["0"])[0]) or None
         except ValueError:
@@ -1115,18 +1199,24 @@ class Handler(BaseHTTPRequestHandler):
             running = sum(1 for j in JOBS.values() if not j.done)
         if running >= MAX_RUNNING:
             return self._json(429, {"error": f"{running} replies are already being written. Wait for one to finish."})
-        try:
-            STORE.put_chat(owner, chat, req.get("rev"))
-        except store.Conflict as c:
-            return self._json(409, {"error": "conflict", "chat": c.current})
-        except ValueError as e:
-            return self._json(400, {"error": str(e)})
         settings = STORE.get_settings(owner)
         try:
             messages, has_docs = build_messages(owner, chat, idx, settings, web)
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})
+        user_texts = [m.get("text") for m in msgs[:idx] if m.get("role") == "user" and isinstance(m.get("text"), str)]
+        try:
+            STORE.put_chat(owner, protect_replies(owner, chat, keep_streaming=msg_id), req.get("rev"))
+        except store.Conflict as c:
+            return self._json(409, {"error": "conflict", "chat": c.current})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        # a chat writes one reply at a time: stop an earlier one still running (e.g. before a regenerate)
+        with JOBS_LOCK:
+            earlier = [j for j in JOBS.values() if not j.done and j.chat_id == chat["id"] and j.account == owner]
+        for j in earlier:
+            j.cancel()
         job = Job(secrets.token_urlsafe(12), email, chat["id"], msg_id)
 
         def mark(doc):
@@ -1140,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
         with JOBS_LOCK:
             JOBS[job.id] = job
         job.save()
-        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for), daemon=True,
+        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts), daemon=True,
                          name=f"job-{job.id}").start()
         self._json(201, {"id": job.id, "rev": saved["rev"]})
 
@@ -1164,7 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
                     done = job.done
                 out = []
                 for ev in new:
-                    out.append(f"id: {i}\ndata: {json.dumps(ev)}\n\n")
+                    out.append(f"id: {i}\ndata: {json.dumps(ev, default=str)}\n\n")
                     i += 1
                 self.wfile.write("".join(out).encode() if out else b": ping\n\n")
                 self.wfile.flush()

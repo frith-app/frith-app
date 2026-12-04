@@ -98,7 +98,7 @@
   }
 
   // ------------------------------------------------------------ chats
-  const TRANSIENT = ["thinkingOpen", "reconnecting", "thinkingLive", "seen", "_local"];
+  const TRANSIENT = ["thinkingOpen", "reconnecting", "thinkingLive", "seen", "_local", "cancelRequested"];
   function clean(chat) {
     const c = { ...chat, messages: chat.messages.map((m) => { const x = { ...m }; for (const k of TRANSIENT) delete x[k]; return x; }) };
     delete c.rev; delete c._loaded;
@@ -141,10 +141,15 @@
   }
 
   const fileUrl = (id, opts = {}) => `/api/files/${encodeURIComponent(id)}${opts.download ? "?download=1" : ""}`;
+  // Pictures load only through addresses the server signed ("/api/img?u=…&s=…"), uploads, or
+  // YouTube thumbnails; any other URL gives "" so the page never fetches an arbitrary address.
+  const YT_THUMB = /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/hqdefault\.jpg$/;
   const imgUrl = (url, w) => {
     if (!url) return "";
-    if (/^(data:|blob:|\/)/.test(url)) return url;
-    return `/api/img?u=${encodeURIComponent(url)}${w ? `&w=${w}` : ""}`;
+    if (url.startsWith("/api/img?")) return url + (w ? `&w=${w}` : "");
+    if (/^(data:image\/|blob:|\/api\/files\/)/.test(url)) return url;
+    if (YT_THUMB.test(url)) return `/api/img?u=${encodeURIComponent(url)}${w ? `&w=${w}` : ""}`;
+    return "";
   };
 
   // ------------------------------------------------------------ one-time import of browser-only chats
@@ -154,8 +159,10 @@
     try { old = JSON.parse(localStorage.getItem(OLD_CHATS)); } catch { return 0; }
     if (!Array.isArray(old) || !old.length) return 0;
     let done = 0;
+    const failed = [];
     for (const c of old) {
       if (!c?.id || !c.messages?.length) continue;
+      let imageFailed = false;
       const messages = [];
       let n = 0;
       for (const m of c.messages) {
@@ -167,7 +174,7 @@
               const blob = await (await fetch(src)).blob();
               const f = await upload(blob, `image-${i + 1}.jpg`);
               files.push(fileRef(f));
-            } catch {}
+            } catch (e) { imageFailed = true; if (e.offline || e.signedOut) break; }
           }
           messages.push({ id, role: "user", text: m.text || "", files });
         } else {
@@ -178,12 +185,19 @@
         }
       }
       const chat = { id: c.id, title: c.title || "Chat", created: c.created || Date.now(), updated: c.updated || Date.now(), messages };
-      try { const r = await putChat(chat); if (r.ok) done++; } catch {}
+      let saved = false;
+      if (!imageFailed) {
+        try { const r = await putChat(chat); saved = !!(r.ok || r.conflict); if (r.ok) done++; }  // conflict: already imported
+        catch {}
+      }
+      if (!saved) failed.push(c);
       onProgress?.(done, old.length);
     }
-    // keep the old copy under another name rather than deleting it, just in case
-    try { localStorage.setItem(OLD_CHATS + ".imported", localStorage.getItem(OLD_CHATS)); localStorage.removeItem(OLD_CHATS); }
-    catch { localStorage.removeItem(OLD_CHATS); }
+    // Only chats confirmed on the server leave this browser; the rest stay for the next visit.
+    try {
+      if (failed.length) localStorage.setItem(OLD_CHATS, JSON.stringify(failed));
+      else localStorage.removeItem(OLD_CHATS);
+    } catch {}
     return done;
   }
 

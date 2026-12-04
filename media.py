@@ -29,6 +29,9 @@ MAX_UPLOAD = 25 * 1024 * 1024
 CACHE_MAX_AGE_S = 7 * 86400
 IMAGE_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "GIF": "image/gif", "WEBP": "image/webp"}
 MODEL_IMAGE_SIDE = 1536
+MAX_PIXELS = 40_000_000           # refuse images that would take hundreds of MB to decode
+DOWNLOAD_DEADLINE_S = 20
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 TEXT_EXT = {
     "txt", "md", "markdown", "rst", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
@@ -78,10 +81,20 @@ class ImageProxy:
         req = urllib.request.Request(url, headers={
             "User-Agent": tools.UA, "Accept": "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
             "Referer": f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}/"})
+        deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
         try:
             with tools._OPENER.open(req, timeout=15) as r:
-                data = r.read(MAX_IMAGE_DOWNLOAD + 1)
-        except tools.ToolError as e:
+                chunks, size = [], 0
+                while size <= MAX_IMAGE_DOWNLOAD:
+                    if time.monotonic() > deadline:
+                        raise MediaError("image host took too long")
+                    chunk = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                data = b"".join(chunks)
+        except (tools.ToolError, MediaError) as e:
             raise MediaError(str(e))
         except urllib.error.HTTPError as e:
             raise MediaError(f"image host answered {e.code}")
@@ -108,7 +121,11 @@ def _checked_image(data, width=None):
     try:
         im = Image.open(io.BytesIO(data))
         fmt = im.format
+        if im.width * im.height > MAX_PIXELS:
+            raise MediaError("image is too large")
         im.load()
+    except MediaError:
+        raise
     except Exception:
         raise MediaError("not an image")
     if fmt not in IMAGE_FORMATS:
@@ -178,7 +195,11 @@ def ingest(name, mime, data):
     if mime.startswith("image/") or ext in ("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff"):
         try:
             im = Image.open(io.BytesIO(data))
+            if im.width * im.height > MAX_PIXELS:
+                raise MediaError("this image has too many pixels; try a smaller one")
             im.load()
+        except MediaError:
+            raise
         except Exception:
             raise MediaError("this image format can't be read here; try a JPEG or PNG")
         w, h = im.size

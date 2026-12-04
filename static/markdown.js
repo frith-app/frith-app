@@ -29,7 +29,15 @@
     if (m) return { provider: "Vimeo", embed: `https://player.vimeo.com/video/${m[1]}?dnt=1`, thumb: null };
     return null;
   }
-  const imgSrc = (url, w) => (window.Api ? window.Api.imgUrl(url, w) : url);
+  // the same address however it is percent-encoded (models often write "(" where results had "%28")
+  function urlKey(u) {
+    let s = String(u || "").trim();
+    try { s = decodeURI(s); } catch {}
+    return s.replace(/%2[89]/gi, (m) => (m.toLowerCase() === "%28" ? "(" : ")"));
+  }
+  const imgSrc = (url, w) => (window.Api ? window.Api.imgUrl(url, w) : "");
+  // Signed proxy addresses for the pictures this reply's tools returned (set per render).
+  let images = null;
 
   // ---------------------------------------------------------------- memos (rendering repeats while streaming)
   function memo(limit) {
@@ -118,10 +126,16 @@
     return url.length > 10 ? url : null;
   }
 
+  // Only pictures a tool returned (and the server signed) are loaded. Any other image URL in a
+  // reply becomes a link, so a reply can't make the page fetch an address with data in it.
   function figure(alt, url, opts = {}) {
     const src = webUrl(url);
     if (!src) return esc(alt || "");
-    return `<span class="md-figure${opts.inline ? " inline" : ""}"><img src="${esc(imgSrc(src, opts.w || 900))}" data-full="${esc(src)}" alt="${esc(alt || "")}" loading="lazy" decoding="async">${
+    const signed = images?.get(urlKey(src));
+    if (!signed) {
+      return `<a class="md-img-link" href="${esc(src)}" target="_blank" rel="noopener noreferrer">${esc(alt || "Image")}</a>`;
+    }
+    return `<span class="md-figure${opts.inline ? " inline" : ""}"><img src="${esc(imgSrc(signed, opts.w || 900))}" data-full="${esc(signed)}" data-orig="${esc(src)}" alt="${esc(alt || "")}" loading="lazy" decoding="async">${
       alt ? `<span class="md-cap">${esc(alt)}</span>` : ""}</span>`;
   }
 
@@ -268,7 +282,8 @@
   }
 
   function videoBlock(url, e, label) {
-    const thumb = e.thumb ? `<img src="${esc(imgSrc(e.thumb, 640))}" alt="" loading="lazy" decoding="async">` : "";
+    const t = e.thumb ? imgSrc(e.thumb, 640) : "";
+    const thumb = t ? `<img src="${esc(t)}" alt="" loading="lazy" decoding="async">` : "";
     return `<div class="md-video" data-embed="${esc(e.embed)}">` +
       `<button type="button" class="md-play" aria-label="Play video${label ? ": " + esc(label) : ""}">${thumb}<span class="play-ico" aria-hidden="true"></span></button>` +
       `<a class="md-video-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label || "Watch on " + e.provider)}</a></div>`;
@@ -387,9 +402,12 @@
     return out.join("");
   }
 
-  function safeRender(src) {
+  // opts.images: Map of image URL -> signed proxy address (from the reply's tool results)
+  function safeRender(src, opts = {}) {
+    images = opts.images instanceof Map ? opts.images : null;
     try { return render(src); }
     catch (e) { console.error("markdown", e); return `<p>${esc(src).replace(/\n/g, "<br>")}</p>`; }
+    finally { images = null; }
   }
 
   // ---------------------------------------------------------------- after insertion
@@ -454,7 +472,7 @@
       const fail = () => {
         // show a plain link to the image instead of a broken picture
         const a = document.createElement("a");
-        a.href = img.dataset.full; a.target = "_blank"; a.rel = "noopener noreferrer";
+        a.href = img.dataset.orig; a.target = "_blank"; a.rel = "noopener noreferrer";
         a.textContent = img.alt || "Image";
         a.className = "md-img-failed";
         if (fig.isConnected) fig.replaceWith(a);
@@ -492,5 +510,5 @@
 
   window.renderMarkdown = safeRender;
   window.enhanceMarkdown = enhance;
-  window.Embeds = { embedFor, webUrl, esc };
+  window.Embeds = { embedFor, webUrl, esc, urlKey };
 })();

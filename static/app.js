@@ -208,6 +208,14 @@
   // Replaces our copy of a chat with the server's, keeping the same object (others hold references).
   function adopt(serverDoc) {
     const local = docs.get(serverDoc.id);
+    // a reply this page is streaming stays the same object (its follower writes into it)
+    if (local) {
+      const live = new Map(local.messages.filter((m) => followers.has(m)).map((m) => [m.id, m]));
+      if (live.size) serverDoc.messages = serverDoc.messages.map((m) => {
+        const mine = live.get(m.id);
+        return mine && (!m.jobId || m.jobId === mine.jobId) ? mine : m;
+      });
+    }
     if (local) {
       for (const k of Object.keys(local)) if (k !== "_loaded") delete local[k];
       Object.assign(local, serverDoc, { _loaded: true });
@@ -227,6 +235,7 @@
         const r = await window.Api.putChat(chat);
         if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Qwen"; return; }
         chat = adopt(r.conflict);
+        if (chat === current) { renderThread(); followAll(chat); updateBusy(); }
       }
       throw new Error("This chat keeps changing on another device. Try again.");
     } catch (e) { toast(e.message, { error: true }); refreshList(); }
@@ -392,7 +401,7 @@
     // body
     if (full || (m.content || "").length !== wrap._len) {
       wrap._len = (m.content || "").length;
-      p.body.innerHTML = window.renderMarkdown(m.content || "");
+      p.body.innerHTML = window.renderMarkdown(m.content || "", { images: imagesOf(m) });
       window.enhanceMarkdown(p.body, { final: !m.streaming });
     }
     p.body.className = "body" + (m.streaming ? " pending" : "");
@@ -412,6 +421,17 @@
         p.foot.append(actionsFor(m, isLast));
       }
     }
+  }
+
+  // image URL -> signed proxy address, for pictures this reply's tools returned
+  function imagesOf(m) {
+    const map = new Map();
+    const key = window.Embeds.urlKey;
+    for (const st of m.steps || []) for (const it of st.media || []) {
+      if (it.image && it.image_p) map.set(key(it.image), it.image_p);
+      if (it.thumbnail && it.thumbnail_p) map.set(key(it.thumbnail), it.thumbnail_p);
+    }
+    return map;
   }
 
   function sourcesOf(m) {
@@ -601,6 +621,7 @@
         }
         m.jobId = r.id;
         upsertMeta(chat); renderList();
+        if (m.cancelRequested) { delete m.cancelRequested; stop(m); }
         follow(chat, m);
         return;
       } catch (err) {
@@ -655,7 +676,7 @@
   async function mutateLocal(chat) {
     try {
       const r = await window.Api.putChat(chat);
-      if (r.conflict) { adopt(r.conflict); if (chat === current) renderThread(); }
+      if (r.conflict) { adopt(r.conflict); if (chat === current) { renderThread(); followAll(chat); updateBusy(); } }
       upsertMeta(chat);
     } catch (e) { toast(e.message, { error: true }); }
   }
@@ -817,6 +838,7 @@
   }
 
   async function stop(m) {
+    if (!m.jobId) { m.cancelRequested = true; return; }  // sent once the reply has an id
     const f = followers.get(m);
     try {
       const r = await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });

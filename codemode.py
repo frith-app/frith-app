@@ -172,6 +172,40 @@ def _project_arg(p):
     return None
 
 
+_REMOTE = re.compile(r"(?:github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+
+
+def _git(path, *args):
+    try:
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def repo_info(path):
+    """{"repo": "owner/name" for a GitHub remote (else the remote's last part), "branch": ...}, None when not a repo."""
+    url = _git(path, "config", "--get", "remote.origin.url")
+    repo = None
+    if url:
+        m = _REMOTE.search(url)
+        repo = m.group(1) if m else re.sub(r"\.git$", "", url.rstrip("/").split("/")[-1].split(":")[-1]) or None
+    branch = _git(path, "symbolic-ref", "--short", "-q", "HEAD") if (url or _git(path, "rev-parse", "--git-dir")) else None
+    return {"repo": repo, "branch": branch}
+
+
+def list_all(project_list, list_fn):
+    """Sessions of every project, newest first, each tagged with its project. A project whose
+    list fails is skipped (the others still show)."""
+    out = []
+    for p in project_list:
+        try:
+            out.extend(dict(i, project=p) for i in list_fn(p))
+        except (RuntimeError, code_bridge.DaemonDown):
+            continue
+    return sorted(out, key=lambda i: str(i.get("updatedAt") or ""), reverse=True)
+
+
 # ---------------------------------------------------------------- plugins
 def _settings_path():
     return os.path.join(code_home(), "settings.json")
@@ -292,6 +326,9 @@ def handle(h, method, path, query, email, owner, read_json):
     try:
         if method == "GET" and sub == "status":
             return _status(h) or True
+        if method == "GET" and sub == "sessions" and q1("project") == "all":
+            hub().daemon.call("GET", "/health", timeout=3)   # raises DaemonDown -> 503 when it's down
+            return h._json(200, {"sessions": list_all(projects(), _list_sessions)}) or True
         if method == "GET" and sub == "sessions":
             p = _project_arg(q1("project"))
             if not p:
@@ -309,7 +346,10 @@ def handle(h, method, path, query, email, owner, read_json):
             return h._json(200, {"id": s.id, "project": s.project}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
-            ok = hub().delete(m.group(1))
+            p = _project_arg(q1("project"))
+            if not p:
+                return h._json(400, {"error": "That folder isn't a Code project."}) or True
+            ok = hub().delete(m.group(1), p)
             return (h._json(200, {"ok": True}) if ok else
                     h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state)", sub)
@@ -376,7 +416,8 @@ def _status(h):
     except code_bridge.DaemonDown:
         pass
     h._json(200, {"up": up, "version": version,
-                  "projects": [{"path": p, "name": os.path.basename(p.rstrip("/")) or p} for p in projects()]})
+                  "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p}, **repo_info(p))
+                               for p in projects()]})
 
 
 def _put_projects(h, paths):
@@ -390,6 +431,10 @@ def _put_projects(h, paths):
         real = os.path.realpath(os.path.expanduser(p))
         if real not in clean:
             clean.append(real)
+    for a in clean:   # Qwen Code won't start with one project inside another
+        for b in clean:
+            if a != b and os.path.commonpath([a, b]) == a:
+                return h._json(400, {"error": f"{b} is inside {a}. Projects can't be inside each other."})
     _save_projects(clean)
     _restart_service()
     h._json(200, {"projects": clean})

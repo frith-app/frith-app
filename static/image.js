@@ -1,0 +1,734 @@
+// Image mode: WAI-Illustrious (SDXL) through the server's render queue.
+// Create (prompt, settings, LoRAs, live preview, queue) · Gallery · LoRAs (installed + Civitai).
+// Also provides window.renderImageStep(step) so chat shows Qwen's generate_image calls inline.
+(() => {
+  "use strict";
+  const root = document.getElementById("view-image");
+  if (!root) return;
+
+  // ---------------------------------------------------------------- helpers
+  function h(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k === "text") n.textContent = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "html") n.innerHTML = v;  // only ever used with static SVG strings
+      else n.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : String(c));
+    return n;
+  }
+  const $ = (s, r = root) => r.querySelector(s);
+  const toast = (t, o) => window.appShell?.toast ? window.appShell.toast(t, o) : console.log(t);
+  async function api(method, path, body) {
+    const init = { method, cache: "no-store", headers: {} };
+    if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
+    let r;
+    try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+    let data = null;
+    try { data = await r.json(); } catch {}
+    if (!r.ok) throw new Error(data?.error || `The server returned ${r.status}.`);
+    return data;
+  }
+  const fmtSecs = (s) => s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")} s`;
+  const fmtSize = (b) => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
+  const loraLabel = (n) => n.replace(/\.safetensors$/, "");
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    dice: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/></svg>',
+    down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+    trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+    left: '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
+    right: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+    copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
+    reuse: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0113.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 01-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  };
+  const iconBtn = (svg, label, onclick, cls = "") => h("button", { type: "button", class: "ib " + cls, title: label, "aria-label": label, html: svg, onclick });
+
+  // ---------------------------------------------------------------- state
+  let cfg = null;            // /api/image/config
+  let s = null;              // the user's image settings (synced as settings.image)
+  let snap = { jobs: [], downloads: [], avg_step_s: 3.8 };
+  let tab = "create";
+  let gallery = { items: [], more: true, loaded: false, loading: false, total: 0 };
+  let viewing = null;        // gallery item shown in the lightbox
+  let lastStage = null;      // job shown on the stage
+  let started = false;
+
+  const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed"];
+  function loadSettings() {
+    const fromServer = window.Api?.settings?.image;
+    let local = {};
+    try { local = JSON.parse(localStorage.getItem("qwen.image.v1")) || {}; } catch {}
+    s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {});
+    if (!Array.isArray(s.loras)) s.loras = [];
+    const have = new Set(cfg.loras.map((l) => l.name));
+    s.loras = s.loras.filter((l) => have.has(l.name));
+  }
+  let saveT = null;
+  function save() {
+    const out = {};
+    for (const k of SYNC_KEYS) out[k] = s[k];
+    try { localStorage.setItem("qwen.image.v1", JSON.stringify(out)); } catch {}
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { try { window.Api?.setSettings?.({ image: out }); } catch {} }, 600);
+  }
+
+  // ---------------------------------------------------------------- layout
+  root.innerHTML = "";
+  const tabs = h("nav", { class: "img-tabs", "aria-label": "Image sections" },
+    ["create", "gallery", "loras"].map((t) => h("button", { type: "button", "data-tab": t, onclick: () => go(t) },
+      { create: "Create", gallery: "Gallery", loras: "LoRAs" }[t])));
+  const createEl = h("div", { class: "img-create", "data-panel": "create" });
+  const galleryEl = h("div", { class: "img-gallery", "data-panel": "gallery", hidden: true });
+  const lorasEl = h("div", { class: "img-loras", "data-panel": "loras", hidden: true });
+  const lightbox = h("div", { class: "img-lightbox", hidden: true, role: "dialog", "aria-modal": "true", "aria-label": "Image" });
+  root.append(h("div", { class: "img-shell" }, tabs, createEl, galleryEl, lorasEl), lightbox);
+  createEl.append(h("p", { class: "img-loading", text: "Loading image settings…" }));
+
+  function go(t, sub) { location.hash = "image" + (t === "create" ? "" : "/" + t) + (sub ? "/" + sub : ""); }
+
+  function route() {
+    const hsh = location.hash;
+    if (!hsh.startsWith("#image")) return;
+    const parts = hsh.slice(1).split("/");
+    const t = ["gallery", "loras", "view"].includes(parts[1]) ? parts[1] : "create";
+    showTab(t === "view" ? "gallery" : t);
+    if (t === "view" && parts[2]) openViewer(decodeURIComponent(parts[2]));
+    else closeViewer(true);
+  }
+
+  function showTab(t) {
+    tab = t;
+    for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.tab === t));
+    createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras";
+    if (t === "gallery" && !gallery.loaded) loadGallery(true);
+    if (t === "loras") renderLoras();
+  }
+
+  // ---------------------------------------------------------------- start (lazily, the first time Image mode opens)
+  async function start() {
+    if (started) return;
+    started = true;
+    try {
+      cfg = await api("GET", "/api/image/config");
+    } catch (e) {
+      started = false;
+      createEl.innerHTML = "";
+      createEl.append(h("div", { class: "img-empty" }, h("h2", { text: "Image mode couldn't load." }), h("p", { text: e.message }),
+        h("button", { type: "button", class: "btn", onclick: () => start() }, "Try again")));
+      return;
+    }
+    loadSettings();
+    buildCreate();
+    follow();
+    api("POST", "/api/image/warm", {}).catch(() => {});
+    route();
+  }
+  window.addEventListener("modechange", (e) => {
+    if (e.detail?.mode === "image") { start(); if (started && cfg) api("POST", "/api/image/warm", {}).catch(() => {}); }
+  });
+  addEventListener("hashchange", () => { if (location.hash.startsWith("#image")) { start(); route(); } });
+  if (location.hash.startsWith("#image") || document.body.dataset.mode === "image") start();
+  window.Api?.onSettings?.((st) => {
+    // another device changed the image settings: take them unless the user is typing here
+    if (!cfg || !st?.image || document.activeElement?.closest?.("#view-image")) return;
+    const before = JSON.stringify(s);
+    Object.assign(s, st.image);
+    if (JSON.stringify(s) !== before) syncControls();
+  });
+
+  // ---------------------------------------------------------------- Create
+  let ctl = {};
+  function buildCreate() {
+    createEl.innerHTML = "";
+    // stage: the live preview / last image
+    const stage = h("section", { class: "stage", "aria-label": "Current image" },
+      h("div", { class: "stage-frame" },
+        h("img", { class: "stage-img", alt: "", hidden: true }),
+        h("div", { class: "stage-empty" }, h("p", { class: "stage-hint", text: "Your image appears here, sharpening with every step." })),
+        h("div", { class: "stage-bar", "aria-hidden": "true" }, h("span"))),
+      h("div", { class: "stage-meta" },
+        h("p", { class: "stage-status", role: "status" }),
+        h("div", { class: "stage-actions" })));
+    ctl.stage = stage;
+
+    // composer
+    const prompt = h("textarea", { class: "img-prompt", rows: 4, placeholder: "1girl, silver hair, school uniform, cherry blossoms, wind, looking at viewer",
+      "aria-label": "Prompt", spellcheck: "false" });
+    prompt.value = s.prompt || "";
+    prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
+    prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
+    const count = h("select", { class: "count", "aria-label": "How many images" },
+      [1, 2, 3, 4, 6, 8].map((n) => h("option", { value: n }, n === 1 ? "1 image" : `${n} images`)));
+    count.value = s.count || 1;
+    count.addEventListener("change", () => { s.count = +count.value; save(); updateGenerate(); });
+    const genBtn = h("button", { type: "button", class: "btn primary gen", onclick: generate }, "Generate");
+    const eta = h("p", { class: "gen-eta" });
+    ctl.prompt = prompt; ctl.count = count; ctl.gen = genBtn; ctl.eta = eta;
+
+    // settings
+    const sizeChips = h("div", { class: "chips", role: "group", "aria-label": "Size" },
+      cfg.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "chip", "data-w": w, "data-h": hh,
+        title: `${w}×${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
+        h("span", { class: "shape", style: `aspect-ratio:${w}/${hh}` }), name)));
+    const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => (s.width = v));
+    const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
+    const steps = slider("Steps", 1, 60, 1, () => s.steps, (v) => (s.steps = v));
+    const cfgS = slider("CFG", 1, 15, 0.5, () => s.cfg, (v) => (s.cfg = v));
+    const sampler = selectEl("Sampler", cfg.samplers, () => s.sampler, (v) => (s.sampler = v), samplerName);
+    const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
+    const seedIn = h("input", { type: "number", class: "seed-in", min: 0, max: 4294967295, "aria-label": "Seed" });
+    const seedFix = h("input", { type: "checkbox", "aria-label": "Use a fixed seed" });
+    seedIn.addEventListener("change", () => { s.seed = Math.max(0, Math.floor(+seedIn.value || 0)); s.fixedSeed = true; save(); syncControls(); });
+    seedFix.addEventListener("change", () => { s.fixedSeed = seedFix.checked; if (s.fixedSeed && (s.seed ?? -1) < 0) s.seed = rand(); save(); syncControls(); });
+    const seedRow = h("div", { class: "field seed" }, h("span", { class: "lbl" }, "Seed"),
+      h("label", { class: "check" }, seedFix, "Fixed"), seedIn,
+      iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); }));
+    const neg = h("textarea", { class: "img-neg", rows: 2, "aria-label": "Negative prompt", spellcheck: "false" });
+    neg.value = s.negative || "";
+    neg.addEventListener("input", () => { s.negative = neg.value; save(); });
+    const qt = toggle("Add quality tags", `Appends “${cfg.quality_tags}”`, () => s.quality_tags, (v) => (s.quality_tags = v));
+    const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v));
+    const reset = h("button", { type: "button", class: "link", onclick: () => {
+      Object.assign(s, cfg.defaults, { loras: s.loras, fixedSeed: false }); save(); syncControls(); toast("Settings reset to the defaults.");
+    } }, "Reset to defaults");
+    ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS;
+    ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
+
+    const settings = h("details", { class: "panel settings", open: matchMedia("(min-width: 1000px)").matches || null },
+      h("summary", {}, h("span", { text: "Settings" }), h("span", { class: "sum" })),
+      h("div", { class: "panel-body" },
+        h("div", { class: "field" }, h("span", { class: "lbl" }, "Size"), sizeChips,
+          h("div", { class: "wh" }, wIn.el, h("span", { class: "times", text: "×" }), hIn.el)),
+        steps.el, cfgS.el, sampler.el, scheduler.el, seedRow,
+        h("label", { class: "field" }, h("span", { class: "lbl" }, "Negative prompt"), neg),
+        qt.el, sfw.el, reset));
+    ctl.settingsSum = settings.querySelector(".sum");
+
+    // LoRAs in use
+    const loraList = h("div", { class: "lora-active" });
+    const loraPick = h("select", { class: "lora-pick", "aria-label": "Add a LoRA" });
+    loraPick.addEventListener("change", () => {
+      const name = loraPick.value; loraPick.value = "";
+      if (!name || s.loras.some((l) => l.name === name)) return;
+      const info = cfg.loras.find((l) => l.name === name);
+      s.loras.push({ name, weight: info?.weight ?? 1 });
+      save(); renderActiveLoras();
+    });
+    const loras = h("details", { class: "panel loras-panel", open: true },
+      h("summary", {}, h("span", { text: "LoRAs" }), h("span", { class: "sum" })),
+      h("div", { class: "panel-body" }, loraList,
+        h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Get more from Civitai"))));
+    ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
+
+    // queue
+    const queue = h("section", { class: "queue", "aria-label": "Render queue" },
+      h("div", { class: "queue-head" }, h("h2", { text: "Queue" }),
+        h("div", { class: "queue-tools" },
+          h("button", { type: "button", class: "link", onclick: () => api("POST", "/api/image/queue/clear", {}).catch((e) => toast(e.message, { error: true })) }, "Cancel waiting"),
+          h("button", { type: "button", class: "link", onclick: () => api("POST", "/api/image/queue/clear", { finished: true }).catch((e) => toast(e.message, { error: true })) }, "Clear finished"))),
+      h("ol", { class: "queue-list" }));
+    ctl.queue = queue;
+
+    const composer = h("section", { class: "composer-img", "aria-label": "Prompt" },
+      prompt, h("div", { class: "gen-row" }, count, genBtn), eta);
+    createEl.append(h("div", { class: "create-side" }, composer, settings, loras),
+      h("div", { class: "create-main" }, stage, queue));
+    syncControls();
+    renderActiveLoras();
+    renderQueue();
+  }
+
+  const samplerName = (v) => ({ euler: "Euler", euler_ancestral: "Euler a", dpmpp_2m: "DPM++ 2M", dpmpp_2m_sde: "DPM++ 2M SDE",
+    dpmpp_sde: "DPM++ SDE", dpmpp_3m_sde: "DPM++ 3M SDE", dpmpp_2s_ancestral: "DPM++ 2S a", uni_pc: "UniPC", ddim: "DDIM",
+    heun: "Heun", lms: "LMS", lcm: "LCM", dpm_2: "DPM2", dpm_2_ancestral: "DPM2 a" }[v] || v);
+  const rand = () => Math.floor(Math.random() * 4294967295);
+
+  function numInput(label, min, max, step, get, set) {
+    const i = h("input", { type: "number", min, max, step, "aria-label": label, inputmode: "numeric" });
+    i.addEventListener("change", () => { let v = Math.round((+i.value || min) / step) * step; v = Math.min(max, Math.max(min, v)); set(v); save(); syncControls(); });
+    return { el: i, sync: () => { i.value = get(); } };
+  }
+  function slider(label, min, max, step, get, set) {
+    const r = h("input", { type: "range", min, max, step, "aria-label": label });
+    const n = h("input", { type: "number", min, max, step, class: "num", "aria-label": label });
+    const apply = (v) => { v = Math.min(max, Math.max(min, +v)); if (Number.isNaN(v)) return; set(v); save(); r.value = v; n.value = v; updateGenerate(); };
+    r.addEventListener("input", () => apply(r.value));
+    n.addEventListener("change", () => apply(n.value));
+    return { el: h("div", { class: "field slider" }, h("span", { class: "lbl" }, label), r, n), sync: () => { r.value = get(); n.value = get(); } };
+  }
+  function selectEl(label, opts, get, set, name = (v) => v) {
+    const sel = h("select", { "aria-label": label }, opts.map((o) => h("option", { value: o }, name(o))));
+    sel.addEventListener("change", () => { set(sel.value); save(); updateGenerate(); });
+    return { el: h("label", { class: "field" }, h("span", { class: "lbl" }, label), sel), sync: () => { sel.value = get(); } };
+  }
+  function toggle(label, hint, get, set) {
+    const c = h("input", { type: "checkbox" });
+    c.addEventListener("change", () => { set(c.checked); save(); });
+    return { el: h("label", { class: "field check-row" }, c, h("span", {}, label, h("small", { text: hint }))), sync: () => { c.checked = !!get(); } };
+  }
+
+  function syncControls() {
+    if (!ctl.prompt) return;
+    if (document.activeElement !== ctl.prompt) ctl.prompt.value = s.prompt || "";
+    if (document.activeElement !== ctl.neg) ctl.neg.value = s.negative || "";
+    ctl.count.value = s.count || 1;
+    for (const x of [ctl.wIn, ctl.hIn, ctl.steps, ctl.cfgS, ctl.sampler, ctl.scheduler, ctl.qt, ctl.sfw]) x.sync();
+    for (const b of ctl.sizeChips.children) b.setAttribute("aria-pressed", String(+b.dataset.w === s.width && +b.dataset.h === s.height));
+    ctl.seedFix.checked = !!s.fixedSeed;
+    ctl.seedIn.disabled = !s.fixedSeed;
+    ctl.seedIn.value = s.fixedSeed && s.seed >= 0 ? s.seed : "";
+    ctl.seedIn.placeholder = "Random";
+    ctl.settingsSum.textContent = `${s.width}×${s.height} · ${s.steps} steps · CFG ${s.cfg} · ${samplerName(s.sampler)}`;
+    renderActiveLoras();
+    updateGenerate();
+  }
+
+  function renderActiveLoras() {
+    if (!ctl.loraList) return;
+    ctl.loraList.innerHTML = "";
+    for (const l of s.loras) {
+      const info = cfg.loras.find((x) => x.name === l.name) || {};
+      const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": `${loraLabel(l.name)} weight` });
+      const n = h("output", { class: "w", text: (+l.weight).toFixed(2) });
+      r.addEventListener("input", () => { l.weight = +r.value; n.textContent = l.weight.toFixed(2); save(); });
+      const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "trig", title: "Add to prompt",
+        onclick: () => addToPrompt(t) }, t));
+      ctl.loraList.append(h("div", { class: "lora-row" },
+        h("div", { class: "lora-top" }, h("span", { class: "lora-name", text: info.title || loraLabel(l.name), title: l.name }),
+          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); })),
+        h("div", { class: "lora-weight" }, r, n),
+        trig.length ? h("div", { class: "trigs" }, trig) : null));
+    }
+    if (!s.loras.length) ctl.loraList.append(h("p", { class: "muted small", text: cfg.loras.length ? "None in use." : "No LoRAs installed yet." }));
+    ctl.loraPick.innerHTML = "";
+    ctl.loraPick.append(h("option", { value: "" }, cfg.loras.length ? "Add a LoRA…" : "No LoRAs installed"));
+    for (const l of cfg.loras) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name }, l.title || loraLabel(l.name)));
+    ctl.loraPick.disabled = !cfg.loras.length;
+    ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : "";
+  }
+  function addToPrompt(t) {
+    const cur = (s.prompt || "").trim();
+    if (cur.toLowerCase().split(/\s*,\s*/).includes(t.toLowerCase())) return;
+    s.prompt = cur ? `${t}, ${cur}` : t;
+    ctl.prompt.value = s.prompt; save(); updateGenerate();
+  }
+
+  // estimated seconds for one image at the current settings
+  function estimate(p) {
+    const px = (p.width * p.height) / (1280 * 1280);
+    return p.steps * (snap.avg_step_s || 3.8) * px + 2.5;
+  }
+  function queueSeconds() {
+    let t = 0;
+    for (const j of snap.jobs) {
+      if (j.status === "running") t += Math.max(0, (j.steps - j.step)) * (snap.avg_step_s || 3.8) * (j.width * j.height) / 1638400 + 2.5;
+      else if (j.status === "queued") t += estimate({ width: j.width, height: j.height, steps: j.steps });
+    }
+    return t + (snap.others || 0) * 70;
+  }
+  function updateGenerate() {
+    if (!ctl.gen) return;
+    const n = +s.count || 1;
+    ctl.gen.disabled = !(s.prompt || "").trim();
+    ctl.gen.textContent = n > 1 ? `Generate ${n}` : "Generate";
+    const one = estimate(s), wait = queueSeconds();
+    ctl.eta.textContent = `About ${fmtSecs(one * n)}${n > 1 ? ` for ${n}` : ""}` + (wait > 1 ? `, after ${fmtSecs(wait)} of queued work` : "") +
+      ". ⌘↵ to generate.";
+  }
+
+  async function generate() {
+    const prompt = (s.prompt || "").trim();
+    if (!prompt) { ctl.prompt.focus(); return; }
+    const params = { prompt, width: s.width, height: s.height, steps: s.steps, cfg: s.cfg, sampler: s.sampler, scheduler: s.scheduler,
+      negative: s.negative, quality_tags: s.quality_tags, sfw: s.sfw, seed: s.fixedSeed ? s.seed : -1, loras: s.loras };
+    ctl.gen.disabled = true;
+    try {
+      const r = await api("POST", "/api/image/jobs", { params, count: +s.count || 1 });
+      if (!s.fixedSeed) s.lastSeed = r.seed;
+    } catch (e) { toast(e.message, { error: true }); }
+    finally { updateGenerate(); }
+  }
+
+  // ---------------------------------------------------------------- live state from the server
+  async function follow() {
+    let failures = 0;
+    for (;;) {
+      try {
+        const r = await fetch("/api/image/stream", { cache: "no-store" });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const reader = r.body.getReader(), dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          failures = 0;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, i); buf = buf.slice(i + 2);
+            const line = block.split("\n").find((l) => l.startsWith("data:"));
+            if (line) { try { onSnapshot(JSON.parse(line.slice(5))); } catch (e) { console.error(e); } }
+          }
+        }
+      } catch {}
+      failures++;
+      await new Promise((res) => { const t = setTimeout(res, Math.min(1000 * 2 ** Math.min(failures, 4), 15000)); wake = () => { clearTimeout(t); res(); }; });
+    }
+  }
+  let wake = () => {};
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); });
+
+  const seenDone = new Set();
+  function onSnapshot(d) {
+    const prevDl = snap.downloads || [];
+    snap = d;
+    for (const j of d.jobs) {
+      if (j.status === "done" && j.image && !seenDone.has(j.id)) {
+        seenDone.add(j.id);
+        if (gallery.loaded && !gallery.items.some((x) => x.id === j.image.id)) {
+          gallery.items.unshift({ id: j.image.id, width: j.image.w, height: j.image.h, prompt: j.prompt, seed: j.seed, loras: j.loras, created: j.finished, _partial: true });
+          gallery.total++;
+          if (tab === "gallery") renderGallery();
+        }
+      }
+    }
+    // a LoRA finished downloading: refresh the installed list
+    const finishedDl = (d.downloads || []).some((x) => x.status === "done" && prevDl.some((p) => p.id === x.id && p.status === "downloading"));
+    if (finishedDl) refreshLoras();
+    renderQueue(); renderStage(); updateGenerate();
+    if (tab === "loras") renderDownloads();
+  }
+
+  function renderStage() {
+    if (!ctl.stage) return;
+    const running = snap.jobs.find((j) => j.status === "running");
+    const recent = [...snap.jobs].reverse().find((j) => j.status === "done" && j.image);
+    const j = running || (lastStage && snap.jobs.find((x) => x.id === lastStage.id && x.status !== "queued")) || recent;
+    const img = $(".stage-img", ctl.stage), empty = $(".stage-empty", ctl.stage), bar = $(".stage-bar span", ctl.stage);
+    const status = $(".stage-status", ctl.stage), actions = $(".stage-actions", ctl.stage);
+    const frame = $(".stage-frame", ctl.stage);
+    if (!j) {
+      img.hidden = true; empty.hidden = false; bar.style.width = "0"; frame.classList.remove("live");
+      frame.style.aspectRatio = `${s.width} / ${s.height}`;
+      status.textContent = snap.loaded === false ? "The model loads when you generate (about 10 s the first time)." : "";
+      actions.innerHTML = ""; lastStage = null;
+      return;
+    }
+    frame.style.aspectRatio = `${j.width} / ${j.height}`;
+    const changedJob = lastStage?.id !== j.id;
+    lastStage = j;
+    empty.hidden = !!(j.preview_n || j.image) ? true : false;
+    if (j.status === "running") {
+      frame.classList.add("live");
+      if (j.preview_n && img.dataset.n !== `${j.id}:${j.preview_n}`) swapImg(img, `/api/image/jobs/${j.id}/preview?n=${j.preview_n}`, `${j.id}:${j.preview_n}`);
+      else if (!j.preview_n && changedJob) { img.hidden = true; empty.hidden = false; }
+      const frac = j.phase === "sampling" ? j.step / j.steps : j.phase === "decoding" || j.phase === "saving" ? 1 : 0;
+      bar.style.width = `${(frac * 100).toFixed(1)}%`;
+      const left = Math.max(0, j.steps - j.step) * (snap.avg_step_s || 3.8) * (j.width * j.height) / 1638400 + 2;
+      status.textContent = {
+        loading: "Loading the model…",
+        sampling: `Step ${j.step} of ${j.steps} · about ${fmtSecs(left)} left`,
+        decoding: "Finishing…", saving: "Saving…",
+      }[j.phase] || "Starting…";
+      actions.innerHTML = "";
+      actions.append(h("button", { type: "button", class: "btn", onclick: () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })) }, "Cancel"));
+    } else {
+      frame.classList.remove("live");
+      bar.style.width = "0";
+      if (j.status === "done" && j.image) {
+        const key = `img:${j.image.id}`;
+        if (img.dataset.n !== key) swapImg(img, `/api/image/files/${j.image.id}.png`, key);
+        status.textContent = `${j.width}×${j.height} · seed ${j.seed}` + (j.finished && j.started ? ` · ${fmtSecs(j.finished - j.started)}` : "");
+        actions.innerHTML = "";
+        actions.append(
+          h("button", { type: "button", class: "btn", onclick: () => go("view", j.image.id) }, "Open"),
+          h("button", { type: "button", class: "btn", title: "Keep this seed for the next image", onclick: () => { s.seed = j.seed; s.fixedSeed = true; save(); syncControls(); toast(`Seed ${j.seed} kept.`); } }, "Keep seed"));
+      } else {
+        status.textContent = j.status === "error" ? (j.error || "The image failed.") : "Cancelled.";
+        status.classList.toggle("error", j.status === "error");
+        actions.innerHTML = "";
+        if (!j.preview_n) { img.hidden = true; empty.hidden = false; }
+        return;
+      }
+    }
+    status.classList.remove("error");
+  }
+
+  function swapImg(img, src, key) {
+    const pre = new Image();
+    pre.onload = () => { img.src = src; img.dataset.n = key; img.hidden = false; $(".stage-empty", ctl.stage).hidden = true; };
+    pre.src = src;
+    img.dataset.n = key;  // don't request the same frame twice
+  }
+
+  function renderQueue() {
+    if (!ctl.queue) return;
+    const list = $(".queue-list", ctl.queue);
+    const jobs = [...snap.jobs].reverse();
+    list.innerHTML = "";
+    ctl.queue.hidden = !jobs.length && !snap.others;
+    if (snap.others) list.append(h("li", { class: "q other" }, h("span", { class: "q-text", text: `${snap.others} image${snap.others > 1 ? "s" : ""} from another account ahead in line` })));
+    for (const j of jobs) {
+      const thumb = j.image ? h("img", { src: `/api/image/files/${j.image.id}.webp`, alt: "", loading: "lazy" })
+        : j.status === "running" && j.preview_n ? h("img", { src: `/api/image/jobs/${j.id}/preview?n=${j.preview_n}`, alt: "" })
+        : h("span", { class: "q-ph", style: `aspect-ratio:${j.width}/${j.height}` });
+      const state = {
+        queued: `Waiting · #${j.position}`, running: j.phase === "sampling" ? `Step ${j.step}/${j.steps}` : "Starting",
+        done: "Done", error: "Failed", cancelled: "Cancelled",
+      }[j.status];
+      const li = h("li", { class: `q ${j.status}` },
+        h("button", { type: "button", class: "q-thumb", "aria-label": j.image ? "Open image" : "Image not ready", disabled: !j.image || null,
+          onclick: () => j.image && go("view", j.image.id) }, thumb),
+        h("div", { class: "q-text" },
+          h("p", { class: "q-prompt", text: j.prompt, title: j.prompt }),
+          h("p", { class: "q-state" + (j.status === "error" ? " error" : ""), text: j.status === "error" ? `Failed: ${j.error}` : `${state} · ${j.width}×${j.height}${j.source === "chat" ? " · from chat" : ""}` })),
+        j.status === "queued" || j.status === "running"
+          ? iconBtn(ICON.x, "Cancel", () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })))
+          : null);
+      list.append(li);
+    }
+  }
+
+  // ---------------------------------------------------------------- Gallery
+  async function loadGallery(reset) {
+    if (gallery.loading) return;
+    gallery.loading = true;
+    if (reset) { gallery.items = []; gallery.more = true; }
+    try {
+      const before = !reset && gallery.items.length ? gallery.items[gallery.items.length - 1].id : "";
+      const d = await api("GET", `/api/image/gallery?limit=60${before ? "&before=" + encodeURIComponent(before) : ""}`);
+      gallery.items.push(...d.items.filter((x) => !gallery.items.some((y) => y.id === x.id)));
+      gallery.more = d.more; gallery.total = d.total; gallery.free = d.free_gb; gallery.loaded = true;
+    } catch (e) { toast(e.message, { error: true }); }
+    gallery.loading = false;
+    renderGallery();
+    if (viewing && viewing._pending) openViewer(viewing.id);
+  }
+
+  function renderGallery() {
+    galleryEl.innerHTML = "";
+    galleryEl.append(h("div", { class: "gal-head" },
+      h("p", { class: "muted", text: gallery.loaded ? `${gallery.total} image${gallery.total === 1 ? "" : "s"}${gallery.free != null ? ` · ${gallery.free} GB free on disk` : ""}` : "Loading…" })));
+    if (gallery.loaded && !gallery.items.length) {
+      galleryEl.append(h("div", { class: "img-empty" }, h("h2", { text: "No images yet." }),
+        h("p", { text: "Everything you generate, here or in chat, is kept here." }),
+        h("button", { type: "button", class: "btn primary", onclick: () => go("create") }, "Create an image")));
+      return;
+    }
+    const grid = h("div", { class: "gal-grid" });
+    for (const it of gallery.items) {
+      grid.append(h("button", { type: "button", class: "gal-item", style: `aspect-ratio:${it.width}/${it.height}`,
+        "aria-label": `Open: ${it.prompt}`, onclick: () => go("view", it.id) },
+        h("img", { src: `/api/image/files/${it.id}.webp`, alt: "", loading: "lazy", decoding: "async" })));
+    }
+    galleryEl.append(grid);
+    if (gallery.more) galleryEl.append(h("div", { class: "gal-more" }, h("button", { type: "button", class: "btn", onclick: () => loadGallery(false) }, "Load more")));
+  }
+
+  async function openViewer(id) {
+    let it = gallery.items.find((x) => x.id === id);
+    if (!it || it._partial) {
+      try { it = Object.assign(it || {}, await api("GET", `/api/image/gallery/${encodeURIComponent(id)}`)); delete it._partial; }
+      catch (e) { toast(e.message, { error: true }); return; }
+    }
+    viewing = it;
+    const idx = gallery.items.findIndex((x) => x.id === id);
+    const prev = idx > 0 ? gallery.items[idx - 1] : null, next = idx >= 0 && idx < gallery.items.length - 1 ? gallery.items[idx + 1] : null;
+    const loras = (it.loras || []).map((l) => `${loraLabel(l.name)} ${l.weight}`).join(", ");
+    const rows = [["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg], ["Sampler", `${samplerName(it.sampler)} · ${it.scheduler}`],
+      ["Seed", it.seed], ["LoRAs", loras || "None"], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
+    lightbox.innerHTML = "";
+    lightbox.append(
+      h("div", { class: "lb-scrim", onclick: () => closeViewer() }),
+      h("figure", { class: "lb-figure" },
+        h("img", { src: `/api/image/files/${it.id}.png`, alt: it.prompt || "", style: `aspect-ratio:${it.width}/${it.height}` }),
+        prev ? iconBtn(ICON.left, "Previous image", () => go("view", prev.id), "lb-prev") : null,
+        next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-next") : null),
+      h("aside", { class: "lb-info" },
+        h("div", { class: "lb-top" }, iconBtn(ICON.x, "Close", () => closeViewer(), "lb-close")),
+        h("p", { class: "lb-prompt", text: it.prompt }),
+        it.negative ? h("p", { class: "lb-neg" }, h("span", { class: "muted", text: "Negative: " }), it.negative) : null,
+        h("dl", { class: "lb-params" }, rows.filter((r) => r[1] !== "" && r[1] != null).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: String(v) })])),
+        h("div", { class: "lb-actions" },
+          h("button", { type: "button", class: "btn primary", onclick: () => reuse(it, true) }, "Use these settings"),
+          h("button", { type: "button", class: "btn", onclick: () => reuse(it, false) }, "Use prompt only"),
+          h("a", { class: "btn", href: `/api/image/files/${it.id}.png?download=1`, download: `${it.id}.png` }, h("span", { html: ICON.down }), "Download"),
+          h("button", { type: "button", class: "btn", onclick: async (e) => { await copyText(it.prompt); e.target.closest("button").textContent = "Copied"; } }, "Copy prompt"),
+          h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete"))));
+    lightbox.hidden = false;
+    document.body.classList.add("img-lb-open");
+    $(".lb-close", lightbox)?.focus({ preventScroll: true });
+  }
+  function closeViewer(fromRoute) {
+    if (lightbox.hidden) return;
+    lightbox.hidden = true; lightbox.innerHTML = ""; viewing = null;
+    document.body.classList.remove("img-lb-open");
+    if (!fromRoute) go("gallery");
+  }
+  addEventListener("keydown", (e) => {
+    if (lightbox.hidden) return;
+    if (e.key === "Escape") { e.preventDefault(); closeViewer(); }
+    if (e.key === "ArrowLeft") $(".lb-prev", lightbox)?.click();
+    if (e.key === "ArrowRight") $(".lb-next", lightbox)?.click();
+  });
+  function reuse(it, all) {
+    s.prompt = it.prompt;
+    if (all) {
+      Object.assign(s, { width: it.width, height: it.height, steps: it.steps, cfg: it.cfg, sampler: it.sampler, scheduler: it.scheduler,
+        negative: it.negative, quality_tags: it.quality_tags, sfw: it.sfw, seed: it.seed, fixedSeed: true });
+      const have = new Set(cfg.loras.map((l) => l.name));
+      s.loras = (it.loras || []).filter((l) => have.has(l.name));
+      if ((it.loras || []).length > s.loras.length) toast("Some LoRAs from that image aren't installed anymore.");
+    }
+    save(); syncControls(); go("create");
+  }
+  async function del(it) {
+    if (!confirm("Delete this image? This can't be undone.")) return;
+    try {
+      await api("DELETE", `/api/image/gallery/${encodeURIComponent(it.id)}`);
+      const i = gallery.items.findIndex((x) => x.id === it.id);
+      const nextIt = gallery.items[i + 1] || gallery.items[i - 1];
+      if (i >= 0) gallery.items.splice(i, 1);
+      gallery.total = Math.max(0, gallery.total - 1);
+      renderGallery();
+      if (nextIt) go("view", nextIt.id); else closeViewer();
+      toast("Image deleted.");
+    } catch (e) { toast(e.message, { error: true }); }
+  }
+  async function copyText(t) {
+    try { await navigator.clipboard.writeText(t); }
+    catch { const ta = h("textarea"); ta.value = t; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+  }
+
+  // ---------------------------------------------------------------- LoRAs
+  let civ = { q: "", items: null, loading: false, nsfw: false };
+  async function refreshLoras() {
+    try {
+      const d = await api("GET", "/api/image/loras");
+      cfg.loras = d.loras;
+      renderActiveLoras();
+      if (tab === "loras") renderLoras();
+    } catch {}
+  }
+
+  function renderLoras() {
+    if (!cfg) return;
+    lorasEl.innerHTML = "";
+    const src = h("input", { type: "text", class: "civ-src", placeholder: "civitai.com/models/… link or model id", "aria-label": "Civitai link or model id" });
+    const addBtn = h("button", { type: "submit", class: "btn primary" }, "Add LoRA");
+    const addForm = h("form", { class: "civ-add", onsubmit: async (e) => {
+      e.preventDefault();
+      const v = src.value.trim(); if (!v) return;
+      addBtn.disabled = true;
+      try { const d = await api("POST", "/api/image/loras", { source: v }); src.value = ""; if (d.already) toast(`${d.title} is already installed.`); }
+      catch (err) { toast(err.message, { error: true }); }
+      addBtn.disabled = false;
+    } }, src, addBtn);
+    const q = h("input", { type: "search", placeholder: "Search Civitai for a character, style or concept", "aria-label": "Search Civitai", value: civ.q });
+    const nsfw = h("label", { class: "check" }, h("input", { type: "checkbox", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
+    const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, nsfw, h("button", { type: "submit", class: "btn" }, "Search"));
+    const installed = h("ul", { class: "lora-installed" });
+    for (const l of cfg.loras) {
+      installed.append(h("li", {},
+        l.preview ? h("img", { src: `/api/image/loras/${encodeURIComponent(l.name)}/preview`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" }),
+        h("div", { class: "li-text" },
+          h("p", { class: "li-title" }, l.url ? h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.title }) : l.title),
+          h("p", { class: "muted small", text: [l.base_model, fmtSize(l.size), l.trigger_words.length ? `Triggers: ${l.trigger_words.slice(0, 5).join(", ")}` : "No trigger words"].filter(Boolean).join(" · ") })),
+        h("div", { class: "li-actions" },
+          h("button", { type: "button", class: "btn", disabled: s.loras.some((x) => x.name === l.name) || null, onclick: () => {
+            s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`${l.title} added to your settings.`);
+          } }, s.loras.some((x) => x.name === l.name) ? "In use" : "Use"),
+          iconBtn(ICON.trash, `Delete ${l.title}`, async () => {
+            if (!confirm(`Delete the LoRA “${l.title}” from this Mac? You can download it again later.`)) return;
+            try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA deleted."); }
+            catch (e) { toast(e.message, { error: true }); }
+          }))));
+    }
+    lorasEl.append(
+      h("section", { class: "lora-sec" }, h("h2", { text: "Add from Civitai" }),
+        h("p", { class: "muted", text: "Paste a model link or id. Illustrious, NoobAI and SDXL LoRAs work; files are checked against Civitai’s checksum." + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key in ~/.config/qwen4/civitai-api-key.") }),
+        addForm, h("div", { class: "downloads" }), searchForm, h("div", { class: "civ-results" })),
+      h("section", { class: "lora-sec" }, h("h2", { text: `Installed (${cfg.loras.length})` }),
+        cfg.loras.length ? installed : h("p", { class: "muted", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." })));
+    renderDownloads();
+    renderCivitai();
+  }
+
+  function renderDownloads() {
+    const box = $(".downloads", lorasEl);
+    if (!box) return;
+    box.innerHTML = "";
+    for (const d of snap.downloads || []) {
+      const pct = d.size ? Math.min(100, (100 * d.done_bytes) / d.size) : 0;
+      box.append(h("div", { class: `dl ${d.status}` },
+        h("div", { class: "dl-text" }, h("span", { text: d.title }),
+          h("span", { class: "muted small", text: d.status === "downloading" ? `${fmtSize(d.done_bytes)} of ${fmtSize(d.size)}` : d.status === "done" ? "Installed" : d.error })),
+        d.status === "downloading" ? h("progress", { max: 100, value: pct.toFixed(0) }) :
+          iconBtn(ICON.x, "Dismiss", () => api("DELETE", `/api/image/downloads/${d.id}`).catch(() => {}))));
+    }
+  }
+
+  async function search(q) {
+    civ.q = q.trim(); if (!civ.q) return;
+    civ.loading = true; renderCivitai();
+    try { civ.items = (await api("GET", `/api/image/civitai/search?q=${encodeURIComponent(civ.q)}${civ.nsfw ? "&nsfw=1" : ""}`)).items; }
+    catch (e) { toast(e.message, { error: true }); civ.items = []; }
+    civ.loading = false; renderCivitai();
+  }
+  function renderCivitai() {
+    const box = $(".civ-results", lorasEl);
+    if (!box) return;
+    box.innerHTML = "";
+    if (civ.loading) { box.append(h("p", { class: "muted", text: "Searching Civitai…" })); return; }
+    if (!civ.items) return;
+    if (!civ.items.length) { box.append(h("p", { class: "muted", text: `No compatible LoRAs found for “${civ.q}”.` })); return; }
+    const installed = new Set(cfg.loras.map((l) => l.url));
+    for (const r of civ.items) {
+      const img = r.thumb ? h("img", { src: `/api/image/civitai/thumb?u=${encodeURIComponent(r.thumb)}`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" });
+      const have = installed.has(r.url);
+      box.append(h("article", { class: "civ-card" }, img,
+        h("div", { class: "civ-text" },
+          h("p", { class: "li-title" }, h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", text: r.name })),
+          h("p", { class: "muted small", text: [r.base_model, r.version, r.downloads != null ? `${r.downloads.toLocaleString()} downloads` : ""].filter(Boolean).join(" · ") }),
+          r.trigger_words.length ? h("p", { class: "small", text: `Triggers: ${r.trigger_words.slice(0, 4).join(", ")}` }) : null),
+        h("button", { type: "button", class: "btn" + (have ? "" : " primary"), disabled: have || null, onclick: async (e) => {
+          e.target.disabled = true;
+          try { await api("POST", "/api/image/loras", { source: r.url }); } catch (err) { toast(err.message, { error: true }); e.target.disabled = false; }
+        } }, have ? "Installed" : "Add")));
+    }
+  }
+
+  // ---------------------------------------------------------------- chat: Qwen's generate_image steps
+  window.renderImageStep = (st) => {
+    const p = st.progress && typeof st.progress === "object" ? st.progress : null;
+    const im = st.image;
+    if (!im && !st.running && st.ok !== false) return null;
+    if (st.ok === false && !im) return null;  // generic failed step row explains the error
+    const fig = h("figure", { class: "img-step" + (st.running ? " live" : "") });
+    if (im) {
+      fig.style.setProperty("--ar", `${im.w} / ${im.h}`);
+      fig.append(h("a", { href: `#image/view/${encodeURIComponent(im.id)}`, class: "img-step-link", "aria-label": "Open in gallery" },
+        h("img", { src: `/api/image/files/${im.id}.webp`, srcset: `/api/image/files/${im.id}.webp 512w, /api/image/files/${im.id}.png 1280w`,
+          sizes: "(max-width: 700px) 90vw, 30rem", alt: st.args?.prompt || "Generated image", loading: "lazy" })));
+      fig.append(h("figcaption", {}, h("span", { text: st.summary || `${im.w}×${im.h}` }),
+        h("a", { href: `/api/image/files/${im.id}.png?download=1`, download: `${im.id}.png`, class: "img-step-dl" }, "Download")));
+      return fig;
+    }
+    const ar = p && snapJob(p.job);
+    fig.style.setProperty("--ar", ar ? `${ar.width} / ${ar.height}` : "1 / 1");
+    const frame = h("div", { class: "img-step-frame" });
+    if (p?.job && p.preview_n) frame.append(h("img", { src: `/api/image/jobs/${p.job}/preview?n=${p.preview_n}`, alt: "" }));
+    if (p?.steps) frame.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${(100 * (p.step || 0) / p.steps).toFixed(1)}%` })));
+    fig.append(frame);
+    const msg = !p ? "Preparing the image…" : p.status === "queued" ? `Waiting in the image queue${p.position ? ` (#${p.position})` : ""}…`
+      : p.phase === "sampling" ? `Drawing · step ${p.step} of ${p.steps}` : p.phase === "loading" ? "Loading the image model…" : "Finishing…";
+    fig.append(h("figcaption", {}, h("span", { text: msg })));
+    return fig;
+  };
+  const snapJob = (id) => snap.jobs.find((j) => j.id === id);
+})();

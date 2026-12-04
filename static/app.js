@@ -5,7 +5,7 @@
   const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const els = {
-    drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), search: $("#chatSearch"), userLine: $("#userLine"),
+    drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effort: $("#effort"),
     profile: $("#profileSel"), profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
@@ -48,6 +48,8 @@
   // ---------------------------------------------------------------- profiles
   const profilesList = () => { const ps = S().profiles; return Array.isArray(ps) && ps.length ? ps : [{ id: "normal", name: "Normal", lora: 0 }]; };
   const profileById = (id) => { const ps = profilesList(); return ps.find((p) => p.id === id) || ps[0]; };
+  // The profile shown in the sidebar: its chats are listed, and new chats start in it.
+  const modeId = () => profileById(S().defaults?.profile).id;
   // The profile a chat uses. A new chat takes the one picked next to the message box; older chats
   // (from before profiles) count as Uncensored if their latest reply used it (as the server decides).
   function chatProfile(chat) {
@@ -131,6 +133,7 @@
       els.dot.title = c.online ? "Model is running" : "Model server is not responding";
       els.model.textContent = c.model || "Qwen";
       loraAvailable = !!c.lora_available;
+      paintControls();
       els.userLine.textContent = c.user || "This Mac";
       els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
     } catch (e) {
@@ -167,7 +170,9 @@
     const now = Date.now(), day = 864e5;
     const q = els.search.value.trim().toLowerCase();
     const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
+    const mode = modeId(), separate = profilesList().length > 1;
     for (const c of [...list].sort((a, b) => b.updated - a.updated)) {
+      if (separate && profileById(c.profile).id !== mode) continue;
       if (q && !(c.title || "").toLowerCase().includes(q)) continue;
       const age = now - c.updated;
       groups[c.pinned ? 0 : age < day ? 1 : age < 7 * day ? 2 : 3][1].push(c);
@@ -178,7 +183,9 @@
       els.chatList.append(el("div", "chat-group", label));
       for (const c of items) els.chatList.append(chatRow(c));
     }
-    if (!els.chatList.children.length) els.chatList.append(el("p", "chat-none", q ? "No chats match." : "Your chats will appear here."));
+    if (!els.chatList.children.length) {
+      els.chatList.append(el("p", "chat-none", q ? "No chats match." : separate ? `No ${profileById(mode).name} chats yet.` : "Your chats will appear here."));
+    }
   }
 
   function chatRow(c) {
@@ -192,11 +199,7 @@
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
     tools.append(pin, ren, del);
-    row.append(a);
-    // chats of any profile but the first are marked with its name
-    const ps = profilesList(), p = c.profile && ps.find((x) => x.id === c.profile);
-    if (p && p.id !== ps[0].id) row.append(el("span", "chat-profile" + (p.lora > 0 ? " spicy" : ""), p.name));
-    row.append(tools);
+    row.append(a, tools);
     return row;
   }
 
@@ -305,12 +308,14 @@
   async function openChat(id) {
     const cached = docs.get(id);
     current = cached || { id, title: list.find((c) => c.id === id)?.title || "", messages: [], _loading: true };
+    followMode(current);
     renderThread(); renderList(); closeDrawer(); updateBusy();
     scrollToBottom(true);
     try {
       const d = await loadDoc(id);
       if (location.hash !== "#c=" + id) return;
       current = d;
+      followMode(d);
       document.title = d.title || "Qwen";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
@@ -319,6 +324,47 @@
       else if (!cached) { current._error = e.message; renderThread(); }
     }
   }
+
+  // An open chat belongs to one profile: the sidebar switches to it, so the list shows its neighbours.
+  function followMode(chat) {
+    if (!chat?.messages?.length) return;
+    const id = chatProfile(chat).id;
+    if (id !== modeId()) setDefault({ profile: id });
+  }
+
+  function switchMode(id) {
+    if (id === modeId()) return;
+    setDefault({ profile: id });
+    if (current?.messages?.length && chatProfile(current).id !== id) newChat();
+  }
+
+  function paintModes() {
+    const ps = profilesList(), mode = modeId();
+    els.modes.hidden = ps.length < 2;
+    const sig = ps.map((p) => `${p.id}:${p.name}:${p.lora > 0 && loraAvailable}`).join("|") + "@" + mode;
+    if (els.modes.dataset.sig === sig) return;
+    const hadFocus = els.modes.contains(document.activeElement);
+    els.modes.dataset.sig = sig;
+    els.modes.replaceChildren(...ps.map((p) => {
+      const b = el("button", "mode-btn" + (p.lora > 0 && loraAvailable ? " spicy" : ""), p.name);
+      b.type = "button"; b.dataset.id = p.id;
+      b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(p.id === mode));
+      b.tabIndex = p.id === mode ? 0 : -1;
+      b.onclick = () => switchMode(p.id);
+      return b;
+    }));
+    const on = els.modes.querySelector('[aria-checked="true"]');
+    if (hadFocus) on?.focus();
+  }
+  els.modes.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const ps = profilesList();
+    const i = ps.findIndex((p) => p.id === modeId());
+    switchMode(ps[(i + step + ps.length) % ps.length].id);
+    els.modes.querySelector('[aria-checked="true"]')?.focus();  // keep the keyboard here, not in the new chat's message box
+  });
 
   function newChat({ keepHash = false } = {}) {
     current = null;
@@ -912,6 +958,7 @@
     const d = S().defaults || {};
     els.effort.value = d.effort || "high";
     els.web.setAttribute("aria-pressed", String(d.web !== false));
+    paintModes();
     // profile: chosen for a new chat; an open chat shows its own, fixed
     const ps = profilesList();
     els.profilePill.hidden = ps.length < 2;
@@ -1091,10 +1138,10 @@
     if (!current) renderThread();
     updateBusy(); autosize();
 
-    window.Api.onSettings(() => { applyDisplay(); paintControls(); if (!current?.messages?.length) updateGreeting(); });
+    window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); if (!current?.messages?.length) updateGreeting(); });
     refreshConfig();
     setInterval(refreshConfig, 60000);
-    try { await window.Api.loadSettings(); }
+    try { await window.Api.loadSettings(); followMode(current); }
     catch (e) { if (e.signedOut) noteSignedOut(); }
 
     // chats that only existed in this browser move to the account, once

@@ -134,7 +134,7 @@
   function profilesSection() {
     const sec = el("section", "set-section");
     sec.append(el("h2", null, "Profiles"),
-      el("p", "field-hint", "Each profile has its own instructions, knowledge and memory. Choose one for a new chat next to the message box; a chat keeps the profile it started with."));
+      el("p", "field-hint", "Each profile has its own chats, instructions, knowledge and memory. Switch between them at the top of the chat list; a chat keeps the profile it started with."));
     const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
     sec.append(tabs, editor);
 

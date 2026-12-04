@@ -661,16 +661,21 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { 
 .profile-pill.spicy .ico { color: var(--accent); }
 .profile-pill.locked select { cursor: default; opacity: 1; color: var(--muted); }
 .profile-pill[hidden] { display: none; }
-.chat-item { position: relative; }
-/* sits where the row's hover buttons appear, and gives way to them */
-.chat-profile {
-  position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); pointer-events: none;
-  max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: .02rem .45rem; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg, transparent);
-  font-size: .72rem; color: var(--muted);
+/* sidebar: which profile's chats are shown (and where new chats start) */
+.profile-modes {
+  display: flex; gap: .15rem; margin: .5rem 0 0; padding: .2rem;
+  border-radius: .75rem; background: var(--sunk);
+  flex-wrap: wrap;  /* many profiles wrap onto more rows, so every one stays in view */
 }
-.chat-profile.spicy { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); color: var(--accent); }
-.chat-item:hover .chat-profile, .chat-item.active .chat-profile { display: none; }
+.profile-modes[hidden] { display: none; }
+.mode-btn {
+  flex: 1 0 auto; border: 0; background: none; padding: .42rem .7rem; border-radius: .55rem;
+  font-size: .86rem; color: var(--muted); white-space: nowrap; cursor: pointer;
+}
+.mode-btn:hover { color: var(--ink); }
+.mode-btn[aria-checked="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.mode-btn.spicy[aria-checked="true"] { color: var(--accent); }
+.mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .profile-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .profile-editor { display: flex; flex-direction: column; gap: 1.15rem; padding: .2rem 0 0 .9rem; border-left: 2px solid var(--rule); }

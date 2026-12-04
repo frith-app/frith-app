@@ -96,11 +96,7 @@ def for_chat(settings, chat, upto=None):
     """The profile a chat continues with. Chats from before profiles had a per-reply Uncensored
     switch: they continue as Uncensored if their latest reply (before index upto) used it."""
     ps = all_of(settings)
-    pid = chat.get("profile")
-    if pid is None:
-        replies = [m for m in (chat.get("messages") or [])[:upto] if isinstance(m, dict) and m.get("role") == "assistant"]
-        if replies and replies[-1].get("lora") and any(p["id"] == "uncensored" for p in ps):
-            pid = "uncensored"
+    pid = store.chat_profile({**chat, "messages": (chat.get("messages") or [])[:upto]})
     return next((p for p in ps if p["id"] == pid), ps[0])
 
 

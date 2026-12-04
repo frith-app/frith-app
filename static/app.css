@@ -4,7 +4,7 @@
   --raised: #FCFBF8;
   --sunk: #EAE5DC;
   --ink: #26221E;
-  --muted: #716A61;
+  --muted: #6B645B;  /* 4.6:1 on --sunk, the darkest background it sits on */
   --rule: #DFD8CD;
   --accent: #4A3FB0;
   --accent-ink: #FFFFFF;

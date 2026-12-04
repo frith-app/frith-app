@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-12-04T17:05:08.193Z",
         "reason": "Claude triage: #statusDot in index.html is static (.status-dot has no animation); the only pulse is the cursor on a reply being written, which is live state"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "static/app.css"
+        ],
+        "createdAt": "2026-12-04T20:39:41.697Z",
+        "reason": "Claude triage: pre-existing loading shimmer on live Thinking/step labels (.thinking.live, .step.live), a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/index.html"
       }
     ]
   }

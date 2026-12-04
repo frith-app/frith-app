@@ -5,7 +5,8 @@
 - Runs each reply as a background job on the server, so generation continues
   when the browser closes, sleeps or loses its connection. Browsers follow a
   job's events and can reconnect at any point (GET .../events?from=N).
-- Adds the llama-server API key server-side (the browser never sees it)
+- Adds the llama-server API key server-side (the chat never sends it to the browser;
+  only accounts in api_key_viewers can read it, from Settings, for coding agents)
 - When Cloudflare Access is configured, verifies the Cf-Access-Jwt-Assertion
   header on every request and rejects anything without a valid token
   (defence in depth behind the Access policy at Cloudflare's edge)
@@ -16,7 +17,9 @@ Standard library only. Config: ~/.config/qwen4/webui.json
     "upstream": "http://127.0.0.1:8080",
     "cf_team_domain": "yourteam.cloudflareaccess.com",
     "cf_aud": "<Application Audience (AUD) tag>",
-    "require_access": true
+    "require_access": true,
+    "api_public_url": "https://api.example.com",   (optional) public address of the model API
+    "api_key_viewers": ["you@example.com"]         (optional) accounts shown the API key in Settings
   }
 
 Accounts: each Cloudflare Access email has its own settings, chats and files (store.py),
@@ -24,6 +27,8 @@ so they follow the user to every device. Without Access everything belongs to "l
 
 API (all JSON):
   GET  /api/config                     server status
+  GET  /api/api-key                    {"url", "key", "model"} for coding agents; accounts in
+                                       api_key_viewers only (404 for everyone else)
   GET  /api/settings | PUT (partial)   per-account settings; PUT merges top-level keys
   GET  /api/chats                      chat list {id, title, updated, pinned, rev}
   GET|PUT|DELETE /api/chats/<id>       one chat; PUT {"chat": doc, "rev": base} -> 409 + current if stale
@@ -89,7 +94,8 @@ ALLOWED_CHAT_FIELDS = {
 
 def load_config():
     cfg = {"listen": "127.0.0.1", "port": 8090, "upstream": "http://127.0.0.1:8080",
-           "cf_team_domain": "", "cf_aud": "", "require_access": False}
+           "cf_team_domain": "", "cf_aud": "", "require_access": False,
+           "api_public_url": "", "api_key_viewers": []}
     if os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH) as f:
             cfg.update(json.load(f))
@@ -100,6 +106,18 @@ CFG = load_config()
 with open(KEY_PATH) as f:
     API_KEY = f.readline().strip()
 UP = urllib.parse.urlsplit(CFG["upstream"])
+
+
+def read_api_key():
+    """The key as it is on disk now, so Settings shows a rotated key without a restart."""
+    with open(KEY_PATH) as f:
+        return f.readline().strip()
+
+
+def can_view_api_key(email):
+    """Only signed-in accounts listed in api_key_viewers see the model API key."""
+    viewers = {v.strip().lower() for v in CFG.get("api_key_viewers") or [] if isinstance(v, str)}
+    return bool(email) and email.strip().lower() in viewers
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
@@ -1064,6 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             return self._config(email)
+        if path == "/api/api-key":
+            return self._api_key(email)
         if path == "/api/settings":
             return self._json(200, ensure_settings(owner))
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
@@ -1314,7 +1334,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- model
     def _config(self, email):
         info = {"model": "Qwen4 35B", "lora_available": False, "user": email, "online": False,
-                "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}}
+                "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email)}
         try:
             st, _ = upstream_json("/v1/models")
             info["online"] = st == 200
@@ -1323,6 +1343,22 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         self._json(200, info)
+
+    def _api_key(self, email):
+        # 404 rather than 403: accounts that aren't allowed don't learn the endpoint exists.
+        if not can_view_api_key(email):
+            return self._json(404, {"error": "Not found."})
+        # A secret in a GET: refuse anything a browser marks as coming from another site.
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            return self._json(403, {"error": "Cross-site request refused."})
+        model = None
+        try:
+            st, models = upstream_json("/v1/models")
+            if st == 200 and isinstance(models, dict) and models.get("data"):
+                model = models["data"][0].get("id")
+        except OSError:
+            pass
+        self._json(200, {"url": CFG.get("api_public_url") or "", "key": read_api_key(), "model": model})
 
     def _start(self, email, owner):
         req = self._json_body()

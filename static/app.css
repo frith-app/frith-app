@@ -654,6 +654,13 @@ body[data-mode="image"] .chat-only { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
 .btn-row { display: flex; flex-wrap: wrap; gap: .5rem; }
 .account-line { margin-top: -.3rem; }
+.agent-fields { display: flex; flex-direction: column; gap: 1.15rem; }
+.copy-row { display: flex; align-items: center; gap: .5rem; }
+.copy-value {
+  flex: 1; min-width: 0; padding: .55rem .75rem; border-radius: .7rem; background: var(--sunk);
+  font-family: var(--mono); font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; user-select: all;
+}
+.copy-value.masked { user-select: none; color: var(--muted); letter-spacing: .05em; white-space: nowrap; overflow: hidden; }
 
 /* ---------- toast & drop ---------- */
 .toast {

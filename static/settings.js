@@ -81,8 +81,10 @@
     for (const [v, t] of [["off", "Off"], ["low", "Low"], ["high", "High"], ["xhigh", "Max"]]) { const o = el("option", null, t); o.value = v; effort.append(o); }
     effort.value = s.defaults?.effort || "high";
     effort.addEventListener("change", () => set("defaults", { effort: effort.value }));
+    const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount();
+      if (c.api_access) agents.load();
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     page.append(section("Replies",
@@ -96,6 +98,8 @@
       labelled("Reply text", choice("font", [["serif", "Serif"], ["sans", "Sans serif"]], d.font || "serif", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v }))));
+
+    page.append(agents);
 
     // data
     const exp = el("a", "btn-quiet", "Download all chats");
@@ -125,6 +129,71 @@
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
+
+  // ------------------------------------------------------------ coding agents
+  // Shown only to accounts the server lists in api_key_viewers (/api/config says api_access).
+  async function copy(text, done) {
+    try { await navigator.clipboard.writeText(text); window.appShell.toast(done); }
+    catch { window.appShell.toast("Couldn't copy. Show the value, then select and copy it.", { error: true }); }
+  }
+
+  function copyField(label, hint, value, secret = false) {
+    const f = el("div", "field");
+    f.append(el("span", "field-label", label));
+    if (hint) f.append(el("p", "field-hint", hint));
+    const row = el("div", "copy-row");
+    const v = el("code", "copy-value");
+    let shown = !secret;
+    const paint = () => { v.textContent = shown ? value : "•".repeat(24); v.classList.toggle("masked", !shown); };
+    paint();
+    row.append(v);
+    if (secret) {
+      const t = el("button", "btn-quiet", "Show"); t.type = "button"; t.setAttribute("aria-pressed", "false");
+      t.setAttribute("aria-label", `Show ${label.toLowerCase()}`);
+      t.onclick = () => { shown = !shown; paint(); t.textContent = shown ? "Hide" : "Show"; t.setAttribute("aria-pressed", String(shown)); };
+      row.append(t);
+    }
+    const c = el("button", "btn-quiet", "Copy"); c.type = "button"; c.setAttribute("aria-label", `Copy ${label.toLowerCase()}`);
+    c.onclick = () => copy(value, `Copied ${label.toLowerCase()}.`);
+    row.append(c);
+    f.append(row);
+    return f;
+  }
+
+  function agentsSection() {
+    const sec = el("section", "set-section");
+    sec.hidden = true;
+    const body = el("div", "agent-fields");
+    sec.append(el("h2", null, "Coding agents"),
+      el("p", "field-hint", "Use Qwen from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private."),
+      body);
+    let loaded = false;
+    sec.load = async () => {
+      if (loaded) return;
+      loaded = true; sec.hidden = false;
+      body.replaceChildren(el("p", "field-hint", "Loading…"));
+      let info;
+      try { info = await window.Api.req("GET", "/api/api-key"); }
+      catch (e) { loaded = false; body.replaceChildren(el("p", "field-hint", `Couldn't load the key: ${e.message}`)); return; }
+      const fields = [];
+      if (info.url) fields.push(copyField("Address", `Tools that speak the OpenAI API need ${info.url}/v1. Tools that speak the Anthropic API use it as is.`, info.url));
+      fields.push(copyField("API key", "Send it as a bearer token, or as x-api-key for the Anthropic API.", info.key, true));
+      if (info.model) fields.push(copyField("Model", null, info.model));
+      if (info.url) {
+        const env = [`ANTHROPIC_BASE_URL=${info.url}`, `ANTHROPIC_AUTH_TOKEN=${info.key}`]
+          .concat(info.model ? [`ANTHROPIC_MODEL=${info.model}`, `ANTHROPIC_SMALL_FAST_MODEL=${info.model}`] : []);
+        const cc = el("button", "btn-quiet", "Copy Claude Code setup"); cc.type = "button";
+        cc.onclick = () => copy(`export ${env.join(" ")}`, "Copied. Paste it into a terminal, then run claude.");
+        const box = el("div", "field");
+        const row = el("div", "btn-row"); row.append(cc);
+        box.append(el("span", "field-label", "Claude Code"),
+          el("p", "field-hint", "Copies an export line with the address, key and model. Paste it into a terminal before running claude."), row);
+        fields.push(box);
+      }
+      body.replaceChildren(...fields);
+    };
+    return sec;
+  }
 
   // ------------------------------------------------------------ profiles
   const profilesList = () => (Array.isArray(S().profiles) ? S().profiles : []);

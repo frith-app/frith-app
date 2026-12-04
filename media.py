@@ -1,0 +1,222 @@
+"""Media helpers for the Qwen web UI.
+
+proxy_image: fetches a remote image for the page (so the page's CSP can stay
+             img-src 'self', and the user's IP/cookies never reach image hosts).
+             Uses the SSRF-pinned opener from tools.py, accepts only real raster
+             images (checked by decoding them), can shrink them for thumbnails,
+             and caches the result on disk.
+ingest:      turns an uploaded file into something the model can use: images are
+             checked and re-encoded, PDFs / Word files / text are converted to text.
+"""
+import hashlib
+import io
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from xml.etree import ElementTree
+
+from PIL import Image, ImageOps
+from pypdf import PdfReader
+
+import tools
+
+MAX_IMAGE_DOWNLOAD = 12 * 1024 * 1024
+MAX_UPLOAD = 25 * 1024 * 1024
+CACHE_MAX_AGE_S = 7 * 86400
+IMAGE_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "GIF": "image/gif", "WEBP": "image/webp"}
+MODEL_IMAGE_SIDE = 1536
+
+TEXT_EXT = {
+    "txt", "md", "markdown", "rst", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
+    "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "php", "java",
+    "kt", "swift", "go", "rs", "c", "h", "cc", "cpp", "hpp", "m", "mm", "cs", "sh", "bash", "zsh", "fish", "sql",
+    "r", "lua", "pl", "dart", "scala", "vue", "svelte", "tex", "bib", "srt", "vtt", "env", "gitignore", "dockerfile",
+}
+
+
+class MediaError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- image proxy
+class ImageProxy:
+    def __init__(self, cache_dir):
+        self.dir = cache_dir
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+
+    def get(self, url, width=None):
+        """Returns (mime, bytes) for a public image URL, optionally shrunk to `width` px wide."""
+        url = (url or "").strip()
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https") or len(url) > 4000:
+            raise MediaError("not a web image address")
+        width = max(64, min(1600, int(width))) if width else None
+        key = hashlib.sha256(f"{url}|{width or 0}".encode()).hexdigest()
+        path = os.path.join(self.dir, key)
+        try:
+            with open(path + ".json") as f:
+                mime = json.load(f)["mime"]
+            with open(path, "rb") as f:
+                return mime, f.read()
+        except (OSError, ValueError, KeyError):
+            pass
+        data = self._download(url)
+        mime, data = _checked_image(data, width)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        with open(path + ".json", "w") as f:
+            json.dump({"mime": mime, "url": url}, f)
+        return mime, data
+
+    @staticmethod
+    def _download(url):
+        req = urllib.request.Request(url, headers={
+            "User-Agent": tools.UA, "Accept": "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+            "Referer": f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}/"})
+        try:
+            with tools._OPENER.open(req, timeout=15) as r:
+                data = r.read(MAX_IMAGE_DOWNLOAD + 1)
+        except tools.ToolError as e:
+            raise MediaError(str(e))
+        except urllib.error.HTTPError as e:
+            raise MediaError(f"image host answered {e.code}")
+        except Exception as e:
+            raise MediaError(f"could not load image: {type(e).__name__}")
+        if len(data) > MAX_IMAGE_DOWNLOAD:
+            raise MediaError("image is too large")
+        return data
+
+    def prune(self):
+        now = time.time()
+        for name in os.listdir(self.dir):
+            p = os.path.join(self.dir, name)
+            try:
+                if now - os.path.getmtime(p) > CACHE_MAX_AGE_S:
+                    os.remove(p)
+            except OSError:
+                pass
+
+
+def _checked_image(data, width=None):
+    """Decodes the bytes as an image (so nothing else, e.g. SVG/HTML, is ever served),
+    optionally shrinks it, and returns (mime, bytes)."""
+    try:
+        im = Image.open(io.BytesIO(data))
+        fmt = im.format
+        im.load()
+    except Exception:
+        raise MediaError("not an image")
+    if fmt not in IMAGE_FORMATS:
+        # e.g. AVIF/BMP/TIFF: re-encode to something every browser shows
+        return "image/jpeg", _encode(im, width, "JPEG")
+    animated = getattr(im, "is_animated", False)
+    if width and im.width > width and not animated:
+        return ("image/png", _encode(im, width, "PNG")) if fmt == "PNG" and im.mode in ("RGBA", "LA", "P") \
+            else ("image/jpeg", _encode(im, width, "JPEG"))
+    return IMAGE_FORMATS[fmt], data
+
+
+def _encode(im, width, fmt, max_side=None):
+    im = ImageOps.exif_transpose(im)
+    if width and im.width > width:
+        im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+    if max_side and max(im.size) > max_side:
+        im.thumbnail((max_side, max_side), Image.LANCZOS)
+    if fmt == "JPEG" and im.mode not in ("RGB", "L"):
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        im = im.convert("RGBA")
+        bg.paste(im, mask=im.split()[-1])
+        im = bg
+    out = io.BytesIO()
+    im.save(out, fmt, quality=86, optimize=True)
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------- uploads
+def _ext(name):
+    base = os.path.basename(name or "").lower()
+    if "." not in base:
+        return base  # e.g. "dockerfile"
+    return base.rsplit(".", 1)[1]
+
+
+def _docx_text(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("word/document.xml")
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    root = ElementTree.fromstring(xml)
+    paras = []
+    for p in root.iter(ns + "p"):
+        parts = []
+        for node in p.iter():
+            if node.tag == ns + "t" and node.text:
+                parts.append(node.text)
+            elif node.tag == ns + "tab":
+                parts.append("\t")
+            elif node.tag in (ns + "br", ns + "cr"):
+                parts.append("\n")
+        paras.append("".join(parts))
+    return "\n".join(paras).strip()
+
+
+def ingest(name, mime, data):
+    """Returns (kind, mime, bytes_to_store, text_or_None, meta) for an upload."""
+    if len(data) > MAX_UPLOAD:
+        raise MediaError(f"files can be up to {MAX_UPLOAD // (1024 * 1024)} MB")
+    name = (os.path.basename(name or "file") or "file")[:200]
+    ext = _ext(name)
+    mime = (mime or "").split(";")[0].strip().lower()
+    head = data[:8]
+
+    if mime.startswith("image/") or ext in ("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff"):
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+        except Exception:
+            raise MediaError("this image format can't be read here; try a JPEG or PNG")
+        w, h = im.size
+        out = _encode(im, None, "JPEG", max_side=MODEL_IMAGE_SIDE)
+        return "image", "image/jpeg", out, None, {"w": w, "h": h}
+
+    if mime == "application/pdf" or ext == "pdf" or head.startswith(b"%PDF-"):
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            pages = [f"[page {i + 1}]\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages)]
+        except Exception:
+            raise MediaError("this PDF can't be read")
+        text = "\n\n".join(pages).strip()
+        chars = sum(len(p) for p in pages) - 10 * len(pages)
+        meta = {"pages": len(pages)}
+        if chars < 20 * max(1, len(pages)):
+            meta["note"] = "This PDF has little or no text layer (it may be scanned), so only its text could be read."
+        return "document", "application/pdf", data, text, meta
+
+    if ext == "docx" or mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+        try:
+            text = _docx_text(data)
+        except Exception:
+            raise MediaError("this Word file can't be read")
+        return "document", mime or "application/octet-stream", data, text, {}
+
+    if mime.startswith("text/") or ext in TEXT_EXT or mime in ("application/json", "application/xml",
+                                                                "application/javascript", "application/x-sh"):
+        if b"\x00" in data[:4096]:
+            raise MediaError("this looks like a binary file, not text")
+        for enc in ("utf-8", "utf-16", "latin-1"):
+            try:
+                text = data.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        return "document", mime or "text/plain", data, text, {"lines": text.count("\n") + 1}
+
+    if mime.startswith("audio/"):
+        raise MediaError("audio isn't supported yet: the model can't listen to sound")
+    if mime.startswith("video/"):
+        raise MediaError("videos are read in the browser as still frames; this browser couldn't do that")
+    raise MediaError(f"can't read {ext or mime or 'this'} files yet (images, PDF, Word and text files work)")

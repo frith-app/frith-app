@@ -1,0 +1,198 @@
+"""Per-account storage for the Qwen web UI: settings, chats and uploaded files.
+
+An account is the Cloudflare Access email of the request ("local" when Access is off).
+Everything lives under ./data: app.db (sqlite) and files/<account-hash>/<file-id>.
+
+Chats are stored as whole JSON documents with a revision counter. A write must name
+the revision it was based on; a stale write is refused so one device never silently
+overwrites another's changes (the caller gets the current document back instead).
+"""
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+
+CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
+FILE_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
+MAX_CHAT_BYTES = 8 * 1024 * 1024
+MAX_SETTINGS_BYTES = 256 * 1024
+
+
+class Conflict(Exception):
+    def __init__(self, current):
+        self.current = current
+
+
+def owner_key(email):
+    return (email or "local").strip().lower()
+
+
+class Store:
+    def __init__(self, root):
+        self.root = root
+        self.files_dir = os.path.join(root, "files")
+        os.makedirs(self.files_dir, mode=0o700, exist_ok=True)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(os.path.join(root, "app.db"), check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS settings (
+                owner TEXT PRIMARY KEY, doc TEXT NOT NULL, updated REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS chats (
+                owner TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL, title TEXT,
+                created REAL, updated REAL, pinned INTEGER DEFAULT 0, rev INTEGER NOT NULL,
+                PRIMARY KEY (owner, id));
+            CREATE TABLE IF NOT EXISTS files (
+                owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT, mime TEXT, kind TEXT,
+                size INTEGER, created REAL, meta TEXT, PRIMARY KEY (owner, id));
+        """)
+
+    # ------------------------------------------------------------ settings
+    def get_settings(self, owner):
+        with self.lock:
+            row = self.db.execute("SELECT doc, updated FROM settings WHERE owner=?", (owner,)).fetchone()
+        doc = json.loads(row[0]) if row else {}
+        doc["_updated"] = row[1] if row else 0
+        return doc
+
+    def put_settings(self, owner, patch):
+        """Merges top-level keys of patch into the stored settings (a None value deletes the key)."""
+        with self.lock:
+            cur = self.get_settings(owner)
+            cur.pop("_updated", None)
+            for k, v in patch.items():
+                if k.startswith("_"):
+                    continue
+                if v is None:
+                    cur.pop(k, None)
+                else:
+                    cur[k] = v
+            raw = json.dumps(cur, ensure_ascii=False)
+            if len(raw) > MAX_SETTINGS_BYTES:
+                raise ValueError("settings are too large")
+            now = time.time()
+            self.db.execute("INSERT INTO settings(owner, doc, updated) VALUES(?,?,?) "
+                            "ON CONFLICT(owner) DO UPDATE SET doc=excluded.doc, updated=excluded.updated",
+                            (owner, raw, now))
+        cur["_updated"] = now
+        return cur
+
+    # ------------------------------------------------------------ chats
+    def list_chats(self, owner):
+        with self.lock:
+            rows = self.db.execute("SELECT id, title, created, updated, pinned, rev FROM chats WHERE owner=? "
+                                   "ORDER BY updated DESC", (owner,)).fetchall()
+        return [{"id": r[0], "title": r[1], "created": r[2], "updated": r[3], "pinned": bool(r[4]), "rev": r[5]}
+                for r in rows]
+
+    def get_chat(self, owner, chat_id):
+        with self.lock:
+            row = self.db.execute("SELECT doc, rev FROM chats WHERE owner=? AND id=?", (owner, chat_id)).fetchone()
+        if not row:
+            return None
+        doc = json.loads(row[0])
+        doc["rev"] = row[1]
+        return doc
+
+    def _write(self, owner, doc, rev):
+        doc["rev"] = rev
+        raw = json.dumps(doc, ensure_ascii=False)
+        if len(raw) > MAX_CHAT_BYTES:
+            raise ValueError("this chat is too large to save")
+        self.db.execute(
+            "INSERT INTO chats(owner, id, doc, title, created, updated, pinned, rev) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, title=excluded.title, "
+            "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev",
+            (owner, doc["id"], raw, doc.get("title"), doc.get("created"), doc.get("updated"),
+             1 if doc.get("pinned") else 0, rev))
+        return doc
+
+    def put_chat(self, owner, doc, base_rev):
+        """Saves a client's version of a chat. base_rev is the revision it was edited from
+        (None/0 for a new chat). Raises Conflict(current) when the stored chat has moved on."""
+        if not isinstance(doc, dict) or not CHAT_ID.match(str(doc.get("id", ""))):
+            raise ValueError("bad chat id")
+        if not isinstance(doc.get("messages"), list):
+            raise ValueError("chat has no message list")
+        doc = {k: v for k, v in doc.items() if k != "rev"}
+        doc.setdefault("created", time.time() * 1000)
+        doc["updated"] = doc.get("updated") or time.time() * 1000
+        with self.lock:
+            cur = self.get_chat(owner, doc["id"])
+            if cur is not None and (base_rev or 0) != cur["rev"]:
+                raise Conflict(cur)
+            return self._write(owner, doc, (cur["rev"] if cur else 0) + 1)
+
+    def update_chat(self, owner, chat_id, fn):
+        """Server-side change: fn(doc) edits the stored chat in place. Returns the new doc or None."""
+        with self.lock:
+            cur = self.get_chat(owner, chat_id)
+            if cur is None:
+                return None
+            if fn(cur) is False:
+                return cur
+            return self._write(owner, cur, cur["rev"] + 1)
+
+    def delete_chat(self, owner, chat_id):
+        with self.lock:
+            self.db.execute("DELETE FROM chats WHERE owner=? AND id=?", (owner, chat_id))
+
+    def delete_all_chats(self, owner):
+        with self.lock:
+            self.db.execute("DELETE FROM chats WHERE owner=?", (owner,))
+
+    # ------------------------------------------------------------ files
+    def _owner_dir(self, owner):
+        d = os.path.join(self.files_dir, hashlib.sha256(owner.encode()).hexdigest()[:20])
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+
+    def save_file(self, owner, name, mime, kind, data, meta=None, text=None):
+        fid = secrets.token_urlsafe(12)
+        d = self._owner_dir(owner)
+        with open(os.path.join(d, fid), "wb") as f:
+            f.write(data)
+        if text is not None:
+            with open(os.path.join(d, fid + ".txt"), "w", encoding="utf-8") as f:
+                f.write(text)
+        info = {"id": fid, "name": name, "mime": mime, "kind": kind, "size": len(data),
+                "created": time.time(), **(meta or {})}
+        with self.lock:
+            self.db.execute("INSERT INTO files(owner, id, name, mime, kind, size, created, meta) "
+                            "VALUES(?,?,?,?,?,?,?,?)",
+                            (owner, fid, name, mime, kind, len(data), info["created"], json.dumps(meta or {})))
+        return info
+
+    def get_file(self, owner, fid):
+        if not FILE_ID.match(fid or ""):
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT id, name, mime, kind, size, created, meta FROM files "
+                                "WHERE owner=? AND id=?", (owner, fid)).fetchone()
+        if not r:
+            return None
+        info = {"id": r[0], "name": r[1], "mime": r[2], "kind": r[3], "size": r[4], "created": r[5],
+                **json.loads(r[6] or "{}")}
+        info["path"] = os.path.join(self._owner_dir(owner), fid)
+        return info
+
+    def file_text(self, owner, fid):
+        f = self.get_file(owner, fid)
+        if not f:
+            return None
+        try:
+            with open(f["path"] + ".txt", encoding="utf-8") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def read_file_bytes(self, owner, fid):
+        f = self.get_file(owner, fid)
+        if not f:
+            return None, None
+        with open(f["path"], "rb") as fh:
+            return f, fh.read()

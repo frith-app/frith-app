@@ -46,6 +46,7 @@
 #view-image input:focus-visible, #view-image select:focus-visible, #view-image textarea:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent;
 }
+.by-pointer #view-image select:focus-visible, .by-pointer #view-image input:is([type="checkbox"], [type="range"]):focus-visible { outline: none; border-color: var(--rule); }
 #view-image input[type="range"] { accent-color: var(--accent); min-width: 0; }
 #view-image input[type="checkbox"] { accent-color: var(--accent); width: 1rem; height: 1rem; margin: 0; }
 .img-loading, .img-empty { color: var(--muted); }

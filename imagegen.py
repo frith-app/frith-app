@@ -1039,6 +1039,7 @@ def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
         if emit and state != last:
             last = state
             emit({"progress": {"job": j.id, "status": snap["status"], "step": snap["step"], "steps": snap["steps"],
+                               "w": params["width"], "h": params["height"],
                                "phase": snap["phase"], "position": pos, "preview_n": snap["preview_n"]}})
     if j.status == "cancelled":
         return "The image was cancelled.", {"ok": False, "error": "cancelled", "job": j.id}

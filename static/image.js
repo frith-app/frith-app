@@ -338,7 +338,7 @@
     ctl.gen.textContent = n > 1 ? `Generate ${n}` : "Generate";
     const one = estimate(s), wait = queueSeconds();
     ctl.eta.textContent = `About ${fmtSecs(one * n)}${n > 1 ? ` for ${n}` : ""}` + (wait > 1 ? `, after ${fmtSecs(wait)} of queued work` : "") +
-      ". ⌘↵ to generate.";
+      (matchMedia("(pointer: coarse)").matches ? "." : ". ⌘↵ to generate.");
   }
 
   async function generate() {
@@ -414,12 +414,12 @@
     const frame = $(".stage-frame", ctl.stage);
     if (!j) {
       img.hidden = true; empty.hidden = false; bar.style.width = "0"; frame.classList.remove("live");
-      frame.style.aspectRatio = `${s.width} / ${s.height}`;
+      frame.style.aspectRatio = `${s.width} / ${s.height}`; frame.style.setProperty("--fr", s.width / s.height);
       status.textContent = snap.loaded === false ? "The model loads when you generate (about 10 s the first time)." : "";
       actions.innerHTML = ""; lastStage = null;
       return;
     }
-    frame.style.aspectRatio = `${j.width} / ${j.height}`;
+    frame.style.aspectRatio = `${j.width} / ${j.height}`; frame.style.setProperty("--fr", j.width / j.height);
     const changedJob = lastStage?.id !== j.id;
     lastStage = j;
     empty.hidden = !!(j.preview_n || j.image) ? true : false;
@@ -711,7 +711,7 @@
     if (st.ok === false && !im) return null;  // generic failed step row explains the error
     const fig = h("figure", { class: "img-step" + (st.running ? " live" : "") });
     if (im) {
-      fig.style.setProperty("--ar", `${im.w} / ${im.h}`);
+      fig.style.setProperty("--ar", `${im.w} / ${im.h}`); fig.style.setProperty("--arn", im.w / im.h);
       fig.append(h("a", { href: `#image/view/${encodeURIComponent(im.id)}`, class: "img-step-link", "aria-label": "Open in gallery" },
         h("img", { src: `/api/image/files/${im.id}.webp`, srcset: `/api/image/files/${im.id}.webp 512w, /api/image/files/${im.id}.png 1280w`,
           sizes: "(max-width: 700px) 90vw, 30rem", alt: st.args?.prompt || "Generated image", loading: "lazy" })));
@@ -719,8 +719,9 @@
         h("a", { href: `/api/image/files/${im.id}.png?download=1`, download: `${im.id}.png`, class: "img-step-dl" }, "Download")));
       return fig;
     }
-    const ar = p && snapJob(p.job);
-    fig.style.setProperty("--ar", ar ? `${ar.width} / ${ar.height}` : "1 / 1");
+    const sj = p && snapJob(p.job);
+    const w = p?.w || sj?.width || 1, hh = p?.h || sj?.height || 1;
+    fig.style.setProperty("--ar", `${w} / ${hh}`); fig.style.setProperty("--arn", w / hh);
     const frame = h("div", { class: "img-step-frame" });
     if (p?.job && p.preview_n) frame.append(h("img", { src: `/api/image/jobs/${p.job}/preview?n=${p.preview_n}`, alt: "" }));
     if (p?.steps) frame.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${(100 * (p.step || 0) / p.steps).toFixed(1)}%` })));

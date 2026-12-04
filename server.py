@@ -643,7 +643,7 @@ class Job:
         self.links = tools.LinkPolicy(user_texts or ())
         rounds = trims = 0
         try:
-            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web) \
+            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner) \
                 + (profiles.TOOLS if memory else [])
             while True:
                 final = rounds >= MAX_TOOL_ROUNDS

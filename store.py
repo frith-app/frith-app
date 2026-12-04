@@ -34,6 +34,8 @@ def owner_key(email):
 class Store:
     def __init__(self, root):
         self.root = root
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        os.umask(0o077)  # chats and uploads are private to this user account
         self.files_dir = os.path.join(root, "files")
         os.makedirs(self.files_dir, mode=0o700, exist_ok=True)
         self.lock = threading.RLock()

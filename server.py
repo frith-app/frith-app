@@ -71,6 +71,7 @@ import media  # noqa: E402
 import store  # noqa: E402
 import profiles  # noqa: E402  (Normal / Uncensored / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
+import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
 import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
 
 HOME = os.path.expanduser("~")
@@ -339,7 +340,7 @@ def system_prompt(web, settings, has_docs=False, profile=None, memories=None, kn
     if has_docs:
         p += (" The user's documents appear inside <file> tags. When a document is cut short, call read_file "
               "with its id and a start offset to read more.")
-    p += imagegen.SYSTEM_PROMPT
+    p += imagegen.SYSTEM_PROMPT + imageskill.SYSTEM_PROMPT
     name = _clean((settings.get("profile") or {}).get("name"), 80)
     if name:
         p += f"\n\nThe user's name is {name}."
@@ -567,6 +568,18 @@ def make_title(chat):
     return title or None
 
 
+def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120):
+    """One short model call without thinking (a tool's helper). lora: the reply's Uncensored adapter, if on."""
+    body = {"model": "qwen4-35b-a3b", "max_tokens": max_tokens, "temperature": temperature,
+            "reasoning_effort": "off", "messages": messages}
+    if lora:
+        body["lora"] = lora
+    st, r = upstream_json("/v1/chat/completions", "POST", body, timeout=timeout)
+    if st != 200:
+        raise RuntimeError(f"the model server returned {st}")
+    return r["choices"][0]["message"].get("content") or ""
+
+
 # ---------------------------------------------------------------- jobs
 class UpstreamError(Exception):
     pass
@@ -644,7 +657,7 @@ class Job:
         rounds = trims = 0
         try:
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner) \
-                + (profiles.TOOLS if memory else [])
+                + imageskill.TOOLS + (profiles.TOOLS if memory else [])
             while True:
                 final = rounds >= MAX_TOOL_ROUNDS
                 body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
@@ -696,6 +709,13 @@ class Job:
                             uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
                             emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
                             links=self.links)
+                    elif name in imageskill.TOOL_NAMES:
+                        text, ui = imageskill.run_tool(
+                            name, args, owner=self.account, settings=STORE.get_settings(self.account),
+                            put_settings=lambda patch: STORE.put_settings(self.account, patch),
+                            llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora")),
+                            uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}))
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:
@@ -1095,6 +1115,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path = url.path
         q = urllib.parse.parse_qs(url.query)
+        if imageskill.handle(self, "GET", path, q, owner):
+            return
         if imagegen.handle(self, "GET", path, q, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "GET", path, q, email, owner, self._json_body):

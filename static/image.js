@@ -125,7 +125,7 @@
     }
     loadSettings();
     buildCreate();
-    follow();
+    ensureStream();
     api("POST", "/api/image/warm", {}).catch(() => {});
     route();
   }
@@ -435,6 +435,8 @@
     if (finishedDl) refreshLoras();
     renderQueue(); renderStage(); updateGenerate();
     if (tab === "loras") renderDownloads();
+    gotSnapshot = true;
+    if (tiles.size) paintTiles();
   }
 
   function renderStage() {
@@ -746,7 +748,109 @@
   }
 
   // ---------------------------------------------------------------- chat: Qwen's generate_image steps
-  window.renderImageStep = (st) => {
+  window.renderImageStep = (st) => st.name === "queue_images" ? renderQueueStep(st)
+    : st.name === "danbooru_prompt" ? renderPromptStep(st) : renderGenerateStep(st);
+
+  // ---------------------------------------------------------------- Qwen's image skill in chat
+  // danbooru_prompt: the tags, ready to copy or to take to Image mode.
+  function renderPromptStep(st) {
+    if (st.running || st.ok === false || !st.prompt) return null;   // the plain step row says what's happening
+    const notes = [];
+    if (st.changes?.length) notes.push(h("p", { class: "tag-step-note" }, "Corrected to Danbooru's names: ",
+      st.changes.map((c) => `${c.from} → ${c.to}`).join(", ")));
+    if (st.unknown?.length) notes.push(h("p", { class: "tag-step-note" }, "Not Danbooru tags: ", st.unknown.join(", ")));
+    const copyBtn = h("button", { type: "button", class: "btn", onclick: async () => {
+      try { await navigator.clipboard.writeText(st.prompt); copyBtn.textContent = "Copied"; setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500); }
+      catch { toast("Couldn't copy.", { error: true }); }
+    } }, "Copy");
+    return h("div", { class: "tag-step" },
+      h("div", { class: "tag-step-head" }, h("span", { text: "Danbooru tags" }), h("span", { class: "tag-step-meta", text: st.summary || "" })),
+      h("p", { class: "tag-step-text", text: st.prompt }), ...notes,
+      h("div", { class: "tag-step-actions" }, copyBtn,
+        h("button", { type: "button", class: "btn", onclick: () => usePrompt(st.prompt) }, "Use in Image mode")));
+  }
+
+  function usePrompt(prompt) {
+    if (s) { s.prompt = prompt; save(); syncControls(); }
+    else {
+      try { const l = JSON.parse(localStorage.getItem("qwen.image.v1")) || {}; l.prompt = prompt; localStorage.setItem("qwen.image.v1", JSON.stringify(l)); } catch {}
+      const img = window.Api?.settings?.image;
+      if (img && window.Api.setSettings) window.Api.setSettings({ image: { ...img, prompt } });
+    }
+    location.hash = "image";
+  }
+
+  // queue_images: a tile per queued picture, live from the queue stream; pictures the queue has
+  // forgotten (finished over half an hour ago, or after a restart) are looked up in the gallery.
+  const tiles = new Map();          // job id -> Set of tile elements
+  const resolved = new Map();       // job id -> {id, w, h} | null (not found)
+  let gotSnapshot = false, lookupT = null;
+  function renderQueueStep(st) {
+    if (st.running || st.ok === false || !st.jobs?.length) return null;
+    ensureStream();
+    const grid = h("div", { class: "qstep" });
+    for (const j of st.jobs) {
+      const a = h("a", { class: "qstep-tile", "data-job": j.id, style: `aspect-ratio:${j.w}/${j.h}` });
+      if (!tiles.has(j.id)) tiles.set(j.id, new Set());
+      tiles.get(j.id).add(a);
+      paintTile(a, j.id);
+      grid.append(a);
+    }
+    return h("figure", { class: "img-step qsteps" }, grid, h("figcaption", {}, h("span", { text: st.summary || "" }),
+      h("a", { href: "#image", class: "img-step-dl" }, "Open the queue")));
+  }
+
+  function paintTile(a, id) {
+    const j = snap.jobs.find((x) => x.id === id);
+    const im = j?.image || resolved.get(id);
+    const key = im ? "img:" + im.id : j ? `${j.status}:${j.step}:${j.preview_n}:${j.position}` : resolved.has(id) ? "gone" : "wait";
+    if (a.dataset.key === key) return;
+    a.dataset.key = key;
+    a.innerHTML = "";
+    a.className = "qstep-tile";
+    if (im) {
+      a.href = `#image/view/${encodeURIComponent(im.id)}`;
+      a.setAttribute("aria-label", "Open in gallery");
+      a.append(h("img", { src: `/api/image/files/${im.id}.webp`, alt: "", loading: "lazy" }));
+      return;
+    }
+    a.removeAttribute("href");
+    if (j?.status === "running" && j.preview_n) a.append(h("img", { src: `/api/image/jobs/${j.id}/preview?n=${j.preview_n}`, alt: "" }));
+    if (j?.status === "running" && j.steps) a.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${(100 * (j.step || 0) / j.steps).toFixed(1)}%` })));
+    const label = !j ? (resolved.has(id) ? "Not in the gallery" : "…")
+      : j.status === "queued" ? `#${j.position}` : j.status === "running" ? (j.phase === "sampling" ? `${j.step}/${j.steps}` : "Starting")
+      : j.status === "cancelled" ? "Cancelled" : j.status === "error" ? "Failed" : "Saving";
+    if (j && ["cancelled", "error"].includes(j.status)) a.classList.add("off");
+    if (j?.error) a.title = j.error;
+    a.append(h("span", { class: "qstep-label", text: label }));
+  }
+
+  function paintTiles() {
+    const missing = [];
+    for (const [id, set] of tiles) {
+      for (const a of set) if (!a.isConnected) set.delete(a);
+      if (!set.size) { tiles.delete(id); continue; }
+      for (const a of set) paintTile(a, id);
+      if (gotSnapshot && !resolved.has(id) && !snap.jobs.some((x) => x.id === id)) missing.push(id);
+    }
+    if (missing.length && !lookupT) lookupT = setTimeout(() => lookupJobs(missing), 50);
+  }
+
+  async function lookupJobs(ids) {
+    try {
+      const r = await api("GET", `/api/image/job-images?ids=${ids.slice(0, 40).map(encodeURIComponent).join(",")}`);
+      for (const id of ids.slice(0, 40)) resolved.set(id, r.images?.[id] || null);
+    } catch { for (const id of ids) resolved.set(id, null); }
+    lookupT = null;
+    paintTiles();
+  }
+
+  let streaming = false;
+  function ensureStream() { if (!streaming) { streaming = true; setTimeout(follow, 0); } }
+
+  window.refreshImageLoras = () => { if (cfg) refreshLoras(); };
+
+  function renderGenerateStep(st) {
     const p = st.progress && typeof st.progress === "object" ? st.progress : null;
     const im = st.image;
     if (!im && !st.running && st.ok !== false) return null;

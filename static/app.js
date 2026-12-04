@@ -565,11 +565,26 @@
   }
 
   const host = (u) => window.Media.host(u) || u;
+  // Qwen's image tools that show as an ordinary step row: [while running, done, failed]
+  const IMAGE_LABELS = {
+    image_queue: (a) => a.action === "cancel" ? ["Cancelling images…", "Cancelled images", "Couldn't cancel"]
+      : ["Checking the image queue…", "Checked the image queue", "Couldn't check the image queue"],
+    image_settings: (a, st) => a.set ? ["Changing image settings…", st.summary === "no change" ? "Image settings unchanged" : "Changed image settings", "Couldn't change image settings"]
+      : ["Reading image settings…", "Image settings", "Couldn't read image settings"],
+    remove_lora: (a) => [`Removing ${a.name || "a LoRA"}…`, `Removed ${a.name || "a LoRA"}`, "Couldn't remove the LoRA"],
+    list_loras: () => ["Listing LoRAs…", "Listed LoRAs", "Couldn't list LoRAs"],
+    civitai_search: (a) => [`Searching Civitai for “${a.query || ""}”…`, `Searched Civitai for “${a.query || ""}”`, "Couldn't search Civitai"],
+    add_lora: () => ["Adding a LoRA…", "Added a LoRA", "Couldn't add the LoRA"],
+    danbooru_prompt: () => ["Writing Danbooru tags…", "Wrote Danbooru tags", "Couldn't write the tags"],
+    queue_images: (a, st) => [st.task ? `Writing tags for task ${st.task} of ${a.tasks?.length || st.task}…` : "Queueing images…",
+      "Queued images", "Couldn't queue the images"],
+  };
 
+  const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
   function renderSteps(steps) {
     const box = el("div", "steps");
     for (const st of steps) {
-      if (st.name === "generate_image" && window.renderImageStep) {
+      if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
         try { const node = window.renderImageStep(st); if (node) { box.append(node); continue; } } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
@@ -593,6 +608,10 @@
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
         const what = st.summary || st.args?.text || "";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
+      } else if (IMAGE_LABELS[st.name]) {
+        ico = icon.photo;
+        const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
+        label.textContent = st.running ? going : st.ok === false ? failed : done;
       } else { ico = icon.tool; label.textContent = st.name.replace(/_/g, " "); }
       sum.innerHTML = st.ok === false ? icon.warn : ico;
       sum.append(label);
@@ -855,6 +874,9 @@
     if (ev.tool_done) {
       const st = (m.steps || []).find((x) => x.id === ev.tool_done.id);
       if (st) { Object.assign(st, ev.tool_done); delete st.running; }
+      // Qwen changed the image settings: Image mode picks them up from here
+      if (ev.tool_done.image_settings && window.Api?.setSettings) window.Api.setSettings({ image: ev.tool_done.image_settings });
+      if (st && ["remove_lora", "add_lora"].includes(st.name) && ev.tool_done.ok) window.refreshImageLoras?.();
     }
     if (ev.done) {
       m.streaming = false; m.thinkingLive = false;

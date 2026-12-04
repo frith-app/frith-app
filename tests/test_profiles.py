@@ -151,6 +151,19 @@ class Memories(unittest.TestCase):
         self.st.put_chat("me", {"id": "chat1", "messages": [], "profile": "uncensored"}, 0)
         self.assertEqual(self.st.list_chats("me")[0]["profile"], "uncensored")
 
+    def test_old_chats_are_filed_by_their_latest_reply(self):
+        self.st.put_chat("me", {"id": "old1", "messages": [{"role": "user"}, {"role": "assistant", "lora": True}]}, 0)
+        self.st.put_chat("me", {"id": "old2", "messages": [{"role": "user"}, {"role": "assistant"}]}, 0)
+        got = {c["id"]: c["profile"] for c in self.st.list_chats("me")}
+        self.assertEqual(got, {"old1": "uncensored", "old2": None})
+
+    def test_backfill_on_open(self):
+        self.st.put_chat("me", {"id": "old1", "messages": [{"role": "assistant", "lora": True}]}, 0)
+        self.st.db.execute("UPDATE chats SET profile=NULL")  # as stored before profiles existed
+        self.st.db.close()
+        self.st = store.Store(self.tmp.name)
+        self.assertEqual(self.st.list_chats("me")[0]["profile"], "uncensored")
+
 
 if __name__ == "__main__":
     unittest.main()

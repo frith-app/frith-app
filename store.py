@@ -24,6 +24,16 @@ MEMORY_CHARS = 300
 MAX_MEMORIES = 200
 
 
+def chat_profile(doc):
+    """The profile id a chat belongs to. Chats from before profiles had a per-reply Uncensored
+    switch: they count as "uncensored" if their latest finished reply used it, else the first profile (None)."""
+    if isinstance(doc.get("profile"), str):
+        return doc["profile"]
+    replies = [m for m in doc.get("messages") or [] if isinstance(m, dict) and m.get("role") == "assistant"
+               and not m.get("streaming")]
+    return "uncensored" if replies and replies[-1].get("lora") else None
+
+
 class Conflict(Exception):
     def __init__(self, current):
         self.current = current
@@ -60,6 +70,14 @@ class Store:
         """)
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
+        # chats from before profiles: file them under the profile they'll continue with
+        for owner, cid, raw in self.db.execute("SELECT owner, id, doc FROM chats WHERE profile IS NULL").fetchall():
+            try:
+                pid = chat_profile(json.loads(raw))
+            except ValueError:
+                continue
+            if pid:
+                self.db.execute("UPDATE chats SET profile=? WHERE owner=? AND id=?", (pid, owner, cid))
 
     # ------------------------------------------------------------ settings
     def get_settings(self, owner):
@@ -118,7 +136,7 @@ class Store:
             "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, title=excluded.title, "
             "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev, profile=excluded.profile",
             (owner, doc["id"], raw, doc.get("title"), doc.get("created"), doc.get("updated"),
-             1 if doc.get("pinned") else 0, rev, doc.get("profile") if isinstance(doc.get("profile"), str) else None))
+             1 if doc.get("pinned") else 0, rev, chat_profile(doc)))
         return doc
 
     def put_chat(self, owner, doc, base_rev):

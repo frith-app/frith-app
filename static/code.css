@@ -106,7 +106,27 @@
 @media (prefers-reduced-motion: reduce) { .code-repo-toggle svg { transition: none; } }
 
 /* repo picker next to the message box */
-.code-where-pill { margin-right: auto; max-width: 60%; }
+.code-where-pill { max-width: 60%; }
+#view-code .controls .send { margin-left: auto; }
 .code-where-pill svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .code-where { appearance: none; -webkit-appearance: none; border: 0; background: none; font: inherit; color: inherit; min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer; padding: 0; }
 .code-where:disabled { cursor: default; opacity: 1; color: var(--muted); }
+
+/* session settings next to the message box: permission mode, thinking, uncensored */
+.code-mode-pill.spicy, .code-unc.spicy { border-color: var(--accent); }
+.code-mode-pill.spicy select, .code-unc.spicy { color: var(--accent); }
+.code-mode-pill.spicy .ico { color: var(--accent); }
+.code-unc[hidden] { display: none; }
+
+/* files sent with a message */
+.code-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; margin-bottom: .35rem; }
+.code-file {
+  display: inline-flex; align-items: center; gap: .35rem; max-width: 16rem;
+  padding: .3rem .6rem; border-radius: .6rem; background: var(--raised); border: 1px solid var(--rule);
+  font-size: .82rem; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.code-file svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* a GitHub repo being cloned, in the sidebar */
+.code-cloning { cursor: default; }
+.code-cloning:hover { background: none; }

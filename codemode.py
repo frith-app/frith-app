@@ -7,6 +7,8 @@ and approvals work, and docs/superpowers/specs/2026-12-04-code-mode-design.md.
 import json
 import os
 import re
+import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -18,6 +20,10 @@ import code_policy
 DEFAULT_DAEMON = "http://127.0.0.1:4170"
 SERVICE = "local.qwen4.code"
 PING_S = 15
+# GitHub repos are cloned here, one throwaway folder each, never into the user's own folders
+CONTAINERS = "~/Library/Caches/Qwen Code/containers"
+MAX_ATTACH = 8 * 1024 * 1024          # qwen serve takes up to 8 MiB per attachment
+_clones = {}                          # "owner/name" -> {"repo", "path", "state": cloning|error, "error"}
 
 _cfg = {}
 _store = None
@@ -90,12 +96,52 @@ def _token():
         return ""
 
 
+class FilePrefs:
+    """Each session's permission mode, effort and uncensored switch, kept across restarts."""
+    LIMIT = 1000
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+
+    def _read(self):
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def get(self, sid):
+        with self.lock:
+            v = self._read().get(sid)
+        return v if isinstance(v, dict) else None
+
+    def put(self, sid, prefs):
+        with self.lock:
+            d = self._read()
+            d.pop(sid, None)
+            d[sid] = dict(prefs)
+            while len(d) > self.LIMIT:
+                d.pop(next(iter(d)))
+            tmp = self.path + ".tmp"
+            try:
+                with open(tmp, "w") as f:
+                    json.dump(d, f)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+
 def hub():
     global _hub
     with _lock:
         if _hub is None:
             daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
-            _hub = code_bridge.Hub(daemon, on_install=_logged_install)
+            _hub = code_bridge.Hub(daemon, on_install=_logged_install,
+                                   prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
+                                   models=_cfg.get("code_models"))
         return _hub
 
 
@@ -206,6 +252,106 @@ def list_all(project_list, list_fn):
     return sorted(out, key=lambda i: str(i.get("updatedAt") or ""), reverse=True)
 
 
+# ---------------------------------------------------------------- GitHub repos (containers)
+def containers_root():
+    return os.path.realpath(os.path.expanduser(_cfg.get("code_containers") or CONTAINERS))
+
+
+def is_container(path):
+    root = containers_root()
+    real = os.path.realpath(path)
+    return real != root and real.startswith(root + os.sep)
+
+
+def _tool(name):
+    for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
+        if os.access(os.path.join(d, name), os.X_OK):
+            return os.path.join(d, name)
+    return shutil.which(name)
+
+
+def _env():
+    return dict(os.environ, PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+
+
+def add_repo(repo, run=subprocess.run, register=None):
+    """Starts cloning a GitHub repo into its own container folder. Returns the job."""
+    with _lock:
+        for p in projects():
+            if is_container(p) and (repo_info(p).get("repo") or "").lower() == repo.lower():
+                raise ValueError(f"{repo} is already added.")
+        if repo in _clones and _clones[repo]["state"] == "cloning":
+            return _clones[repo]
+        os.makedirs(containers_root(), mode=0o700, exist_ok=True)
+        dest = os.path.join(containers_root(), f"{repo.replace('/', '-')}-{secrets.token_hex(3)}")
+        job = _clones[repo] = {"repo": repo, "path": dest, "state": "cloning", "error": None}
+    threading.Thread(target=_clone, args=(job, run, register or _register), daemon=True, name="code-clone").start()
+    return job
+
+
+def _clone(job, run, register):
+    repo, dest = job["repo"], job["path"]
+    gh = _tool("gh")
+    cmd = [gh, "repo", "clone", repo, dest] if gh else ["git", "clone", f"https://github.com/{repo}.git", dest]
+    try:
+        r = run(cmd, capture_output=True, text=True, timeout=900, env=_env())
+        ok = r.returncode == 0 and os.path.isdir(os.path.join(dest, ".git"))
+        err = (r.stderr or r.stdout or "").strip().splitlines()[-1:] if not ok else []
+    except (OSError, subprocess.TimeoutExpired) as e:
+        ok, err = False, [str(e)]
+    if not ok:
+        shutil.rmtree(dest, ignore_errors=True)
+        job.update(state="error", error=(err[0] if err else "git clone failed")[:300])
+        return
+    if gh:   # pushes from the container use the Mac's GitHub sign-in, set for this repo only
+        run(["git", "-C", dest, "config", "credential.https://github.com.helper", ""], capture_output=True, timeout=10)
+        run(["git", "-C", dest, "config", "--add", "credential.https://github.com.helper", f"!{gh} auth git-credential"],
+            capture_output=True, timeout=10)
+    with _lock:
+        cur = projects()
+        _save_projects(cur + [dest] if dest not in cur else cur)
+    register(dest)
+    with _lock:
+        _clones.pop(repo, None)
+
+
+def _register(path):
+    """Tells the running daemon about a new project folder; restarts it if it can't add one live."""
+    try:
+        st, _ = hub().daemon.call("POST", "/workspaces", {"cwd": path}, timeout=30)
+        if st in (200, 201):
+            return
+    except code_bridge.DaemonDown:
+        return   # it reads projects.json when it starts
+    _restart_service()
+
+
+def remove_repo(path):
+    """Removes a GitHub repo's container: the project, its folder and the work in it."""
+    real = os.path.realpath(path)
+    if not is_container(real):
+        return False
+    with _lock:
+        cur = [p for p in projects() if os.path.realpath(p) != real]
+        if len(cur) == len(projects()):
+            return False
+        _save_projects(cur or [os.path.join(_home, "Qwen Code")])
+    h = hub()
+    with h.lock:
+        for s in h.sessions.values():
+            if os.path.realpath(s.project) == real:
+                s.closed = True
+    try:
+        # A repo the daemon started with can't be dropped while it runs (409); it is left out at
+        # its next start. Restarting now would end live sessions in every other project.
+        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(real, safe=""), timeout=30)
+    except code_bridge.DaemonDown:
+        pass
+    shutil.rmtree(real, ignore_errors=True)
+    return True
+
+
 # ---------------------------------------------------------------- plugins
 def _settings_path():
     return os.path.join(code_home(), "settings.json")
@@ -303,7 +449,34 @@ def _events(h, s, start, epoch=None):
 def _state(s):
     with s.cond:
         pending = [{"requestId": k, "install": v.get("install")} for k, v in s.pending.items()]
-    return {"id": s.id, "epoch": s.epoch, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending}
+    return {"id": s.id, "epoch": s.epoch, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending,
+            "prefs": s.prefs}
+
+
+def _attach(h, sid):
+    s = hub().get(sid)
+    if not s or not s.alive:
+        project = urllib.parse.unquote(h.headers.get("X-Code-Project") or "")
+        s = _session(sid, project) if project else None
+    if not s or not s.alive:
+        return h._json(404, {"error": "Open the session before attaching files."})
+    try:
+        length = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        length = 0
+    if length > MAX_ATTACH:
+        return h._json(413, {"error": f"Files for Code mode can be up to {MAX_ATTACH // 1048576} MB."})
+    data = h._body(MAX_ATTACH) if length else b""
+    if data is None:
+        return h._json(400, {"error": "The file is empty."})
+    name = os.path.basename(urllib.parse.unquote(h.headers.get("X-File-Name") or "file")).strip()[:200] or "file"
+    ctype = (h.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if not re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", ctype):
+        ctype = "application/octet-stream"
+    try:
+        h._json(201, hub().attach(sid, data, ctype, name))
+    except RuntimeError as e:
+        h._json(400, {"error": f"Qwen Code didn't take this file: {e}"})
 
 
 # ---------------------------------------------------------------- routes
@@ -341,9 +514,9 @@ def handle(h, method, path, query, email, owner, read_json):
             p = _project_arg(body.get("project"))
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            s = hub().open_new(p)
+            s = hub().open_new(p, body.get("prefs"))
             _owners[s.id] = owner
-            return h._json(200, {"id": s.id, "project": s.project}) or True
+            return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
             p = _project_arg(q1("project"))
@@ -352,10 +525,12 @@ def handle(h, method, path, query, email, owner, read_json):
             ok = hub().delete(m.group(1), p)
             return (h._json(200, {"ok": True}) if ok else
                     h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state)", sub)
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments)", sub)
         if m:
             sid, action = m.groups()
             _owners[sid] = owner
+            if method == "POST" and action == "attachments":
+                return _attach(h, sid) or True
             if method == "GET" and action == "events":
                 s = _session(sid, q1("project"))
                 if not s:
@@ -374,11 +549,20 @@ def handle(h, method, path, query, email, owner, read_json):
                     return True
                 if action == "prompt":
                     text = str(body.get("text") or "").strip()
-                    if not text:
+                    files = body.get("attachments") or []
+                    if not isinstance(files, list) or len(files) > 20 or not all(isinstance(f, str) for f in files):
+                        return h._json(400, {"error": "Attach up to 20 files."}) or True
+                    if not text and not files:
                         return h._json(400, {"error": "Write a message first."}) or True
                     if not _session(sid, body.get("project")):
                         return h._json(404, {"error": "No such Code session."}) or True
-                    return h._json(200, hub().prompt(sid, text[:100000])) or True
+                    if body.get("prefs"):
+                        hub().set_prefs(sid, body["prefs"])
+                    return h._json(200, hub().prompt(sid, text[:100000], files)) or True
+                if action == "settings":
+                    if body.get("project"):
+                        _session(sid, body["project"])
+                    return h._json(200, {"prefs": hub().set_prefs(sid, body)}) or True
                 if action == "cancel":
                     return h._json(200, {"ok": hub().cancel(sid)}) or True
                 if action == "answer":
@@ -392,6 +576,22 @@ def handle(h, method, path, query, email, owner, read_json):
             if not _remove_plugin(m.group(1)):
                 return h._json(404, {"error": "No such plugin."}) or True
             _reload_plugins()
+            return h._json(200, {"ok": True}) or True
+        if method == "POST" and sub == "repos":
+            body = body_obj()
+            if body is None:
+                return True
+            repo = code_policy.parse_repo(body.get("repo"))
+            if not repo:
+                return h._json(400, {"error": "Enter a GitHub repository like owner/name, or its github.com link."}) or True
+            try:
+                job = add_repo(repo)
+            except ValueError as e:
+                return h._json(409, {"error": str(e)}) or True
+            return h._json(202, {"repo": job["repo"], "state": job["state"]}) or True
+        if method == "DELETE" and sub == "repos":
+            if not remove_repo(q1("path") or ""):
+                return h._json(404, {"error": "That isn't a GitHub repo added to Code mode."}) or True
             return h._json(200, {"ok": True}) or True
         if method == "PUT" and sub == "projects":
             body = body_obj()
@@ -416,15 +616,18 @@ def _status(h):
     except code_bridge.DaemonDown:
         pass
     h._json(200, {"up": up, "version": version,
-                  "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p}, **repo_info(p))
-                               for p in projects()]})
+                  "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p,
+                                     "container": is_container(p)}, **repo_info(p)) for p in projects()],
+                  "cloning": [dict(j) for j in _clones.values()]})
 
 
 def _put_projects(h, paths):
-    if not isinstance(paths, list) or not paths or len(paths) > 20:
+    if not isinstance(paths, list) or len(paths) > 20:
         return h._json(400, {"error": "Keep between 1 and 20 projects."})
     clean = []
     for p in paths:
+        if isinstance(p, str) and is_container(p):
+            continue       # GitHub repos are added and removed on their own
         err = code_policy.check_project(p, _home)
         if err:
             return h._json(400, {"error": f"{p}: {err}"})
@@ -435,6 +638,9 @@ def _put_projects(h, paths):
         for b in clean:
             if a != b and os.path.commonpath([a, b]) == a:
                 return h._json(400, {"error": f"{b} is inside {a}. Projects can't be inside each other."})
+    clean += [os.path.realpath(p) for p in projects() if is_container(p) and os.path.isdir(p)]
+    if not clean:
+        return h._json(400, {"error": "Keep between 1 and 20 projects."})
     _save_projects(clean)
     _restart_service()
     h._json(200, {"projects": clean})

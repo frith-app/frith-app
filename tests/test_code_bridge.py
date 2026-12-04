@@ -33,6 +33,8 @@ class Fake:
         self.deleted = []
         self.killed = []
         self.loads = 0
+        self.uploads = []
+        self.settings = []
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -57,7 +59,19 @@ class Fake:
                 if not self._auth():
                     return
                 n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n) or b"{}")
+                raw = self.rfile.read(n)
+                if self.path.startswith("/session/s1/attachments?"):
+                    name = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["name"][0]
+                    fake.uploads.append((name, self.headers.get("Content-Type"), raw))
+                    return self._json(201, {"type": "resource", "attachmentId": name,
+                                            "mimeType": self.headers.get("Content-Type"), "size": len(raw)})
+                body = json.loads(raw or b"{}")
+                if self.path == "/session/s1/model":
+                    fake.settings.append(("model", body.get("modelId")))
+                    return self._json(200, {})
+                if self.path == "/session/s1/config-option":
+                    fake.settings.append((body.get("configId"), body.get("value")))
+                    return self._json(200, {})
                 if self.path == "/session":
                     return self._json(200, {"sessionId": "s1", "clientId": "c1", "workspaceCwd": fake.project,
                                             "seen": body})
@@ -314,6 +328,68 @@ class Bridge(unittest.TestCase):
         r = self.hub.prompt("s1", "hello")
         self.assertEqual(r.get("promptId"), "p1")
         self.assertEqual(self.fake.prompts, [{"prompt": [{"type": "text", "text": "hello"}]}])
+
+
+class Settings(Bridge):
+    """Permission mode, effort and the uncensored switch, per session."""
+
+    def test_new_session_tells_daemon_model_and_effort(self):
+        self.assertEqual(self.fake.settings, [("model", "qwen4-35b-a3b"), ("reasoning_effort", "xhigh")])
+        self.hub.prompt("s1", "hi")
+        self.assertEqual(len(self.fake.settings), 2)   # nothing changed, nothing re-sent
+
+    def test_uncensored_switches_model_then_effort(self):
+        self.fake.settings.clear()
+        prefs = self.hub.set_prefs("s1", {"uncensored": True, "effort": "low", "mode": "bogus"})
+        self.assertEqual(prefs, {"mode": "manual", "effort": "low", "uncensored": True})
+        self.assertEqual(self.fake.settings, [("model", "qwen4-35b-a3b-uncensored"), ("reasoning_effort", "low")])
+        self.assertIn("prefs", self.types())
+
+    def test_open_new_with_prefs(self):
+        self.hub.close_all()
+        s = self.hub.open_new(self.P, {"mode": "full", "effort": "none"})
+        self.assertEqual(s.prefs["mode"], "full")
+        self.assertIn(("reasoning_effort", "none"), self.fake.settings)
+
+    def test_full_access_runs_commands(self):
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.fake.perm("r1", shell_call("npm install left-pad"))
+        self.assertTrue(wait_for(lambda: self.fake.votes))
+        self.assertEqual(self.fake.votes[0][1]["outcome"]["optionId"], "proceed_once")
+        self.assertTrue(wait_for(lambda: any(f.get("mode") == "full" for f in self.s.frames if f["type"] == "auto_approved")))
+        self.assertEqual(self.installs[0][2:], ("left-pad", "allowed"))
+
+    def test_full_access_still_asks_outside(self):
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.fake.perm("r1", edit_call("/etc/hosts"))
+        self.assertTrue(wait_for(lambda: "r1" in self.s.pending))
+        self.assertEqual(self.fake.votes, [])
+
+    def test_switching_mode_answers_waiting_requests(self):
+        self.fake.perm("r1", shell_call("ls -la"))
+        self.fake.perm("r2", shell_call("git push"))
+        self.assertTrue(wait_for(lambda: len(self.s.pending) == 2))
+        self.hub.set_prefs("s1", {"mode": "auto"})
+        self.assertEqual([v[0] for v in self.fake.votes], ["r1"])
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.assertEqual([v[0] for v in self.fake.votes], ["r1", "r2"])
+
+    def test_prefs_survive_a_new_copy(self):
+        self.hub.set_prefs("s1", {"mode": "auto", "uncensored": True})
+        self.fake.settings.clear()
+        s2 = self.hub._load("s1", self.P)
+        self.assertEqual(s2.prefs["mode"], "auto")
+        self.assertIn(("model", "qwen4-35b-a3b-uncensored"), self.fake.settings)
+
+    def test_attachments_go_with_the_prompt(self):
+        ref = self.hub.attach("s1", b"hello", "text/plain", "notes.txt")
+        self.assertEqual(ref["attachmentId"], "notes.txt")
+        self.hub.prompt("s1", "read it", ["notes.txt"])
+        self.assertEqual(self.fake.prompts[-1]["prompt"][1],
+                         {"type": "resource", "attachmentId": "notes.txt", "mimeType": "text/plain", "size": 5})
+        with self.assertRaises(RuntimeError):
+            self.hub.prompt("s1", "x", ["never-uploaded.pdf"])
+        self.hub.prompt("s1", "", ["notes.txt"])     # a file alone is a message too
 
 
 class Reopen(unittest.TestCase):

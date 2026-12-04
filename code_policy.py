@@ -197,3 +197,135 @@ def check_project(path, home):
     if not os.path.isdir(real):
         return "That folder doesn't exist."
     return None
+
+
+# ---------------------------------------------------------------- permission modes
+# manual: the rule above (edits inside the project go ahead, everything else asks).
+# auto:   also commands that stay inside the project, reads inside it and web reading;
+#         installs, pushes, sudo, system tools and anything outside the project still ask.
+# full:   everything in the work scope goes ahead: every command, install, plugin tool and
+#         edit inside the project (its .git/ and .qwen/ too). Only files outside it ask.
+MODES = ("manual", "auto", "full")
+FILE_KINDS = {"edit", "read", "delete", "move"}
+
+# commands auto mode never runs by itself: they reach other machines, change the Mac's
+# settings, run code that can't be seen here, or need root
+_RISKY_CMDS = {"sudo", "su", "doas", "osascript", "launchctl", "defaults", "security", "ssh", "scp", "sftp",
+               "rsync", "crontab", "shutdown", "reboot", "halt", "diskutil", "dd", "mkfs", "chown", "killall",
+               "pkill", "kill", "open", "eval", "source", ".", "exec", "nohup", "xattr", "spctl", "csrutil",
+               "networksetup", "systemsetup", "pmset", "tccutil", "sqlite3", "nc", "ncat", "telnet", "ftp"}
+_SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
+_SAFE_ABS = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp", "/private/tmp")
+
+
+def _word_inside(word, project):
+    """False if a command word names a place outside the project."""
+    if "$(" in word or "`" in word or "$HOME" in word or "${HOME" in word or word.startswith("~"):
+        return False
+    for part in re.split(r"[<>=&]+", word):   # a>/x, --prefix=/x, 2>&1
+        if part.startswith("/"):
+            if any(part == s or part.startswith(s + "/") for s in _SAFE_ABS):
+                continue
+            if not inside(part.rstrip("/") or "/", project) and os.path.realpath(part) != os.path.realpath(project):
+                return False
+        elif ".." in part.split("/"):
+            if os.path.commonpath([os.path.realpath(project), os.path.normpath(os.path.join(os.path.realpath(project), part))]) \
+                    != os.path.realpath(project):
+                return False
+    return True
+
+
+def safe_command(command, project):
+    """True when auto mode may run a shell command without asking."""
+    if not isinstance(command, str) or not command.strip() or "\n" in command.strip():
+        return False
+    if install_target(command) or "`" in command or "$(" in command:
+        return False
+    for seg in _SPLIT.split(command):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            return False
+        if not words:
+            continue
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):   # FOO=bar cmd
+            if not _word_inside(words[0], project):
+                return False
+            words = words[1:]
+        if not words:
+            continue
+        cmd = os.path.basename(words[0])
+        rest = words[1:]
+        if cmd in _RISKY_CMDS:
+            return False
+        if cmd in _SHELLS and (not rest or "-c" in rest or any(a.startswith("-") and "c" in a[1:] for a in rest)):
+            return False
+        if cmd == "git" and any(a in ("push", "remote", "config", "credential", "submodule") for a in rest[:3]):
+            return False
+        if cmd in ("npm", "pnpm", "yarn", "bun", "cargo", "twine", "gem") and "publish" in rest[:2]:
+            return False
+        if cmd == "gh" and not any(a in ("view", "list", "status", "diff", "checks") for a in rest[:3]):
+            return False
+        if cmd == "cd" and not rest:
+            return False
+        # inline code can do anything; a script file in the project is the user's own code
+        if re.match(r"(python[0-9.]*|node|deno|bun|perl|ruby|php|osascript|swift|Rscript|lua)$", cmd) \
+                and any(a in ("-c", "-e", "-p", "--eval", "--print", "-E", "-r") or re.fullmatch(r"-[A-Za-z]*[ce]", a) for a in rest):
+            return False
+        if not all(_word_inside(w, project) for w in words):
+            return False
+    return True
+
+
+def decide(tool_call, project, mode):
+    """True when the bridge approves a permission request by itself in this permission mode."""
+    if not isinstance(tool_call, dict):
+        return False
+    if mode not in ("auto", "full"):
+        return auto_allow(tool_call, project)
+    kind = tool_call.get("kind")
+    raw = tool_call.get("rawInput") if isinstance(tool_call.get("rawInput"), dict) else {}
+    if kind in FILE_KINDS:
+        paths = _paths(tool_call)
+        if not paths:
+            return False
+        if mode == "full":
+            return all(_in_scope(p, project) for p in paths)
+        if kind == "edit":
+            return auto_allow(tool_call, project)
+        return kind == "read" and all(_in_scope(p, project) for p in paths)
+    if kind == "execute":
+        return mode == "full" or safe_command(raw.get("command"), project)
+    if kind in ("fetch", "think", "search"):
+        return mode == "full" or not any(isinstance(raw.get(k), str) and raw[k].startswith("/") and not _in_scope(raw[k], project)
+                                         for k in ("path", "dir_path", "file_path"))
+    return mode == "full"
+
+
+def _in_scope(path, project):
+    """Inside the project folder, guarded folders included (full access works on .git too)."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    if any(p in (".", "..") for p in path.split("/")):
+        return False
+    root = os.path.realpath(project)
+    real = _resolve(path)
+    try:
+        return os.path.commonpath([root, real]) == root and real != root
+    except ValueError:
+        return False
+
+
+# ---------------------------------------------------------------- GitHub repos
+_REPO = re.compile(r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)?"
+                   r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
+
+
+def parse_repo(text):
+    """"owner/name" from owner/name or a GitHub URL, or None."""
+    if not isinstance(text, str):
+        return None
+    m = _REPO.match(text.strip())
+    if not m or m.group(2) in (".", "..") or m.group(2).startswith("."):
+        return None
+    return f"{m.group(1)}/{m.group(2)}"

@@ -41,6 +41,8 @@
     tool: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>',
     warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3"/></svg>',
+    chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   };
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -49,20 +51,18 @@
   const els = {};
   const side = document.getElementById("drawerCode");
   function build() {
-    // sidebar: same pieces and classes as the chat list (profile switcher, New, search, grouped list)
-    els.projects = h("div", { class: "profile-modes", role: "radiogroup", "aria-label": "Project", hidden: true });
+    // sidebar: same pieces and classes as the chat list. Grouped by repo (like Claude Code) or by date.
+    els.group = h("div", { class: "profile-modes", role: "radiogroup", "aria-label": "Group sessions by" });
     els.newBtn = h("button", { type: "button", class: "new-chat", html: ICON.plus });
     els.newBtn.append("New session");
     els.search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", autocomplete: "off" });
     els.list = h("nav", { class: "chat-list", "aria-label": "Code sessions" });
-    side.replaceChildren(els.projects, els.newBtn,
+    side.replaceChildren(els.group, els.newBtn,
       h("label", { class: "chat-search", html: ICON.search }, els.search), els.list);
     els.search.addEventListener("input", paintSessions);
-    els.projects.addEventListener("keydown", (e) => {
+    els.group.addEventListener("keydown", (e) => {
       if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
-      const i = st.projects.findIndex((p) => p.path === st.project);
-      const next = st.projects[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + st.projects.length) % st.projects.length];
-      if (next) { e.preventDefault(); pickProject(next.path, true); }
+      e.preventDefault(); setGroup(st.groupBy === "repo" ? "recent" : "repo"); els.group.querySelector('[aria-checked="true"]')?.focus();
     });
     els.banner = h("div", { class: "code-banner", hidden: true });
     els.msgs = h("div", { class: "column" });
@@ -74,12 +74,14 @@
     els.input = h("textarea", { rows: "1", placeholder: "Ask Qwen Code", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
-    els.where = h("span", { class: "code-where" });
+    // which repo a new session starts in; fixed once the session exists
+    els.where = h("select", { class: "code-where", "aria-label": "Repository for this session" });
+    els.where.onchange = () => { st.project = els.where.value; localStorage.setItem("code.project", st.project); };
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
-      h("div", { class: "box" }, els.input, h("div", { class: "controls" }, els.where, els.send)));
+      h("div", { class: "box" }, els.input, h("div", { class: "controls" }, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
-    els.newBtn.onclick = newSession;
+    els.newBtn.onclick = () => newSession();
     els.input.addEventListener("input", () => { autosize(); paintSend(); });
     els.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
@@ -90,7 +92,9 @@
 
   // ---------------------------------------------------------------- state
   const st = { epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
-               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), sending: false };
+               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), sending: false,
+               groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
+               collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
   async function start() {
     if (!st.started) { st.started = true; build(); }
@@ -104,9 +108,9 @@
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
-      paintProjects();
+      paintGroup(); paintWhere();
       banner(st.up ? null : "Code mode isn't running right now. It may still be starting.");
-      if (st.up) await loadSessions(false);
+      if (st.up) await loadSessions();
     } catch (e) {
       banner(e.status === 403 ? "Code mode isn't available for this account." : e.message);
     }
@@ -118,53 +122,76 @@
     els.banner.replaceChildren(h("span", { text }), h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
   }
 
-  function paintProjects() {
-    els.projects.hidden = st.projects.length < 2;
-    els.projects.replaceChildren(...st.projects.map((p) => {
-      const on = p.path === st.project;
-      const b = h("button", { type: "button", class: "mode-btn", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", title: p.path, text: p.name });
-      b.onclick = () => pickProject(p.path, false);
+  const projectOf = (path) => st.projects.find((p) => p.path === path);
+  const repoLabel = (p) => p ? (p.repo || p.name) : "";
+  function paintGroup() {
+    els.group.replaceChildren(...[["repo", "Repos"], ["recent", "Recent"]].map(([v, t]) => {
+      const on = st.groupBy === v;
+      const b = h("button", { type: "button", class: "mode-btn", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", text: t });
+      b.onclick = () => setGroup(v);
       return b;
     }));
-    els.where.textContent = st.project ? base(st.project) : "";
   }
-  function pickProject(path, focus) {
-    if (path === st.project) return;
-    st.project = path; localStorage.setItem("code.project", path);
-    paintProjects();
-    if (focus) els.projects.querySelector('[aria-checked="true"]')?.focus();
-    st.list = []; paintSessions();
-    if (location.hash !== "#code") location.hash = "code"; else showEmpty();
-    loadSessions();
+  function setGroup(v) {
+    st.groupBy = v; localStorage.setItem("code.groupBy", v);
+    paintGroup(); paintSessions();
+  }
+  function paintWhere() {
+    els.where.replaceChildren(...st.projects.map((p) => h("option", { value: p.path, text: repoLabel(p), title: p.path })));
+    els.where.value = st.project || "";
+    els.where.disabled = !!st.sid;   // a session stays in the repo it started in
+    els.where.title = st.sid ? "This session's repository" : "Repository for the new session";
   }
 
   async function loadSessions() {
-    if (!st.project) return;
-    try {
-      const r = await api("GET", "/api/code/sessions?project=" + encodeURIComponent(st.project));
-      st.list = (r.sessions || []).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-    } catch (e) { st.list = []; banner(e.message); }
-    paintSessions();
+    await refreshList();
     const want = location.hash.match(/^#code=([\w-]+)/)?.[1];
     if (want) open(want);
     else if (!st.sid) showEmpty();
   }
 
   async function refreshList() {
-    if (!st.project) return;
     try {
-      const r = await api("GET", "/api/code/sessions?project=" + encodeURIComponent(st.project));
-      st.list = (r.sessions || []).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-      paintSessions();
-    } catch {}
+      const r = await api("GET", "/api/code/sessions?project=all");
+      st.list = r.sessions || [];
+    } catch (e) { banner(e.message); }
+    paintSessions();
   }
 
   function paintSessions() {
-    const now = Date.now(), day = 864e5;
     const q = els.search.value.trim().toLowerCase();
+    const shown = st.list.filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
+    const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
+    if (!out.length) out.push(h("p", { class: "chat-none", text: q ? "No sessions match." : "Your Code sessions will appear here." }));
+    els.list.replaceChildren(...out);
+  }
+  function byRepo(shown, q) {
+    const out = [];
+    for (const p of st.projects) {
+      const items = shown.filter((s) => s.project === p.path);
+      if (q && !items.length) continue;
+      const closed = st.collapsed.has(p.path) && !q;
+      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path, html: ICON.chevron });
+      toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
+      if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
+      toggle.onclick = () => {
+        if (st.collapsed.has(p.path)) st.collapsed.delete(p.path); else st.collapsed.add(p.path);
+        localStorage.setItem("code.collapsed", JSON.stringify([...st.collapsed]));
+        paintSessions();
+      };
+      const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, title: `New session in ${repoLabel(p)}` });
+      add.onclick = () => newSession(p.path);
+      out.push(h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle, add));
+      if (closed) continue;
+      if (!items.length) out.push(h("p", { class: "chat-none code-repo-none", text: "No sessions yet." }));
+      for (const s of items) out.push(sessionRow(s, false));
+    }
+    return out;
+  }
+  function byDate(shown) {
+    const now = Date.now(), day = 864e5;
     const groups = [["Today", []], ["Previous 7 days", []], ["Older", []]];
-    for (const s of st.list) {
-      if (q && !(s.title || "").toLowerCase().includes(q)) continue;
+    for (const s of shown) {
       const age = now - (Date.parse(s.updatedAt) || now);
       groups[age < day ? 0 : age < 7 * day ? 1 : 2][1].push(s);
     }
@@ -172,16 +199,17 @@
     for (const [label, items] of groups) {
       if (!items.length) continue;
       out.push(h("div", { class: "chat-group", text: label }));
-      for (const s of items) out.push(sessionRow(s));
+      for (const s of items) out.push(sessionRow(s, st.projects.length > 1));
     }
-    if (!out.length) out.push(h("p", { class: "chat-none", text: q ? "No sessions match." : `No sessions in ${base(st.project) || "this project"} yet.` }));
-    els.list.replaceChildren(...out);
+    return out;
   }
-  function sessionRow(s) {
+  function sessionRow(s, withRepo) {
     const active = s.id === st.sid;
-    const row = h("div", { class: "chat-item" + (active ? " active" : "") });
-    const a = h("a", { href: "#code=" + s.id, text: s.title || "New session", "aria-current": active ? "page" : null });
-    if (s.busy) a.prepend(h("span", { class: "code-busy-dot", "aria-label": "Working", title: "Working" }));
+    const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") });
+    const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
+    if (s.busy) a.append(h("span", { class: "code-busy-dot", "aria-label": "Working", title: "Working" }));
+    a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
+    if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
     del.onclick = () => deleteSession(s);
     row.append(a, h("span", { class: "chat-tools" }, del));
@@ -190,7 +218,7 @@
   async function deleteSession(s) {
     if (!confirm(`Delete “${s.title || "New session"}”? Its history on the Mac is deleted too. Files Qwen changed stay as they are.`)) return;
     try {
-      await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}`);
+      await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
       st.list = st.list.filter((x) => x.id !== s.id);
       if (st.sid === s.id) { location.hash = "code"; showEmpty(); }
       paintSessions();
@@ -200,11 +228,12 @@
   function showEmpty() {
     close();
     st.sid = null; st.items = []; st.tools = new Map(); st.busy = false;
-    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions();
+    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
   }
 
   // like a new chat: an empty thread; the session is created when the first message is sent
-  function newSession() {
+  function newSession(project) {
+    if (project) { st.project = project; localStorage.setItem("code.project", project); }
     window.appShell?.closeDrawer();
     if (location.hash !== "#code") location.hash = "code"; else showEmpty();
     els.input.focus();
@@ -217,7 +246,9 @@
     if (st.sid === sid && st.es) return;
     close();
     Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
-    paintSessions();
+    const item = st.list.find((x) => x.id === sid);
+    if (item?.project) st.project = item.project;
+    paintSessions(); paintWhere();
     window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("p", { class: "note code-loading", text: "Opening session…" }));
     els.empty.hidden = true;
@@ -234,6 +265,7 @@
         // a different copy of the session on the server: redraw from the frames that follow
         if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
         st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
+        if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
       } catch {}
       schedule();
     });
@@ -474,7 +506,7 @@
     try {
       if (!st.sid) {
         const r = await api("POST", "/api/code/sessions", { project: st.project });
-        st.list.unshift({ id: r.id, title: text.slice(0, 60), updatedAt: new Date().toISOString() });
+        st.list.unshift({ id: r.id, title: text.slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);
       }

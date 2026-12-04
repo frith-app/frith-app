@@ -1235,7 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
-        if codemode.handle(self, "DELETE", path, {}, email, owner, self._json_body):
+        if codemode.handle(self, "DELETE", path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query),
+                           email, owner, self._json_body):
             return
         if path == "/api/chats":
             STORE.delete_all_chats(owner)

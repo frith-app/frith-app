@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import code_policy
@@ -222,8 +223,9 @@ class Hub:
             s.add({"type": "busy", "busy": True})
         return r or {}
 
-    def delete(self, sid):
-        """Ends the session if it is live, then deletes its history in the daemon."""
+    def delete(self, sid, project):
+        """Ends the session if it is live, then deletes its history in its project. A session
+        that was never saved (no message yet) has nothing to delete and counts as deleted."""
         with self.lock:
             s = self.sessions.pop(sid, None)
         if s:
@@ -231,8 +233,10 @@ class Hub:
             with s.cond:
                 s.cond.notify_all()
         self.daemon.call("DELETE", f"/session/{sid}", timeout=15)
-        st, r = self.daemon.call("POST", "/sessions/delete", {"sessionIds": [sid]}, timeout=30)
-        return st == 200 and sid in ((r or {}).get("removed") or [])
+        ws = urllib.parse.quote(project, safe="")
+        st, r = self.daemon.call("POST", f"/workspaces/{ws}/sessions/delete", {"sessionIds": [sid]}, timeout=30)
+        r = r if isinstance(r, dict) else {}
+        return st == 200 and (sid in (r.get("removed") or []) or sid in (r.get("notFound") or []))
 
     def cancel(self, sid):
         st, r = self.daemon.call("POST", f"/session/{sid}/cancel", {})

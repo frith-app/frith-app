@@ -110,6 +110,33 @@ class Streams(Base):
         self.assertEqual(h.status, 400)
 
 
+class Repos(Base):
+    def test_repo_info_github_remote(self):
+        import subprocess
+        d = os.path.join(self.home, "proj")
+        subprocess.run(["git", "init", "-q", "-b", "feature/x", d], check=True)
+        subprocess.run(["git", "-C", d, "remote", "add", "origin", "git@github.com:TigerFeng37/chat.feng.works.git"], check=True)
+        self.assertEqual(codemode.repo_info(d), {"repo": "TigerFeng37/chat.feng.works", "branch": "feature/x"})
+        subprocess.run(["git", "-C", d, "remote", "set-url", "origin", "https://github.com/a/b"], check=True)
+        self.assertEqual(codemode.repo_info(d)["repo"], "a/b")
+
+    def test_repo_info_plain_folder(self):
+        self.assertEqual(codemode.repo_info(os.path.join(self.home, "Qwen Code")), {"repo": None, "branch": None})
+
+    def test_list_all_tags_project(self):
+        lists = {"/p1": [{"id": "a", "updatedAt": "2026-12-04T10:00:00Z"}],
+                 "/p2": [{"id": "b", "updatedAt": "2026-12-04T11:00:00Z"}]}
+        got = codemode.list_all(["/p1", "/p2"], lambda p: lists[p])
+        self.assertEqual([(x["id"], x["project"]) for x in got], [("b", "/p2"), ("a", "/p1")])
+
+    def test_list_all_skips_failing_project(self):
+        def lf(p):
+            if p == "/bad":
+                raise RuntimeError("nope")
+            return [{"id": "a", "updatedAt": "x"}]
+        self.assertEqual([x["id"] for x in codemode.list_all(["/bad", "/ok"], lf)], ["a"])
+
+
 class Projects(Base):
     def test_projects_validation(self):
         handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj"), "/etc"]})
@@ -124,6 +151,14 @@ class Projects(Base):
         with open(os.path.join(self.code_home, "projects.json")) as f:
             self.assertEqual(json.load(f), want)
         self.assertEqual(codemode.projects(), want)
+
+    def test_nested_projects_refused(self):
+        os.makedirs(os.path.join(self.home, "proj", "inner"))
+        handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj"),
+                                                                         os.path.join(self.home, "proj", "inner")]})
+        self.assertEqual(h.status, 400)
+        self.assertIn("inside", h.body["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.code_home, "projects.json")))
 
     def test_empty_list_refused(self):
         handled, h = run("PUT", "/api/code/projects", body={"projects": []})

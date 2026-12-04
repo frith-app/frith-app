@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -66,9 +67,11 @@ class Fake:
                 if self.path == "/session/s1/prompt":
                     fake.prompts.append(body)
                     return self._json(202, {"promptId": "p1"})
-                if self.path == "/sessions/delete":
-                    fake.deleted.extend(body.get("sessionIds") or [])
-                    return self._json(200, {"removed": body.get("sessionIds") or [], "errors": []})
+                if self.path.startswith("/workspaces/") and self.path.endswith("/sessions/delete"):
+                    fake.deleted.append((urllib.parse.unquote(self.path.split("/")[2]), body.get("sessionIds")))
+                    ids = body.get("sessionIds") or []
+                    return self._json(200, {"removed": [i for i in ids if i == "s1"],
+                                            "notFound": [i for i in ids if i != "s1"], "errors": []})
                 if self.path == "/session/s1/load":
                     fake.loads += 1
                     time.sleep(0.2)
@@ -299,11 +302,13 @@ class Bridge(unittest.TestCase):
         self.assertNotEqual(s2.epoch, self.s.epoch)
 
     def test_delete_session(self):
-        self.assertTrue(self.hub.delete("s1"))
+        self.assertTrue(self.hub.delete("s1", self.P))
         self.assertTrue(self.s.closed)
         self.assertIsNone(self.hub.get("s1"))
         self.assertEqual(self.fake.killed, ["/session/s1"])
-        self.assertEqual(self.fake.deleted, ["s1"])
+        self.assertEqual(self.fake.deleted, [(self.P, ["s1"])])
+        # never saved (no message sent yet): nothing to delete counts as deleted
+        self.assertTrue(self.hub.delete("unsaved-1", self.P))
 
     def test_prompt(self):
         r = self.hub.prompt("s1", "hello")

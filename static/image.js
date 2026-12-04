@@ -53,7 +53,7 @@
   let s = null;              // the user's image settings (synced as settings.image)
   let snap = { jobs: [], downloads: [], avg_step_s: 3.8 };
   let tab = "create";
-  let gallery = { items: [], more: true, loaded: false, loading: false, total: 0 };
+  let gallery = { items: [], more: true, loaded: false, loading: false, total: 0, late: [] };
   let viewing = null;        // gallery item shown in the lightbox
   let lastStage = null;      // job shown on the stage
   let started = false;
@@ -105,7 +105,7 @@
     tab = t;
     for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.tab === t));
     createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras";
-    if (t === "gallery" && !gallery.loaded) loadGallery(true);
+    if (t === "gallery") { if (gallery.loaded) renderGallery(); else loadGallery(true); }   // images may have finished while away
     if (t === "loras") renderLoras();
   }
 
@@ -401,11 +401,8 @@
     for (const j of d.jobs) {
       if (j.status === "done" && j.image && !seenDone.has(j.id)) {
         seenDone.add(j.id);
-        if (gallery.loaded && !gallery.items.some((x) => x.id === j.image.id)) {
-          gallery.items.unshift({ id: j.image.id, width: j.image.w, height: j.image.h, prompt: j.prompt, seed: j.seed, loras: j.loras, created: j.finished, _partial: true });
-          gallery.total++;
-          if (tab === "gallery") renderGallery();
-        }
+        if (gallery.loaded) { if (addFinished(j) && tab === "gallery") renderGallery(); }
+        else if (gallery.loading) gallery.late.push(j);   // the page being fetched may be from before it was saved
       }
     }
     // a LoRA finished downloading: refresh the installed list
@@ -506,17 +503,24 @@
   }
 
   // ---------------------------------------------------------------- Gallery
+  function addFinished(j) {
+    if (gallery.items.some((x) => x.id === j.image.id)) return false;
+    gallery.items.unshift({ id: j.image.id, width: j.image.w, height: j.image.h, prompt: j.prompt, seed: j.seed, loras: j.loras, created: j.finished, _partial: true });
+    gallery.total++;
+    return true;
+  }
   async function loadGallery(reset) {
     if (gallery.loading) return;
-    gallery.loading = true;
+    gallery.loading = true; gallery.late = [];
     if (reset) { gallery.items = []; gallery.more = true; }
     try {
       const before = !reset && gallery.items.length ? gallery.items[gallery.items.length - 1].id : "";
       const d = await api("GET", `/api/image/gallery?limit=60${before ? "&before=" + encodeURIComponent(before) : ""}`);
       gallery.items.push(...d.items.filter((x) => !gallery.items.some((y) => y.id === x.id)));
       gallery.more = d.more; gallery.total = d.total; gallery.free = d.free_gb; gallery.loaded = true;
+      if (reset) for (const j of gallery.late) addFinished(j);
     } catch (e) { toast(e.message, { error: true }); }
-    gallery.loading = false;
+    gallery.loading = false; gallery.late = [];
     renderGallery();
     if (viewing && viewing._pending && !lightbox.hidden) { delete viewing._pending; openViewer(viewing.id); }
   }

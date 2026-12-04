@@ -111,3 +111,5 @@
 .code-set-when { color: var(--muted); flex: none; }
 .code-set-add { flex-direction: row; }
 .set-section .btn-primary:disabled, .code-set-list button:disabled { opacity: .4; cursor: default; }
+.code-warn { margin: 0; font-size: .88rem; color: var(--danger); font-weight: 500; }
+.code-card .code-unified { max-height: 16rem; }

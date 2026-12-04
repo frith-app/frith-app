@@ -1492,7 +1492,7 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     recover_jobs()
-    codemode.configure(CFG, STORE)
+    codemode.configure(CFG, STORE, reopen=True)
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"

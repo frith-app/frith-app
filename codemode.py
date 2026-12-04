@@ -27,12 +27,42 @@ _owners = {}          # session id -> account that opened it (for the install lo
 _lock = threading.Lock()
 
 
-def configure(cfg, store, home=None):
+def configure(cfg, store, home=None, reopen=False):
     global _cfg, _store, _home, _hub
     shutdown()
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
+    if reopen:
+        # after a web UI restart, follow live sessions again so approvals don't stall
+        threading.Thread(target=lambda: _safe(reopen_live, hub(), projects(), _list_sessions),
+                         daemon=True, name="code-reopen").start()
+
+
+def _safe(fn, *a):
+    try:
+        fn(*a)
+    except (code_bridge.DaemonDown, RuntimeError, OSError):
+        pass
+
+
+def reopen_live(h, project_list, list_fn):
+    for p in project_list:
+        for item in list_fn(p):
+            if item.get("live"):
+                try:
+                    h.open(item["id"], p)
+                except (code_bridge.DaemonDown, RuntimeError):
+                    pass
+
+
+def stream_start(s, start, epoch):
+    """Where a page's event stream starts, and whether the page must redraw from scratch:
+    a page that followed another copy of the session (different epoch, or numbers beyond
+    this copy's) gets everything again after a reset."""
+    if (epoch and epoch != s.epoch) or start > s.n:
+        return 0, True
+    return start, False
 
 
 def shutdown():
@@ -116,6 +146,7 @@ def _save_projects(paths):
     tmp = p + ".tmp"
     with open(tmp, "w") as f:
         json.dump(paths, f, indent=1)
+    os.chmod(tmp, 0o600)
     os.replace(tmp, p)
 
 
@@ -123,8 +154,11 @@ def _restart_service():
     if _cfg.get("code_service", SERVICE) is None:
         return
     shutdown()
-    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_cfg.get('code_service', SERVICE)}"],
-                   timeout=20, check=False, capture_output=True)
+    try:
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_cfg.get('code_service', SERVICE)}"],
+                       timeout=20, check=False, capture_output=True)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
 
 
 def _project_arg(p):
@@ -156,7 +190,7 @@ def plugins():
     for name, c in (_read_settings().get("mcpServers") or {}).items():
         if isinstance(c, dict):
             out.append({"name": name, "command": c.get("command") or c.get("url") or c.get("httpUrl") or "",
-                        "args": c.get("args") or []})
+                        "args": c.get("args") or [], "trust": c.get("trust") is True})
     return out
 
 
@@ -187,7 +221,10 @@ def _list_sessions(project):
     st, r = hub().daemon.call("GET", "/workspace/" + urllib.parse.quote(project, safe="") + "/sessions?limit=50")
     if st != 200:
         raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-    items = r.get("sessions") or r.get("items") or r.get("data") or [] if isinstance(r, dict) else r or []
+    if isinstance(r, dict):
+        items = r.get("sessions") or r.get("items") or r.get("data") or []
+    else:
+        items = r if isinstance(r, list) else []
     return [_session_item(i) for i in items if isinstance(i, dict) and (i.get("sessionId") or i.get("id"))]
 
 
@@ -201,7 +238,8 @@ def _session(sid, project):
     return hub().open(sid, p)
 
 
-def _events(h, s, start):
+def _events(h, s, start, epoch=None):
+    start, reset = stream_start(s, start, epoch)
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-cache, no-transform")
@@ -212,7 +250,7 @@ def _events(h, s, start):
     n = start
     try:
         h.wfile.write(f": connected\n\n".encode())
-        h.wfile.write(f"event: state\ndata: {json.dumps(_state(s))}\n\n".encode())
+        h.wfile.write(f"event: state\ndata: {json.dumps(dict(_state(s), reset=reset))}\n\n".encode())
         h.wfile.flush()
         while not s.closed:
             new = s.wait(n, PING_S)
@@ -231,7 +269,7 @@ def _events(h, s, start):
 def _state(s):
     with s.cond:
         pending = [{"requestId": k, "install": v.get("install")} for k, v in s.pending.items()]
-    return {"id": s.id, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending}
+    return {"id": s.id, "epoch": s.epoch, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending}
 
 
 # ---------------------------------------------------------------- routes
@@ -244,6 +282,13 @@ def handle(h, method, path, query, email, owner, read_json):
         return True
     sub = path[len("/api/code/"):]
     q1 = lambda k: (query.get(k) or [None])[0]  # noqa: E731
+
+    def body_obj():
+        b = read_json()
+        if b is not None and not isinstance(b, dict):
+            h._json(400, {"error": "Request body must be a JSON object."})
+            return None
+        return b
     try:
         if method == "GET" and sub == "status":
             return _status(h) or True
@@ -253,7 +298,7 @@ def handle(h, method, path, query, email, owner, read_json):
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             return h._json(200, {"sessions": _list_sessions(p)}) or True
         if method == "POST" and sub == "sessions":
-            body = read_json()
+            body = body_obj()
             if body is None:
                 return True
             p = _project_arg(body.get("project"))
@@ -265,21 +310,21 @@ def handle(h, method, path, query, email, owner, read_json):
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state)", sub)
         if m:
             sid, action = m.groups()
+            _owners[sid] = owner
             if method == "GET" and action == "events":
                 s = _session(sid, q1("project"))
                 if not s:
                     return h._json(404, {"error": "No such Code session."}) or True
-                _owners.setdefault(sid, owner)
                 try:
                     start = max(0, int(q1("from") or 0))
                 except ValueError:
                     start = 0
-                return _events(h, s, start) or True
+                return _events(h, s, start, q1("epoch")) or True
             if method == "GET" and action == "state":
                 s = hub().get(sid)
                 return (h._json(200, _state(s)) if s else h._json(404, {"error": "Not open."})) or True
             if method == "POST":
-                body = read_json()
+                body = body_obj()
                 if body is None:
                     return True
                 if action == "prompt":
@@ -304,7 +349,7 @@ def handle(h, method, path, query, email, owner, read_json):
             _reload_plugins()
             return h._json(200, {"ok": True}) or True
         if method == "PUT" and sub == "projects":
-            body = read_json()
+            body = body_obj()
             if body is None:
                 return True
             return _put_projects(h, body.get("projects")) or True

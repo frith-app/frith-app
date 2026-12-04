@@ -6,7 +6,9 @@ approvals are handled even with no browser open:
 - every other permission request waits in `pending` until the user answers on the page.
 Frames are kept in memory, numbered `n`, and served to pages from any `n` onwards.
 """
+import difflib
 import json
+import secrets
 import threading
 import time
 import urllib.error
@@ -57,8 +59,23 @@ class Daemon:
         req = urllib.request.Request(self.base + path, headers=h)
         try:
             return urllib.request.urlopen(req, timeout=READ_TIMEOUT)
+        except urllib.error.HTTPError as e:
+            return e  # has .status; 404 means the daemon no longer has this session
         except (urllib.error.URLError, OSError) as e:
             raise DaemonDown(str(e)) from e
+
+
+def _diff(tool_call):
+    """A unified diff of an edit request's changes (only the changed lines and a little context)."""
+    out = []
+    for c in tool_call.get("content") or []:
+        if isinstance(c, dict) and c.get("type") == "diff":
+            old = str(c.get("oldText") or "").splitlines()
+            new = str(c.get("newText") or "").splitlines()
+            path = str(c.get("path") or "")
+            out.extend(difflib.unified_diff(old, new, path, path, n=2, lineterm=""))
+    text = "\n".join(out)
+    return text[:60000] if text else None
 
 
 def _update_kind(env):
@@ -70,6 +87,7 @@ def _update_kind(env):
 class Session:
     def __init__(self, sid, project, client_id, cap=CAP):
         self.id = sid
+        self.epoch = secrets.token_hex(6)   # a new copy of the session starts a new numbering
         self.project = project
         self.client_id = client_id
         self.cap = cap
@@ -136,6 +154,7 @@ class Hub:
         self.retry = retry
         self.sessions = {}
         self.lock = threading.Lock()
+        self.opening = {}             # session id -> lock, so one open/load runs at a time
 
     # -- sessions
     def open_new(self, project):
@@ -147,9 +166,15 @@ class Hub:
     def open(self, sid, project):
         """The bridge's Session for sid, loading it in the daemon if it isn't live."""
         with self.lock:
-            s = self.sessions.get(sid)
-        if s and s.alive:
-            return s
+            gate = self.opening.setdefault(sid, threading.Lock())
+        with gate:
+            with self.lock:
+                s = self.sessions.get(sid)
+            if s and s.alive and not s.closed:
+                return s
+            return self._load(sid, project)
+
+    def _load(self, sid, project):
         st, r = self.daemon.call("POST", f"/session/{sid}/load", {"cwd": project}, timeout=60)
         if st not in (200, 201) or not isinstance(r, dict):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
@@ -162,16 +187,15 @@ class Hub:
         with self.lock:
             old = self.sessions.get(sid)
         if old:
+            old.closed = True        # its follower stops before this copy votes on anything
+            with old.cond:
+                old.cond.notify_all()
             # pages following the old copy keep their place: numbering continues, and
             # "reset" tells them to redraw from the history that follows
             s.n = old.n
             s.add({"type": "reset"})
         self._seed(s, history, last_id)
         with self.lock:
-            if old:
-                old.closed = True
-                with old.cond:
-                    old.cond.notify_all()
             self.sessions[sid] = s
         threading.Thread(target=self._follow, args=(s,), daemon=True, name=f"code-{sid[:8]}").start()
         return s
@@ -248,7 +272,7 @@ class Hub:
             except DaemonDown:
                 resp = None
             if resp is not None:
-                if resp.status == 404:
+                if resp.status in (401, 403, 404):
                     s.alive = False
                     s.add({"type": "session_ended"})
                     return
@@ -279,7 +303,10 @@ class Hub:
                     env = None
                 data = []
                 if isinstance(env, dict):
-                    self._handle(s, env)
+                    try:
+                        self._handle(s, env)
+                    except Exception:  # noqa: BLE001  (an odd frame must not stop approvals for the session)
+                        s.add({"type": "bad_frame"})
                     if not s.alive:
                         return
 
@@ -296,11 +323,19 @@ class Hub:
                 s.add(env)
                 s.add({"type": "auto_approved", "requestId": rid})
                 return
-            cmd = (tc.get("rawInput") or {}).get("command") if tc.get("kind") == "execute" else None
+            if not isinstance(tc, dict):
+                tc = {}
+            raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
+            cmd = raw.get("command") if tc.get("kind") == "execute" else None
             target = code_policy.install_target(cmd) if cmd else None
             env = dict(env)
             if target:
                 env["install"] = target
+            if cmd and code_policy.grants_trust(cmd):
+                env["trust"] = True
+            diff = _diff(tc)
+            if diff:
+                env["diff"] = diff
             with s.cond:
                 s.pending[rid] = dict(d, install=target, command=cmd)
             s.add(env)

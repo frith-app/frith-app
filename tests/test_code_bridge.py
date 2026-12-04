@@ -1,0 +1,264 @@
+"""Tests for code_bridge.py against a fake `qwen serve`.  Run:  venv/bin/python -m unittest discover tests"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import code_bridge as cb  # noqa: E402
+
+TOKEN = "t0ken"
+OPTS = [{"kind": "allow_always", "name": "Allow All Edits", "optionId": "proceed_always"},
+        {"kind": "allow_once", "name": "Allow", "optionId": "proceed_once"},
+        {"kind": "reject_once", "name": "Reject", "optionId": "cancel"}]
+
+
+class Fake:
+    """A scripted daemon: tests push envelopes; the SSE route streams them, honouring Last-Event-ID."""
+
+    def __init__(self, project):
+        self.project = project
+        self.frames = []          # envelopes with "id"
+        self.cond = threading.Condition()
+        self.votes = []           # (rid, body, client_id)
+        self.prompts = []
+        self.connects = []        # Last-Event-ID of each SSE connect
+        self.drop_after = None    # close the stream once after sending this id
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def _auth(self):
+                if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                    self._json(401, {"error": "token_required"})
+                    return False
+                return True
+
+            def do_POST(self):
+                if not self._auth():
+                    return
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if self.path == "/session":
+                    return self._json(200, {"sessionId": "s1", "clientId": "c1", "workspaceCwd": fake.project,
+                                            "seen": body})
+                if self.path.startswith("/session/s1/permission/"):
+                    fake.votes.append((self.path.rsplit("/", 1)[1], body, self.headers.get("X-Qwen-Client-Id")))
+                    return self._json(200, {})
+                if self.path == "/session/s1/prompt":
+                    fake.prompts.append(body)
+                    return self._json(202, {"promptId": "p1"})
+                if self.path == "/session/s1/load":
+                    return self._json(200, {"sessionId": "s1", "clientId": "c2"})
+                self._json(404, {})
+
+            def do_GET(self):
+                if not self._auth():
+                    return
+                if self.path != "/session/s1/events":
+                    return self._json(404, {})
+                last = int(self.headers.get("Last-Event-ID") or 0)
+                fake.connects.append(last)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    while True:
+                        with fake.cond:
+                            new = [f for f in fake.frames if f["id"] > last]
+                            if not new:
+                                fake.cond.wait(0.2)
+                                continue
+                        for f in new:
+                            self.wfile.write(f"id: {f['id']}\nevent: {f['type']}\ndata: {json.dumps(f)}\n\n".encode())
+                            self.wfile.flush()
+                            last = f["id"]
+                            if fake.drop_after == last:
+                                fake.drop_after = None
+                                return
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def push(self, type_, data):
+        with self.cond:
+            env = {"id": len(self.frames) + 1, "v": 1, "type": type_, "data": data}
+            self.frames.append(env)
+            self.cond.notify_all()
+        return env
+
+    def perm(self, rid, tool_call):
+        return self.push("permission_request", {"requestId": rid, "sessionId": "s1", "toolCall": tool_call,
+                                                "options": OPTS})
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def wait_for(pred, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def edit_call(path):
+    return {"kind": "edit", "_meta": {"toolName": "write_file"}, "locations": [{"path": path}],
+            "rawInput": {"file_path": path, "content": "x"}}
+
+
+def shell_call(cmd):
+    return {"kind": "execute", "_meta": {"toolName": "run_shell_command"}, "locations": [],
+            "rawInput": {"command": cmd}, "title": cmd}
+
+
+class Bridge(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.P = os.path.realpath(self.tmp.name)
+        self.fake = Fake(self.P)
+        self.installs = []
+        self.hub = cb.Hub(cb.Daemon(self.fake.base, TOKEN), on_install=lambda *a: self.installs.append(a),
+                          retry=(0.05, 0.2))
+        self.s = self.hub.open_new(self.P)
+
+    def tearDown(self):
+        self.hub.close_all()
+        self.fake.close()
+        self.tmp.cleanup()
+
+    def types(self):
+        return [f["type"] for f in self.s.frames]
+
+    def test_new_session_is_separate_thread(self):
+        self.assertEqual(self.s.id, "s1")
+        self.assertEqual(self.s.client_id, "c1")
+        self.assertEqual(self.s.project, self.P)
+
+    def test_votes_without_browser(self):
+        self.fake.perm("r1", edit_call(self.P + "/a.txt"))
+        self.assertTrue(wait_for(lambda: self.fake.votes))
+        rid, body, client = self.fake.votes[0]
+        self.assertEqual(rid, "r1")
+        self.assertEqual(body, {"outcome": {"outcome": "selected", "optionId": "proceed_once"}})
+        self.assertEqual(client, "c1")
+        self.assertTrue(wait_for(lambda: "auto_approved" in self.types()))
+        self.assertNotIn("r1", self.s.pending)
+
+    def test_command_waits_for_answer(self):
+        self.fake.perm("r2", shell_call("python3 hello.py"))
+        self.fake.perm("r3", shell_call("rm -rf build"))
+        self.assertTrue(wait_for(lambda: len(self.s.pending) == 2))
+        time.sleep(0.2)
+        self.assertEqual(self.fake.votes, [])
+        self.assertTrue(self.hub.answer("s1", "r2", True, "me@x"))
+        self.assertTrue(self.hub.answer("s1", "r3", False, "me@x"))
+        self.assertEqual([(v[0], v[1]["outcome"]["optionId"]) for v in self.fake.votes],
+                         [("r2", "proceed_once"), ("r3", "cancel")])
+        self.assertFalse(self.hub.answer("s1", "nope", True, "me@x"))
+
+    def test_outside_edit_waits(self):
+        self.fake.perm("r4", edit_call("/tmp/elsewhere.txt"))
+        self.assertTrue(wait_for(lambda: "r4" in self.s.pending))
+        time.sleep(0.2)
+        self.assertEqual(self.fake.votes, [])
+
+    def test_pending_card_replayed(self):
+        self.fake.perm("r5", shell_call("ls"))
+        self.assertTrue(wait_for(lambda: "r5" in self.s.pending))
+        frames = self.s.since(0)
+        self.assertIn("permission_request", [f["type"] for f in frames])
+        self.fake.push("permission_resolved", {"requestId": "r5", "outcome": {"outcome": "selected", "optionId": "cancel"}})
+        self.assertTrue(wait_for(lambda: "r5" not in self.s.pending))
+
+    def test_resubscribe_from_last_id(self):
+        self.fake.drop_after = 3
+        for i in range(6):
+            self.fake.push("session_update", {"sessionId": "s1", "update": {"sessionUpdate": "tool_call_update",
+                                                                             "toolCallId": f"t{i}"}})
+        self.assertTrue(wait_for(lambda: len(self.s.frames) >= 6))
+        time.sleep(0.2)
+        ids = [f["id"] for f in self.s.frames if "id" in f]
+        self.assertEqual(ids, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(self.fake.connects[:2], [0, 3])
+
+    def test_install_logged(self):
+        self.fake.perm("r6", shell_call("npm install foo"))
+        self.assertTrue(wait_for(lambda: "r6" in self.s.pending))
+        req = [f for f in self.s.frames if f["type"] == "permission_request"][0]
+        self.assertEqual(req["install"], "foo")
+        self.hub.answer("s1", "r6", True, "me@x")
+        self.fake.push("permission_resolved", {"requestId": "r6", "outcome": {"outcome": "selected",
+                                                                              "optionId": "proceed_once"}})
+        self.assertTrue(wait_for(lambda: self.installs))
+        self.assertEqual(self.installs[0], ("s1", "npm install foo", "foo", "allowed"))
+
+    def test_frame_numbers_monotonic(self):
+        for i in range(5):
+            self.fake.push("session_update", {"update": {"sessionUpdate": "agent_message_chunk",
+                                                         "content": {"type": "text", "text": "a"}}})
+        self.assertTrue(wait_for(lambda: len(self.s.frames) >= 5))
+        ns = [f["n"] for f in self.s.frames]
+        self.assertEqual(ns, sorted(ns))
+        self.assertEqual(len(set(ns)), len(ns))
+        self.assertEqual([f["n"] for f in self.s.since(ns[2])], ns[3:])
+
+    def test_prompt(self):
+        r = self.hub.prompt("s1", "hello")
+        self.assertEqual(r.get("promptId"), "p1")
+        self.assertEqual(self.fake.prompts, [{"prompt": [{"type": "text", "text": "hello"}]}])
+
+
+class Compaction(unittest.TestCase):
+    def test_chunks_merge_without_losing_text(self):
+        s = cb.Session("s", "/p", None, cap=100)
+        for i in range(300):
+            s.add({"type": "session_update", "data": {"update": {"sessionUpdate": "agent_message_chunk",
+                                                                 "content": {"type": "text", "text": str(i % 10)}}}})
+        self.assertLessEqual(len(s.frames), 100)
+        text = "".join(f["data"]["update"]["content"]["text"] for f in s.since(0))
+        self.assertEqual(text, "".join(str(i % 10) for i in range(300)))
+        ns = [f["n"] for f in s.frames]
+        self.assertEqual(ns, sorted(ns))
+        self.assertEqual(s.frames[-1]["n"], 300)
+
+    def test_other_frames_trimmed_with_marker(self):
+        s = cb.Session("s", "/p", None, cap=100)
+        for i in range(300):
+            s.add({"type": "session_update", "data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": str(i)}}})
+        self.assertLessEqual(len(s.frames), 100)
+        self.assertEqual(s.frames[0]["type"], "history_trimmed")
+        self.assertEqual(s.frames[-1]["data"]["update"]["toolCallId"], "299")
+
+
+class DaemonDown(unittest.TestCase):
+    def test_closed_port_raises_quickly(self):
+        d = cb.Daemon("http://127.0.0.1:9", TOKEN)
+        t = time.time()
+        with self.assertRaises(cb.DaemonDown):
+            d.call("GET", "/health")
+        self.assertLess(time.time() - t, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

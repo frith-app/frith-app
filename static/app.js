@@ -8,7 +8,7 @@
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effort: $("#effort"),
-    lora: $("#loraToggle"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
+    profile: $("#profileSel"), profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"), toast: $("#toast"), drop: $("#dropHint"),
   };
   const coarse = matchMedia("(pointer: coarse)").matches;
@@ -42,7 +42,23 @@
     trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
     pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
+    memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
   };
+
+  // ---------------------------------------------------------------- profiles
+  const profilesList = () => { const ps = S().profiles; return Array.isArray(ps) && ps.length ? ps : [{ id: "normal", name: "Normal", lora: 0 }]; };
+  const profileById = (id) => { const ps = profilesList(); return ps.find((p) => p.id === id) || ps[0]; };
+  // The profile a chat uses. A new chat takes the one picked next to the message box; older chats
+  // (from before profiles) count as Uncensored if their latest reply used it (as the server decides).
+  function chatProfile(chat) {
+    if (!chat?.messages?.length) return profileById(chat?.profile || S().defaults?.profile);
+    let id = chat.profile;
+    if (id == null) {
+      const replies = chat.messages.filter((m) => m.role === "assistant" && !m.streaming);
+      if (replies.at(-1)?.lora && profilesList().some((p) => p.id === "uncensored")) id = "uncensored";
+    }
+    return profileById(id);
+  }
 
   // ================================================================ shell
   function applyDisplay() {
@@ -115,7 +131,6 @@
       els.dot.title = c.online ? "Model is running" : "Model server is not responding";
       els.model.textContent = c.model || "Qwen";
       loraAvailable = !!c.lora_available;
-      els.lora.hidden = !loraAvailable;
       els.userLine.textContent = c.user || "This Mac";
       els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
     } catch (e) {
@@ -142,7 +157,7 @@
   }
 
   function upsertMeta(chat) {
-    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, rev: chat.rev || 0 };
+    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, rev: chat.rev || 0, profile: chat.profile || null };
     const i = list.findIndex((c) => c.id === chat.id);
     if (i >= 0) list[i] = meta; else list.push(meta);
     saveCache();
@@ -177,7 +192,11 @@
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
     tools.append(pin, ren, del);
-    row.append(a, tools);
+    row.append(a);
+    // chats of any profile but the first are marked with its name
+    const ps = profilesList(), p = c.profile && ps.find((x) => x.id === c.profile);
+    if (p && p.id !== ps[0].id) row.append(el("span", "chat-profile" + (p.lora > 0 ? " spicy" : ""), p.name));
+    row.append(tools);
     return row;
   }
 
@@ -327,6 +346,7 @@
       }
       els.messages.append(node);
     });
+    paintControls();
   }
 
   function updateGreeting() {
@@ -489,10 +509,16 @@
         label.textContent = `${st.running ? "Reading" : "Read"} ${host(st.args?.url || "")}`;
       } else if (st.name === "read_file") {
         label.textContent = `${st.running ? "Reading" : "Read"} ${st.summary || "your document"}`;
+      } else if (st.name === "remember" || st.name === "forget") {
+        ico = icon.memory;
+        const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
+        const what = st.summary || st.args?.text || "";
+        label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
       } else { ico = icon.tool; label.textContent = st.name.replace(/_/g, " "); }
       sum.innerHTML = st.ok === false ? icon.warn : ico;
       sum.append(label);
-      const meta = el("span", "step-meta", st.running ? "" : st.ok === false ? (st.error || "failed") : st.name === "read_file" ? "" : (st.summary || ""));
+      const quiet = ["read_file", "remember", "forget"].includes(st.name);
+      const meta = el("span", "step-meta", st.running ? "" : st.ok === false ? (st.error || "failed") : quiet ? "" : (st.summary || ""));
       sum.append(meta);
       d.append(sum);
       if (st.sources?.length) {
@@ -561,11 +587,12 @@
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
   const chatBusy = (chat) => { const m = lastMsg(chat); return !!(m && m.role === "assistant" && m.streaming); };
 
-  function params() {
+  function params(chat) {
     const d = S().defaults || {};
     const p = { reasoning_effort: d.effort || "high" };
     if (p.reasoning_effort === "off") Object.assign(p, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
-    if (loraAvailable) p.lora = [{ id: 0, scale: d.lora ? 1.0 : 0.0 }];
+    // the server sets the strength from the chat's profile; this says the adapter is loaded
+    if (loraAvailable) p.lora = [{ id: 0, scale: chatProfile(chat).lora > 0 ? 1.0 : 0.0 }];
     return p;
   }
 
@@ -581,7 +608,8 @@
     if (!current) {
       const now = Date.now();
       const title = (text || ready[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
-      current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true };
+      current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
+                  profile: profileById(S().defaults?.profile).id };
       docs.set(current.id, current);
       upsertMeta(current);
       history.replaceState(null, "", "#c=" + current.id);
@@ -597,7 +625,7 @@
   }
 
   function newAssistant(chat) {
-    const m = { id: uid(), role: "assistant", content: "", reasoning: "", streaming: true, lora: loraAvailable && !!S().defaults?.lora };
+    const m = { id: uid(), role: "assistant", content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 };
     chat.messages.push(m);
     return m;
   }
@@ -611,7 +639,7 @@
     renderThread(); renderList(); scrollToBottom(true); updateBusy();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params());
+        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat));
         if (r.conflict) {
           adopt(r.conflict);
           toast("This chat changed on another device; your message was added to the latest version.");
@@ -620,6 +648,7 @@
           continue;
         }
         m.jobId = r.id;
+        if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
         if (m.cancelRequested) { delete m.cancelRequested; stop(m); }
         follow(chat, m);
@@ -649,7 +678,7 @@
           m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
         }
         for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen"]) delete m[k];
-        Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && !!S().defaults?.lora });
+        Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 });
         return m;
       }
       return newAssistant(c);
@@ -711,6 +740,7 @@
         let i = c.messages.findIndex((x) => x.id === id);
         if (i < 0) { c.messages.push({ id: uid(), role: "user", text, files: m.files || [] }); return newAssistant(c); }
         c.messages[i] = { ...c.messages[i], text, edited: true };
+        delete c.messages[i].at;  // the server stamps the time it is sent again
         c.messages.length = i + 1;
         return newAssistant(c);
       });
@@ -882,12 +912,27 @@
     const d = S().defaults || {};
     els.effort.value = d.effort || "high";
     els.web.setAttribute("aria-pressed", String(d.web !== false));
-    els.lora.setAttribute("aria-pressed", String(!!d.lora));
+    // profile: chosen for a new chat; an open chat shows its own, fixed
+    const ps = profilesList();
+    els.profilePill.hidden = ps.length < 2;
+    const sig = ps.map((p) => p.id + ":" + p.name).join("|");
+    if (els.profile.dataset.sig !== sig) {
+      els.profile.replaceChildren(...ps.map((p) => { const o = el("option", null, p.name); o.value = p.id; return o; }));
+      els.profile.dataset.sig = sig;
+    }
+    const locked = !!current?.messages?.length;
+    const prof = chatProfile(current);
+    els.profile.value = prof.id;
+    els.profile.disabled = locked;
+    els.profilePill.classList.toggle("locked", locked);
+    els.profilePill.classList.toggle("spicy", prof.lora > 0 && loraAvailable);
+    els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
+      : "Profile for this chat: its instructions, knowledge and memory";
   }
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
   els.effort.addEventListener("change", () => setDefault({ effort: els.effort.value }));
   els.web.addEventListener("click", () => setDefault({ web: S().defaults?.web === false }));
-  els.lora.addEventListener("click", () => setDefault({ lora: !S().defaults?.lora }));
+  els.profile.addEventListener("change", () => setDefault({ profile: els.profile.value }));
 
   // ---------------------------------------------------------------- attachments
   els.file.addEventListener("change", () => { addFiles([...els.file.files]); els.file.value = ""; });

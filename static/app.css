@@ -653,3 +653,47 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { 
   content: ""; width: 1rem; height: .8rem; border: 1.5px solid currentColor; border-radius: .2rem; flex: none;
   background: linear-gradient(135deg, transparent 55%, currentColor 55%, currentColor 65%, transparent 65%);
 }
+
+/* ---------------------------------------------------------------- profiles */
+.profile-pill { color: var(--ink); }
+.profile-pill .ico { display: block; color: var(--muted); }
+.profile-pill.spicy { border-color: var(--accent); }
+.profile-pill.spicy .ico { color: var(--accent); }
+.profile-pill.locked select { cursor: default; opacity: 1; color: var(--muted); }
+.profile-pill[hidden] { display: none; }
+.chat-item { position: relative; }
+/* sits where the row's hover buttons appear, and gives way to them */
+.chat-profile {
+  position: absolute; right: .45rem; top: 50%; transform: translateY(-50%); pointer-events: none;
+  max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: .02rem .45rem; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg, transparent);
+  font-size: .72rem; color: var(--muted);
+}
+.chat-profile.spicy { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); color: var(--accent); }
+.chat-item:hover .chat-profile, .chat-item.active .chat-profile { display: none; }
+
+.profile-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.profile-editor { display: flex; flex-direction: column; gap: 1.15rem; padding: .2rem 0 0 .9rem; border-left: 2px solid var(--rule); }
+.profile-editor h3 { font: 500 .78rem/1.2 var(--sans, system-ui); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: .4rem 0 -.4rem; }
+.profile-editor h3:first-child { margin-top: 0; }
+.profile-delete { padding-top: .3rem; }
+
+.kn-files, .mem-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+.kn-files:empty, .mem-list:empty { display: none; }
+.kn-files li, .mem-list li {
+  display: flex; align-items: center; gap: .5rem; padding: .35rem .3rem .35rem .7rem;
+  border: 1px solid var(--rule); border-radius: .6rem; background: var(--raised); font-size: .9rem;
+}
+.kn-files li a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.kn-size { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.mem-list li span { flex: 1; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.kn-files .icon-btn, .mem-list .icon-btn { flex: none; width: 1.9rem; height: 1.9rem; }
+.kn-files .icon-btn svg, .mem-list .icon-btn svg { width: 15px; height: 15px; }
+.memory-box { display: flex; flex-direction: column; gap: .6rem; }
+.memory-box[hidden] { display: none; }
+.mem-add { display: flex; gap: .5rem; }
+.mem-add input {
+  flex: 1; min-width: 0; font: inherit; font-size: .95rem; color: var(--ink);
+  padding: .55rem .75rem; border: 1px solid var(--rule); border-radius: .7rem; background: var(--raised); outline: none;
+}
+.mem-add input:focus { border-color: var(--accent); }

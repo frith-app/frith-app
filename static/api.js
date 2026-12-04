@@ -9,7 +9,8 @@
   const DEFAULT_SETTINGS = {
     profile: { name: "", about: "" },
     instructions: "",
-    defaults: { effort: "high", web: true, lora: false },
+    defaults: { effort: "high", web: true, lora: false, profile: "normal" },
+    profiles: [],
     display: { theme: "system", font: "serif", size: "m", enterSends: true },
   };
 
@@ -88,6 +89,21 @@
   let saveState = { state: "idle" };
   function status(state, msg) { saveState = { state, msg }; emit(); }
   function emit() { for (const fn of listeners) try { fn(settings, saveState); } catch (e) { console.error(e); } }
+
+  // ------------------------------------------------------------ profiles and their memories
+  const P = (pid) => `/api/profiles/${encodeURIComponent(pid)}`;
+  const listMemories = (pid) => req("GET", `${P(pid)}/memories`).then((r) => r.memories);
+  const addMemory = (pid, text) => req("POST", `${P(pid)}/memories`, { text });
+  const deleteMemory = (pid, id) => req("DELETE", `${P(pid)}/memories/${id}`);
+  const clearMemories = (pid) => req("DELETE", `${P(pid)}/memories`);
+  async function deleteProfile(pid) {
+    clearTimeout(saveTimer);
+    await flushSettings();  // an unsent edit must not bring the profile back
+    settings = merge(DEFAULT_SETTINGS, await req("DELETE", P(pid)));
+    writeCache({ settings });
+    emit();
+    return settings;
+  }
 
   // ------------------------------------------------------------ local cache
   function readCache() { try { return JSON.parse(localStorage.getItem(CACHE)) || {}; } catch { return {}; } }
@@ -215,5 +231,6 @@
     readCache, writeCache,
     listChats, getChat, putChat, deleteChat, deleteAllChats, startJob, clean,
     upload, fileRef, fileUrl, imgUrl, importLocalChats,
+    listMemories, addMemory, deleteMemory, clearMemories, deleteProfile,
   };
 })();

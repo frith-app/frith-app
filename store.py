@@ -1,4 +1,4 @@
-"""Per-account storage for the Qwen web UI: settings, chats and uploaded files.
+"""Per-account storage for the Qwen web UI: settings, chats, uploaded files and memories.
 
 An account is the Cloudflare Access email of the request ("local" when Access is off).
 Everything lives under ./data: app.db (sqlite) and files/<account-hash>/<file-id>.
@@ -20,6 +20,8 @@ CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
 FILE_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 MAX_CHAT_BYTES = 24 * 1024 * 1024
 MAX_SETTINGS_BYTES = 256 * 1024
+MEMORY_CHARS = 300
+MAX_MEMORIES = 200
 
 
 class Conflict(Exception):
@@ -51,7 +53,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS files (
                 owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT, mime TEXT, kind TEXT,
                 size INTEGER, created REAL, meta TEXT, PRIMARY KEY (owner, id));
+            CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
+                text TEXT NOT NULL, created REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS memories_owner ON memories(owner, profile);
         """)
+        if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
+            self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
 
     # ------------------------------------------------------------ settings
     def get_settings(self, owner):
@@ -86,10 +94,10 @@ class Store:
     # ------------------------------------------------------------ chats
     def list_chats(self, owner):
         with self.lock:
-            rows = self.db.execute("SELECT id, title, created, updated, pinned, rev FROM chats WHERE owner=? "
+            rows = self.db.execute("SELECT id, title, created, updated, pinned, rev, profile FROM chats WHERE owner=? "
                                    "ORDER BY updated DESC", (owner,)).fetchall()
-        return [{"id": r[0], "title": r[1], "created": r[2], "updated": r[3], "pinned": bool(r[4]), "rev": r[5]}
-                for r in rows]
+        return [{"id": r[0], "title": r[1], "created": r[2], "updated": r[3], "pinned": bool(r[4]), "rev": r[5],
+                 "profile": r[6]} for r in rows]
 
     def get_chat(self, owner, chat_id):
         with self.lock:
@@ -106,11 +114,11 @@ class Store:
         if len(raw) > MAX_CHAT_BYTES:
             raise ValueError("this chat is too large to save")
         self.db.execute(
-            "INSERT INTO chats(owner, id, doc, title, created, updated, pinned, rev) VALUES(?,?,?,?,?,?,?,?) "
+            "INSERT INTO chats(owner, id, doc, title, created, updated, pinned, rev, profile) VALUES(?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, title=excluded.title, "
-            "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev",
+            "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev, profile=excluded.profile",
             (owner, doc["id"], raw, doc.get("title"), doc.get("created"), doc.get("updated"),
-             1 if doc.get("pinned") else 0, rev))
+             1 if doc.get("pinned") else 0, rev, doc.get("profile") if isinstance(doc.get("profile"), str) else None))
         return doc
 
     def put_chat(self, owner, doc, base_rev):
@@ -146,6 +154,46 @@ class Store:
     def delete_all_chats(self, owner):
         with self.lock:
             self.db.execute("DELETE FROM chats WHERE owner=?", (owner,))
+
+    # ------------------------------------------------------------ memories (per account and profile)
+    def list_memories(self, owner, profile):
+        with self.lock:
+            rows = self.db.execute("SELECT id, text, created FROM memories WHERE owner=? AND profile=? ORDER BY id",
+                                   (owner, profile)).fetchall()
+        return [{"id": r[0], "text": r[1], "created": r[2]} for r in rows]
+
+    def get_memory(self, owner, profile, mid):
+        with self.lock:
+            r = self.db.execute("SELECT id, text, created FROM memories WHERE owner=? AND profile=? AND id=?",
+                                (owner, profile, mid)).fetchone()
+        return {"id": r[0], "text": r[1], "created": r[2]} if r else None
+
+    def add_memory(self, owner, profile, text):
+        """Saves a note (an existing one with the same words is returned instead). ValueError if empty or full."""
+        text = re.sub(r"\s+", " ", str(text or "")).strip()[:MEMORY_CHARS]
+        if not text:
+            raise ValueError("the memory is empty")
+        key = text.lower()
+        with self.lock:
+            mems = self.list_memories(owner, profile)
+            for m in mems:
+                if m["text"].lower() == key:
+                    return m
+            if len(mems) >= MAX_MEMORIES:
+                raise ValueError(f"memory is full ({MAX_MEMORIES} notes); forget something first")
+            now = time.time()
+            cur = self.db.execute("INSERT INTO memories(owner, profile, text, created) VALUES(?,?,?,?)",
+                                  (owner, profile, text, now))
+        return {"id": cur.lastrowid, "text": text, "created": now}
+
+    def delete_memory(self, owner, profile, mid):
+        with self.lock:
+            cur = self.db.execute("DELETE FROM memories WHERE owner=? AND profile=? AND id=?", (owner, profile, mid))
+        return cur.rowcount > 0
+
+    def clear_memories(self, owner, profile):
+        with self.lock:
+            self.db.execute("DELETE FROM memories WHERE owner=? AND profile=?", (owner, profile))
 
     # ------------------------------------------------------------ files
     def _owner_dir(self, owner):

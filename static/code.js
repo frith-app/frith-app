@@ -219,6 +219,7 @@
         if (t && t.perm.state !== "auto") t.perm.state = String(d.outcome?.optionId || "").startsWith("proceed") ? "allowed" : "rejected";
         return;
       }
+      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; return;
       case "busy": st.busy = true; return;
       case "turn_complete": case "turn_cancelled": case "turn_error":
         st.busy = false;

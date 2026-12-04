@@ -97,3 +97,17 @@
   .code-banner { width: calc(100% - 1.5rem); }
   .code-detail { margin-left: .9rem; }
 }
+
+/* Settings → Code */
+.code-set-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+.code-set-list li { display: flex; align-items: center; gap: .6rem; justify-content: space-between; min-width: 0; padding: .45rem .7rem; background: var(--raised); border: 1px solid var(--rule); border-radius: .7rem; }
+.code-set-path { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; }
+.code-set-path strong { font-weight: 600; }
+.code-set-add { display: flex; gap: .5rem; }
+.code-set-add input { flex: 1; min-width: 0; }
+.btn-quiet.small, .btn-danger.small { min-height: 2.2rem; padding: 0 .8rem; font-size: .85rem; flex: none; }
+.code-set-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; font-size: .86rem; }
+.code-set-log li { display: flex; gap: .7rem; }
+.code-set-when { color: var(--muted); flex: none; }
+.code-set-add { flex-direction: row; }
+.set-section .btn-primary:disabled, .code-set-list button:disabled { opacity: .4; cursor: default; }

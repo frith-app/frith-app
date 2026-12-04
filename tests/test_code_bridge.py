@@ -231,6 +231,17 @@ class Bridge(unittest.TestCase):
         self.fake.push("turn_complete", {"sessionId": "s1", "stopReason": "end_turn"})
         self.assertTrue(wait_for(lambda: not self.s.busy))
 
+    def test_reload_continues_numbering_with_reset(self):
+        self.fake.push("session_update", {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "a"}})
+        self.assertTrue(wait_for(lambda: self.s.n >= 1))
+        old_n = self.s.n
+        self.s.alive = False
+        s2 = self.hub.open("s1", self.P)
+        self.assertIsNot(s2, self.s)
+        self.assertTrue(self.s.closed)
+        self.assertEqual(s2.frames[0]["type"], "reset")
+        self.assertGreater(s2.frames[0]["n"], old_n)
+
     def test_prompt(self):
         r = self.hub.prompt("s1", "hello")
         self.assertEqual(r.get("promptId"), "p1")

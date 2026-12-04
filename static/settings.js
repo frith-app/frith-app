@@ -75,6 +75,8 @@
     page.append(section("You", field("What should Qwen call you?", null, name)));
 
     page.append(profilesSection());
+    const codeSec = el("section", "set-section"); codeSec.hidden = true;
+    page.append(codeSec);
 
     // defaults
     const effort = el("select");
@@ -85,6 +87,7 @@
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount();
       if (c.api_access) agents.load();
+      if (c.code) codeSection(codeSec);
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     page.append(section("Replies",
@@ -383,6 +386,77 @@
 
     paintTabs(); paintEditor();
     return sec;
+  }
+
+  // ------------------------------------------------------------ Code mode
+  async function codeSection(sec) {
+    const api = window.Api.req;
+    let status, plug;
+    try { [status, plug] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/plugins")]); }
+    catch (e) { sec.hidden = false; sec.replaceChildren(el("h2", null, "Code"), el("p", "field-hint", e.message)); return; }
+    sec.hidden = false;
+    let paths = status.projects.map((p) => p.path);
+    const projList = el("ul", "code-set-list");
+    const addIn = el("input"); addIn.type = "text"; addIn.placeholder = "~/Projects/my-app"; addIn.autocapitalize = "off"; addIn.spellcheck = false;
+    const addBtn = el("button", "btn-quiet", "Add"); addBtn.type = "button";
+    const save = el("button", "btn-primary", "Save projects"); save.type = "button"; save.disabled = true;
+    const paintProjects = () => {
+      projList.replaceChildren(...paths.map((p) => {
+        const li = el("li"); li.append(el("span", "code-set-path", p));
+        const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2;
+        rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
+        li.append(rm); return li;
+      }));
+    };
+    addBtn.addEventListener("click", () => {
+      const v = addIn.value.trim(); if (!v || paths.includes(v)) return;
+      paths = [...paths, v]; addIn.value = ""; save.disabled = false; paintProjects();
+    });
+    addIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addBtn.click(); } });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const r = await api("PUT", "/api/code/projects", { projects: paths });
+        paths = r.projects; paintProjects();
+        window.appShell.toast("Saved. Code mode is restarting with these projects.");
+      } catch (e) { window.appShell.toast(e.message, { error: true }); save.disabled = false; }
+    });
+    paintProjects();
+    const addRow = el("div", "code-set-add field"); addRow.append(addIn, addBtn); addIn.setAttribute("aria-label", "Folder to add");
+
+    const plugList = el("ul", "code-set-list");
+    const paintPlugins = (items) => {
+      if (!items.length) { plugList.replaceChildren(el("li", "field-hint", "None yet. Ask Qwen in Code mode to find one for something it can't do.")); return; }
+      plugList.replaceChildren(...items.map((p) => {
+        const li = el("li");
+        const t = el("span", "code-set-path"); t.append(el("strong", null, p.name), el("span", "field-hint", ` ${[p.command, ...(p.args || [])].join(" ")}`));
+        const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
+        rm.addEventListener("click", async () => {
+          if (!confirm(`Remove the plugin “${p.name}”? Qwen Code stops using it right away.`)) return;
+          rm.disabled = true;
+          try { await api("DELETE", "/api/code/plugins/" + encodeURIComponent(p.name)); paintPlugins(items.filter((x) => x !== p)); }
+          catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
+        });
+        li.append(t, rm); return li;
+      }));
+    };
+    paintPlugins(plug.plugins || []);
+    const log = el("ul", "code-set-log");
+    for (const i of (plug.installs || []).slice(0, 10)) {
+      const li = el("li");
+      li.append(el("span", "code-set-when", new Date(i.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+        el("span", null, `${i.outcome === "allowed" ? "Allowed" : "Declined"}: ${i.target}`));
+      li.title = i.command;
+      log.append(li);
+    }
+    sec.replaceChildren(el("h2", null, "Code"),
+      el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
+      el("h3", null, "Projects"),
+      el("p", "field-hint", "Folders Qwen Code can work in. Edits inside them go ahead; everything else asks you first. Saving restarts Code mode: sessions in progress stop, their history stays."),
+      projList, addRow, el("div", "btn-row", null), el("h3", null, "Plugins"),
+      el("p", "field-hint", "Abilities Qwen Code installed with your approval."), plugList,
+      ...(log.childNodes.length ? [el("h3", null, "Recent installs"), log] : []));
+    sec.querySelector(".btn-row").append(save);
   }
 
   function labelled(text, control) {

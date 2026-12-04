@@ -179,7 +179,8 @@
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
     const steps = slider("Steps", 1, 60, 1, () => s.steps, (v) => (s.steps = v));
     const cfgS = slider("CFG", 1, 15, 0.5, () => s.cfg, (v) => (s.cfg = v));
-    const sampler = selectEl("Sampler", cfg.samplers, () => s.sampler, (v) => (s.sampler = v), samplerName);
+    const sampler = selectEl("Sampler", cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
+      (v) => samplerName(v) + (cost(v) > 1 ? ` (${cost(v)}× slower)` : ""));
     const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
     const seedIn = h("input", { type: "number", class: "seed-in", min: 0, max: 4294967295, "aria-label": "Seed" });
     const seedFix = h("input", { type: "checkbox", "aria-label": "Use a fixed seed" });
@@ -319,15 +320,16 @@
   }
 
   // estimated seconds for one image at the current settings
+  const cost = (sampler) => cfg?.sampler_cost?.[sampler] || 1;
   function estimate(p) {
     const px = (p.width * p.height) / (1280 * 1280);
-    return p.steps * (snap.avg_step_s || 3.8) * px + 2.5;
+    return p.steps * (snap.avg_step_s || 3.8) * px * cost(p.sampler) + 2.5;
   }
   function queueSeconds() {
     let t = 0;
     for (const j of snap.jobs) {
-      if (j.status === "running") t += Math.max(0, (j.steps - j.step)) * (snap.avg_step_s || 3.8) * (j.width * j.height) / 1638400 + 2.5;
-      else if (j.status === "queued") t += estimate({ width: j.width, height: j.height, steps: j.steps });
+      if (j.status === "running") t += Math.max(0, (j.steps - j.step)) * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2.5;
+      else if (j.status === "queued") t += j.steps * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2.5;
     }
     return t + (snap.others || 0) * 70;
   }
@@ -355,17 +357,24 @@
   }
 
   // ---------------------------------------------------------------- live state from the server
+  let streamCtl = null;
   async function follow() {
     let failures = 0;
     for (;;) {
+      let dog = null;
       try {
-        const r = await fetch("/api/image/stream", { cache: "no-store" });
+        streamCtl = new AbortController();
+        const ctl = streamCtl;
+        const pet = () => { clearTimeout(dog); dog = setTimeout(() => ctl.abort(), 40000); };  // server pings every 15 s
+        pet();
+        const r = await fetch("/api/image/stream", { cache: "no-store", signal: ctl.signal });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const reader = r.body.getReader(), dec = new TextDecoder();
         let buf = "";
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
+          pet();
           failures = 0;
           buf += dec.decode(value, { stream: true });
           let i;
@@ -376,12 +385,14 @@
           }
         }
       } catch {}
+      clearTimeout(dog);
       failures++;
       await new Promise((res) => { const t = setTimeout(res, Math.min(1000 * 2 ** Math.min(failures, 4), 15000)); wake = () => { clearTimeout(t); res(); }; });
     }
   }
   let wake = () => {};
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); });
+  // phones drop connections in the background without telling us: start a fresh stream on return
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { streamCtl?.abort(); wake(); } });
 
   const seenDone = new Set();
   function onSnapshot(d) {
@@ -429,7 +440,7 @@
       else if (!j.preview_n && changedJob) { img.hidden = true; empty.hidden = false; }
       const frac = j.phase === "sampling" ? j.step / j.steps : j.phase === "decoding" || j.phase === "saving" ? 1 : 0;
       bar.style.width = `${(frac * 100).toFixed(1)}%`;
-      const left = Math.max(0, j.steps - j.step) * (snap.avg_step_s || 3.8) * (j.width * j.height) / 1638400 + 2;
+      const left = Math.max(0, j.steps - j.step) * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2;
       status.textContent = {
         loading: "Loading the model…",
         sampling: `Step ${j.step} of ${j.steps} · about ${fmtSecs(left)} left`,
@@ -507,7 +518,7 @@
     } catch (e) { toast(e.message, { error: true }); }
     gallery.loading = false;
     renderGallery();
-    if (viewing && viewing._pending) openViewer(viewing.id);
+    if (viewing && viewing._pending && !lightbox.hidden) { delete viewing._pending; openViewer(viewing.id); }
   }
 
   function renderGallery() {
@@ -537,6 +548,8 @@
       catch (e) { toast(e.message, { error: true }); return; }
     }
     viewing = it;
+    if (!gallery.loaded && !gallery.loading) { it._pending = true; loadGallery(true); }
+    else delete it._pending;
     const idx = gallery.items.findIndex((x) => x.id === id);
     const prev = idx > 0 ? gallery.items[idx - 1] : null, next = idx >= 0 && idx < gallery.items.length - 1 ? gallery.items[idx + 1] : null;
     const loras = (it.loras || []).map((l) => `${loraLabel(l.name)} ${l.weight}`).join(", ");

@@ -373,8 +373,8 @@ textarea::placeholder { color: var(--muted); }
 .modes button[aria-current="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 .topbar .model { justify-content: flex-end; font-size: .95rem; color: var(--muted); }
 .topbar .model #modelName { font-family: var(--sans); font-size: .85rem; }
-body[data-mode="image"] .chat-only { visibility: hidden; }
-@media (min-width: 861px) { body[data-mode="image"] .drawer { display: none; } }
+body[data-mode="image"] .chat-only, body[data-mode="code"] .chat-only { visibility: hidden; }
+@media (min-width: 861px) { body[data-mode="image"] .drawer, body[data-mode="code"] .drawer { display: none; } }
 .view-placeholder { margin: auto; max-width: 26rem; padding: 2rem 1.5rem 12vh; }
 .view-placeholder h1 { font: 400 2rem/1.1 var(--serif); margin: 0 0 .5rem; }
 .view-placeholder p { color: var(--muted); margin: 0; }

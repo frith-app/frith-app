@@ -159,11 +159,19 @@ class Hub:
 
     def _start(self, sid, project, client_id, history=(), last_id=0):
         s = Session(sid, project, client_id)
-        self._seed(s, history, last_id)
         with self.lock:
             old = self.sessions.get(sid)
+        if old:
+            # pages following the old copy keep their place: numbering continues, and
+            # "reset" tells them to redraw from the history that follows
+            s.n = old.n
+            s.add({"type": "reset"})
+        self._seed(s, history, last_id)
+        with self.lock:
             if old:
                 old.closed = True
+                with old.cond:
+                    old.cond.notify_all()
             self.sessions[sid] = s
         threading.Thread(target=self._follow, args=(s,), daemon=True, name=f"code-{sid[:8]}").start()
         return s

@@ -679,7 +679,7 @@ body[data-mode="image"] .chat-only, body[data-mode="code"] .chat-only { visibili
   border: 2px dashed var(--accent); border-radius: 1.2rem; background: color-mix(in srgb, var(--paper) 85%, transparent);
 }
 .drop-hint p { font: 1.3rem var(--serif); color: var(--accent); }
-body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { display: none !important; }
+body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, body[data-page="settings"] #view-code { display: none !important; }
 .body .md-img-link { display: inline-flex; align-items: center; gap: .35rem; font-family: var(--sans); font-size: .9rem; }
 .body .md-img-link::before {
   content: ""; width: 1rem; height: .8rem; border: 1.5px solid currentColor; border-radius: .2rem; flex: none;

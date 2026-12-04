@@ -1,7 +1,9 @@
 {
   "name": "Qwen",
   "short_name": "Qwen",
+  "id": "/",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#F4F1EC",
   "theme_color": "#F4F1EC",

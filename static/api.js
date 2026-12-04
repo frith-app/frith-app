@@ -26,7 +26,8 @@
     try { r = await fetch(path, init); }
     catch { throw Object.assign(new Error("Couldn't reach the server. Check your connection and try again."), { offline: true }); }
     if (r.type === "opaqueredirect" || r.status === 401 || (r.status === 403 && !(r.headers.get("Content-Type") || "").includes("json"))) {
-      throw Object.assign(new Error("You've been signed out. Reload the page to sign in again."), { signedOut: true, status: 401 });
+      dispatchEvent(new Event("qwen:signedout"));
+      throw Object.assign(new Error("You've been signed out."), { signedOut: true, status: 401 });
     }
     let data = null;
     try { data = await r.json(); } catch {}

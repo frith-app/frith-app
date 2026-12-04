@@ -52,7 +52,10 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
+/* feel like an app, not a page: no long-press callouts or text selection on controls */
+button, select, .topbar, .drawer-head, .mode-btn, .controls { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 button, select, textarea, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
@@ -60,7 +63,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 [hidden] { display: none !important; }
 
 /* ---------- shell ---------- */
-.shell { display: flex; height: 100dvh; }
+.shell { display: flex; height: var(--app-h, 100dvh); }
+/* keyboard up: the home indicator is hidden behind it, so drop that gap under the message box */
+.kb-open .composer { padding-bottom: .5rem; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .view[hidden] { display: none !important; }
@@ -248,6 +253,8 @@ textarea {
   max-height: 40vh;
 }
 textarea::placeholder { color: var(--muted); }
+/* the box around the message field already shows focus; no extra ring on the field itself */
+.box textarea:focus-visible, .edit-box textarea:focus-visible { outline: none; }
 .controls { display: flex; align-items: center; gap: .35rem; }
 .attach { width: 2.25rem; height: 2.25rem; cursor: pointer; }
 .pill {
@@ -316,9 +323,15 @@ textarea::placeholder { color: var(--muted); }
 .step summary::-webkit-details-marker { display: none; }
 .step summary.bare { cursor: default; }
 .step summary svg { width: 15px; height: 15px; flex: none; }
-.step-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--ink); opacity: .78; }
-.step-meta { flex: none; font-size: .8rem; }
-.step.failed .step-meta { color: var(--danger); }
+.step-label { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 4rem; color: var(--ink); opacity: .78; }
+/* the label says what happened, so it keeps the room; the summary gets what's left */
+.step-meta { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
+.step.failed summary { flex-wrap: wrap; row-gap: .1rem; }
+.step-error {
+  flex-basis: 100%; padding-left: calc(15px + .45rem);  /* lines up under the label, past the icon */
+  color: var(--danger); font-size: .8rem; line-height: 1.4; overflow-wrap: anywhere;
+}
+.step-error::first-letter { text-transform: uppercase; }  /* tool errors are written for the model, in lower case */
 .step.live .step-label { background: linear-gradient(90deg, var(--muted) 30%, var(--ink) 50%, var(--muted) 70%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; opacity: 1; animation: shimmer 2s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .step.live .step-label { animation: none; color: var(--muted); } }
 .sources { list-style: none; margin: .2rem 0 .5rem 1.45rem; padding: 0 0 0 .8rem; border-left: 2px solid var(--rule); font-size: .85rem; }
@@ -642,6 +655,11 @@ body[data-mode="image"] .chat-only { visibility: hidden; }
   background: var(--ink); color: var(--paper); font-size: .88rem; box-shadow: 0 8px 30px -10px rgb(0 0 0 / .4);
 }
 .toast.error { background: var(--danger); color: #fff; }
+.toast:has(.toast-action) { display: flex; align-items: center; gap: .75rem; white-space: nowrap; }
+.toast-action {
+  padding: .3rem .7rem; border: 0; border-radius: 999px;
+  background: rgb(255 255 255 / .22); color: inherit; font-size: .85rem; font-weight: 600;
+}
 .drop-hint {
   position: absolute; inset: .75rem; z-index: 15; display: grid; place-items: center; pointer-events: none;
   border: 2px dashed var(--accent); border-radius: 1.2rem; background: color-mix(in srgb, var(--paper) 85%, transparent);

@@ -117,12 +117,18 @@
   addEventListener("hashchange", route);
 
   let toastTimer = null;
-  function toast(text, { error = false, ms = 3500 } = {}) {
+  function toast(text, { error = false, ms = 3500, action = null } = {}) {
     els.toast.textContent = text;
+    if (action) {
+      const b = el("button", "toast-action", action.label);
+      b.type = "button";
+      b.addEventListener("click", action.run);
+      els.toast.append(b);
+    }
     els.toast.classList.toggle("error", error);
     els.toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+    if (ms !== Infinity) toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
   }
 
   // ================================================================ server status
@@ -144,8 +150,10 @@
   function noteSignedOut() {
     if (signedOut) return;
     signedOut = true;
-    toast("You've been signed out. Reload the page to sign in again.", { error: true, ms: 60000 });
+    // stays up with its own button: a Home Screen app has no browser reload button
+    toast("You've been signed out.", { error: true, ms: Infinity, action: { label: "Sign in again", run: () => location.reload() } });
   }
+  addEventListener("qwen:signedout", noteSignedOut);
 
   // ================================================================ chat list
   function saveCache() {
@@ -550,9 +558,10 @@
       if (st.name === "web_search") {
         ico = kind === "images" ? icon.photo : kind === "videos" ? icon.film : icon.search;
         const what = kind === "images" ? "photos of" : kind === "videos" ? "videos of" : "";
-        label.textContent = `${st.running ? "Searching" : "Searched"} ${what} “${st.args?.query || ""}”`.replace("  ", " ");
+        const verb = st.running ? "Searching" : st.ok === false ? "Couldn't search" : "Searched";
+        label.textContent = `${verb} ${what} “${st.args?.query || ""}”`.replace("  ", " ");
       } else if (st.name === "fetch_url") {
-        label.textContent = `${st.running ? "Reading" : "Read"} ${host(st.args?.url || "")}`;
+        label.textContent = `${st.running ? "Reading" : st.ok === false ? "Couldn't open" : "Read"} ${host(st.args?.url || "")}`;
       } else if (st.name === "read_file") {
         label.textContent = `${st.running ? "Reading" : "Read"} ${st.summary || "your document"}`;
       } else if (st.name === "remember" || st.name === "forget") {
@@ -564,8 +573,13 @@
       sum.innerHTML = st.ok === false ? icon.warn : ico;
       sum.append(label);
       const quiet = ["read_file", "remember", "forget"].includes(st.name);
-      const meta = el("span", "step-meta", st.running ? "" : st.ok === false ? (st.error || "failed") : quiet ? "" : (st.summary || ""));
-      sum.append(meta);
+      if (st.ok === false) {
+        // the reason gets its own line and wraps; a summary next to the label would push it off screen
+        sum.append(el("span", "step-error", st.error || "It didn't work."));
+      } else {
+        const meta = el("span", "step-meta", st.running || quiet ? "" : (st.summary || ""));
+        if (meta.textContent) sum.append(meta);
+      }
       d.append(sum);
       if (st.sources?.length) {
         const ul = el("ul", "sources");
@@ -847,7 +861,7 @@
         const r = await fetch(`/api/jobs/${m.jobId}/events?from=${m.seen || 0}`, { signal: f.fetchCtl.signal, cache: "no-store", redirect: "manual" });
         if (r.type === "opaqueredirect" || r.status === 401 || r.status === 403) {
           noteSignedOut();
-          m.reconnecting = "You've been signed out. Reload the page to sign in again; the reply keeps being written on your Mac.";
+          m.reconnecting = "You've been signed out. Sign in again to see it; the reply keeps being written on your Mac.";
           schedule();
           break;
         }
@@ -930,6 +944,21 @@
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { reconnectAll(); refreshList(); } });
   addEventListener("online", () => { reconnectAll(); refreshList(); });
   addEventListener("pageshow", (e) => { if (e.persisted) reconnectAll(); });
+
+  // iOS keeps the layout the full screen height while the keyboard is up and slides the page
+  // under it, pushing the top bar off screen. Size the app to the part above the keyboard instead.
+  const vv = window.visualViewport;
+  if (vv) {
+    const root = document.documentElement;
+    const fitViewport = () => {
+      const kb = window.innerHeight - vv.height > 80;   // an on-screen keyboard, not just browser bars
+      root.classList.toggle("kb-open", kb);
+      if (kb) { root.style.setProperty("--app-h", vv.height + "px"); if (window.scrollY) window.scrollTo(0, 0); }
+      else root.style.removeProperty("--app-h");
+    };
+    vv.addEventListener("resize", fitViewport);
+    vv.addEventListener("scroll", fitViewport);
+  }
   addEventListener("focus", () => refreshList());
 
   function updateBusy() {
@@ -975,11 +1004,23 @@
     els.profilePill.classList.toggle("spicy", prof.lora > 0 && loraAvailable);
     els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
       : "Profile for this chat: its instructions, knowledge and memory";
+    fitSelect(els.effort); fitSelect(els.profile);
   }
+  // A native <select> is as wide as its longest option; size it to the option shown instead,
+  // so the pill around it grows and shrinks with the text ("Normal" vs "Uncensored").
+  const measureCtx = document.createElement("canvas").getContext("2d");
+  function fitSelect(sel) {
+    const text = sel.selectedOptions[0]?.textContent || "";
+    const cs = getComputedStyle(sel);
+    measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    sel.style.width = Math.ceil(measureCtx.measureText(text).width + pad + 1) + "px";
+  }
+  document.fonts?.ready.then(() => { fitSelect(els.effort); fitSelect(els.profile); });
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
-  els.effort.addEventListener("change", () => setDefault({ effort: els.effort.value }));
+  els.effort.addEventListener("change", () => { fitSelect(els.effort); setDefault({ effort: els.effort.value }); });
   els.web.addEventListener("click", () => setDefault({ web: S().defaults?.web === false }));
-  els.profile.addEventListener("change", () => setDefault({ profile: els.profile.value }));
+  els.profile.addEventListener("change", () => { fitSelect(els.profile); setDefault({ profile: els.profile.value }); });
 
   // ---------------------------------------------------------------- attachments
   els.file.addEventListener("change", () => { addFiles([...els.file.files]); els.file.value = ""; });

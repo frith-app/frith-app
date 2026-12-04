@@ -187,11 +187,12 @@
     });
     const acct = el("p", "field-hint account-line");
     const row = el("div", "btn-row"); row.append(exp, del);
+    const image = imageSection();
     const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
-    main.append(data);
+    main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Appearance", appearance], ["Coding agents", agents], ["Your data", data]]);
+      ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]]);
     page.append(nav, main);
     root.append(page);
     nav.attach();
@@ -284,6 +285,56 @@
       body.replaceChildren(...fields);
     };
     return sec;
+  }
+
+  // ------------------------------------------------------------ image: Civitai API key
+  // The key is sent once, checked with Civitai by the server and kept in a file on the Mac;
+  // the page only ever learns whether there is one and its last 4 characters.
+  function imageSection() {
+    const input = el("input"); input.type = "password"; input.id = "set-civitai-key";
+    input.autocomplete = "off"; input.spellcheck = false; input.setAttribute("autocapitalize", "off");
+    const save = el("button", "btn-quiet", "Save"); save.type = "button";
+    const remove = el("button", "btn-danger", "Remove key"); remove.type = "button";
+    const label = el("label", "field-label", "Civitai API key"); label.htmlFor = input.id;
+    const hint = el("p", "field-hint", "Image mode uses it to find and download LoRAs that need a Civitai account. It's kept on your Mac and never shown here again. ");
+    hint.id = "civitai-key-hint";
+    const link = el("a", null, "Get a key on civitai.com"); link.href = "https://civitai.com/user/account";
+    link.target = "_blank"; link.rel = "noopener noreferrer";
+    hint.append(link, ".");
+    const status = el("p", "field-hint"); status.id = "civitai-key-status"; status.setAttribute("role", "status");
+    input.setAttribute("aria-describedby", `${hint.id} ${status.id}`);
+    const row = el("div", "mem-add key-row"); row.append(input, save);
+    const f = el("div", "field"); f.append(label, hint, row, status);
+    const btns = el("div", "btn-row"); btns.append(remove); btns.style.display = "none";
+
+    function paint(st, note) {
+      const where = st.set ? `A key ending in ${st.hint} is saved.` : "No key saved.";
+      status.textContent = note ? `${note} ${where}` : where;
+      input.placeholder = st.set ? "Paste a new key to replace it" : "Paste your key";
+      btns.style.display = st.set ? "" : "none";  // no empty row below the field
+    }
+    async function submit() {
+      const key = input.value.trim();
+      if (!key) { input.focus(); return; }
+      save.disabled = true; status.textContent = "Checking the key with Civitai…";
+      try {
+        const st = await window.Api.req("POST", "/api/image/civitai-key", { key });
+        input.value = "";
+        paint(st, !st.checked ? "Saved, but Civitai couldn't be reached to check it."
+          : st.user ? `Saved. Civitai knows it as ${st.user}.` : "Saved. Civitai accepted it.");
+      } catch (e) { status.textContent = e.message; }
+      finally { save.disabled = false; }
+    }
+    save.onclick = submit;
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
+    remove.onclick = async () => {
+      if (!confirm("Remove the Civitai API key from this Mac? Downloads that need a Civitai account will stop working.")) return;
+      try { paint(await window.Api.req("DELETE", "/api/image/civitai-key")); }
+      catch (e) { status.textContent = e.message; }
+    };
+    status.textContent = "Loading…";
+    window.Api.req("GET", "/api/image/civitai-key").then((st) => paint(st)).catch((e) => { status.textContent = e.message; });
+    return section("Image", f, btns);
   }
 
   // ------------------------------------------------------------ profiles

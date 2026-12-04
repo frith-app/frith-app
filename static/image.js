@@ -664,7 +664,7 @@
     }
     lorasEl.append(
       h("section", { class: "lora-sec" }, h("h2", { text: "Add from Civitai" }),
-        h("p", { class: "muted", text: "Paste a model link or id. Illustrious, NoobAI and SDXL LoRAs work; files are checked against Civitai’s checksum." + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key in ~/.config/qwen4/civitai-api-key.") }),
+        h("p", { class: "muted", text: "Paste a model link or id. Illustrious, NoobAI and SDXL LoRAs work; files are checked against Civitai’s checksum." + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
         addForm, h("div", { class: "downloads" }), searchForm, h("div", { class: "civ-results" })),
       h("section", { class: "lora-sec" }, h("h2", { text: `Installed (${cfg.loras.length})` }),
         cfg.loras.length ? installed : h("p", { class: "muted", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." })));

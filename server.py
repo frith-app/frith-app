@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tools  # noqa: E402  (web_search / fetch_url; needs the venv)
 import media  # noqa: E402
 import store  # noqa: E402
+import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
@@ -250,6 +251,7 @@ def system_prompt(web, settings, has_docs=False):
     if has_docs:
         p += (" The user's documents appear inside <file> tags. When a document is cut short, call read_file "
               "with its id and a start offset to read more.")
+    p += imagegen.SYSTEM_PROMPT
     prof = settings.get("profile") or {}
     name, about = _clean(prof.get("name"), 80), _clean(prof.get("about"), 3000)
     instr = _clean(settings.get("instructions"), 3000)
@@ -482,7 +484,7 @@ class Job:
                 self.hosts.update(tools.hosts_in(c if isinstance(c, str) else json.dumps(c)[:200000]))
         rounds = trims = 0
         try:
-            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else [])
+            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web)
             while True:
                 body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
                 if toolset and rounds < MAX_TOOL_ROUNDS:
@@ -519,6 +521,11 @@ class Job:
                         text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
                     elif name == "read_file":
                         text, ui = self._read_file(args)
+                    elif name in imagegen.TOOL_NAMES:
+                        text, ui = imagegen.run_tool(
+                            name, args, owner=self.owner, settings=STORE.get_settings(self.account),
+                            uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}))
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:
@@ -879,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path = url.path
         q = urllib.parse.parse_qs(url.query)
+        if imagegen.handle(self, "GET", path, q, owner, lambda: STORE.get_settings(owner), self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/settings":
@@ -924,6 +933,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if imagegen.handle(self, "POST", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
+            return
         if path == "/api/jobs":
             return self._start(email, owner)
         if path == "/api/files":
@@ -983,6 +994,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
+            return
         if path == "/api/chats":
             STORE.delete_all_chats(owner)
             return self._json(200, {"ok": True})

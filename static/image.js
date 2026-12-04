@@ -158,7 +158,7 @@
     ctl.stage = stage;
 
     // composer
-    const prompt = h("textarea", { class: "img-prompt", rows: 4, placeholder: "1girl, silver hair, school uniform, cherry blossoms, wind, looking at viewer",
+    const prompt = h("textarea", { class: "img-prompt", rows: 4, placeholder: "1girl, silver hair, trench coat, rainy city street at night, neon lights, looking at viewer",
       "aria-label": "Prompt", spellcheck: "false" });
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
@@ -174,8 +174,9 @@
     // settings
     const sizeChips = h("div", { class: "chips", role: "group", "aria-label": "Size" },
       cfg.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "chip", "data-w": w, "data-h": hh,
-        title: `${w}×${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
-        h("span", { class: "shape", style: `aspect-ratio:${w}/${hh}` }), name)));
+        title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
+        h("span", { class: "shape-box" }, h("span", { class: "shape", style: `aspect-ratio:${w}/${hh};${w > hh ? "width" : "height"}:100%` })),
+        h("span", { class: "chip-lbl", text: (name.match(/\d+:\d+/) || ["1:1"])[0] + (/ S$/.test(name) ? " S" : "") }))));
     const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => (s.width = v));
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
     const steps = slider("Steps", 1, 60, 1, () => s.steps, (v) => (s.steps = v));
@@ -201,15 +202,17 @@
     ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS;
     ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
 
-    const settings = h("details", { class: "panel settings", open: matchMedia("(min-width: 1000px)").matches || null },
-      h("summary", {}, h("span", { text: "Settings" }), h("span", { class: "sum" })),
-      h("div", { class: "panel-body" },
-        h("div", { class: "field" }, h("span", { class: "lbl" }, "Size"), sizeChips,
-          h("div", { class: "wh" }, wIn.el, h("span", { class: "times", text: "×" }), hIn.el)),
-        steps.el, cfgS.el, sampler.el, scheduler.el, seedRow,
-        h("label", { class: "field" }, h("span", { class: "lbl" }, "Negative prompt"), neg),
-        qt.el, sfw.el, reset));
+    const settings = section("settings", "Settings", matchMedia("(min-width: 1000px)").matches,
+      h("div", { class: "field" }, h("span", { class: "lbl" }, "Size"), sizeChips,
+        h("div", { class: "wh" }, wIn.el, h("span", { class: "times", text: "×" }), hIn.el, h("span", { class: "muted small mp" }))),
+      steps.el, cfgS.el,
+      h("div", { class: "pair" }, sampler.el, scheduler.el),
+      seedRow,
+      h("label", { class: "field" }, h("span", { class: "lbl" }, "Negative prompt"), neg),
+      h("div", { class: "toggles" }, qt.el, sfw.el),
+      reset);
     ctl.settingsSum = settings.querySelector(".sum");
+    ctl.mp = settings.querySelector(".mp");
 
     // LoRAs in use
     const loraList = h("div", { class: "lora-active" });
@@ -221,11 +224,17 @@
       s.loras.push({ name, weight: info?.weight ?? 1 });
       save(); renderActiveLoras();
     });
-    const loras = h("details", { class: "panel loras-panel", open: true },
-      h("summary", {}, h("span", { text: "LoRAs" }), h("span", { class: "sum" })),
-      h("div", { class: "panel-body" }, loraList,
-        h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Get more from Civitai"))));
+    const loras = section("loras", "LoRAs", true, loraList,
+      h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Get more")));
     ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
+
+    // the checkpoint every image uses
+    const m = cfg.model || { name: cfg.checkpoint, version: "", base: "SDXL" };
+    const model = h("div", { class: "setup-row model-row", title: [m.file, m.family && `${m.family} (${m.base})`].filter(Boolean).join("\n") },
+      h("span", { class: "row-lbl", text: "Model" }),
+      h("span", { class: "row-val" }, h("span", { class: "model-name", text: m.name }), m.version ? h("span", { class: "model-ver", text: " " + m.version }) : null),
+      h("span", { class: "badge", text: m.base }));
+    const setup = h("section", { class: "setup", "aria-label": "Model and settings" }, model, settings, loras);
 
     // queue
     const queue = h("section", { class: "queue", "aria-label": "Render queue" },
@@ -238,7 +247,7 @@
 
     const composer = h("section", { class: "composer-img", "aria-label": "Prompt" },
       prompt, h("div", { class: "gen-row" }, count, genBtn), eta);
-    createEl.append(h("div", { class: "create-side" }, composer, settings, loras),
+    createEl.append(h("div", { class: "create-side" }, composer, setup),
       h("div", { class: "create-main" }, stage, queue));
     syncControls();
     renderActiveLoras();
@@ -274,6 +283,19 @@
     return { el: h("label", { class: "field check-row" }, c, h("span", {}, label, h("small", { text: hint }))), sync: () => { c.checked = !!get(); } };
   }
 
+  // a collapsible row of the setup card; remembers whether it was open
+  function section(key, title, openByDefault, ...body) {
+    let open = openByDefault;
+    try { const v = localStorage.getItem(`qwen.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
+    const d = h("details", { class: `setup-sec sec-${key}`, open: open || null },
+      h("summary", {}, h("span", { class: "setup-row" },
+        h("span", { class: "row-lbl", text: title }), h("span", { class: "sum" }),
+        h("span", { class: "chev", "aria-hidden": "true", html: ICON.right }))),
+      h("div", { class: "sec-body" }, ...body));
+    d.addEventListener("toggle", () => { try { localStorage.setItem(`qwen.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
+    return d;
+  }
+
   function syncControls() {
     if (!ctl.prompt) return;
     if (document.activeElement !== ctl.prompt) ctl.prompt.value = s.prompt || "";
@@ -286,6 +308,8 @@
     ctl.seedIn.value = s.fixedSeed && s.seed >= 0 ? s.seed : "";
     ctl.seedIn.placeholder = "Random";
     ctl.settingsSum.textContent = `${s.width}×${s.height} · ${s.steps} steps · CFG ${s.cfg} · ${samplerName(s.sampler)}`;
+    ctl.settingsSum.title = ctl.settingsSum.textContent;
+    ctl.mp.textContent = `${((s.width * s.height) / 1e6).toFixed(1)} MP`;
     renderActiveLoras();
     updateGenerate();
   }
@@ -311,7 +335,7 @@
     ctl.loraPick.append(h("option", { value: "" }, cfg.loras.length ? "Add a LoRA…" : "No LoRAs installed"));
     for (const l of cfg.loras) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
     ctl.loraPick.disabled = !cfg.loras.length;
-    ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : "";
+    ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : cfg.loras.length ? "None" : "";
   }
   function addToPrompt(t) {
     const cur = (s.prompt || "").trim();
@@ -643,7 +667,7 @@
       e.preventDefault();
       const v = src.value.trim(); if (!v) return;
       addBtn.disabled = true;
-      try { const d = await api("POST", "/api/image/loras", { source: v }); src.value = ""; if (d.already) toast(`${d.title} is already installed.`); }
+      try { const d = await api("POST", "/api/image/loras", { source: v }); src.value = ""; if (d.already) { toast(d.had ? `${d.title} is already in your list.` : `${d.title} added.`); await refreshLoras(); } }
       catch (err) { toast(err.message, { error: true }); }
       addBtn.disabled = false;
     } }, src, addBtn);
@@ -661,9 +685,9 @@
           h("button", { type: "button", class: "btn", disabled: s.loras.some((x) => x.name === l.name) || null, onclick: () => {
             s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`${l.title} added to your settings.`);
           } }, s.loras.some((x) => x.name === l.name) ? "In use" : "Use"),
-          iconBtn(ICON.trash, `Delete ${l.title}`, async () => {
-            if (!confirm(`Delete the LoRA “${l.title}” from this Mac? You can download it again later.`)) return;
-            try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA deleted."); }
+          iconBtn(ICON.trash, `Remove ${l.title}`, async () => {
+            if (!confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`)) return;
+            try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
             catch (e) { toast(e.message, { error: true }); }
           }))));
     }

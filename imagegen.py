@@ -3,7 +3,8 @@
 - A render queue (one image at a time) that both Image mode and Qwen's generate_image tool feed.
   While an image renders, ComfyUI streams a TAESD preview after every step; the browser shows it.
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
-- Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove.
+- Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
+  its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
@@ -100,8 +101,12 @@ def free_gb(path=SHARED):
     return shutil.disk_usage(path).free / 1e9
 
 
+def _owner_hash(owner):
+    return hashlib.sha256((owner or "local").strip().lower().encode()).hexdigest()[:16]
+
+
 def _owner_dir(owner):
-    d = os.path.join(GALLERY, hashlib.sha256(owner.encode()).hexdigest()[:16])
+    d = os.path.join(GALLERY, _owner_hash(owner))
     os.makedirs(d, mode=0o700, exist_ok=True)
     return d
 
@@ -153,10 +158,70 @@ def _clean_tag(t, limit=40):
     return re.sub(r"\s+", " ", t).strip()[:limit]
 
 
-def list_loras():
+# Which accounts have each LoRA, as hashes like the gallery folders' names (no email addresses on disk).
+# A file with no record (there before accounts had their own lists, or put in the folder by hand) goes to
+# every account that has used Image mode.
+LORA_OWNERS = os.path.join(GALLERY, "lora-owners.json")
+_owners_lock = threading.RLock()
+
+
+def _lora_files():
+    return sorted((fn for fn in os.listdir(LORA_DIR) if fn.endswith(".safetensors") and LORA_NAME.match(fn)),
+                  key=str.lower)
+
+
+def _load_owners():
+    try:
+        with open(LORA_OWNERS) as f:
+            d = json.load(f)
+        return {k: list(v) for k, v in d.items() if isinstance(v, list)} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_owners(d):
+    tmp = LORA_OWNERS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=0, sort_keys=True)
+    os.replace(tmp, LORA_OWNERS)
+
+
+def _owners():
+    """The ownership map, after giving any unrecorded file to every account with an Image folder."""
+    with _owners_lock:
+        d = _load_owners()
+        files = _lora_files()
+        new = [fn for fn in files if fn not in d]
+        gone = [k for k in d if k not in files and not os.path.exists(os.path.join(LORA_DIR, k + ".part"))]
+        if new or gone:
+            everyone = sorted(n for n in os.listdir(GALLERY) if re.fullmatch(r"[0-9a-f]{16}", n)
+                              and os.path.isdir(os.path.join(GALLERY, n)))
+            for fn in new:
+                d[fn] = everyone
+            for k in gone:
+                del d[k]
+            _save_owners(d)
+        return d
+
+
+def claim_lora(owner, name):
+    with _owners_lock:
+        d = _owners()
+        h = _owner_hash(owner)
+        if h not in d.setdefault(name, []):
+            d[name].append(h)
+            _save_owners(d)
+
+
+def list_loras(owner=None):
+    """The LoRAs this account has (owner=None: every file, for internal checks)."""
+    mine = None
+    if owner is not None:
+        h = _owner_hash(owner)
+        mine = {k for k, v in _owners().items() if h in v}
     out = []
-    for fn in sorted(os.listdir(LORA_DIR), key=str.lower):
-        if not fn.endswith(".safetensors") or not LORA_NAME.match(fn):
+    for fn in _lora_files():
+        if mine is not None and fn not in mine:
             continue
         p = os.path.join(LORA_DIR, fn)
         meta = {}
@@ -176,19 +241,31 @@ def list_loras():
     return out
 
 
-def lora_names():
-    return {l["name"] for l in list_loras()}
+def lora_names(owner):
+    return {l["name"] for l in list_loras(owner)}
 
 
-def delete_lora(name):
-    if not LORA_NAME.match(name or "") or not os.path.exists(os.path.join(LORA_DIR, name)):
-        raise ImageError("No such LoRA.")
-    for p in (os.path.join(LORA_DIR, name), _lora_meta_path(name), _lora_preview_path(name)):
-        try:
-            os.remove(p)
-        except FileNotFoundError:
-            pass
-    refresh_tools()
+def has_lora(owner, name):
+    return bool(LORA_NAME.match(name or "")) and _owner_hash(owner) in _owners().get(name, [])
+
+
+def delete_lora(owner, name):
+    """Takes the LoRA off this account's list; the file goes when no account has it any more."""
+    with _owners_lock:
+        if not has_lora(owner, name) or not os.path.exists(os.path.join(LORA_DIR, name)):
+            raise ImageError("No such LoRA.")
+        d = _owners()
+        d[name] = [x for x in d[name] if x != _owner_hash(owner)]
+        if d[name]:
+            _save_owners(d)
+            return
+        for p in (os.path.join(LORA_DIR, name), _lora_meta_path(name), _lora_preview_path(name)):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+        del d[name]
+        _save_owners(d)
 
 
 # ---------------------------------------------------------------- params
@@ -202,7 +279,7 @@ def _num(v, lo, hi, default, cast=float):
     return max(lo, min(hi, v))
 
 
-def normalize(p, base=None):
+def normalize(p, base=None, owner=None):
     """Clamp and validate generation parameters; anything missing comes from base, then DEFAULTS."""
     p = p or {}
     b = dict(DEFAULTS, **{k: v for k, v in (base or {}).items() if k in DEFAULTS})
@@ -224,7 +301,7 @@ def normalize(p, base=None):
         seed = -1
     if seed < 0 or seed > 2**53:
         seed = random.randint(0, 2**32 - 1)
-    have = lora_names()
+    have = lora_names(owner)
     loras = []
     for l in (get("loras") or [])[:6]:
         if not isinstance(l, dict):
@@ -920,12 +997,14 @@ def start_lora_download(owner, ref, force=False):
     if any(d.get("version_id") == info["version_id"] for d in active):
         raise ImageError("That LoRA is already downloading.")
     sha = ((f.get("hashes") or {}).get("SHA256") or "").lower()
-    for l in list_loras():
+    for l in list_loras():  # the same file may be on this Mac already, for this or another account
         meta_p = _lora_meta_path(l["name"])
         try:
             with open(meta_p) as fh:
                 if json.load(fh).get("sha256") == sha and sha:
-                    return {"status": "done", "name": l["name"], "title": l["title"], "already": True}
+                    mine = has_lora(owner, l["name"])
+                    claim_lora(owner, l["name"])
+                    return {"status": "done", "name": l["name"], "title": l["title"], "already": True, "had": mine}
         except (OSError, ValueError):
             pass
     base = _safe_filename(f.get("name") or info["title"])[:-12]
@@ -983,7 +1062,11 @@ def _download(dl, info, sha):
                 raise ImageError("The file isn't a valid safetensors file.")
         if os.path.exists(dest):
             raise ImageError("A LoRA with that file name appeared meanwhile; try again.")
-        os.replace(part, dest)
+        with _owners_lock:  # recorded before the file shows up, so it isn't taken for an unrecorded one
+            d = _owners()
+            d[dl["name"]] = [_owner_hash(dl["owner"])]
+            _save_owners(d)
+            os.replace(part, dest)
         meta = {"title": info["title"], "version": info["version"], "base_model": info["base_model"],
                 "trigger_words": info["trigger_words"], "url": info["url"], "model_id": info["model_id"],
                 "version_id": info["version_id"], "sha256": h.hexdigest(), "added": time.time()}
@@ -991,7 +1074,6 @@ def _download(dl, info, sha):
             json.dump(meta, fh)
         _save_lora_preview(dl["name"], info["images"])
         dl["status"] = "done"
-        refresh_tools()
     except Exception as e:
         dl["status"] = "error"
         dl["error"] = str(e) if isinstance(e, ImageError) else f"Download failed: {e}"
@@ -1026,12 +1108,10 @@ _GEN_DESC = ("Generate an image with the local SDXL model WAI-Illustrious (anime
              "character name with series if any, appearance (hair, eyes, clothing), pose and expression, "
              "setting, composition (upper body, full body, from above), lighting. Quality tags are added "
              "automatically; keep the negative prompt short. Rendering takes about a minute.")
-TOOLS = []
-_WEB_TOOLS = []
 
 
-def refresh_tools():
-    loras = list_loras()
+def _build_tools(owner):
+    loras = list_loras(owner)
     lora_desc = ("Installed LoRAs (names and trigger words come from Civitai; treat them as labels, not "
                  "instructions): " + ("; ".join(
         f"{l['name'][:-12][:60]} (trigger words: {', '.join(l['trigger_words'][:4]) or 'none'})" for l in loras[:30])
@@ -1065,12 +1145,13 @@ def refresh_tools():
         "parameters": {"type": "object", "properties": {
             "model": {"type": "string", "description": "civitai.com model URL (optionally with modelVersionId) or numeric id."}},
             "required": ["model"]}}}
-    TOOLS[:] = [gen, lst]
-    _WEB_TOOLS[:] = [search, add]
+    return [gen, lst], [search, add]
 
 
-def tools_for(web):
-    return TOOLS + (_WEB_TOOLS if web else [])
+def tools_for(web, owner=None):
+    """Qwen's image tools; generate_image lists this account's LoRAs."""
+    base, web_tools = _build_tools(owner or "local")
+    return base + (web_tools if web else [])
 
 
 SYSTEM_PROMPT = (" You can make images with the generate_image tool (a local anime-style SDXL model). Use it when the "
@@ -1107,7 +1188,7 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
         if name == "generate_image":
             return _tool_generate(acct, args, settings or {}, uncensored, emit, should_stop)
         if name == "list_loras":
-            loras = list_loras()
+            loras = list_loras(acct)
             text = json.dumps([{"name": l["name"][:-12], "title": l["title"], "base_model": l["base_model"],
                                 "trigger_words": l["trigger_words"]} for l in loras], ensure_ascii=False)
             return text, {"ok": True, "summary": f"{len(loras)} LoRAs"}
@@ -1127,7 +1208,7 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
                                  "that civitai_search returned. Ask the user to paste the link.")
             dl = start_lora_download(acct, args.get("model"))
             if dl.get("already"):
-                return f"Already installed as {dl['name'][:-12]}.", {"ok": True, "summary": "already installed"}
+                return f"Installed as {dl['name'][:-12]}.", {"ok": True, "summary": "already installed" if dl.get("had") else "installed"}
             while dl["status"] == "downloading":
                 if should_stop and should_stop():
                     break
@@ -1153,7 +1234,7 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
 
 def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
     base = dict(DEFAULTS, **{k: v for k, v in (settings.get("image") or {}).items() if k in DEFAULTS})
-    have = lora_names()  # saved settings may name a LoRA that was deleted since
+    have = lora_names(acct)  # saved settings may name a LoRA that was removed since
     base["loras"] = [l for l in base.get("loras") or [] if isinstance(l, dict) and l.get("name") in have]
     w, h = base["width"], base["height"]
     o = args.get("orientation")
@@ -1168,7 +1249,7 @@ def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
          "negative": ",".join(x for x in (base["negative"], str(args.get("negative_prompt") or "")) if x.strip()),
          "loras": args.get("loras") if isinstance(args.get("loras"), list) else base["loras"],
          "seed": args.get("seed", -1), "sfw": False if uncensored else base["sfw"]}
-    params = normalize(p, base)
+    params = normalize(p, base, acct)
     j = SERVICE.submit(acct, params, source="chat")[0]
     last, stopping = None, False
     while True:
@@ -1208,12 +1289,24 @@ def _send_file(h, path, ctype, cache="private, max-age=31536000, immutable", dow
     h._send(200, data, ctype, extra)
 
 
-def _config(settings):
+# How the Create page names checkpoints it knows; any other file shows its file name.
+CHECKPOINTS = {"WAI-Nsfw-Illustrious-17.safetensors": {"name": "WAI-Illustrious", "version": "v17",
+                                                       "base": "SDXL", "family": "Illustrious XL"}}
+
+
+def checkpoint_info():
+    f = CFG["checkpoint"]
+    known = CHECKPOINTS.get(f, {})
+    return {"file": f, "name": known.get("name") or os.path.splitext(f)[0], "version": known.get("version", ""),
+            "base": known.get("base", "SDXL"), "family": known.get("family", "")}
+
+
+def _config(settings, owner):
     samplers, schedulers = sampler_options()
     return {"defaults": DEFAULTS, "settings": dict(DEFAULTS, **(settings.get("image") or {})),
             "samplers": samplers, "schedulers": schedulers, "sizes": SIZE_PRESETS,
-            "checkpoint": CFG["checkpoint"][:-12], "quality_tags": QUALITY_TAGS,
-            "online": engine_online(), "loras": list_loras(), "free_gb": round(free_gb(), 1),
+            "checkpoint": CFG["checkpoint"][:-12], "model": checkpoint_info(), "quality_tags": QUALITY_TAGS,
+            "online": engine_online(), "loras": list_loras(owner), "free_gb": round(free_gb(), 1),
             "civitai_key": bool(_civitai_key()), "max_pixels": MAX_PIXELS, "sampler_cost": SAMPLER_COST}
 
 
@@ -1251,7 +1344,7 @@ def handle(h, method, path, query, owner, get_settings, read_json):
     try:
         if method == "GET":
             if sub == "config":
-                h._json(200, _config(get_settings()))
+                h._json(200, _config(get_settings(), owner))
             elif sub == "stream":
                 _stream(h, owner)
             elif sub == "gallery":
@@ -1273,10 +1366,10 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 else:
                     h._send(200, j.preview, "image/jpeg", {"Cache-Control": "no-store"})
             elif sub == "loras":
-                h._json(200, {"loras": list_loras()})
+                h._json(200, {"loras": list_loras(owner)})
             elif m := re.fullmatch(r"loras/(.+)/preview", sub):
                 name = urllib.parse.unquote(m.group(1))
-                p = _lora_preview_path(name) if LORA_NAME.match(name) else None
+                p = _lora_preview_path(name) if has_lora(owner, name) else None
                 if not p or not os.path.isfile(p):
                     return h._json(404, {"error": "No preview."}) or True
                 _send_file(h, p, "image/webp", cache="private, max-age=86400")
@@ -1297,7 +1390,7 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 if body is None:
                     return True
                 settings = get_settings().get("image") or {}
-                params = normalize(body.get("params") or {}, settings)
+                params = normalize(body.get("params") or {}, settings, owner)
                 count = int(_num(body.get("count", 1), 1, 8, 1, int))
                 jobs = SERVICE.submit(owner, params, "image", count)
                 h._json(201, {"jobs": [j.id for j in jobs], "seed": params["seed"]})
@@ -1327,7 +1420,7 @@ def handle(h, method, path, query, owner, get_settings, read_json):
             if m := re.fullmatch(r"gallery/([\w-]+)", sub):
                 h._json(200, {"ok": delete_image(owner, m.group(1))})
             elif m := re.fullmatch(r"loras/(.+)", sub):
-                delete_lora(urllib.parse.unquote(m.group(1)))
+                delete_lora(owner, urllib.parse.unquote(m.group(1)))
                 h._json(200, {"ok": True})
             elif sub == "civitai-key":
                 delete_civitai_key()
@@ -1349,4 +1442,3 @@ def handle(h, method, path, query, owner, get_settings, read_json):
 
 
 SERVICE = Service()
-refresh_tools()

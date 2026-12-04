@@ -16,6 +16,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import urllib.error
@@ -41,10 +42,14 @@ TOOLS = [
         "name": "web_search",
         "description": "Search the internet. Returns titles, URLs and snippets. Use it for anything "
                        "current, niche, or that you are not sure about, and search again with "
-                       "different wording if results are poor. Read promising results with fetch_url.",
+                       "different wording if results are poor. Read promising results with fetch_url. "
+                       "Use type images when a picture would help the user (places, products, people, "
+                       "animals, art, how something looks) and type videos for tutorials, talks and clips; "
+                       "the user sees those results as a gallery.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "The search query."},
-            "type": {"type": "string", "enum": ["web", "news"], "description": "web (default) or news."},
+            "type": {"type": "string", "enum": ["web", "news", "images", "videos"],
+                     "description": "web (default), news, images (photos you can show the user) or videos."},
             "time_range": {"type": "string", "enum": ["day", "week", "month", "year"],
                            "description": "Only results from this recent period."},
             "max_results": {"type": "integer", "minimum": 1, "maximum": 15, "description": "Default 8."},
@@ -66,10 +71,47 @@ class ToolError(Exception):
     pass
 
 
+# ---------------------------------------------------------------- media helpers
+def _web_url(u):
+    return isinstance(u, str) and urllib.parse.urlsplit(u).scheme in ("http", "https")
+
+
+_YT = re.compile(r"^(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/|live/)|youtu\.be/)([\w-]{11})")
+_VIMEO = re.compile(r"^(?:https?://)?(?:www\.|player\.)?vimeo\.com/(?:video/)?(\d{6,12})")
+
+
+def embed_url(u):
+    """Privacy-friendly player URL for a YouTube or Vimeo link, else None."""
+    if not isinstance(u, str):
+        return None
+    m = _YT.match(u.strip())
+    if m:
+        return f"https://www.youtube-nocookie.com/embed/{m.group(1)}"
+    m = _VIMEO.match(u.strip())
+    if m:
+        return f"https://player.vimeo.com/video/{m.group(1)}?dnt=1"
+    return None
+
+
+def _duration(v):
+    """SearXNG gives '04:58', '5066.0' (seconds) or None. Returns 'm:ss' / 'h:mm:ss' or None."""
+    if v in (None, "", "None"):
+        return None
+    v = str(v)
+    if ":" in v:
+        return v
+    try:
+        t = int(float(v))
+    except ValueError:
+        return None
+    h, m, sec = t // 3600, t % 3600 // 60, t % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
 # ---------------------------------------------------------------- search
 def _searxng(query, kind, max_results, time_range, safesearch):
     params = {"q": query, "format": "json", "safesearch": safesearch,
-              "categories": "news" if kind == "news" else "general"}
+              "categories": {"news": "news", "images": "images", "videos": "videos"}.get(kind, "general")}
     if time_range:
         params["time_range"] = time_range
     req = urllib.request.Request(f"{SEARXNG_URL}?{urllib.parse.urlencode(params)}",
@@ -82,8 +124,23 @@ def _searxng(query, kind, max_results, time_range, safesearch):
         if not url or url in seen:
             continue
         seen.add(url)
-        out.append({"title": i.get("title"), "url": url, "snippet": i.get("content"),
-                    "date": i.get("publishedDate")})
+        if kind == "images":
+            src = i.get("img_src")
+            if not _web_url(src):
+                continue
+            out.append({"title": i.get("title"), "url": url, "image": src,
+                        "thumbnail": i.get("thumbnail_src") if _web_url(i.get("thumbnail_src")) else None,
+                        "size": (i.get("resolution") or "").replace(" ", "").replace("×", "x") or None,
+                        "source": i.get("source") or None})
+        elif kind == "videos":
+            out.append({"title": i.get("title"), "url": url, "snippet": (i.get("content") or "")[:300] or None,
+                        "thumbnail": i.get("thumbnail") or i.get("img_src") or None,
+                        "embed": embed_url(i.get("iframe_src") or url),
+                        "duration": _duration(i.get("length")), "author": i.get("author") or None,
+                        "date": i.get("publishedDate") if i.get("publishedDate") not in (None, "None") else None})
+        else:
+            out.append({"title": i.get("title"), "url": url, "snippet": i.get("content"),
+                        "date": i.get("publishedDate")})
         if len(out) >= max_results:
             break
     return out
@@ -105,12 +162,41 @@ def _brave(query, kind, max_results, time_range, safesearch):
              "date": i.get("age") or i.get("page_age")} for i in (items or [])]
 
 
+def _ddgs_media(query, kind, n, tl, safesearch, errors):
+    ss = "off" if safesearch == 0 else "moderate"
+    try:
+        d = DDGS(timeout=10)
+        if kind == "images":
+            raw = d.images(query, max_results=n, safesearch=ss)
+            res = [{"title": r.get("title"), "url": r.get("url"), "image": r.get("image"),
+                    "thumbnail": r.get("thumbnail"),
+                    "size": f"{r['width']}x{r['height']}" if r.get("width") and r.get("height") else None,
+                    "source": r.get("source")} for r in raw if _web_url(r.get("image"))]
+        else:
+            raw = d.videos(query, max_results=n, safesearch=ss, timelimit=tl)
+            res = []
+            for r in raw:
+                url = r.get("content") or r.get("embed_url")
+                if not _web_url(url):
+                    continue
+                img = r.get("images") or {}
+                res.append({"title": r.get("title"), "url": url, "snippet": (r.get("description") or "")[:300] or None,
+                            "thumbnail": img.get("medium") or img.get("small"), "embed": embed_url(url),
+                            "duration": r.get("duration") or None, "author": r.get("publisher") or None,
+                            "date": r.get("published")})
+        if res:
+            return {"engine": "ddgs", "results": res[:n]}
+    except Exception as e:
+        errors.append(f"ddgs {kind}: {str(e)[:80]}")
+    raise ToolError(f"no {kind} found (" + "; ".join(errors[:3]) + ")")
+
+
 def web_search(query, type="web", time_range=None, max_results=8, safesearch=1, **_):
     query = str(query or "").strip()
     if not query:
         raise ToolError("query is empty")
-    kind = "news" if type == "news" else "web"
-    n = max(1, min(15, int(max_results or 8)))
+    kind = type if type in ("news", "images", "videos") else "web"
+    n = max(1, min(24 if kind == "images" else 15, int(max_results or (12 if kind == "images" else 8))))
     tl = TIMELIMIT.get(time_range)
     errors = []
     try:
@@ -119,6 +205,8 @@ def web_search(query, type="web", time_range=None, max_results=8, safesearch=1, 
             return {"engine": "searxng", "results": res}
     except Exception as e:
         errors.append(f"searxng: {str(e)[:60]}")
+    if kind in ("images", "videos"):
+        return _ddgs_media(query, kind, n, tl, safesearch, errors)
     if os.path.exists(BRAVE_KEY_PATH):
         try:
             res = _brave(query, kind, n, time_range, safesearch)
@@ -258,8 +346,18 @@ def run_tool(name, args, safesearch=1):
         if name == "web_search":
             out = web_search(**args, safesearch=0 if safesearch == 0 else 1)
             text = json.dumps(out, ensure_ascii=False)
-            ui = {"summary": f"{len(out['results'])} results",
+            kind = args.get("type") if args.get("type") in ("images", "videos") else None
+            ui = {"summary": f"{len(out['results'])} {kind or 'results'}",
                   "sources": [{"title": r.get("title") or r["url"], "url": r["url"]} for r in out["results"]]}
+            if kind:
+                ui["media"] = [{"type": kind[:-1], **{k: r.get(k) for k in
+                                ("title", "url", "image", "thumbnail", "size", "embed", "duration", "author")
+                                if r.get(k)}} for r in out["results"]]
+                del ui["sources"]
+                text += ("\n\nTo show the user one of these in your answer, write ![short caption](image URL) "
+                         "for a photo, or put the video URL alone on its own line. The user can already "
+                         "see all of these results as a gallery above your answer, so only embed the few "
+                         "that best support what you are saying.") 
         elif name == "fetch_url":
             out = fetch_url(**args)
             head = (f"URL: {out['url']}\nTitle: {out['title'] or '-'}\n"

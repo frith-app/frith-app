@@ -3,6 +3,7 @@
   "use strict";
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const img = (url, w) => window.Api.imgUrl(url, w);
+  const web = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
   const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
   const ratio = (size) => {
     const m = /(\d+)\s*[x×]\s*(\d+)/i.exec(size || "");
@@ -92,7 +93,7 @@
     if (!im) return;
     const scope = im.closest(".body") || document;
     const all = [...scope.querySelectorAll(".md-figure img")];
-    openViewer(all.map((x) => ({ src: img(x.dataset.full, 1600), fallback: x.src, caption: x.alt, link: x.dataset.full, linkText: "Open original" })),
+    openViewer(all.map((x) => ({ src: img(x.dataset.full, 1600), fallback: x.src, caption: x.alt, link: web(x.dataset.orig), linkText: "Open original" })),
       all.indexOf(im));
   });
 
@@ -100,7 +101,8 @@
   function gallery(items, { max = 8 } = {}) {
     const wrap = el("div", "gallery");
     const grid = el("div", "gal-rows");
-    const viewer = items.map((it) => ({ src: img(it.image, 1600), fallback: img(it.thumbnail || it.image, 640), caption: it.title, link: it.url }));
+    items = items.filter((it) => it.image_p || it.thumbnail_p);
+    const viewer = items.map((it) => ({ src: img(it.image_p || it.thumbnail_p, 1600), fallback: img(it.thumbnail_p || it.image_p, 640), caption: it.title, link: web(it.url) }));
     const tiles = items.map((it, i) => {
       const r = ratio(it.size);
       const b = el("button", "gal-tile");
@@ -110,19 +112,19 @@
       b.setAttribute("aria-label", `Open photo: ${it.title || "untitled"}`);
       const im = el("img");
       im.alt = ""; im.loading = "lazy"; im.decoding = "async";
-      im.src = img(it.thumbnail || it.image, it.thumbnail ? null : 480);
+      im.src = img(it.thumbnail_p || it.image_p, it.thumbnail_p ? null : 480);
       im.addEventListener("error", () => {
-        if (it.thumbnail && !im.dataset.retry) { im.dataset.retry = "1"; im.src = img(it.image, 480); return; }
+        if (it.thumbnail_p && it.image_p && !im.dataset.retry) { im.dataset.retry = "1"; im.src = img(it.image_p, 480); return; }
         b.remove(); // drop photos that can't be shown
       });
       // search thumbnails are often tiny: swap in a sharper copy once it has loaded
-      if (it.thumbnail && it.image) im.addEventListener("load", () => {
+      if (it.thumbnail_p && it.image_p) im.addEventListener("load", () => {
         if (im.dataset.retry || im.naturalWidth >= 360) return;
         const sharp = new Image();
         sharp.onload = () => { if (sharp.naturalWidth > im.naturalWidth) im.src = sharp.src; };
-        sharp.src = img(it.image, 480);
+        sharp.src = img(it.image_p, 480);
       }, { once: true });
-      const cap = el("span", "gal-src", host(it.url));
+      const cap = el("span", "gal-src", host(it.url || ""));
       b.append(im, cap);
       b.onclick = () => openViewer(viewer, i);
       return b;
@@ -145,13 +147,15 @@
     player.hidden = true;
     const row = el("div", "vrow");
     for (const it of items) {
+      if (!web(it.url)) continue;
       const card = el("div", "vcard");
       const e = it.embed && /^https:\/\/(www\.youtube-nocookie\.com|player\.vimeo\.com)\//.test(it.embed) ? it.embed : null;
       const thumb = el(e ? "button" : "a", "vcard-thumb");
       if (e) { thumb.type = "button"; thumb.setAttribute("aria-label", `Play: ${it.title || "video"}`); }
       else { thumb.href = it.url; thumb.target = "_blank"; thumb.rel = "noopener noreferrer"; thumb.setAttribute("aria-label", `Open video: ${it.title || ""}`); }
-      if (it.thumbnail) {
-        const im = el("img"); im.alt = ""; im.loading = "lazy"; im.src = img(it.thumbnail, 480);
+      const tsrc = it.thumbnail_p ? img(it.thumbnail_p, 480) : "";
+      if (tsrc) {
+        const im = el("img"); im.alt = ""; im.loading = "lazy"; im.src = tsrc;
         im.addEventListener("error", () => im.remove());
         thumb.append(im);
       }
@@ -193,10 +197,13 @@
       const a = el("a", "chip");
       a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = s.title || s.url;
       const h = host(s.url);
-      const fav = el("img", "fav"); fav.alt = ""; fav.loading = "lazy";
-      fav.src = img(`https://icons.duckduckgo.com/ip3/${h}.ico`, null);
-      fav.addEventListener("error", () => fav.replaceWith(el("span", "fav blank", h.slice(0, 1).toUpperCase())));
-      a.append(fav, el("span", "chip-host", h));
+      if (s.icon_p) {
+        const fav = el("img", "fav"); fav.alt = ""; fav.loading = "lazy";
+        fav.src = img(s.icon_p, null);
+        fav.addEventListener("error", () => fav.replaceWith(el("span", "fav blank", h.slice(0, 1).toUpperCase())));
+        a.append(fav);
+      } else a.append(el("span", "fav blank", h.slice(0, 1).toUpperCase()));
+      a.append(el("span", "chip-host", h));
       return a;
     });
     chips.forEach((c, i) => { if (i >= max) c.hidden = true; wrap.append(c); });

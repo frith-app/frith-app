@@ -43,7 +43,9 @@
 :root[data-font="sans"][data-size="m"] { --reply-size: 1.02rem; }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; }
+/* the page itself never scrolls or pans: each view scrolls its own content */
+html, body { height: 100%; overflow: hidden; }
+html { background: var(--paper); }
 body {
   margin: 0;
   background: var(--paper);
@@ -59,11 +61,14 @@ button, select, .topbar, .drawer-head, .mode-btn, .controls { -webkit-user-selec
 button, select, textarea, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+/* focus rings are for the keyboard: a tap or click leaves none behind (.by-pointer is set in app.js) */
+.by-pointer :focus-visible, .by-pointer .pill:focus-within, .by-pointer .segmented input:focus-visible + span { outline: none; }
+.by-pointer .field select:focus { border-color: var(--rule); }
 svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 [hidden] { display: none !important; }
 
 /* ---------- shell ---------- */
-.shell { display: flex; height: var(--app-h, 100dvh); }
+.shell { display: flex; height: var(--app-h, 100dvh); position: relative; overflow: hidden; }
 /* keyboard up: the home indicator is hidden behind it, so drop that gap under the message box */
 .kb-open .composer { padding-bottom: .5rem; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
@@ -111,7 +116,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .chat-group { font-size: .78rem; color: var(--muted); padding: .9rem .5rem .3rem; }
 
 
-.scrim { position: fixed; inset: 0; background: rgb(20 16 12 / .35); z-index: 20; }
+/* absolute, not fixed: iOS Safari tints the status bar from fixed elements at the top edge and
+   doesn't change it back once they're gone. The shell fills the screen, so it looks the same. */
+.scrim { position: absolute; inset: 0; background: rgb(20 16 12 / .35); z-index: 20; }
 
 /* ---------- top bar ---------- */
 .topbar {
@@ -299,7 +306,7 @@ textarea::placeholder { color: var(--muted); }
 @media (max-width: 860px) {
   .only-narrow { display: inline-grid; }
   .drawer {
-    position: fixed; z-index: 30; top: 0; bottom: 0; left: 0;
+    position: absolute; z-index: 30; top: 0; bottom: 0; left: 0;   /* absolute: see .scrim */
     width: min(82vw, 20rem);
     transform: translateX(-102%);
     transition: transform .22s ease;
@@ -694,6 +701,7 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { 
 .mode-btn[aria-checked="true"] { background: var(--raised); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 .mode-btn.spicy[aria-checked="true"] { color: var(--accent); }
 .mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.by-pointer .mode-btn:focus-visible { outline: none; }
 
 .profile-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .profile-editor { display: flex; flex-direction: column; gap: 1.15rem; padding: .2rem 0 0 .9rem; border-left: 2px solid var(--rule); }
@@ -720,3 +728,8 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image { 
   padding: .55rem .75rem; border: 1px solid var(--rule); border-radius: .7rem; background: var(--raised); outline: none;
 }
 .mem-add input:focus { border-color: var(--accent); }
+
+/* iOS zooms into any text field under 16px when it gets focus (and stays zoomed): keep them at 16px on touch screens */
+@media (pointer: coarse) {
+  .chat-search input, .mem-add input, .chat-item .rename { font-size: 16px; }
+}

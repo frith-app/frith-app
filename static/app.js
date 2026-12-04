@@ -78,6 +78,21 @@
   }
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyDisplay);
 
+  // Focus rings are for the keyboard. A tap or click marks the page so CSS hides them; Tab, or any key
+  // outside a text field, brings them back.
+  addEventListener("pointerdown", () => document.documentElement.classList.add("by-pointer"), true);
+  addEventListener("keydown", (e) => {
+    if (e.key === "Tab" || !e.target.closest?.("input, textarea, [contenteditable]")) document.documentElement.classList.remove("by-pointer");
+  }, true);
+
+  // iOS also zooms into the small menus (thinking level, profile, image settings) when they open. maximum-scale
+  // stops that there while pinch-to-zoom keeps working, as iOS ignores it for gestures. Elsewhere it would
+  // turn pinch-to-zoom off, and nothing else zooms on focus, so iOS only.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+    const vp = document.querySelector('meta[name="viewport"]');
+    if (vp && !/maximum-scale/.test(vp.content)) vp.content += ", maximum-scale=1";
+  }
+
   let mode = null;
   function setMode(m, { fromRoute = false } = {}) {
     m = m === "image" ? "image" : "chat";

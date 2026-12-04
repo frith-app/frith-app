@@ -959,7 +959,8 @@
       await wait("loadeddata");
       const duration = v.duration;
       if (!isFinite(duration) || duration <= 0) throw new Error("This video has no length");
-      const n = Math.max(1, Math.min(8, Math.ceil(duration / 8)));
+      // about one frame per second for short clips, one per ~8 s for long ones, 8 at most
+      const n = Math.min(8, Math.max(Math.min(4, Math.ceil(duration)), Math.ceil(duration / 8)));
       const times = n === 1 ? [Math.min(0.5, duration / 2)] : Array.from({ length: n }, (_, i) => +(duration * (i + 0.5) / n).toFixed(2));
       const side = 896, k = Math.min(1, side / Math.max(v.videoWidth, v.videoHeight));
       const c = document.createElement("canvas");

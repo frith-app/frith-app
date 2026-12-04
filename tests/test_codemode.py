@@ -37,7 +37,8 @@ class Base(unittest.TestCase):
         os.makedirs(self.code_home)
         self.store = store.Store(os.path.join(self.root, "data"))
         codemode.configure({"code_users": ["Me@X.com"], "code_daemon": "http://127.0.0.1:9",
-                            "code_home": self.code_home, "code_service": None, "require_access": True},
+                            "code_home": self.code_home, "code_service": None, "require_access": True,
+                            "code_containers": os.path.join(self.root, "containers")},
                            self.store, home=self.home)
 
     def tearDown(self):
@@ -194,3 +195,82 @@ class Plugins(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GitHubRepos(Base):
+    def fake_git(self, fail=False):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["git", "clone", cmd[2]] or cmd[1:3] == ["repo", "clone"]:
+                if fail:
+                    return type("R", (), {"returncode": 1, "stdout": "", "stderr": "fatal: repository not found"})()
+                dest = cmd[-1]
+                os.makedirs(os.path.join(dest, ".git"))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        return run, calls
+
+    def test_bad_repo_is_400(self):
+        _, h = run("POST", "/api/code/repos", body={"repo": "not a repo"})
+        self.assertEqual(h.status, 400)
+
+    def test_clone_goes_into_a_container_and_becomes_a_project(self):
+        fake, calls = self.fake_git()
+        registered = []
+        job = codemode.add_repo("octo/hello", run=fake, register=registered.append)
+        self.assertTrue(wait(lambda: registered))
+        dest = job["path"]
+        self.assertTrue(dest.startswith(codemode.containers_root() + os.sep))
+        self.assertNotIn(self.home, dest)
+        self.assertIn(dest, codemode.projects())
+        self.assertTrue(codemode.is_container(dest))
+        self.assertEqual(registered, [dest])
+        self.assertNotIn("octo/hello", codemode._clones)
+
+    def test_failed_clone_reports_and_cleans_up(self):
+        fake, _ = self.fake_git(fail=True)
+        job = codemode.add_repo("octo/missing", run=fake, register=lambda p: None)
+        self.assertTrue(wait(lambda: job["state"] == "error"))
+        self.assertIn("not found", job["error"])
+        self.assertFalse(os.path.exists(job["path"]))
+        self.assertNotIn(job["path"], codemode.projects())
+        codemode._clones.clear()
+
+    def test_remove_deletes_container_only(self):
+        fake, _ = self.fake_git()
+        registered = []
+        job = codemode.add_repo("octo/hello", run=fake, register=registered.append)
+        self.assertTrue(wait(lambda: registered))
+        _, h = run("DELETE", "/api/code/repos", query={"path": [os.path.join(self.home, "proj")]})
+        self.assertEqual(h.status, 404)
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "proj")))
+        self.assertTrue(codemode.remove_repo(job["path"]))
+        self.assertFalse(os.path.exists(job["path"]))
+        self.assertNotIn(job["path"], codemode.projects())
+
+    def test_saving_folders_keeps_containers(self):
+        fake, _ = self.fake_git()
+        registered = []
+        job = codemode.add_repo("octo/hello", run=fake, register=registered.append)
+        self.assertTrue(wait(lambda: registered))
+        _, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj")]})
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "proj"), job["path"]])
+
+
+class Prefs(Base):
+    def test_file_prefs_roundtrip(self):
+        fp = codemode.FilePrefs(os.path.join(self.code_home, "p.json"))
+        self.assertIsNone(fp.get("a"))
+        fp.put("a", {"mode": "full"})
+        self.assertEqual(codemode.FilePrefs(fp.path).get("a"), {"mode": "full"})
+
+
+def wait(pred, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False

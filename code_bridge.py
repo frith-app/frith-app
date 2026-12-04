@@ -17,6 +17,8 @@ import urllib.request
 
 import code_policy
 
+EFFORTS = ("none", "low", "medium", "xhigh")   # what Qwen Code offers for the local model
+DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "uncensored": False}
 CAP = 5000                 # stored frames per session
 CHUNKS = ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk")
 READ_TIMEOUT = 45          # the daemon sends a heartbeat every 15 s
@@ -44,6 +46,22 @@ class Daemon:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 raw = r.read()
                 status = r.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read(), e.code
+        except (urllib.error.URLError, OSError) as e:
+            raise DaemonDown(str(e)) from e
+        try:
+            return status, json.loads(raw) if raw else None
+        except ValueError:
+            return status, None
+
+    def upload(self, path, data, ctype, timeout=60, headers=None):
+        """POSTs raw bytes. Returns (status, parsed JSON or None)."""
+        req = urllib.request.Request(self.base + path, data=data, method="POST",
+                                     headers=self.headers(dict(headers or {}, **{"Content-Type": ctype})))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw, status = r.read(), r.status
         except urllib.error.HTTPError as e:
             raw, status = e.read(), e.code
         except (urllib.error.URLError, OSError) as e:
@@ -101,6 +119,9 @@ class Session:
         self.alive = True
         self.closed = False
         self.busy = False
+        self.prefs = dict(DEFAULT_PREFS)
+        self.applied = {}             # what the daemon was last told (effort, model)
+        self.attachments = {}         # attachmentId -> reference from the daemon
 
     # -- buffer
     def add(self, env):
@@ -148,20 +169,47 @@ class Session:
         return self.since(n)
 
 
+def clean_prefs(raw, base=None):
+    """Valid session settings from a page's request, on top of base."""
+    out = dict(base or DEFAULT_PREFS)
+    if isinstance(raw, dict):
+        if raw.get("mode") in code_policy.MODES:
+            out["mode"] = raw["mode"]
+        if raw.get("effort") in EFFORTS:
+            out["effort"] = raw["effort"]
+        if isinstance(raw.get("uncensored"), bool):
+            out["uncensored"] = raw["uncensored"]
+    return out
+
+
+class MemoryPrefs:
+    def __init__(self):
+        self.d = {}
+
+    def get(self, sid):
+        return self.d.get(sid)
+
+    def put(self, sid, prefs):
+        self.d[sid] = dict(prefs)
+
+
 class Hub:
-    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0)):
+    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None):
         self.daemon = daemon
         self.on_install = on_install
+        self.prefs = prefs or MemoryPrefs()
+        self.models = dict({"normal": "qwen4-35b-a3b", "uncensored": "qwen4-35b-a3b-uncensored"}, **(models or {}))
         self.retry = retry
         self.sessions = {}
         self.lock = threading.Lock()
         self.opening = {}             # session id -> lock, so one open/load runs at a time
 
     # -- sessions
-    def open_new(self, project):
+    def open_new(self, project, prefs=None):
         st, r = self.daemon.call("POST", "/session", {"cwd": project, "sessionScope": "thread"})
         if st != 200 or not isinstance(r, dict) or not r.get("sessionId"):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+        self.prefs.put(r["sessionId"], clean_prefs(prefs))
         return self._start(r["sessionId"], r.get("workspaceCwd") or project, r.get("clientId"))
 
     def open(self, sid, project):
@@ -185,6 +233,7 @@ class Hub:
 
     def _start(self, sid, project, client_id, history=(), last_id=0):
         s = Session(sid, project, client_id)
+        s.prefs = clean_prefs(self.prefs.get(sid))
         with self.lock:
             old = self.sessions.get(sid)
         if old:
@@ -199,6 +248,10 @@ class Hub:
         with self.lock:
             self.sessions[sid] = s
         threading.Thread(target=self._follow, args=(s,), daemon=True, name=f"code-{sid[:8]}").start()
+        try:
+            self._apply(s)
+        except (DaemonDown, RuntimeError):
+            pass   # tried again before the next prompt
         return s
 
     def get(self, sid):
@@ -210,12 +263,87 @@ class Hub:
             for s in self.sessions.values():
                 s.closed = True
 
-    # -- actions
-    def prompt(self, sid, text):
+    # -- settings
+    def _hdr(self, s):
+        return {"X-Qwen-Client-Id": s.client_id} if s and s.client_id else None
+
+    def _apply(self, s):
+        """Tells the daemon the session's model and reasoning effort, when they changed."""
+        model = self.models["uncensored" if s.prefs.get("uncensored") else "normal"]
+        if s.applied.get("model") != model:
+            st, r = self.daemon.call("POST", f"/session/{s.id}/model", {"modelId": model}, headers=self._hdr(s))
+            if st != 200:
+                raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+            s.applied["model"] = model
+            s.applied.pop("effort", None)    # a model switch can reset the effort
+        effort = s.prefs.get("effort")
+        if effort and s.applied.get("effort") != effort:
+            st, r = self.daemon.call("POST", f"/session/{s.id}/config-option",
+                                     {"configId": "reasoning_effort", "value": effort}, headers=self._hdr(s))
+            if st != 200:
+                raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+            s.applied["effort"] = effort
+
+    def set_prefs(self, sid, raw):
+        """Changes a session's permission mode, effort or uncensored switch. Requests already
+        waiting that the new mode allows go ahead now."""
         s = self.get(sid)
-        hdr = {"X-Qwen-Client-Id": s.client_id} if s and s.client_id else None
-        st, r = self.daemon.call("POST", f"/session/{sid}/prompt", {"prompt": [{"type": "text", "text": text}]},
-                                 headers=hdr)
+        prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS)
+        self.prefs.put(sid, prefs)
+        if not s:
+            return prefs
+        s.prefs = prefs
+        s.add({"type": "prefs", "prefs": prefs})
+        with s.cond:
+            waiting = list(s.pending.items())
+        for rid, req in waiting:
+            if not code_policy.decide(req.get("toolCall") or {}, s.project, prefs["mode"]):
+                continue
+            with s.cond:
+                if s.pending.pop(rid, None) is None:
+                    continue          # answered meanwhile
+            if not self._vote(s, rid, req.get("options"), True):
+                with s.cond:
+                    s.pending[rid] = req
+                continue
+            s.add({"type": "auto_approved", "requestId": rid, "mode": prefs["mode"]})
+            if req.get("install") and self.on_install:
+                try:
+                    self.on_install(s.id, req.get("command"), req["install"], "allowed")
+                except Exception:  # noqa: BLE001
+                    pass
+        self._apply(s)
+        return prefs
+
+    def attach(self, sid, data, ctype, name):
+        """Stores a file with the daemon for the session's next prompt. Returns its reference."""
+        s = self.get(sid)
+        if not s:
+            raise RuntimeError("This session isn't open.")
+        q = urllib.parse.urlencode({"name": name})
+        st, r = self.daemon.upload(f"/session/{sid}/attachments?{q}", data, ctype, headers=self._hdr(s))
+        if st not in (200, 201) or not isinstance(r, dict) or not r.get("attachmentId"):
+            raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+        ref = {k: r[k] for k in ("type", "attachmentId", "mimeType", "size") if k in r}
+        with s.cond:
+            s.attachments[ref["attachmentId"]] = ref
+        return dict(ref, name=name)
+
+    # -- actions
+    def prompt(self, sid, text, attachments=()):
+        s = self.get(sid)
+        hdr = self._hdr(s)
+        if s:
+            self._apply(s)
+        blocks = [{"type": "text", "text": text}] if text else []
+        for aid in attachments or ():
+            ref = s.attachments.get(aid) if s else None
+            if not ref:
+                raise RuntimeError("An attachment wasn't uploaded. Attach it again.")
+            blocks.append(ref)
+        if not blocks:
+            raise RuntimeError("Write a message first.")
+        st, r = self.daemon.call("POST", f"/session/{sid}/prompt", {"prompt": blocks}, headers=hdr)
         if st not in (200, 202):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
         if s:
@@ -273,7 +401,7 @@ class Hub:
             d = env.get("data") or {}
             if env.get("type") == "permission_request" and d.get("requestId") in resolved:
                 s.add(env)
-                if code_policy.auto_allow(d.get("toolCall") or {}, s.project):
+                if code_policy.decide(d.get("toolCall") or {}, s.project, s.prefs.get("mode")):
                     s.add({"type": "auto_approved", "requestId": d["requestId"]})
                 continue
             self._handle(s, {k: v for k, v in env.items() if k != "id"})
@@ -335,9 +463,17 @@ class Hub:
         d = env.get("data") or {}
         if t == "permission_request":
             rid, tc = d.get("requestId"), d.get("toolCall") or {}
-            if rid and code_policy.auto_allow(tc, s.project) and self._vote(s, rid, d.get("options"), True):
+            mode = s.prefs.get("mode")
+            if rid and code_policy.decide(tc, s.project, mode) and self._vote(s, rid, d.get("options"), True):
                 s.add(env)
-                s.add({"type": "auto_approved", "requestId": rid})
+                s.add({"type": "auto_approved", "requestId": rid, "mode": mode})
+                cmd = (tc.get("rawInput") or {}).get("command") if isinstance(tc, dict) and tc.get("kind") == "execute" else None
+                target = code_policy.install_target(cmd) if isinstance(cmd, str) else None
+                if target and self.on_install:    # full access installs still go in the install log
+                    try:
+                        self.on_install(s.id, cmd, target, "allowed")
+                    except Exception:  # noqa: BLE001
+                        pass
                 return
             if not isinstance(tc, dict):
                 tc = {}

@@ -125,6 +125,7 @@
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
     setMode("chat", { fromRoute: true });
+    autosize();
     const id = h.match(/^#c=([\w-]+)/)?.[1];
     if (id) { if (current?.id !== id) openChat(id); }
     else if (current) newChat({ keepHash: true });
@@ -990,6 +991,8 @@
   // ================================================================ composer
   function autosize() {
     els.input.style.height = "auto";
+    // hidden (Settings or Image open) it measures 0 and would stay collapsed; route() sizes it again on return
+    if (!els.input.scrollHeight) return;
     els.input.style.height = Math.min(els.input.scrollHeight, innerHeight * 0.4) + "px";
   }
   els.input.addEventListener("input", () => { autosize(); updateSend(); });

@@ -307,6 +307,11 @@ def handle(h, method, path, query, email, owner, read_json):
             s = hub().open_new(p)
             _owners[s.id] = owner
             return h._json(200, {"id": s.id, "project": s.project}) or True
+        m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
+        if m and method == "DELETE":
+            ok = hub().delete(m.group(1))
+            return (h._json(200, {"ok": True}) if ok else
+                    h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state)", sub)
         if m:
             sid, action = m.groups()

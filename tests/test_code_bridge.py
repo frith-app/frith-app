@@ -29,6 +29,8 @@ class Fake:
         self.connects = []        # Last-Event-ID of each SSE connect
         self.drop_after = None    # close the stream once after sending this id
         self.load_extra = {}
+        self.deleted = []
+        self.killed = []
         self.loads = 0
         fake = self
 
@@ -64,11 +66,20 @@ class Fake:
                 if self.path == "/session/s1/prompt":
                     fake.prompts.append(body)
                     return self._json(202, {"promptId": "p1"})
+                if self.path == "/sessions/delete":
+                    fake.deleted.extend(body.get("sessionIds") or [])
+                    return self._json(200, {"removed": body.get("sessionIds") or [], "errors": []})
                 if self.path == "/session/s1/load":
                     fake.loads += 1
                     time.sleep(0.2)
                     return self._json(200, dict({"sessionId": "s1", "clientId": "c2"}, **fake.load_extra))
                 self._json(404, {})
+
+            def do_DELETE(self):
+                if not self._auth():
+                    return
+                fake.killed.append(self.path)
+                self._json(200, {})
 
             def do_GET(self):
                 if not self._auth():
@@ -286,6 +297,13 @@ class Bridge(unittest.TestCase):
         self.s.alive = False
         s2 = self.hub.open("s1", self.P)
         self.assertNotEqual(s2.epoch, self.s.epoch)
+
+    def test_delete_session(self):
+        self.assertTrue(self.hub.delete("s1"))
+        self.assertTrue(self.s.closed)
+        self.assertIsNone(self.hub.get("s1"))
+        self.assertEqual(self.fake.killed, ["/session/s1"])
+        self.assertEqual(self.fake.deleted, ["s1"])
 
     def test_prompt(self):
         r = self.hub.prompt("s1", "hello")

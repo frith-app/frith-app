@@ -109,10 +109,15 @@
     $("#view-chat").hidden = m !== "chat";
     $("#view-image").hidden = m !== "image";
     $("#view-code").hidden = m !== "code";
+    $("#drawerTitle").textContent = m === "code" ? "Sessions" : "Chats";
+    $("#openDrawer").setAttribute("aria-label", m === "code" ? "Open session list" : "Open chat list");
+    $("#newChatTop").setAttribute("aria-label", m === "code" ? "New session" : "New chat");
+    $("#newChatTop").title = m === "code" ? "New session" : "New chat";
     closeDrawer();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
-  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => (location.hash = "settings") };
+  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => (location.hash = "settings"),
+                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -1170,7 +1175,7 @@
   $("#openDrawer").onclick = openDrawer;
   $("#closeDrawer").onclick = closeDrawer;
   els.scrim.onclick = closeDrawer;
-  $("#newChatTop").onclick = () => { setMode("chat"); newChat(); };
+  $("#newChatTop").onclick = () => { if (mode === "code" && window.CodeView) { window.CodeView.newSession(); return; } setMode("chat"); newChat(); };
   $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") location.hash = ""; newChat(); };
   els.search.addEventListener("input", renderList);
   addEventListener("keydown", (e) => {

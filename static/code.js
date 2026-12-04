@@ -40,21 +40,30 @@
     plug: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 01-12 0zM12 17v5"/></svg>',
     tool: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>',
     warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   };
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
 
   // ---------------------------------------------------------------- layout
   const els = {};
+  const side = document.getElementById("drawerCode");
   function build() {
-    els.project = h("select", { "aria-label": "Project", class: "code-select" });
-    els.sessions = h("select", { "aria-label": "Session", class: "code-select code-sessions" });
-    els.newBtn = h("button", { type: "button", class: "code-new", html: ICON.plus, "aria-label": "New session", title: "New session" });
-    els.newBtn.append(h("span", { text: "New" }));
-    els.bar = h("div", { class: "code-bar" },
-      h("label", { class: "code-pick" }, h("span", { class: "code-pick-lbl", text: "Project" }), els.project),
-      h("label", { class: "code-pick grow" }, h("span", { class: "code-pick-lbl", text: "Session" }), els.sessions),
-      els.newBtn);
+    // sidebar: same pieces and classes as the chat list (profile switcher, New, search, grouped list)
+    els.projects = h("div", { class: "profile-modes", role: "radiogroup", "aria-label": "Project", hidden: true });
+    els.newBtn = h("button", { type: "button", class: "new-chat", html: ICON.plus });
+    els.newBtn.append("New session");
+    els.search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", autocomplete: "off" });
+    els.list = h("nav", { class: "chat-list", "aria-label": "Code sessions" });
+    side.replaceChildren(els.projects, els.newBtn,
+      h("label", { class: "chat-search", html: ICON.search }, els.search), els.list);
+    els.search.addEventListener("input", paintSessions);
+    els.projects.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+      const i = st.projects.findIndex((p) => p.path === st.project);
+      const next = st.projects[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + st.projects.length) % st.projects.length];
+      if (next) { e.preventDefault(); pickProject(next.path, true); }
+    });
     els.banner = h("div", { class: "code-banner", hidden: true });
     els.msgs = h("div", { class: "column" });
     els.empty = h("div", { class: "empty code-empty" },
@@ -69,10 +78,7 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.input, h("div", { class: "controls" }, els.where, els.send)));
-    root.replaceChildren(els.bar, els.banner, els.thread, els.form);
-
-    els.project.onchange = () => { st.project = els.project.value; localStorage.setItem("code.project", st.project); loadSessions(true); };
-    els.sessions.onchange = () => { if (els.sessions.value) location.hash = "code=" + els.sessions.value; };
+    root.replaceChildren(els.banner, els.thread, els.form);
     els.newBtn.onclick = newSession;
     els.input.addEventListener("input", () => { autosize(); paintSend(); });
     els.input.addEventListener("keydown", (e) => {
@@ -98,9 +104,7 @@
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
-      els.project.replaceChildren(...st.projects.map((p) => h("option", { value: p.path, text: p.name, title: p.path })));
-      els.project.value = st.project || "";
-      els.where.textContent = st.project ? base(st.project) : "";
+      paintProjects();
       banner(st.up ? null : "Code mode isn't running right now. It may still be starting.");
       if (st.up) await loadSessions(false);
     } catch (e) {
@@ -114,7 +118,27 @@
     els.banner.replaceChildren(h("span", { text }), h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
   }
 
-  async function loadSessions(pickFirst) {
+  function paintProjects() {
+    els.projects.hidden = st.projects.length < 2;
+    els.projects.replaceChildren(...st.projects.map((p) => {
+      const on = p.path === st.project;
+      const b = h("button", { type: "button", class: "mode-btn", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", title: p.path, text: p.name });
+      b.onclick = () => pickProject(p.path, false);
+      return b;
+    }));
+    els.where.textContent = st.project ? base(st.project) : "";
+  }
+  function pickProject(path, focus) {
+    if (path === st.project) return;
+    st.project = path; localStorage.setItem("code.project", path);
+    paintProjects();
+    if (focus) els.projects.querySelector('[aria-checked="true"]')?.focus();
+    st.list = []; paintSessions();
+    if (location.hash !== "#code") location.hash = "code"; else showEmpty();
+    loadSessions();
+  }
+
+  async function loadSessions() {
     if (!st.project) return;
     try {
       const r = await api("GET", "/api/code/sessions?project=" + encodeURIComponent(st.project));
@@ -123,7 +147,7 @@
     paintSessions();
     const want = location.hash.match(/^#code=([\w-]+)/)?.[1];
     if (want) open(want);
-    else if (pickFirst || !st.sid) { if (st.list[0]) location.hash = "code=" + st.list[0].id; else showEmpty(); }
+    else if (!st.sid) showEmpty();
   }
 
   async function refreshList() {
@@ -136,29 +160,54 @@
   }
 
   function paintSessions() {
-    const opts = st.list.map((s) => h("option", { value: s.id, text: (s.busy ? "● " : "") + (s.title || "New session") }));
-    if (st.sid && !st.list.some((s) => s.id === st.sid)) opts.unshift(h("option", { value: st.sid, text: "This session" }));
-    if (!opts.length) opts.push(h("option", { value: "", text: "No sessions yet" }));
-    els.sessions.replaceChildren(...opts);
-    els.sessions.value = st.sid || "";
+    const now = Date.now(), day = 864e5;
+    const q = els.search.value.trim().toLowerCase();
+    const groups = [["Today", []], ["Previous 7 days", []], ["Older", []]];
+    for (const s of st.list) {
+      if (q && !(s.title || "").toLowerCase().includes(q)) continue;
+      const age = now - (Date.parse(s.updatedAt) || now);
+      groups[age < day ? 0 : age < 7 * day ? 1 : 2][1].push(s);
+    }
+    const out = [];
+    for (const [label, items] of groups) {
+      if (!items.length) continue;
+      out.push(h("div", { class: "chat-group", text: label }));
+      for (const s of items) out.push(sessionRow(s));
+    }
+    if (!out.length) out.push(h("p", { class: "chat-none", text: q ? "No sessions match." : `No sessions in ${base(st.project) || "this project"} yet.` }));
+    els.list.replaceChildren(...out);
+  }
+  function sessionRow(s) {
+    const active = s.id === st.sid;
+    const row = h("div", { class: "chat-item" + (active ? " active" : "") });
+    const a = h("a", { href: "#code=" + s.id, text: s.title || "New session", "aria-current": active ? "page" : null });
+    if (s.busy) a.prepend(h("span", { class: "code-busy-dot", "aria-label": "Working", title: "Working" }));
+    const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
+    del.onclick = () => deleteSession(s);
+    row.append(a, h("span", { class: "chat-tools" }, del));
+    return row;
+  }
+  async function deleteSession(s) {
+    if (!confirm(`Delete “${s.title || "New session"}”? Its history on the Mac is deleted too. Files Qwen changed stay as they are.`)) return;
+    try {
+      await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}`);
+      st.list = st.list.filter((x) => x.id !== s.id);
+      if (st.sid === s.id) { location.hash = "code"; showEmpty(); }
+      paintSessions();
+    } catch (e) { toast(e.message, { error: true }); }
   }
 
   function showEmpty() {
     close();
-    st.sid = null; st.items = []; st.tools = new Map();
-    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend();
+    st.sid = null; st.items = []; st.tools = new Map(); st.busy = false;
+    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions();
   }
 
-  async function newSession() {
-    if (!st.project) return;
-    els.newBtn.disabled = true;
-    try {
-      const r = await api("POST", "/api/code/sessions", { project: st.project });
-      st.list.unshift({ id: r.id, title: "New session", updatedAt: new Date().toISOString() });
-      location.hash = "code=" + r.id;
-      els.input.focus();
-    } catch (e) { toast(e.message, { error: true }); }
-    finally { els.newBtn.disabled = false; }
+  // like a new chat: an empty thread; the session is created when the first message is sent
+  function newSession() {
+    window.appShell?.closeDrawer();
+    if (location.hash !== "#code") location.hash = "code"; else showEmpty();
+    els.input.focus();
   }
 
   // ---------------------------------------------------------------- session stream
@@ -169,6 +218,7 @@
     close();
     Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
     paintSessions();
+    window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("p", { class: "note code-loading", text: "Opening session…" }));
     els.empty.hidden = true;
     connect();
@@ -445,6 +495,7 @@
     start().then(() => {
       const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
       if (sid && sid !== st.sid) open(sid);
+      else if (!sid && st.sid) showEmpty();
     });
   }
   addEventListener("hashchange", route);
@@ -452,5 +503,5 @@
   fetch("/api/config", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((c) => {
     if (c?.code) { tab.hidden = false; if (location.hash.startsWith("#code")) route(); }
   }).catch(() => {});
-  window.CodeView = { open: (sid) => { location.hash = sid ? "code=" + sid : "code"; } };
+  window.CodeView = { open: (sid) => { location.hash = sid ? "code=" + sid : "code"; }, newSession: () => newSession() };
 })();

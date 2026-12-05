@@ -8,14 +8,18 @@ Coding agents let you pick a model by name but can't add llama-server's per-requ
 and lists the extra names on GET /v1/models. A request that sets "lora" itself keeps it.
 This works on the OpenAI API (/v1/chat/completions, /v1/completions). llama-server's Anthropic
 API (/v1/messages) ignores per-request adapters, so names that need one are refused there.
-Everything else (paths, headers, streaming) passes through untouched. The proxy never
-adds the API key: llama-server still checks the caller's Authorization / x-api-key.
+Everything else (paths, headers, streaming) passes through untouched.
+
+Keys: a request with llama-server's own key (admins) goes through as it is, and llama-server
+checks it. A request with an account key (api_keys.py, made in the web UI's Settings) has it
+swapped for llama-server's key here, and may only reach the model endpoints.
 Token counts of each reply are recorded for the web UI's admin dashboard (telemetry.py):
 source "api" for requests that came through Cloudflare (the public API), "code" for local
-ones (Qwen Code on this Mac).
+ones (Qwen Code on this Mac), under the account whose key was used.
 
 Standard library only. Config: ~/.config/qwen4/api-proxy.json (QWEN4_API_PROXY_CONFIG overrides)
   {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080",
+   "api_key_path": "~/.config/qwen4/api-key",   (optional) llama-server's key, for account keys
    "models": {
      "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
      "qwen4-35b-a3b-uncensored": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
@@ -31,6 +35,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
+import api_keys  # noqa: E402  (per-account keys)
 import telemetry  # noqa: E402  (token usage for the admin dashboard)
 
 CONFIG_PATH = os.environ.get("QWEN4_API_PROXY_CONFIG") or os.path.expanduser("~/.config/qwen4/api-proxy.json")
@@ -42,7 +47,8 @@ SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
 
 
 def load_config(path=CONFIG_PATH):
-    cfg = {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080", "models": {}}
+    cfg = {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080", "models": {},
+           "api_key_path": "~/.config/qwen4/api-key"}
     if os.path.exists(path):
         with open(path) as f:
             cfg.update(json.load(f))
@@ -81,6 +87,19 @@ def rewrite_request(body, models, mode="send"):
                           f"(/v1/messages). Use the OpenAI API (/v1/chat/completions) for {name}, "
                           f"or {out['model']} here.")
     return out, None
+
+
+def caller_key(headers):
+    """The key a request carries: a bearer token, or x-api-key (Anthropic API)."""
+    auth = headers.get("Authorization") or ""
+    if auth[:7].lower() == "bearer ":
+        return auth[7:].strip()
+    return (headers.get("x-api-key") or "").strip() or None
+
+
+def read_master_key(path):
+    with open(os.path.expanduser(path)) as f:
+        return f.readline().strip()
 
 
 def add_aliases(listing, models):
@@ -125,8 +144,8 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_GET
 
-    def _error(self, status, message, anthropic=False):
-        err = ({"type": "error", "error": {"type": "invalid_request_error", "message": message}} if anthropic
+    def _error(self, status, message, anthropic=False, kind="invalid_request_error"):
+        err = ({"type": "error", "error": {"type": kind, "message": message}} if anthropic
                else {"error": {"message": message, "code": status}})
         data = json.dumps(err).encode()
         self.send_response(status)
@@ -146,7 +165,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(413, "Request too large.")
         body = self.rfile.read(length) if length else b""
         path = urllib.parse.urlsplit(self.path).path
+        anthropic = path.startswith("/v1/messages")
         self._meter = None
+        self._account = None
+        keys = getattr(self.server, "keys", None)
+        key = caller_key(self.headers)
+        if keys and key and key.startswith(api_keys.PREFIX):
+            self._account = keys.lookup(key)
+            if not self._account:
+                return self._error(401, "This API key isn't valid any more. Copy the current one from "
+                                        "Settings → Coding agents.", anthropic=anthropic, kind="authentication_error")
+            if not api_keys.account_route(self.command, path):
+                return self._error(403, "This API key can only reach the model endpoints.",
+                                   anthropic=anthropic, kind="permission_error")
+            try:
+                master = read_master_key(cfg["api_key_path"])
+            except OSError:
+                return self._error(502, "The model server's key is missing on the Mac.", anthropic=anthropic)
         if self.command == "POST" and getattr(self.server, "tele", None) and path.startswith("/v1/"):
             self._meter = {"t0": time.time(), "model": None, "path": path, "tokens": None}
         if body and self.command == "POST":
@@ -158,11 +193,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._meter["model"] = doc["model"][:100]
             new, err = rewrite_request(doc, cfg["models"], lora_mode(path))
             if err:
-                return self._error(400, err, anthropic=path.startswith("/v1/messages"))
+                return self._error(400, err, anthropic=anthropic)
             if new is not doc:
                 body = json.dumps(new, ensure_ascii=False).encode()
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+        if self._account:
+            headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
+            headers["Authorization"] = f"Bearer {master}"
         if body or self.command in ("POST", "PUT", "PATCH"):
             headers["Content-Length"] = str(len(body))
         up = urllib.parse.urlsplit(cfg["upstream"])
@@ -230,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
         if not m or not m["tokens"]:
             return
         via_cloudflare = bool(self.headers.get("Cf-Ray") or self.headers.get("Cf-Connecting-Ip"))
-        self.server.tele.usage(None, "api" if via_cloudflare else "code", m["model"], *m["tokens"],
+        self.server.tele.usage(self._account, "api" if via_cloudflare else "code", m["model"], *m["tokens"],
                                ms=(time.time() - m["t0"]) * 1000, ref=m["path"])
 
     def _start(self, resp, length=None, chunked=False):
@@ -275,6 +313,7 @@ def make_server(host, port, cfg):
     httpd.daemon_threads = True
     httpd.cfg = {"models": {}, **cfg}
     httpd.tele = None   # main() turns token recording on
+    httpd.keys = None   # main() turns account keys on
     return httpd
 
 
@@ -282,6 +321,7 @@ def main():
     cfg = load_config()
     httpd = make_server(cfg["listen"], cfg["port"], cfg)
     httpd.tele = telemetry.get(cfg.get("telemetry_db"))
+    httpd.keys = api_keys.KeyFile(os.path.expanduser(cfg["keys_path"]) if cfg.get("keys_path") else api_keys.PATH)
     print(f"qwen4-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
           f"[{', '.join(cfg['models']) or 'no model names'}]", flush=True)
     httpd.serve_forever()

@@ -49,7 +49,8 @@ class ApiKeyEndpoint(unittest.TestCase):
         st, cache, body = self.get(ADMIN)
         self.assertEqual(st, 200)
         self.assertEqual(cache, "no-store")
-        self.assertEqual(body, {"url": "https://api.example.com", "key": "sk-test-123", "model": "qwen4-35b-a3b",
+        self.assertEqual(body, {"url": "https://api.example.com", "key": "sk-test-123", "own": False, "created": None,
+                                "model": "qwen4-35b-a3b",
                                 "models": ["qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"]})
 
     def test_other_accounts_get_404(self):

@@ -48,6 +48,7 @@ API (all JSON):
                                        the finished reply back into the stored chat
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
+  GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see notify.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
         {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
@@ -81,6 +82,7 @@ import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
 import api_keys  # noqa: E402  (per-account model API keys)
+import notify  # noqa: E402  (activity marks and Web Push notifications)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
@@ -154,6 +156,7 @@ API_KEYS = api_keys.KeyFile()
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
 TELE = telemetry.get(os.environ.get("QWEN4_TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
+NOTIFY = notify.Notifier(DATA_DIR)
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
 
 
@@ -623,6 +626,15 @@ STOPPED_AT_LIMIT = (f"*[Stopped: the model wanted to search again after using al
 STOPPED_BAD_CALL = "*[Stopped: the model tried to use a tool, but the call could not be read. Ask it to continue.]*"
 
 
+def notify_snippet(text, limit=180):
+    """A reply's start as plain text, for a notification."""
+    t = re.sub(r"```.*?(```|$)", " [code] ", text or "", flags=re.S)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"[*_`#>|~]+", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t) <= limit else t[:limit - 1].rstrip() + "…"
+
+
 def held_back(piece):
     """How much of the end of streamed text to hold until the next piece: a possible start of
     TOOL_TAG, and the whitespace before it (so hidden call text leaves no blank lines behind)."""
@@ -790,6 +802,10 @@ class Job:
             if rev:
                 done["rev"] = rev
             self.emit(done, final=True)
+            try:
+                self._notify(status, err)
+            except Exception as e:  # noqa: BLE001  (a notification must never lose a reply)
+                sys.stderr.write(f"job {self.id}: notify: {type(e).__name__}: {e}\n")
             TELE.activity(self.account, "chat.reply", {
                 "chat": self.chat_id, "status": status, "error": (err or "")[:200] or None, "web": web,
                 "profile": (profile or {}).get("id"), "rounds": rounds, "tools": self.tools_used[:40],
@@ -802,6 +818,17 @@ class Job:
                 sys.stderr.write(f"job {self.id}: could not save: {e}\n")
             if title_for is not None and status != "error":
                 self._store_title(title_for)
+
+    def _notify(self, status, err):
+        key = f"chat:{self.chat_id}"
+        if status == "cancelled":
+            return NOTIFY.update(self.account, key, None)
+        text = "".join(ev.get("c", "") for ev in self.events if isinstance(ev.get("c"), str))
+        if status == "error":
+            body = f"The reply stopped: {err}" if err else "The reply stopped with an error."
+        else:
+            body = notify_snippet(text) or "Qwen finished replying."
+        NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
 
     def _store_title(self, chat):
         """Names a new chat once its first reply is written (after, so it never delays the reply)."""
@@ -1105,7 +1132,7 @@ class Handler(BaseHTTPRequestHandler):
         if tele is None or not getattr(self, "command", None):
             return
         path = urllib.parse.urlsplit(self.path).path
-        if not path.startswith("/api/") or path.startswith("/api/admin/"):
+        if not path.startswith("/api/") or path.startswith(("/api/admin/", "/api/activity", "/api/presence")):
             return
         owner, sid = tele
         status = self._status or 0
@@ -1214,6 +1241,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if codemode.handle(self, "GET", path, q, email, owner, self._json_body):
             return
+        if notify.handle(self, "GET", path, q, owner, NOTIFY, self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/api-key":
@@ -1271,6 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
         if imagegen.handle(self, "POST", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "POST", path, {}, email, owner, self._json_body):
+            return
+        if notify.handle(self, "POST", path, {}, owner, NOTIFY, self._json_body):
             return
         if path == "/api/jobs":
             return self._start(email, owner)
@@ -1591,6 +1622,9 @@ class Handler(BaseHTTPRequestHandler):
         job.save()
         threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts, prof), daemon=True,
                          name=f"job-{job.id}").start()
+        first = next((t for t in user_texts if t.strip()), "") if user_texts else ""
+        NOTIFY.update(owner, f"chat:{chat['id']}", "running", url=f"/#c={chat['id']}",
+                      title=chat.get("title") or notify_snippet(first, 60) or "New chat")
         self._json(201, {"id": job.id, "rev": saved["rev"], "profile": prof["id"]})
 
     def _events(self, job, start):
@@ -1625,6 +1659,32 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+IMAGE_RUNS = {}   # account -> when its current run of Image mode work started
+
+
+def image_activity(owner, jobs):
+    """Image mode's queue as one activity item per account: running while it has work, then done."""
+    mine = [j for j in jobs if j.owner == owner and j.source == "image"]
+    active = [j for j in mine if j.status in ("queued", "running")]
+    key = "image"
+    if active:
+        start = IMAGE_RUNS.setdefault(owner, min(j.created for j in active))
+        n = len(active)
+        return NOTIFY.update(owner, key, "running", title="Image", url="/#image",
+                             body=f"{n} image{'s' if n != 1 else ''} in the queue")
+    start = IMAGE_RUNS.pop(owner, None)
+    if start is None:
+        return
+    batch = [j for j in mine if (j.created or 0) >= start - 0.5]
+    done = sum(1 for j in batch if j.status == "done")
+    failed = [j for j in batch if j.status == "error"]
+    if not done and not failed:
+        return NOTIFY.update(owner, key, None)          # all cancelled
+    body = (f"{done} image{'s are' if done != 1 else ' is'} ready" if done else "") + \
+           (f"{'; ' if done else ''}{len(failed)} failed: {failed[-1].error or 'error'}" if failed else "")
+    NOTIFY.update(owner, key, "done" if done else "error", title="Image", url="/#image", body=body, push="done")
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1632,7 +1692,8 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     recover_jobs()
-    codemode.configure(CFG, STORE, reopen=True)
+    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY)
+    imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",
         "steps": jobs[0].params.get("steps")})

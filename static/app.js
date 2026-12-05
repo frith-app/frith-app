@@ -199,6 +199,7 @@
   }
 
   function renderList() {
+    window.Activity?.view("chat", current?.rev !== undefined || current?.messages?.length ? "chat:" + current.id : null);
     const now = Date.now(), day = 864e5;
     const q = els.search.value.trim().toLowerCase();
     const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
@@ -232,8 +233,21 @@
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
     tools.append(pin, ren, del);
     row.append(a, tools);
+    const m = window.Activity?.mark("chat:" + c.id);
+    if (m) row.append(actMark(m, "chat"));
     return row;
   }
+
+  // running / needs your OK / finished-unseen mark on a sidebar row (code.js uses it too)
+  function actMark(state, what) {
+    const s = el("span", "act-mark");
+    s.dataset.state = state;
+    s.setAttribute("role", "img");
+    s.title = `This ${what} ${window.Activity.LABEL[state]}`;
+    s.setAttribute("aria-label", s.title);
+    return s;
+  }
+  window.actMark = actMark;
 
   function startRename(row, c) {
     const input = el("input", "rename");
@@ -1230,6 +1244,7 @@
     updateBusy(); autosize();
 
     window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); if (!current?.messages?.length) updateGreeting(); });
+    window.Activity?.on(() => { if (!els.chatList.querySelector(".rename")) renderList(); });   // not mid-rename
     refreshConfig();
     setInterval(refreshConfig, 60000);
     try { await window.Api.loadSettings(); followMode(current); }

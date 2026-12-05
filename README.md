@@ -22,6 +22,11 @@ is plain HTML, CSS and JS in `static/`.
 - Chats, settings and files are stored per account on the server, so they show up on every device. Edits
   carry a revision number, so one device can't silently overwrite another's changes.
 - The page installs as a PWA.
+- Sidebar rows and the Chat / Image / Code tabs show what's working, what needs your OK and what finished
+  since you last looked, on every device.
+- Push notifications (per device, turned on in Settings) when a Code session needs your OK or a reply,
+  Code task or batch of images finishes, unless you're using the app at that moment. On iPhone and
+  iPad they need the app added to the Home Screen (iOS 16.4+); Android and desktop browsers work in a tab.
 
 **Image mode** (optional)
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
@@ -283,6 +288,8 @@ Runtime data stays in the repo folder but is git-ignored:
 - `data/app.db` holds chats, settings and memories.
 - `data/telemetry.db` holds the admin dashboard's data.
 - `data/files/` holds uploads.
+- `data/activity.json` and `data/push-subs.json` hold activity marks and each device's push subscription.
+  The push (VAPID) key pair is made on first use in `~/.config/qwen4/vapid.json`.
 - `jobs/` holds finished replies for 7 days.
 
 Image gallery files and the LoRA ownership list are stored outside the repo, in
@@ -311,6 +318,7 @@ mlx_engine.py    standalone MLX image engine (own venv)
 codemode.py      Code mode routes;  code_bridge.py  daemon bridge;  code_policy.py  approval rules
 api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
 telemetry.py     usage and activity recording;  admin.py  dashboard routes
+notify.py        activity marks (running / needs your OK / finished) and Web Push
 static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 tests/           unittest suite
 docs/            design specs and plans

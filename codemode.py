@@ -30,12 +30,15 @@ _store = None
 _home = os.path.expanduser("~")
 _hub = None
 _owners = {}          # session id -> account that opened it (for the install log)
+_titles = {}          # session id -> title from the daemon's session list (for notifications)
+_notifier = None      # notify.Notifier: activity marks and push notifications
 _lock = threading.Lock()
 
 
-def configure(cfg, store, home=None, reopen=False):
-    global _cfg, _store, _home, _hub
+def configure(cfg, store, home=None, reopen=False, notifier=None):
+    global _cfg, _store, _home, _hub, _notifier
     shutdown()
+    _notifier = notifier
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
@@ -139,10 +142,42 @@ def hub():
     with _lock:
         if _hub is None:
             daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
-            _hub = code_bridge.Hub(daemon, on_install=_logged_install,
+            _hub = code_bridge.Hub(daemon, on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
                                    models=_cfg.get("code_models"))
         return _hub
+
+
+def _owner_of(sid):
+    return _owners.get(sid) or (_notifier.code_owner(sid) if _notifier else None)
+
+
+def _claim(sid, owner):
+    _owners[sid] = owner
+    if _notifier:
+        _notifier.own_code(sid, owner)
+
+
+def _activity(s, state, detail):
+    """The bridge's session states as activity marks and notifications for the session's account."""
+    owner = _owner_of(s.id)
+    if not _notifier or not owner:
+        return
+    key = f"code:{s.id}"
+    if state is None:      # cancelled or gone: clear a running/waiting mark, keep a finished one
+        cur = _notifier.get(owner, key)
+        if cur and cur.get("state") in ("running", "waiting"):
+            _notifier.update(owner, key, None)
+        return
+    title = _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
+    text = (detail or {}).get("text") or ""
+    if state == "waiting":
+        text = f"Needs your OK. {text}".strip()
+    elif state == "done":
+        text = text or "Qwen Code finished."
+    push = "waiting" if state == "waiting" else "done" if state in ("done", "error") else None
+    _notifier.update(owner, key, state, title=title, url=f"/#code={s.id}", body=text if state != "running" else None,
+                     push=push)
 
 
 def _logged_install(sid, command, target, outcome):
@@ -405,7 +440,11 @@ def _list_sessions(project):
         items = r.get("sessions") or r.get("items") or r.get("data") or []
     else:
         items = r if isinstance(r, list) else []
-    return [_session_item(i) for i in items if isinstance(i, dict) and (i.get("sessionId") or i.get("id"))]
+    out = [_session_item(i) for i in items if isinstance(i, dict) and (i.get("sessionId") or i.get("id"))]
+    for it in out:
+        if it["title"] and it["title"] != "New session":
+            _titles[it["id"]] = it["title"]
+    return out
 
 
 def _session(sid, project):
@@ -515,7 +554,7 @@ def handle(h, method, path, query, email, owner, read_json):
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             s = hub().open_new(p, body.get("prefs"))
-            _owners[s.id] = owner
+            _claim(s.id, owner)
             return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
@@ -528,7 +567,7 @@ def handle(h, method, path, query, email, owner, read_json):
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments)", sub)
         if m:
             sid, action = m.groups()
-            _owners[sid] = owner
+            _claim(sid, owner)
             if method == "POST" and action == "attachments":
                 return _attach(h, sid) or True
             if method == "GET" and action == "events":

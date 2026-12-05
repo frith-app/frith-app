@@ -426,6 +426,66 @@ class Reopen(unittest.TestCase):
                 fake.close()
 
 
+class ActivityReports(unittest.TestCase):
+    """What the bridge tells notify.py: waiting for an OK, working, finished (with the reply's text)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.P = os.path.realpath(self.tmp.name)
+        self.fake = Fake(self.P)
+        self.reports = []
+        self.hub = cb.Hub(cb.Daemon(self.fake.base, TOKEN), retry=(0.05, 0.2),
+                          on_activity=lambda s, st, d: self.reports.append((st, (d or {}).get("text"))))
+        self.s = self.hub.open_new(self.P)
+
+    def tearDown(self):
+        self.hub.close_all()
+        self.fake.close()
+        self.tmp.cleanup()
+
+    def test_waiting_running_done(self):
+        self.hub.prompt("s1", "hello")
+        self.fake.perm("r1", shell_call("make test"))
+        self.assertTrue(wait_for(lambda: ("waiting", "Wants to run: make test") in self.reports))
+        self.hub.answer("s1", "r1", True, "me@x")
+        self.fake.push("permission_resolved", {"requestId": "r1", "outcome": {"outcome": "selected", "optionId": "proceed_once"}})
+        self.fake.push("session_update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All "}}})
+        self.fake.push("session_update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "tests pass."}}})
+        self.fake.push("turn_complete", {"sessionId": "s1", "stopReason": "end_turn"})
+        self.assertTrue(wait_for(lambda: self.reports and self.reports[-1][0] == "done"))
+        self.assertEqual([r[0] for r in self.reports], ["running", "waiting", "running", "done"])
+        self.assertEqual(self.reports[-1][1], "All tests pass.")
+
+    def test_auto_approved_edits_do_not_wait(self):
+        self.fake.perm("r2", edit_call(self.P + "/a.txt"))
+        self.assertTrue(wait_for(lambda: self.fake.votes))
+        time.sleep(0.1)
+        self.assertNotIn("waiting", [r[0] for r in self.reports])
+
+    def test_cancel_clears(self):
+        self.hub.prompt("s1", "hello")
+        self.fake.push("turn_cancelled", {"sessionId": "s1"})
+        self.assertTrue(wait_for(lambda: self.reports[-1][0] is None))
+
+    def test_history_is_not_reported_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            P = os.path.realpath(tmp)
+            fake = Fake(P)
+            env = lambda i, t, d: {"id": i, "v": 1, "type": t, "data": d}  # noqa: E731
+            fake.load_extra = {"lastEventId": 20, "compactedReplay": [
+                env(2, "turn_complete", {"stopReason": "end_turn"}),
+                env(5, "permission_request", {"requestId": "r7", "toolCall": shell_call("make"), "options": OPTS}),
+            ]}
+            got = []
+            hub = cb.Hub(cb.Daemon(fake.base, TOKEN), retry=(0.05, 0.2), on_activity=lambda s, st, d: got.append(st))
+            try:
+                hub.open("s1", P)
+                self.assertEqual(got, ["waiting"])      # still waiting after a restart; the old turn isn't news
+            finally:
+                hub.close_all()
+                fake.close()
+
+
 class Compaction(unittest.TestCase):
     def test_chunks_merge_without_losing_text(self):
         s = cb.Session("s", "/p", None, cap=100)

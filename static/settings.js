@@ -163,7 +163,8 @@
     const replies = section("Replies",
       field("Thinking", "How long Qwen thinks before answering. You can also change this next to the message box.", effort),
       sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
-    main.append(replies);
+    const notes = notificationsSection();
+    main.append(replies, notes);
 
     // appearance
     const d = s.display || {};
@@ -197,7 +198,7 @@
     main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]]);
+      ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]]);
     page.append(nav, main);
     root.append(page);
     nav.attach();
@@ -212,6 +213,77 @@
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
+
+  // ------------------------------------------------------------ notifications
+  // Per device: each browser or Home Screen app subscribes on its own (static/notify.js).
+  function notificationsSection() {
+    const P = window.Push;
+    const sec = el("section", "set-section");
+    const state = el("p", "notify-state");
+    const steps = el("ol", "notify-steps");
+    const btns = el("div", "btn-row");
+    const toggle = el("button", "btn-primary"); toggle.type = "button";
+    const test = el("button", "btn-quiet", "Send a test"); test.type = "button";
+    btns.append(toggle, test);
+    const prefs = el("div", "notify-prefs");
+    const p0 = P?.prefs() || { waiting: true, done: true };
+    prefs.append(
+      sw("When Qwen needs your OK", "A Code session is waiting for you to allow a command, edit or install.", p0.waiting,
+        (v) => P.setPrefs({ waiting: v }).catch((e) => window.appShell.toast(e.message, { error: true }))),
+      sw("When something finishes", "A reply, a Code task or your images are done.", p0.done,
+        (v) => P.setPrefs({ done: v }).catch((e) => window.appShell.toast(e.message, { error: true }))));
+    sec.append(el("h2", null, "Notifications"),
+      el("p", "field-hint", "Get a notification on this device when Qwen needs you or finishes, while you're not using the app. Each device is turned on separately."),
+      state, steps, btns, prefs);
+
+    let isOn = false;   // known before a click: Safari asks for permission only straight from the tap
+    function stepsFor(lines) {
+      steps.replaceChildren(...lines.map((t) => el("li", null, t)));
+      steps.hidden = !lines.length; steps.classList.toggle("single", lines.length === 1);
+    }
+    async function paint() {
+      stepsFor([]);
+      test.hidden = true; prefs.hidden = true; toggle.hidden = false; toggle.disabled = false;
+      if (!P || (!P.supported && !P.needsInstall)) {
+        state.textContent = "This browser can't show notifications from websites.";
+        toggle.hidden = true; return;
+      }
+      if (P.needsInstall) {
+        state.textContent = "On iPhone and iPad, notifications work in the Qwen app on your Home Screen (iOS 16.4 or later).";
+        stepsFor(["In Safari, tap the Share button.", "Choose Add to Home Screen, then Add.",
+          "Open Qwen from your Home Screen and come back here to turn notifications on."]);
+        toggle.hidden = true; return;
+      }
+      const st = await P.status();
+      if (st.permission === "denied") {
+        state.textContent = "Notifications are blocked for this site.";
+        stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Qwen, and allow notifications."
+          : "Allow notifications for this site in your browser's site settings, then reload the page."]);
+        toggle.hidden = true; return;
+      }
+      isOn = st.on;
+      state.textContent = st.on ? "On for this device." : "Off for this device.";
+      toggle.textContent = st.on ? "Turn off" : "Turn on notifications";
+      toggle.className = st.on ? "btn-quiet" : "btn-primary";
+      test.hidden = !st.on; prefs.hidden = !st.on;
+    }
+    toggle.addEventListener("click", async () => {
+      toggle.disabled = true;
+      try {
+        if (isOn) { await P.disable(); window.appShell.toast("Notifications are off for this device."); }
+        else { await P.enable(); window.appShell.toast("Notifications are on for this device."); }
+      } catch (e) { window.appShell.toast(e.message, { error: true, ms: 7000 }); }
+      paint();
+    });
+    test.addEventListener("click", async () => {
+      test.disabled = true;
+      try { await P.test(); window.appShell.toast("Sent. It can take a few seconds to arrive."); }
+      catch (e) { window.appShell.toast(e.message, { error: true }); }
+      finally { test.disabled = false; }
+    });
+    paint();
+    return sec;
+  }
 
   // ------------------------------------------------------------ coding agents
   // Shown only to accounts the server lets use the model API (/api/config says api_access): admins in

@@ -97,6 +97,16 @@ def _diff(tool_call):
     return text[:60000] if text else None
 
 
+def _ask_text(req):
+    """What a permission request asks, in a line: a command, or the tool's title."""
+    if req.get("install"):
+        return f"Wants to install {req['install']}"
+    if req.get("command"):
+        return f"Wants to run: {str(req['command'])[:200]}"
+    tc = req.get("toolCall") if isinstance(req.get("toolCall"), dict) else {}
+    return str(tc.get("title") or "Wants your OK to continue")[:200]
+
+
 def _update_kind(env):
     if env.get("type") != "session_update":
         return None
@@ -119,6 +129,7 @@ class Session:
         self.alive = True
         self.closed = False
         self.busy = False
+        self.seeding = False          # replaying history: no activity reports
         self.prefs = dict(DEFAULT_PREFS)
         self.applied = {}             # what the daemon was last told (effort, model)
         self.attachments = {}         # attachmentId -> reference from the daemon
@@ -157,6 +168,22 @@ class Session:
             marker = {"type": "history_trimmed", "n": keep[0]["n"] - 1}
             self.frames = [marker] + keep
 
+    def last_reply(self, limit=400):
+        """The text of the agent's messages since the last user message, for a notification."""
+        with self.cond:
+            frames = list(self.frames)
+        out = []
+        for f in reversed(frames):
+            k = _update_kind(f)
+            if k == "user_message_chunk" or f.get("type") == "busy":
+                break
+            if k == "agent_message_chunk":
+                c = f["data"]["update"].get("content") or {}
+                if c.get("type") == "text":
+                    out.append(c.get("text") or "")
+        text = "".join(reversed(out)).strip()
+        return text[-limit:] if len(text) > limit else text
+
     def since(self, n):
         """Frames with number > n (a merged frame counts as its last chunk's number)."""
         with self.cond:
@@ -194,9 +221,10 @@ class MemoryPrefs:
 
 
 class Hub:
-    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None):
+    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None, on_activity=None):
         self.daemon = daemon
         self.on_install = on_install
+        self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
         self.prefs = prefs or MemoryPrefs()
         self.models = dict({"normal": "qwen4-35b-a3b", "uncensored": "qwen4-35b-a3b-uncensored"}, **(models or {}))
         self.retry = retry
@@ -349,6 +377,7 @@ class Hub:
         if s:
             s.busy = True
             s.add({"type": "busy", "busy": True})
+            self._report(s, "running")
         return r or {}
 
     def delete(self, sid, project):
@@ -394,8 +423,27 @@ class Hub:
                                  {"outcome": {"outcome": "selected", "optionId": opt}}, headers=hdr)
         return st == 200
 
+    def _report(self, s, state, detail=None):
+        if self.on_activity and not s.seeding:
+            try:
+                self.on_activity(s, state, detail)
+            except Exception:  # noqa: BLE001  (notifications must never stop approvals)
+                pass
+
     def _seed(self, s, history, last_id):
         """Replays a loaded session's history. Requests already answered are shown, not voted on."""
+        s.seeding = True
+        try:
+            self._seed_frames(s, history)
+        finally:
+            s.seeding = False
+        s.last_id = last_id
+        with s.cond:
+            waiting = list(s.pending.values())
+        if waiting:       # still waiting for an answer after a restart
+            self._report(s, "waiting", {"text": _ask_text(waiting[-1])})
+
+    def _seed_frames(self, s, history):
         resolved = {(e.get("data") or {}).get("requestId") for e in history if e.get("type") == "permission_resolved"}
         for env in history:
             d = env.get("data") or {}
@@ -405,7 +453,6 @@ class Hub:
                     s.add({"type": "auto_approved", "requestId": d["requestId"]})
                 continue
             self._handle(s, {k: v for k, v in env.items() if k != "id"})
-        s.last_id = last_id
 
     # -- event stream
     def _follow(self, s):
@@ -491,11 +538,16 @@ class Hub:
             with s.cond:
                 s.pending[rid] = dict(d, install=target, command=cmd)
             s.add(env)
+            self._report(s, "waiting", {"text": _ask_text(s.pending[rid])})
             return
         if t == "permission_resolved":
             rid = d.get("requestId")
             with s.cond:
                 req = s.pending.pop(rid, None)
+            with s.cond:
+                left = bool(s.pending)
+            if req and not left and s.busy:
+                self._report(s, "running")
             if req and req.get("install") and self.on_install:
                 opt = ((d.get("outcome") or {}).get("optionId"))
                 kinds = {o.get("optionId"): o.get("kind", "") for o in req.get("options") or []}
@@ -506,8 +558,19 @@ class Hub:
                     pass
         elif t in ("session_died", "session_closed"):
             s.alive = False
+            self._report(s, None)
         elif t in ("turn_complete", "turn_cancelled", "turn_error"):
             s.busy = False
+            s.add(env)
+            if t == "turn_complete":
+                self._report(s, "done", {"text": s.last_reply()})
+            elif t == "turn_error":
+                err = d.get("error") or d.get("message")
+                self._report(s, "error", {"text": f"Stopped with an error: {err}" if err else "Stopped with an error."})
+            else:
+                self._report(s, None)
+            return
         elif t in ("pending_prompt_started",):
             s.busy = True
+            self._report(s, "running")
         s.add(env)

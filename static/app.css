@@ -784,3 +784,56 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, b
 @media (pointer: coarse) {
   .chat-search input, .mem-add input, .chat-item .rename { font-size: 16px; }
 }
+
+/* ---------- activity marks: working, needs your OK, finished (not seen yet) ---------- */
+:root { --warn: #A65F00; }
+:root[data-theme="dark"] { --warn: #E9B45A; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --warn: #E9B45A; } }
+
+.chat-item { position: relative; }
+.act-mark {
+  position: absolute; right: .75rem; top: 50%; translate: 0 -50%;
+  width: .55rem; height: .55rem; border-radius: 50%; pointer-events: none;
+  transition: opacity .12s;
+}
+/* the row's tools take the mark's place while they show */
+.chat-item:hover .act-mark, .chat-item.active .act-mark, .chat-item:focus-within .act-mark { opacity: 0; }
+
+.act-mark, .act-dot { background: var(--accent); }
+.act-mark[data-state="error"], .act-dot[data-state="error"] { background: var(--danger); }
+.act-mark[data-state="waiting"], .act-dot[data-state="waiting"] {
+  background: var(--warn);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 55%, transparent);
+  animation: act-halo 1.8s ease-out infinite;
+}
+.act-mark[data-state="running"], .act-dot[data-state="running"] {
+  width: .8rem; height: .8rem; background: none;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent);
+  animation: act-spin .8s linear infinite;
+}
+.act-mark[data-state="running"] { right: .62rem; }
+@keyframes act-spin { to { rotate: 1turn; } }
+@keyframes act-halo {
+  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--warn) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 0%, transparent); }
+}
+
+/* the same, small, on the Chat / Image / Code tabs and the menu button */
+.modes button, #openDrawer { position: relative; }
+.act-dot {
+  position: absolute; top: .18rem; right: .2rem;
+  width: .42rem; height: .42rem; border-radius: 50%; pointer-events: none;
+}
+.act-dot[data-state="running"] { width: .55rem; height: .55rem; border-width: 1.5px; top: .12rem; right: .12rem; }
+#openDrawer .act-dot { top: .45rem; right: .4rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .act-mark[data-state="running"], .act-dot[data-state="running"] { animation: none; border-color: var(--accent); border-right-color: transparent; }
+  .act-mark[data-state="waiting"], .act-dot[data-state="waiting"] { animation: none; }
+}
+
+/* ---------- notifications (Settings) ---------- */
+.notify-state { margin: 0; font-size: .92rem; }
+.notify-steps { margin: .25rem 0 0; padding-left: 1.2rem; color: var(--muted); font-size: .88rem; line-height: 1.55; }
+.notify-steps.single { list-style: none; padding-left: 0; }
+.notify-steps[hidden], .notify-prefs[hidden] { display: none; }

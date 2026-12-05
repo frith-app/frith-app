@@ -18,6 +18,7 @@
     // redirect: "manual" so an expired Cloudflare Access session shows as "signed out",
     // not as a network failure (the login redirect would otherwise fail on CORS).
     const init = { method, cache: "no-store", headers: {}, redirect: "manual" };
+    if (opts.signal) init.signal = opts.signal;
     if (body !== undefined) {
       if (body instanceof Blob) { init.body = body; Object.assign(init.headers, opts.headers || {}); }
       else { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }

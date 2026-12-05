@@ -193,7 +193,9 @@
     x.innerHTML = svg("M6 6l12 12M18 6L6 18");
     x.setAttribute("aria-label", "Close this notice");
     let dragged = false;
-    const open_ = () => { if (!dragged) go(items.get(card.dataset.key) || it); };
+    // opening it is dealing with it: the card doesn't come back (the dot on its row and tab stays
+    // until it's answered)
+    const open_ = () => { if (!dragged) { go(items.get(card.dataset.key) || it); dismiss(card, it); } };
     open.addEventListener("click", open_);
     text.addEventListener("click", open_);
     x.addEventListener("click", () => dismiss(card, it));

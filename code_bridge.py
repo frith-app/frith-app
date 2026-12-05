@@ -129,6 +129,7 @@ class Session:
         self.alive = True
         self.closed = False
         self.busy = False
+        self.reported = ()            # the last state told to on_activity (() = nothing yet)
         self.seeding = False          # replaying history: no activity reports
         self.prefs = dict(DEFAULT_PREFS)
         self.applied = {}             # what the daemon was last told (effort, model)
@@ -340,6 +341,8 @@ class Hub:
                     self.on_install(s.id, req.get("command"), req["install"], "allowed")
                 except Exception:  # noqa: BLE001
                     pass
+        if waiting:
+            self._settled(s)
         self._apply(s)
         return prefs
 
@@ -412,6 +415,7 @@ class Hub:
         with s.cond:
             s.answers[rid] = who
         s.add({"type": "answered", "requestId": rid, "allow": bool(allow), "by": who})
+        self._settled(s, rid)
         return True
 
     def _vote(self, s, rid, options, allow):
@@ -423,8 +427,19 @@ class Hub:
                                  {"outcome": {"outcome": "selected", "optionId": opt}}, headers=hdr)
         return st == 200
 
+    def _settled(self, s, rid=None):
+        """A request was answered (rid, if it may still be listed as pending): once nothing else
+        waits, the session is working again."""
+        with s.cond:
+            left = any(k != rid for k in s.pending)
+        if not left:
+            self._report(s, "running" if s.busy else None)
+
     def _report(self, s, state, detail=None):
+        if state in ("running", None) and s.reported == state:
+            return        # nothing new (an answer and its confirmation both say "working again")
         if self.on_activity and not s.seeding:
+            s.reported = state
             try:
                 self.on_activity(s, state, detail)
             except Exception:  # noqa: BLE001  (notifications must never stop approvals)
@@ -440,7 +455,8 @@ class Hub:
         s.last_id = last_id
         with s.cond:
             waiting = list(s.pending.values())
-        if waiting:       # still waiting for an answer after a restart
+        if waiting:       # still waiting for an answer after a restart, so its turn is running
+            s.busy = True
             self._report(s, "waiting", {"text": _ask_text(waiting[-1])})
 
     def _seed_frames(self, s, history):
@@ -537,6 +553,7 @@ class Hub:
                 env["diff"] = diff
             with s.cond:
                 s.pending[rid] = dict(d, install=target, command=cmd)
+            s.busy = True     # requests only come in a turn (and a session picked up mid-turn didn't see it start)
             s.add(env)
             self._report(s, "waiting", {"text": _ask_text(s.pending[rid])})
             return
@@ -544,10 +561,8 @@ class Hub:
             rid = d.get("requestId")
             with s.cond:
                 req = s.pending.pop(rid, None)
-            with s.cond:
-                left = bool(s.pending)
-            if req and not left and s.busy:
-                self._report(s, "running")
+            # also when it was taken off the list already (a mode change approved it)
+            self._settled(s)
             if req and req.get("install") and self.on_install:
                 opt = ((d.get("outcome") or {}).get("optionId"))
                 kinds = {o.get("optionId"): o.get("kind", "") for o in req.get("options") or []}

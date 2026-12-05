@@ -214,7 +214,8 @@
   });
 
   // ------------------------------------------------------------ coding agents
-  // Shown only to accounts the server lists in api_key_viewers (/api/config says api_access).
+  // Shown only to accounts the server lets use the model API (/api/config says api_access): admins in
+  // api_key_viewers see the shared key, accounts in api_users a key of their own that they can replace.
   async function copy(text, done) {
     try { await navigator.clipboard.writeText(text); window.appShell.toast(done); }
     catch { window.appShell.toast("Couldn't copy. Show the value, then select and copy it.", { error: true }); }
@@ -247,9 +248,8 @@
     const sec = el("section", "set-section");
     sec.hidden = true;
     const body = el("div", "agent-fields");
-    sec.append(el("h2", null, "Coding agents"),
-      el("p", "field-hint", "Use Qwen from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private."),
-      body);
+    const intro = el("p", "field-hint", "Use Qwen from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private.");
+    sec.append(el("h2", null, "Coding agents"), intro, body);
     let loaded = false;
     sec.load = async () => {
       if (loaded) return;
@@ -258,6 +258,10 @@
       let info;
       try { info = await window.Api.req("GET", "/api/api-key"); }
       catch (e) { loaded = false; body.replaceChildren(el("p", "field-hint", `Couldn't load the key: ${e.message}`)); return; }
+      paint(info);
+    };
+    function paint(info) {
+      if (info.own) intro.textContent = "Use Qwen from Claude Code, Cursor and other coding tools. This key is yours alone: anyone who has it can use the model as you, so keep it private, and make a new one if it gets out.";
       const fields = [];
       if (info.url) fields.push(copyField("Address", `Tools that speak the OpenAI API need ${info.url}/v1. Tools that speak the Anthropic API use it as is.`, info.url));
       fields.push(copyField("API key", "Send it as a bearer token, or as x-api-key for the Anthropic API.", info.key, true));
@@ -287,8 +291,24 @@
           el("p", "field-hint", "Copies an export line with the address, key and model. Paste it into a terminal before running claude."), row);
         fields.push(box);
       }
+      if (info.own) {
+        const box = el("div", "field");
+        const row = el("div", "btn-row");
+        const b = el("button", "btn-quiet", "Make a new key"); b.type = "button";
+        b.onclick = async () => {
+          if (!confirm("Make a new API key? The current one stops working right away, so tools using it need the new one.")) return;
+          b.disabled = true;
+          try { paint(await window.Api.req("POST", "/api/api-key", {})); window.appShell.toast("New key made. The old one no longer works."); }
+          catch (e) { b.disabled = false; window.appShell.toast(`Couldn't make a new key: ${e.message}`, { error: true }); }
+        };
+        row.append(b);
+        const made = info.created ? `This key was made ${new Date(info.created * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}. ` : "";
+        box.append(el("span", "field-label", "New key"),
+          el("p", "field-hint", `${made}A new key replaces this one everywhere at once.`), row);
+        fields.push(box);
+      }
       body.replaceChildren(...fields);
-    };
+    }
     return sec;
   }
 

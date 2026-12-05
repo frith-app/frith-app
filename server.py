@@ -6,7 +6,8 @@
   when the browser closes, sleeps or loses its connection. Browsers follow a
   job's events and can reconnect at any point (GET .../events?from=N).
 - Adds the llama-server API key server-side (the chat never sends it to the browser;
-  only accounts in api_key_viewers can read it, from Settings, for coding agents)
+  only accounts in api_key_viewers can read it, from Settings, for coding agents).
+  Accounts allowed by api_users get a key of their own instead (api_keys.py)
 - When Cloudflare Access is configured, verifies the Cf-Access-Jwt-Assertion
   header on every request and rejects anything without a valid token
   (defence in depth behind the Access policy at Cloudflare's edge)
@@ -19,7 +20,9 @@ Standard library only. Config: ~/.config/qwen4/webui.json
     "cf_aud": "<Application Audience (AUD) tag>",
     "require_access": true,
     "api_public_url": "https://api.example.com",   (optional) public address of the model API
-    "api_key_viewers": ["you@example.com"],        (optional) accounts shown the API key in Settings
+    "api_key_viewers": ["you@example.com"],        (optional) accounts shown llama-server's own key in Settings
+    "api_users": "*",                              (optional) "*" or a list: accounts given a model API key
+                                                   of their own (api_proxy.py swaps it for the real one)
     "api_models_from": "http://127.0.0.1:8081"     (optional) where Settings lists model names (api_proxy.py)
   }
 
@@ -28,8 +31,10 @@ so they follow the user to every device. Without Access everything belongs to "l
 
 API (all JSON):
   GET  /api/config                     server status
-  GET  /api/api-key                    {"url", "key", "model", "models"} for coding agents; accounts in
-                                       api_key_viewers only (404 for everyone else)
+  GET  /api/api-key                    {"url", "key", "model", "models", "own"} for coding agents: the shared
+                                       key for api_key_viewers, the account's own key for api_users
+                                       (made on first view); 404 for everyone else
+  POST /api/api-key                    a new key for the account, replacing its old one (api_users only)
   GET  /api/settings | PUT (partial)   per-account settings; PUT merges top-level keys
   GET  /api/chats                      chat list {id, title, updated, pinned, rev}
   GET|PUT|DELETE /api/chats/<id>       one chat; PUT {"chat": doc, "rev": base} -> 409 + current if stale
@@ -75,6 +80,7 @@ import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Dan
 import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
+import api_keys  # noqa: E402  (per-account model API keys)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
@@ -134,9 +140,17 @@ def list_api_models():
 
 
 def can_view_api_key(email):
-    """Only signed-in accounts listed in api_key_viewers see the model API key."""
+    """Only signed-in accounts listed in api_key_viewers see llama-server's own key."""
     viewers = {v.strip().lower() for v in CFG.get("api_key_viewers") or [] if isinstance(v, str)}
     return bool(email) and email.strip().lower() in viewers
+
+
+def has_own_api_key(email):
+    """Accounts allowed by api_users (and not shown the shared key) get a key of their own."""
+    return not can_view_api_key(email) and api_keys.allowed(email, CFG)
+
+
+API_KEYS = api_keys.KeyFile()
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
 TELE = telemetry.get(os.environ.get("QWEN4_TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
@@ -1259,6 +1273,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/jobs":
             return self._start(email, owner)
+        if path == "/api/api-key":
+            return self._api_key(email, new=True)
         if path == "/api/files":
             return self._upload(owner)
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
@@ -1473,7 +1489,7 @@ class Handler(BaseHTTPRequestHandler):
     def _config(self, email):
         info = {"model": "Qwen4 35B", "lora_available": False, "user": email, "online": False,
                 "code": codemode.allowed(email, CFG), "admin": telemetry.is_admin(email, CFG),
-                "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email)}
+                "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email) or has_own_api_key(email)}
         try:
             st, _ = upstream_json("/v1/models")
             info["online"] = st == 200
@@ -1483,15 +1499,24 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self._json(200, info)
 
-    def _api_key(self, email):
+    def _api_key(self, email, new=False):
         # 404 rather than 403: accounts that aren't allowed don't learn the endpoint exists.
-        if not can_view_api_key(email):
+        shared = can_view_api_key(email)
+        if not (shared and not new) and not has_own_api_key(email):
             return self._json(404, {"error": "Not found."})
         # A secret in a GET: refuse anything a browser marks as coming from another site.
         if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             return self._json(403, {"error": "Cross-site request refused."})
+        if shared:
+            key, created = read_api_key(), None
+        else:
+            try:
+                entry = API_KEYS.issue(email) if new else API_KEYS.get_or_issue(email)
+            except (OSError, RuntimeError) as e:
+                return self._json(500, {"error": f"Couldn't make a key: {e}"})
+            key, created = entry["key"], entry["created"]
         models = list_api_models()
-        self._json(200, {"url": CFG.get("api_public_url") or "", "key": read_api_key(),
+        self._json(200, {"url": CFG.get("api_public_url") or "", "key": key, "own": not shared, "created": created,
                          "model": models[0] if models else None, "models": models})
 
     def _start(self, email, owner):
@@ -1611,6 +1636,11 @@ if __name__ == "__main__":
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",
         "steps": jobs[0].params.get("steps")})
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
+    try:   # accounts taken out of api_users lose their keys at the next start
+        for gone in API_KEYS.prune(has_own_api_key):
+            print(f"api key revoked: {gone} is no longer in api_users", flush=True)
+    except (OSError, RuntimeError) as e:
+        print(f"api keys: {e}", flush=True)
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"
     print(f"qwen4-webui on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)

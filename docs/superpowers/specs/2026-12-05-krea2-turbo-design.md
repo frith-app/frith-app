@@ -28,10 +28,6 @@ A user asked for Krea 2 Turbo for NSFW image generation; set it up.
 - **LoRAs**: new family `krea2` = Civitai base model "Krea 2" (there are many NSFW ones; LoRA and LoKR load through
   mflux, live on the quantized layers). Uncensored output comes from those: Krea tuned the base model against
   sexual content.
-- **Prompt guard (Krea 2 only)**: `imagegen.prompt_refusal` refuses a prompt that puts sexual or nude terms
-  together with minor terms (child, loli, teen, ages under 18, schoolgirl…), whatever the account's Uncensored
-  setting. Only the positive prompt is checked. The user chose "Krea 2 only" over "all models". Krea 2's license
-  requires deployers to filter for unlawful use.
 
 ## License
 Krea 2 Community License + Acceptable Use Policy (https://www.krea.ai/krea-2-use-policy): it prohibits CSAM,

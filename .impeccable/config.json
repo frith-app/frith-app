@@ -29,6 +29,15 @@
         ],
         "createdAt": "2026-12-04T20:39:41.697Z",
         "reason": "Claude triage: pre-existing loading shimmer on live Thinking/step labels (.thinking.live, .step.live), a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/index.html"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "static/admin.html"
+        ],
+        "createdAt": "2026-12-05T00:51:18.873Z",
+        "reason": "Claude triage: the admin page reuses the app's existing paper tokens (--paper #F4F1EC / #1D1B19 in static/app.css, shipped before this session) so it matches the app it belongs to"
       }
     ]
   }

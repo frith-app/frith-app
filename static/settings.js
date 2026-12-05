@@ -157,6 +157,7 @@
       account = c.user || ""; paintAccount();
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
+      if (c.admin) root.querySelectorAll(".admin-row").forEach((r) => { r.hidden = false; });
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     const replies = section("Replies",
@@ -189,6 +190,10 @@
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
     const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
+    const adminLink = el("a", "btn-quiet", "Open the admin dashboard");
+    adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
+    const adminRow = el("div", "btn-row admin-row"); adminRow.append(adminLink); adminRow.hidden = true;
+    data.append(adminRow);
     main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],

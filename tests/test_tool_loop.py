@@ -8,6 +8,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+import telemetry as _telemetry  # noqa: E402
+
+# keep test replies out of the real admin dashboard
+server.TELE = _telemetry.Telemetry(os.path.join(_tempfile.mkdtemp(), "telemetry.db"))
 
 
 def sse(*chunks):

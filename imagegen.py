@@ -462,6 +462,11 @@ class Service:
                 jobs.append(j)
             self.version += 1
             self.cond.notify_all()
+        if ON_SUBMIT:
+            try:
+                ON_SUBMIT(owner, jobs, source)
+            except Exception:  # noqa: BLE001  (telemetry only)
+                pass
         return jobs
 
     def get(self, job_id, owner):
@@ -1441,4 +1446,5 @@ def handle(h, method, path, query, owner, get_settings, read_json):
         return True
 
 
+ON_SUBMIT = None   # server.py: records queued images for the admin dashboard
 SERVICE = Service()

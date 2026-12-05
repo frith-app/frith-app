@@ -39,8 +39,17 @@
 - **Image mode is one item per account** ("Image"): running while the account's Image-mode queue has
   work, then one push for the batch ("3 images are ready"). Images Qwen makes inside a chat are part of
   that chat's reply.
-- **Per-device prefs**: "When Qwen needs your OK" and "When something finishes", stored with the
-  subscription.
+- **Per-device prefs, per event and channel.** Settings → Notifications has a row per event (Needs your OK,
+  Chat replies, Code tasks, Images; the Code rows only for Code users) with an In app and a System
+  switch. In-app choices stay in the browser; system ones go with the push subscription and the server
+  filters by the item's kind. Subscriptions saved by older pages ({waiting, done}) still work: "done"
+  stands for chats, Code and images. The System column is greyed out until system notifications are on.
+- **In-app cards for finished work**: a chat, Code turn or image batch that finishes while the app is open
+  (or comes back from the background) gets a card for 12 s, coloured by outcome; not on first load,
+  and not for what's on screen.
+- **First launch of the installed app** (standalone, permission not yet asked): after 1.5 s a card offers
+  system notifications, with Not now / Turn on. It can't open the system dialog by itself, since browsers
+  (iOS above all) allow that only from a tap, so Turn on is that tap. Asked once per device.
 
 ## iOS / Android
 - iPhone/iPad: Web Push only reaches web apps added to the Home Screen, iOS/iPadOS 16.4+. Settings detects

@@ -851,6 +851,17 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, b
   background: color-mix(in srgb, var(--warn) 16%, var(--raised)); color: var(--warn);
 }
 .notice-go:hover { background: var(--warn); color: var(--raised); }
+.notice[data-state="done"] .notice-go { background: color-mix(in srgb, var(--accent) 14%, var(--raised)); color: var(--accent); }
+.notice[data-state="done"] .notice-go:hover { background: var(--accent); color: var(--accent-ink); }
+.notice[data-state="error"] .notice-go { background: color-mix(in srgb, var(--danger) 14%, var(--raised)); color: var(--danger); }
+.notice[data-state="error"] .notice-go:hover { background: var(--danger); color: #fff; }
+/* the installed app's first-launch offer: words, then its two buttons under them */
+.notice-offer { flex-wrap: wrap; row-gap: .55rem; padding: .7rem .75rem; }
+.notice-offer .notice-text { flex-basis: 100%; -webkit-line-clamp: 3; line-clamp: 3; cursor: default; }
+.notice-offer .notice-text strong { display: block; margin-bottom: .1rem; }
+.notice-sub { color: var(--muted); }
+.notice-actions { display: flex; justify-content: flex-end; gap: .5rem; width: 100%; }
+.notice-actions button { padding: .45rem .9rem; font-size: .88rem; }
 .notice-go svg { width: 18px; height: 18px; stroke-width: 2; }
 .notice-text {
   flex: 1; min-width: 0; margin: 0; cursor: pointer;
@@ -912,3 +923,14 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, b
 .notify-steps { margin: .25rem 0 0; padding-left: 1.2rem; color: var(--muted); font-size: .88rem; line-height: 1.55; }
 .notify-steps.single { list-style: none; padding-left: 0; }
 .notify-steps[hidden], .notify-prefs[hidden] { display: none; }
+/* what notifies you: a row per event, a switch for each channel */
+.notify-grid { width: 100%; border-collapse: collapse; margin-top: .25rem; }
+.notify-grid th { padding: 0 0 .4rem; font-size: .78rem; font-weight: 600; color: var(--muted); text-align: center; width: 4.25rem; }
+.notify-grid th:first-child { text-align: left; width: auto; }
+.notify-grid td { padding: .6rem 0; border-top: 1px solid var(--rule); vertical-align: middle; }
+.notify-grid td:not(:first-child) { text-align: center; }
+.notify-grid td:first-child { padding-right: .75rem; }
+.notify-grid .field-label { display: block; }
+.notify-grid .field-hint { display: block; margin-top: .15rem; }
+.notify-grid .switch { margin: 0 auto; }
+.notify-grid .switch:disabled { opacity: .4; cursor: default; }

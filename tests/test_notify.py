@@ -146,6 +146,24 @@ class NotifierTest(unittest.TestCase):
         self.drain()
         self.assertEqual(len(self.sent), 2)
 
+    def test_prefs_per_kind(self):
+        self.sub(prefs={"waiting": False, "chat": True, "code": False, "image": True})
+        self.n.update("a", "code:1", "waiting", title="R", push="waiting")
+        self.n.update("a", "code:1", "done", title="R", push="done")
+        self.n.update("a", "chat:1", "done", title="C", push="done")
+        self.n.update("a", "image", "done", title="Image", push="done")
+        self.drain()
+        self.assertEqual(sorted(m["tag"] for _, m in self.sent), ["chat:1", "image"])
+
+    def test_old_pages_done_pref(self):
+        self.assertEqual(notify.push_prefs({"waiting": True, "done": False}),
+                         {"waiting": True, "chat": False, "code": False, "image": False})
+        self.assertEqual(notify.push_prefs(None), {"waiting": True, "chat": True, "code": True, "image": True})
+        old = {"waiting": True, "done": False}            # stored by an older page
+        self.assertFalse(notify.wants(old, "done", "chat:1"))
+        self.assertTrue(notify.wants(old, "waiting", "code:1"))
+        self.assertTrue(notify.wants({"waiting": False, "done": True}, "done", "image"))
+
     def test_gone_subscription_is_dropped(self):
         n = notify.Notifier(self.dir.name, vapid_path=os.path.join(self.dir.name, "v.json"), sender=lambda s, m: 410)
         n.subscribe("a", {"endpoint": "https://fcm.googleapis.com/x", "keys": {"p256dh": self.p256dh, "auth": self.auth}},

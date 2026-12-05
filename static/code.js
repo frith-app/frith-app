@@ -150,7 +150,7 @@
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
   async function start() {
-    if (!st.started) { st.started = true; build(); paintPrefs(); }
+    if (!st.started) { st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions()); }
     await refreshStatus();
   }
 
@@ -370,12 +370,13 @@
     const active = s.id === st.sid;
     const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") });
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
-    if (s.busy) a.append(h("span", { class: "code-busy-dot", "aria-label": "Working", title: "Working" }));
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
     del.onclick = () => deleteSession(s);
     row.append(a, h("span", { class: "chat-tools" }, del));
+    const m = window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null);
+    if (m && window.actMark) row.append(window.actMark(m, "session"));
     return row;
   }
   async function deleteSession(s) {
@@ -403,7 +404,8 @@
   }
 
   // ---------------------------------------------------------------- session stream
-  function close() { if (st.es) { st.es.close(); st.es = null; } }
+  // leaving a session (or Code mode): it no longer counts as shown, so its marks stay until it's opened again
+  function close() { if (st.es) { st.es.close(); st.es = null; } window.Activity?.view("code", null); }
 
   function open(sid) {
     if (st.sid === sid && st.es) return;
@@ -416,6 +418,7 @@
     els.msgs.replaceChildren(h("p", { class: "note code-loading", text: "Opening session…" }));
     els.empty.hidden = true;
     connect();
+    window.Activity?.view("code", "code:" + sid);
   }
 
   function connect() {

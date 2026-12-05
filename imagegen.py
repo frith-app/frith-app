@@ -867,6 +867,19 @@ class Service:
         with self.cond:
             self.version += 1
             self.cond.notify_all()
+        self._report()
+
+    def _report(self, also=None):
+        """Tells ON_CHANGE (server.py: activity marks and notifications) about each account's queue."""
+        if not ON_CHANGE:
+            return
+        with self.cond:
+            jobs = list(self.jobs)
+        for owner in {j.owner for j in jobs} | ({also} if also else set()):
+            try:
+                ON_CHANGE(owner, jobs)
+            except Exception as e:  # noqa: BLE001  (notifications must never stop the queue)
+                print(f"imagegen: ON_CHANGE: {type(e).__name__}: {e}", flush=True)
 
     def submit(self, owner, params, source="image", count=1):
         if free_gb() < CFG["min_free_gb_render"]:
@@ -885,6 +898,7 @@ class Service:
                 jobs.append(j)
             self.version += 1
             self.cond.notify_all()
+        self._report()
         if ON_SUBMIT:
             try:
                 ON_SUBMIT(owner, jobs, source)
@@ -918,6 +932,7 @@ class Service:
             self.cond.notify_all()
         if pid:
             _drop_prompt(pid)
+        self._report()
 
     def clear(self, owner, finished=False):
         with self.cond:
@@ -930,6 +945,7 @@ class Service:
                     self.jobs.remove(j)
             self.version += 1
             self.cond.notify_all()
+        self._report(also=owner)
 
     def snapshot(self, owner):
         with self.cond:
@@ -2112,4 +2128,5 @@ def handle(h, method, path, query, owner, get_settings, read_json):
 
 
 ON_SUBMIT = None   # server.py: records queued images for the admin dashboard
+ON_CHANGE = None   # server.py: (owner, jobs) after the queue changes, for activity marks
 SERVICE = Service()

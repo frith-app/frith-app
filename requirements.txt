@@ -5,5 +5,6 @@ trafilatura>=2.4    # page text as Markdown (tools.py)
 pypdf>=7.2          # PDFs: fetch_url and uploads (tools.py, media.py)
 pillow>=13.0        # image checks, thumbnails, gallery (media.py, imagegen.py)
 websocket-client>=1.9   # ComfyUI progress and previews (imagegen.py)
+cryptography>=44    # Web Push encryption and VAPID signing (notify.py)
 
 # mlx_engine.py runs in a separate venv on Apple Silicon: pip install mlx mflux numpy

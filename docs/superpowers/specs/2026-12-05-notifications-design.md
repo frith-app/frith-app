@@ -1,0 +1,45 @@
+# Notifications and activity marks
+
+## What
+- Push notifications when a Code session needs the user's OK, and when a chat reply, a Code turn or an
+  Image mode batch finishes (or fails).
+- Marks on sidebar rows, the Chat / Image / Code tabs and the narrow-screen menu button: a spinner while
+  working, a pulsing amber dot while waiting for an OK, an accent dot (red on error) for finished but not
+  yet seen.
+
+## Calls made
+- **One server module, `notify.py`.** Chat jobs, the Code bridge and the image queue report states
+  (`running`, `waiting`, `done`, `error`, or none) per account; the module stores them, serves them to
+  pages, and sends pushes. Running/waiting states aren't persisted (they belong to the live process);
+  finished ones are, in `data/activity.json`, for 3 days unseen or 1 hour after being seen.
+- **Seen is per account, not per device.** Opening a finished chat on the phone clears its mark on the
+  laptop, like an unread mark. A waiting item can't be "seen" away; only answering clears it.
+- **Long poll, not another SSE stream.** `GET /api/activity?v=N` waits up to 25 s. Pages poll only while
+  visible, so a hidden tab holds no connection, and phones (which drop background connections) refetch
+  on return.
+- **No push while the user is using the app.** Pages report presence (visible, focused, input in the last
+  two minutes) every 20 s and on blur/hide; while any page of the account was in use in the last 45 s,
+  pushes are held back. The marks and an in-page toast ("… needs your OK") cover that case.
+- **Web Push done by hand with `cryptography`** (RFC 8291 aes128gcm + RFC 8292 VAPID, ~80 lines) instead of
+  pywebpush and its dependencies. Tested against the RFC 8291 example vector byte for byte.
+- **Push endpoints are allow-listed** (Apple, Google, Mozilla, Microsoft push hosts over https), so a page
+  can't make the server POST to arbitrary URLs. 404/410 from a push service drops the subscription.
+- **VAPID subject is the site's https origin** from the Host header (Apple rejects bad subjects); no email
+  address in config.
+- **Every push shows a notification.** Safari revokes subscriptions that push silently, so the service
+  worker never skips one; suppression happens on the server instead.
+- **Image mode is one item per account** ("Image"): running while the account's Image-mode queue has
+  work, then one push for the batch ("3 images are ready"). Images Qwen makes inside a chat are part of
+  that chat's reply.
+- **Per-device prefs**: "When Qwen needs your OK" and "When something finishes", stored with the
+  subscription.
+
+## iOS / Android
+- iPhone/iPad: Web Push only reaches web apps added to the Home Screen, iOS/iPadOS 16.4+. Settings detects
+  Safari outside standalone mode and shows the Add to Home Screen steps instead of the switch. Permission
+  must be asked straight from a tap, so the button knows the on/off state before the click.
+- The app badge (`navigator.setAppBadge`) shows waiting + unseen finished items, set by the page and by
+  each push.
+- Android Chrome and desktop browsers work in a normal tab or the installed PWA.
+- Tapping a notification focuses an open window and routes it by hash (`#c=…`, `#code=…`, `#image`), or
+  opens one.

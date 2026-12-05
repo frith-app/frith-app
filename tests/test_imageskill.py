@@ -108,6 +108,11 @@ class Tags(unittest.TestCase):
         self.assertEqual(ui["unknown"], ["nonsense_tag"])
 
 
+def fake_models():
+    """Both built-in models, as if their files were installed."""
+    return {k: dict(v, id=k) for k, v in imagegen.BUILTIN_MODELS.items()}
+
+
 class WithLoras(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -120,7 +125,8 @@ class WithLoras(unittest.TestCase):
                    mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.gallery, "lora-owners.json")),
                    mock.patch.object(imagegen, "sampler_options",
                                      return_value=(imagegen.FALLBACK_SAMPLERS, imagegen.FALLBACK_SCHEDULERS)),
-                   mock.patch.object(imagegen, "free_gb", return_value=100)]
+                   mock.patch.object(imagegen, "free_gb", return_value=100),
+                   mock.patch.object(imagegen, "models", return_value=fake_models())]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -133,6 +139,7 @@ class WithLoras(unittest.TestCase):
         import threading
         self.svc.cond = threading.Condition()
         self.svc.downloads, self.svc.loaded = imagegen.Downloads(self.svc), False
+        self.svc.loaded_model, self.svc.step_s = None, {}
         p = mock.patch.object(imagegen, "SERVICE", self.svc)
         p.start()
         self.addCleanup(p.stop)

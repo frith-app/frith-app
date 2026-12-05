@@ -1,5 +1,6 @@
-// Image mode: WAI-Illustrious (SDXL) through the server's render queue.
-// Create (prompt, settings, LoRAs, live preview, queue) · Gallery · LoRAs (installed + Civitai).
+// Image mode: the installed image models (WAI-Illustrious SDXL, FLUX.2 klein, drop-in checkpoints) through the
+// server's render queue. Each model keeps its own settings (settings.image.per_model).
+// Create (model, prompt, settings, LoRAs, live preview, queue) · Gallery · LoRAs (installed + Civitai).
 // Also provides window.renderImageStep(step) so chat shows Qwen's generate_image calls inline.
 (() => {
   "use strict";
@@ -59,15 +60,39 @@
   let lastStage = null;      // job shown on the stage
   let started = false;
 
-  const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed"];
+  const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed", "model", "per_model"];
+  const PER_MODEL = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "loras"];
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
+  // the model the settings are for, and the installed LoRAs that fit it
+  const mdl = () => cfg.models?.find((m) => m.id === s?.model) || cfg.model;
+  const fitLoras = () => cfg.loras.filter((l) => !mdl().lora_family || l.family === mdl().lora_family);
   function loadSettings() {
     const fromServer = window.Api?.settings?.image;
     let local = {};
     try { local = JSON.parse(localStorage.getItem("qwen.image.v1")) || {}; } catch {}
-    s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {});
+    // cfg.settings: the server's view of the current model's values (over its defaults)
+    s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {}, cfg.settings || {});
+    if (!cfg.models?.some((m) => m.id === s.model)) s.model = cfg.model.id;
+    cleanLoras();
+  }
+  function cleanLoras() {
     if (!Array.isArray(s.loras)) s.loras = [];
-    const have = new Set(cfg.loras.map((l) => l.name));
+    const have = new Set(fitLoras().map((l) => l.name));
     s.loras = s.loras.filter((l) => have.has(l.name));
+  }
+  // another model: this one's values go to per_model, the other's come back (or its defaults)
+  function switchModel(id, rebuild = true) {
+    const m = cfg.models.find((x) => x.id === id);
+    if (!m || id === s.model) return;
+    const per = Object.assign({}, s.per_model || {});
+    if (s.model) per[s.model] = pick(s, PER_MODEL);
+    const mine = per[id] || {};
+    delete per[id];
+    Object.assign(s, pick(m.defaults, PER_MODEL), { loras: [] }, pick(mine, PER_MODEL), { model: id, per_model: per });
+    cleanLoras();
+    save();
+    api("POST", "/api/image/warm", { model: id }).catch(() => {});
+    if (rebuild) { buildCreate(); if (tab === "loras") renderLoras(); }
   }
   let saveT = null;
   function save() {
@@ -136,16 +161,21 @@
   if (location.hash.startsWith("#image") || document.body.dataset.mode === "image") start();
   window.Api?.onSettings?.((st) => {
     // another device changed the image settings: take them unless the user is typing here
-    if (!cfg || !st?.image || document.activeElement?.closest?.("#view-image")) return;
-    const before = JSON.stringify(s);
+    if (!cfg || !s || !st?.image || document.activeElement?.closest?.("#view-image")) return;
+    const before = JSON.stringify(s), model = s.model;
     Object.assign(s, st.image);
-    if (JSON.stringify(s) !== before) syncControls();
+    if (!cfg.models?.some((m) => m.id === s.model)) s.model = model;
+    if (s.model !== model) buildCreate();
+    else if (JSON.stringify(s) !== before) syncControls();
   });
 
   // ---------------------------------------------------------------- Create
   let ctl = {};
   function buildCreate() {
     createEl.innerHTML = "";
+    ctl = {};
+    const m = mdl();
+    const natural = m.prompt === "natural";
     // stage: the live preview / last image
     const stage = h("section", { class: "stage", "aria-label": "Current image" },
       h("div", { class: "stage-frame" },
@@ -158,8 +188,9 @@
     ctl.stage = stage;
 
     // composer
-    const prompt = h("textarea", { class: "img-prompt", rows: 4, placeholder: "1girl, silver hair, trench coat, rainy city street at night, neon lights, looking at viewer",
-      "aria-label": "Prompt", spellcheck: "false" });
+    const prompt = h("textarea", { class: "img-prompt", rows: 4, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
+      placeholder: natural ? "A woman in a silver trench coat on a rainy city street at night, neon signs reflecting in puddles, cinematic photo"
+        : "1girl, silver hair, trench coat, rainy city street at night, neon lights, looking at viewer" });
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
     prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
@@ -173,14 +204,14 @@
 
     // settings
     const sizeChips = h("div", { class: "chips", role: "group", "aria-label": "Size" },
-      cfg.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "chip", "data-w": w, "data-h": hh,
+      m.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "chip", "data-w": w, "data-h": hh,
         title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
         h("span", { class: "shape-box" }, h("span", { class: "shape", style: `aspect-ratio:${w}/${hh};${w > hh ? "width" : "height"}:100%` })),
-        h("span", { class: "chip-lbl", text: (name.match(/\d+:\d+/) || ["1:1"])[0] + (/ S$/.test(name) ? " S" : "") }))));
+        h("span", { class: "chip-lbl", text: (name.match(/\d+:\d+/) || ["1:1"])[0] + ((name.match(/ ([SL])$/) || [])[1] ? " " + name.slice(-1) : "") }))));
     const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => (s.width = v));
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
-    const steps = slider("Steps", 1, 60, 1, () => s.steps, (v) => (s.steps = v));
-    const cfgS = slider("CFG", 1, 15, 0.5, () => s.cfg, (v) => (s.cfg = v));
+    const steps = slider("Steps", 1, m.max_steps || 60, 1, () => s.steps, (v) => (s.steps = v));
+    const cfgS = slider("CFG", 1, m.max_cfg || 15, 0.5, () => s.cfg, (v) => { s.cfg = v; ctl.negWrap && ctl.negWrap.classList.toggle("dim", m.negative_needs_cfg && v <= 1); });
     const sampler = selectEl("Sampler", cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
       (v) => samplerName(v) + (cost(v) > 1 ? ` (${cost(v)}× slower)` : ""));
     const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
@@ -197,8 +228,11 @@
     const qt = toggle("Add quality tags", `Appends “${cfg.quality_tags}”`, () => s.quality_tags, (v) => (s.quality_tags = v));
     const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v));
     const reset = h("button", { type: "button", class: "link", onclick: () => {
-      Object.assign(s, cfg.defaults, { loras: s.loras, fixedSeed: false }); save(); syncControls(); toast("Settings reset to the defaults.");
+      Object.assign(s, pick(m.defaults, PER_MODEL.filter((k) => k !== "loras")), { fixedSeed: false }); save(); syncControls(); toast(`Settings reset to ${m.name}’s defaults.`);
     } }, "Reset to defaults");
+    const negWrap = h("label", { class: "field neg-field" }, h("span", { class: "lbl" }, "Negative prompt",
+      m.negative_needs_cfg ? h("small", { class: "muted", text: " · used only when CFG is above 1" }) : null), neg);
+    ctl.negWrap = negWrap;
     ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS;
     ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
 
@@ -206,10 +240,10 @@
       h("div", { class: "field" }, h("span", { class: "lbl" }, "Size"), sizeChips,
         h("div", { class: "wh" }, wIn.el, h("span", { class: "times", text: "×" }), hIn.el, h("span", { class: "muted small mp" }))),
       steps.el, cfgS.el,
-      h("div", { class: "pair" }, sampler.el, scheduler.el),
+      m.scheduler ? h("div", { class: "pair" }, sampler.el, scheduler.el) : sampler.el,
       seedRow,
-      h("label", { class: "field" }, h("span", { class: "lbl" }, "Negative prompt"), neg),
-      h("div", { class: "toggles" }, qt.el, sfw.el),
+      negWrap,
+      m.quality_tags || m.sfw_filter ? h("div", { class: "toggles" }, m.quality_tags ? qt.el : null, m.sfw_filter ? sfw.el : null) : null,
       reset);
     ctl.settingsSum = settings.querySelector(".sum");
     ctl.mp = settings.querySelector(".mp");
@@ -220,7 +254,7 @@
     loraPick.addEventListener("change", () => {
       const name = loraPick.value; loraPick.value = "";
       if (!name || s.loras.some((l) => l.name === name)) return;
-      const info = cfg.loras.find((l) => l.name === name);
+      const info = fitLoras().find((l) => l.name === name);
       s.loras.push({ name, weight: info?.weight ?? 1 });
       save(); renderActiveLoras();
     });
@@ -228,12 +262,25 @@
       h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Get more")));
     ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
 
-    // the checkpoint every image uses
-    const m = cfg.model || { name: cfg.checkpoint, version: "", base: "SDXL" };
-    const model = h("div", { class: "setup-row model-row", title: [m.file, m.family && `${m.family} (${m.base})`].filter(Boolean).join("\n") },
-      h("span", { class: "row-lbl", text: "Model" }),
-      h("span", { class: "row-val" }, h("span", { class: "model-name", text: m.name }), m.version ? h("span", { class: "model-ver", text: " " + m.version }) : null),
-      h("span", { class: "badge", text: m.base }));
+    // the model: a row that opens the list of installed models (just the row when there's only one)
+    const modelLabel = h("span", { class: "row-val" }, h("span", { class: "model-name", text: m.name }),
+      m.version ? h("span", { class: "model-ver", text: " " + m.version }) : null);
+    let model;
+    if ((cfg.models || []).length > 1) {
+      const opts = h("div", { class: "model-list", role: "radiogroup", "aria-label": "Image model" },
+        cfg.models.map((x) => h("button", { type: "button", class: "model-opt", role: "radio", "aria-checked": String(x.id === m.id),
+          title: [x.file, x.family].filter(Boolean).join("\n"), onclick: () => switchModel(x.id) },
+          h("span", { class: "model-opt-top" }, h("span", { class: "model-name", text: x.name }),
+            x.version ? h("span", { class: "model-ver", text: " " + x.version }) : null, h("span", { class: "badge", text: x.base })),
+          x.about ? h("span", { class: "model-about", text: x.about }) : null,
+          x.license ? h("span", { class: "model-about muted", text: x.license }) : null)));
+      model = section("model", "Model", false, opts);
+      const sum = model.querySelector(".sum");
+      sum.replaceWith(h("span", { class: "sum model-sum" }, modelLabel, h("span", { class: "badge", text: m.base })));
+    } else {
+      model = h("div", { class: "setup-row model-row", title: [m.file, m.family && `${m.family} (${m.base})`].filter(Boolean).join("\n") },
+        h("span", { class: "row-lbl", text: "Model" }), modelLabel, h("span", { class: "badge", text: m.base }));
+    }
     const setup = h("section", { class: "setup", "aria-label": "Model and settings" }, model, settings, loras);
 
     // queue
@@ -307,7 +354,8 @@
     ctl.seedIn.disabled = !s.fixedSeed;
     ctl.seedIn.value = s.fixedSeed && s.seed >= 0 ? s.seed : "";
     ctl.seedIn.placeholder = "Random";
-    ctl.settingsSum.textContent = `${s.width}×${s.height} · ${s.steps} steps · CFG ${s.cfg} · ${samplerName(s.sampler)}`;
+    ctl.settingsSum.textContent = `${s.width}×${s.height} · ${s.steps} steps · CFG ${s.cfg}` + (mdl().kind === "flux2" ? "" : ` · ${samplerName(s.sampler)}`);
+    ctl.negWrap?.classList.toggle("dim", !!mdl().negative_needs_cfg && s.cfg <= 1);
     ctl.settingsSum.title = ctl.settingsSum.textContent;
     ctl.mp.textContent = `${((s.width * s.height) / 1e6).toFixed(1)} MP`;
     renderActiveLoras();
@@ -318,7 +366,7 @@
     if (!ctl.loraList) return;
     ctl.loraList.innerHTML = "";
     for (const l of s.loras) {
-      const info = cfg.loras.find((x) => x.name === l.name) || {};
+      const info = fitLoras().find((x) => x.name === l.name) || {};
       const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": `${loraLabel(l.name)} weight` });
       const n = h("output", { class: "w", text: (+l.weight).toFixed(2) });
       r.addEventListener("input", () => { l.weight = +r.value; n.textContent = l.weight.toFixed(2); save(); });
@@ -330,12 +378,13 @@
         h("div", { class: "lora-weight" }, r, n),
         trig.length ? h("div", { class: "trigs" }, trig) : null));
     }
-    if (!s.loras.length) ctl.loraList.append(h("p", { class: "muted small", text: cfg.loras.length ? "None in use." : "No LoRAs installed yet." }));
+    const fit = fitLoras(), fam = mdl().lora_label || "this model";
+    if (!s.loras.length) ctl.loraList.append(h("p", { class: "muted small", text: fit.length ? "None in use." : cfg.loras.length ? `None of your LoRAs are for ${fam}.` : "No LoRAs installed yet." }));
     ctl.loraPick.innerHTML = "";
-    ctl.loraPick.append(h("option", { value: "" }, cfg.loras.length ? "Add a LoRA…" : "No LoRAs installed"));
-    for (const l of cfg.loras) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
-    ctl.loraPick.disabled = !cfg.loras.length;
-    ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : cfg.loras.length ? "None" : "";
+    ctl.loraPick.append(h("option", { value: "" }, fit.length ? "Add a LoRA…" : `No ${fam} LoRAs installed`));
+    for (const l of fit) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
+    ctl.loraPick.disabled = !fit.length;
+    ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : fit.length ? "None" : "";
   }
   function addToPrompt(t) {
     const cur = (s.prompt || "").trim();
@@ -346,17 +395,22 @@
 
   // estimated seconds for one image at the current settings
   const cost = (sampler) => cfg?.sampler_cost?.[sampler] || 1;
+  const modelOf = (id) => cfg.models?.find((m) => m.id === id) || cfg.model;
+  const stepS = (id) => snap.step_s?.[id] || modelOf(id)?.step_s || 3.8;     // per step at 1280²
+  const overhead = (id) => modelOf(id)?.overhead_s ?? 2.5;
+  // seconds per step of a queued/running job (the server sends it for its size and sampler)
+  const jobStepS = (j) => j.step_s || stepS(j.model) * (j.cost || 1) * (j.width * j.height) / 1638400;
   function estimate(p) {
     const px = (p.width * p.height) / (1280 * 1280);
-    return p.steps * (snap.avg_step_s || 3.8) * px * cost(p.sampler) + 2.5;
+    return p.steps * stepS(s.model) * px * cost(p.sampler) + overhead(s.model);
   }
   function queueSeconds() {
     let t = 0;
     for (const j of snap.jobs) {
-      if (j.status === "running") t += Math.max(0, (j.steps - j.step)) * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2.5;
-      else if (j.status === "queued") t += j.steps * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2.5;
+      if (j.status === "running") t += Math.max(0, (j.steps - j.step)) * jobStepS(j) + overhead(j.model);
+      else if (j.status === "queued") t += j.steps * jobStepS(j) + overhead(j.model);
     }
-    return t + (snap.others || 0) * 70;
+    return t + (snap.others_s ?? (snap.others || 0) * 70);
   }
   function updateGenerate() {
     if (!ctl.gen) return;
@@ -371,7 +425,7 @@
   async function generate() {
     const prompt = (s.prompt || "").trim();
     if (!prompt) { ctl.prompt.focus(); return; }
-    const params = { prompt, width: s.width, height: s.height, steps: s.steps, cfg: s.cfg, sampler: s.sampler, scheduler: s.scheduler,
+    const params = { model: s.model, prompt, width: s.width, height: s.height, steps: s.steps, cfg: s.cfg, sampler: s.sampler, scheduler: s.scheduler,
       negative: s.negative, quality_tags: s.quality_tags, sfw: s.sfw, seed: s.fixedSeed ? s.seed : -1, loras: s.loras };
     ctl.gen.disabled = true;
     try {
@@ -464,7 +518,7 @@
       else if (!j.preview_n && changedJob) { img.hidden = true; empty.hidden = false; }
       const frac = j.phase === "sampling" ? j.step / j.steps : j.phase === "decoding" || j.phase === "saving" ? 1 : 0;
       bar.style.width = `${(frac * 100).toFixed(1)}%`;
-      const left = Math.max(0, j.steps - j.step) * (snap.avg_step_s || 3.8) * (j.cost || 1) * (j.width * j.height) / 1638400 + 2;
+      const left = Math.max(0, j.steps - j.step) * jobStepS(j) + 2;
       status.textContent = {
         loading: "Loading the model…",
         sampling: `Step ${j.step} of ${j.steps} · about ${fmtSecs(left)} left`,
@@ -584,7 +638,8 @@
     const idx = gallery.items.findIndex((x) => x.id === id);
     const prev = idx > 0 ? gallery.items[idx - 1] : null, next = idx >= 0 && idx < gallery.items.length - 1 ? gallery.items[idx + 1] : null;
     const loras = (it.loras || []).map((l) => `${loraLabel(l.name)} ${l.weight}`).join(", ");
-    const rows = [["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg], ["Sampler", `${samplerName(it.sampler)} · ${it.scheduler}`],
+    const rows = [["Model", it.model_name || modelOf(it.model || "wai-illustrious-17")?.name || ""], ["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg],
+      ["Sampler", it.scheduler === "flux2" ? samplerName(it.sampler) : `${samplerName(it.sampler)} · ${it.scheduler}`],
       ["Seed", it.seed], ["LoRAs", loras || "None"], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
     lightbox.innerHTML = "";
     lightbox.append(
@@ -623,13 +678,19 @@
   function reuse(it, all) {
     s.prompt = it.prompt;
     if (all) {
-      Object.assign(s, { width: it.width, height: it.height, steps: it.steps, cfg: it.cfg, sampler: it.sampler, scheduler: it.scheduler,
-        negative: it.negative, quality_tags: it.quality_tags, sfw: it.sfw, seed: it.seed, fixedSeed: true });
-      const have = new Set(cfg.loras.map((l) => l.name));
+      const want = it.model || "wai-illustrious-17";   // images from before models could be chosen
+      if (want !== s.model) {
+        if (cfg.models?.some((m) => m.id === want)) switchModel(want, false);
+        else toast(`${it.model_name || "That image’s model"} isn’t installed; using ${mdl().name} instead.`);
+      }
+      Object.assign(s, { width: it.width, height: it.height, steps: it.steps, cfg: it.cfg, sampler: it.sampler,
+        negative: it.negative, quality_tags: it.quality_tags, sfw: it.sfw, seed: it.seed, fixedSeed: true },
+        it.scheduler && it.scheduler !== "flux2" ? { scheduler: it.scheduler } : {});
+      const have = new Set(fitLoras().map((l) => l.name));
       s.loras = (it.loras || []).filter((l) => have.has(l.name));
       if ((it.loras || []).length > s.loras.length) toast("Some LoRAs from that image aren't installed anymore.");
     }
-    save(); syncControls(); go("create");
+    save(); buildCreate(); go("create");
   }
   async function del(it) {
     if (!confirm("Delete this image? This can't be undone.")) return;
@@ -677,16 +738,20 @@
     const nsfw = h("label", { class: "check" }, h("input", { type: "checkbox", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
     const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, nsfw, h("button", { type: "submit", class: "btn" }, "Search"));
     const installed = h("ul", { class: "lora-installed" });
+    const fam = mdl().lora_family, famLabel = mdl().lora_label || "";
     for (const l of cfg.loras) {
-      installed.append(h("li", {},
+      const fits = !fam || l.family === fam;
+      const forLabel = cfg.lora_families?.[l.family] || l.base_model || "another model";
+      installed.append(h("li", { class: fits ? "" : "other-family" },
         l.preview ? h("img", { src: `/api/image/loras/${encodeURIComponent(l.name)}/preview`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" }),
         h("div", { class: "li-text" },
           h("p", { class: "li-title" }, l.url ? h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.title }) : l.title),
           h("p", { class: "muted small", text: [l.base_model, fmtSize(l.size), l.trigger_words.length ? `Triggers: ${l.trigger_words.slice(0, 5).join(", ")}` : "No trigger words"].filter(Boolean).join(" · ") })),
         h("div", { class: "li-actions" },
-          h("button", { type: "button", class: "btn", disabled: s.loras.some((x) => x.name === l.name) || null, onclick: () => {
+          fits ? h("button", { type: "button", class: "btn", disabled: s.loras.some((x) => x.name === l.name) || null, onclick: () => {
             s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`${l.title} added to your settings.`);
-          } }, s.loras.some((x) => x.name === l.name) ? "In use" : "Use"),
+          } }, s.loras.some((x) => x.name === l.name) ? "In use" : "Use")
+            : h("span", { class: "muted small for-other", text: `For ${forLabel}` }),
           iconBtn(ICON.trash, `Remove ${l.title}`, async () => {
             if (!confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`)) return;
             try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
@@ -695,7 +760,7 @@
     }
     lorasEl.append(
       h("section", { class: "lora-sec" }, h("h2", { text: "Add from Civitai" }),
-        h("p", { class: "muted", text: "Paste a model link or id. Illustrious, NoobAI and SDXL LoRAs work; files are checked against Civitai’s checksum." + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
+        h("p", { class: "muted", text: `Paste a model link or id. ${Object.values(cfg.lora_families || { sdxl: "SDXL" }).join(", ")} LoRAs work, each with its own kind of model; search finds ${famLabel || "SDXL"} LoRAs for ${mdl().name}. Files are checked against Civitai’s checksum.` + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
         addForm, h("div", { class: "downloads" }), searchForm, h("div", { class: "civ-results" })),
       h("section", { class: "lora-sec" }, h("h2", { text: `Installed (${cfg.loras.length})` }),
         cfg.loras.length ? installed : h("p", { class: "muted", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." })));
@@ -720,7 +785,7 @@
   async function search(q) {
     civ.q = q.trim(); if (!civ.q) return;
     civ.loading = true; renderCivitai();
-    try { civ.items = (await api("GET", `/api/image/civitai/search?q=${encodeURIComponent(civ.q)}${civ.nsfw ? "&nsfw=1" : ""}`)).items; }
+    try { civ.items = (await api("GET", `/api/image/civitai/search?q=${encodeURIComponent(civ.q)}${civ.nsfw ? "&nsfw=1" : ""}&family=${encodeURIComponent(mdl().lora_family || "")}`)).items; }
     catch (e) { toast(e.message, { error: true }); civ.items = []; }
     civ.loading = false; renderCivitai();
   }
@@ -730,7 +795,7 @@
     box.innerHTML = "";
     if (civ.loading) { box.append(h("p", { class: "muted", text: "Searching Civitai…" })); return; }
     if (!civ.items) return;
-    if (!civ.items.length) { box.append(h("p", { class: "muted", text: `No compatible LoRAs found for “${civ.q}”.` })); return; }
+    if (!civ.items.length) { box.append(h("p", { class: "muted", text: `No ${mdl().lora_label || "compatible"} LoRAs found for “${civ.q}”.` })); return; }
     const installed = new Set(cfg.loras.map((l) => l.url));
     for (const r of civ.items) {
       const img = r.thumb ? h("img", { src: `/api/image/civitai/thumb?u=${encodeURIComponent(r.thumb)}`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" });
@@ -797,7 +862,7 @@
       grid.append(a);
     }
     return h("figure", { class: "img-step qsteps" }, grid, h("figcaption", {}, h("span", { text: st.summary || "" }),
-      h("a", { href: "#image", class: "img-step-dl" }, "Open the queue")));
+      h("a", { href: "#image", class: "img-step-dl" }, "Open the queue")), loraLine(st.loras));
   }
 
   function paintTile(a, id) {
@@ -862,7 +927,8 @@
         h("img", { src: `/api/image/files/${im.id}.webp`, srcset: `/api/image/files/${im.id}.webp 512w, /api/image/files/${im.id}.png 1280w`,
           sizes: "(max-width: 700px) 90vw, 30rem", alt: st.args?.prompt || "Generated image", loading: "lazy" })));
       fig.append(h("figcaption", {}, h("span", { text: st.summary || `${im.w}×${im.h}` }),
-        h("a", { href: `/api/image/files/${im.id}.png?download=1`, download: `${im.id}.png`, class: "img-step-dl" }, "Download")));
+        h("a", { href: `/api/image/files/${im.id}.png?download=1`, download: `${im.id}.png`, class: "img-step-dl" }, "Download")),
+        loraLine(st.loras));
       return fig;
     }
     const sj = p && snapJob(p.job);
@@ -871,11 +937,28 @@
     const frame = h("div", { class: "img-step-frame" });
     if (p?.job && p.preview_n) frame.append(h("img", { src: `/api/image/jobs/${p.job}/preview?n=${p.preview_n}`, alt: "" }));
     if (p?.steps) frame.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${(100 * (p.step || 0) / p.steps).toFixed(1)}%` })));
+    if (p?.download) frame.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${dlPct(p.download)}%` })));
     fig.append(frame);
-    const msg = !p ? "Preparing the image…" : p.status === "queued" ? `Waiting in the image queue${p.position ? ` (#${p.position})` : ""}…`
+    const msg = !p ? "Preparing the image…" : p.download ? loraDownloadText(p.download) : p.status === "queued" ? `Waiting in the image queue${p.position ? ` (#${p.position})` : ""}…`
       : p.phase === "sampling" ? `Drawing · step ${p.step} of ${p.steps}` : p.phase === "loading" ? "Loading the image model…" : "Finishing…";
-    fig.append(h("figcaption", {}, h("span", { text: msg })));
+    fig.append(h("figcaption", {}, h("span", { text: msg })), loraLine(p?.loras));
     return fig;
   };
+
+  // Which LoRAs a chat picture uses, under the picture or its placeholder; one still downloading is marked.
+  function loraLine(loras) {
+    if (!Array.isArray(loras) || !loras.length) return null;
+    const w = (x) => x == null || +x === 1 ? "" : ` ${+(+x).toFixed(2)}`;
+    return h("p", { class: "img-step-loras" }, h("span", { class: "img-step-loras-k", text: loras.length > 1 ? "LoRAs" : "LoRA" }),
+      ...loras.map((l) => h("span", { class: "lora-chip" + (l.downloading ? " dl" : ""), title: (l.downloading ? "Downloading · " : "") + l.title },
+        h("span", { class: "lora-chip-name", text: l.title }), w(l.weight))));
+  }
+  const dlPct = (d) => d.size ? Math.min(100, Math.round(100 * d.done / d.size)) : 0;
+  function loraDownloadText(d) {
+    if (!d) return "";
+    const amount = d.size ? `${dlPct(d)}% · ${fmtSize(d.done)} of ${fmtSize(d.size)}` : fmtSize(d.done);
+    return `Downloading LoRA “${d.title}” · ${amount}`;
+  }
+  window.loraDownloadText = loraDownloadText;
   const snapJob = (id) => snap.jobs.find((j) => j.id === id);
 })();

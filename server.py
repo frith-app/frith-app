@@ -357,7 +357,7 @@ def system_prompt(web, settings, has_docs=False, profile=None, memories=None, kn
     if has_docs:
         p += (" The user's documents appear inside <file> tags. When a document is cut short, call read_file "
               "with its id and a start offset to read more.")
-    p += imagegen.SYSTEM_PROMPT + imageskill.SYSTEM_PROMPT
+    p += imagegen.system_prompt(settings) + imageskill.system_prompt(settings)
     name = _clean((settings.get("profile") or {}).get("name"), 80)
     if name:
         p += f"\n\nThe user's name is {name}."
@@ -684,7 +684,7 @@ class Job:
         self.links = tools.LinkPolicy(user_texts or ())
         rounds = trims = 0
         try:
-            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner) \
+            toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
                 + imageskill.TOOLS + (profiles.TOOLS if memory else [])
             while True:
                 final = rounds >= MAX_TOOL_ROUNDS
@@ -744,7 +744,8 @@ class Job:
                             put_settings=lambda patch: STORE.put_settings(self.account, patch),
                             llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
                             uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}))
+                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                            links=self.links)
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:

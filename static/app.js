@@ -489,7 +489,7 @@
     } else p.thinking.innerHTML = "";
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress]));
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task]));
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
       p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps)] : []));
@@ -574,9 +574,11 @@
     remove_lora: (a) => [`Removing ${a.name || "a LoRA"}…`, `Removed ${a.name || "a LoRA"}`, "Couldn't remove the LoRA"],
     list_loras: () => ["Listing LoRAs…", "Listed LoRAs", "Couldn't list LoRAs"],
     civitai_search: (a) => [`Searching Civitai for “${a.query || ""}”…`, `Searched Civitai for “${a.query || ""}”`, "Couldn't search Civitai"],
-    add_lora: () => ["Adding a LoRA…", "Added a LoRA", "Couldn't add the LoRA"],
+    add_lora: (a, st) => [st.download && window.loraDownloadText ? window.loraDownloadText(st.download) : "Adding a LoRA…",
+      "Added a LoRA", "Couldn't add the LoRA"],
     danbooru_prompt: () => ["Writing Danbooru tags…", "Wrote Danbooru tags", "Couldn't write the tags"],
-    queue_images: (a, st) => [st.task ? `Writing tags for task ${st.task} of ${a.tasks?.length || st.task}…` : "Queueing images…",
+    queue_images: (a, st) => [st.download && window.loraDownloadText ? window.loraDownloadText(st.download)
+      : st.task ? `Writing tags for task ${st.task} of ${a.tasks?.length || st.task}…` : "Queueing images…",
       "Queued images", "Couldn't queue the images"],
   };
 

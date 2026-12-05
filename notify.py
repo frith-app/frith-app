@@ -19,7 +19,8 @@ Routes (signed-in, same-origin):
   POST /api/activity/seen             {"key"}
   POST /api/presence                  {"active": bool, "device"}   the page is in use (focused, recent input)
   GET  /api/push/key                  {"key": VAPID public key (base64url)}
-  POST /api/push/subscribe            {"subscription", "device", "prefs": {"waiting", "done"}}
+  POST /api/push/subscribe            {"subscription", "device", "prefs": {"waiting", "chat", "code", "image"}}
+                                      (each true/false; an older page's {"done"} stands for the last three)
   POST /api/push/unsubscribe          {"endpoint"}
   POST /api/push/test                 {"endpoint"}  sends a test notification to that device
 """
@@ -132,6 +133,28 @@ def encrypt(payload, p256dh, auth, salt=None, server_key=None):
 
 
 # ---------------------------------------------------------------- state
+PUSH_KINDS = ("waiting", "chat", "code", "image")
+
+
+def push_prefs(prefs):
+    """A device's choices: which events reach it as system notifications. Missing ones are on; a page
+    from before the split sends {"waiting", "done"}, where "done" covers chats, Code and images."""
+    prefs = prefs if isinstance(prefs, dict) else {}
+    done = prefs.get("done", True) is not False
+    return {k: prefs.get(k, True if k == "waiting" else done) is not False for k in PUSH_KINDS}
+
+
+def wants(prefs, kind, tag=None):
+    """Whether a device with these prefs wants this push. kind "waiting" or "done"; for "done" the
+    item's key (tag, "chat:…", "code:…", "image") says which kind of work finished."""
+    if kind == "waiting":
+        return prefs.get("waiting", True)
+    what = str(tag or "").split(":", 1)[0]
+    if what in PUSH_KINDS[1:]:
+        return prefs.get(what, prefs.get("done", True))
+    return prefs.get("done", True) and any(prefs.get(k, True) for k in PUSH_KINDS[1:])
+
+
 class Notifier:
     def __init__(self, data_dir, vapid_path=VAPID_PATH, sender=None):
         self.path = os.path.join(data_dir, "activity.json")
@@ -304,7 +327,7 @@ class Notifier:
         prefs = prefs if isinstance(prefs, dict) else {}
         rec = {"endpoint": endpoint, "p256dh": keys["p256dh"], "auth": keys["auth"],
                "device": str(device or "")[:80], "origin": origin,
-               "prefs": {"waiting": prefs.get("waiting", True) is not False, "done": prefs.get("done", True) is not False},
+               "prefs": push_prefs(prefs),
                "created": int(time.time())}
         with self.cond:
             subs = [s for s in self.subs.get(owner, []) if s["endpoint"] != endpoint]
@@ -341,7 +364,7 @@ class Notifier:
             return 0
         with self.cond:
             targets = [dict(s) for s in self.subs.get(owner, [])
-                       if (endpoint is None or s["endpoint"] == endpoint) and (force or s["prefs"].get(kind, True))]
+                       if (endpoint is None or s["endpoint"] == endpoint) and (force or wants(s["prefs"], kind, tag))]
         if not targets:
             return 0
         msg = {"title": title, "body": body, "url": url, "tag": tag or kind, "kind": kind, "badge": self.badge(owner)}

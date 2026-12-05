@@ -225,33 +225,72 @@
     const toggle = el("button", "btn-primary"); toggle.type = "button";
     const test = el("button", "btn-quiet", "Send a test"); test.type = "button";
     btns.append(toggle, test);
-    const prefs = el("div", "notify-prefs");
-    const p0 = P?.prefs() || { waiting: true, done: true };
-    prefs.append(
-      sw("When Qwen needs your OK", "A Code session is waiting for you to allow a command, edit or install.", p0.waiting,
-        (v) => P.setPrefs({ waiting: v }).catch((e) => window.appShell.toast(e.message, { error: true }))),
-      sw("When something finishes", "A reply, a Code task or your images are done.", p0.done,
-        (v) => P.setPrefs({ done: v }).catch((e) => window.appShell.toast(e.message, { error: true }))));
+    // what notifies you, per event: a card in the app, a system notification while you're away, both
+    const hasCode = document.querySelector('.modes [data-mode="code"]')?.hidden === false;
+    const EVENTS = [
+      ["waiting", "Needs your OK", "A Code session wants to run a command, edit a file or install something.", hasCode],
+      ["chat", "Chat replies", "A reply finished while you were in another chat or away.", true],
+      ["code", "Code tasks", "A Code session finished its turn.", hasCode],
+      ["image", "Images", "Your images are ready.", true],
+    ].filter((e) => e[3]);
+    const all0 = P?.allPrefs?.() || { inapp: {}, system: {} };
+    const grid = el("table", "notify-grid");
+    const head = el("tr");
+    head.append(el("th", null, "Notify me about"), el("th", null, "In app"), el("th", null, "System"));
+    grid.append(el("thead"));
+    grid.firstChild.append(head);
+    const body = el("tbody");
+    const systemSwitches = [];
+    const swCell = (channel, key, label) => {
+      const td = el("td");
+      const input = el("input"); input.type = "checkbox"; input.className = "switch"; input.setAttribute("role", "switch");
+      input.checked = all0[channel]?.[key] !== false;
+      input.setAttribute("aria-label", `${label}: ${channel === "inapp" ? "in the app" : "system notification"}`);
+      input.addEventListener("change", async () => {
+        try { await P.setPref(channel, key, input.checked); }
+        catch (e) { input.checked = !input.checked; window.appShell.toast(e.message, { error: true }); }
+      });
+      if (channel === "system") systemSwitches.push(input);
+      td.append(input);
+      return td;
+    };
+    for (const [key, label, hint] of EVENTS) {
+      const tr = el("tr");
+      const name = el("td");
+      name.append(el("span", "field-label", label), el("span", "field-hint", hint));
+      tr.append(name, swCell("inapp", key, label), swCell("system", key, label));
+      body.append(tr);
+    }
+    grid.append(body);
+    const gridNote = el("p", "field-hint");
     sec.append(el("h2", null, "Notifications"),
-      el("p", "field-hint", "Get a notification on this device when Qwen needs you or finishes, while you're not using the app. Each device is turned on separately."),
-      state, steps, btns, prefs);
+      el("p", "field-hint", "In app, a card shows what needs you or just finished. System notifications reach this device while you're away from the app, even when it's closed. Each device is set up separately."),
+      state, steps, btns, grid, gridNote);
 
     let isOn = false;   // known before a click: Safari asks for permission only straight from the tap
     function stepsFor(lines) {
       steps.replaceChildren(...lines.map((t) => el("li", null, t)));
       steps.hidden = !lines.length; steps.classList.toggle("single", lines.length === 1);
     }
+    function systemColumn(on, why) {
+      for (const i of systemSwitches) i.disabled = !on;
+      gridNote.textContent = on ? "" : why;
+      gridNote.hidden = on;
+    }
     async function paint() {
       stepsFor([]);
-      test.hidden = true; prefs.hidden = true; toggle.hidden = false; toggle.disabled = false;
+      test.hidden = true; toggle.hidden = false; toggle.disabled = false;
+      systemColumn(false, "Turn on system notifications above to choose which ones this device gets.");
       if (!P || (!P.supported && !P.needsInstall)) {
         state.textContent = "This browser can't show notifications from websites.";
+        systemColumn(false, "System notifications aren't available in this browser.");
         toggle.hidden = true; return;
       }
       if (P.needsInstall) {
         state.textContent = "On iPhone and iPad, notifications work in the Qwen app on your Home Screen (iOS 16.4 or later).";
         stepsFor(["In Safari, tap the Share button.", "Choose Add to Home Screen, then Add.",
           "Open Qwen from your Home Screen and come back here to turn notifications on."]);
+        systemColumn(false, "System notifications need the Home Screen app.");
         toggle.hidden = true; return;
       }
       const st = await P.status();
@@ -259,13 +298,15 @@
         state.textContent = "Notifications are blocked for this site.";
         stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Qwen, and allow notifications."
           : "Allow notifications for this site in your browser's site settings, then reload the page."]);
+        systemColumn(false, "System notifications are blocked for this site.");
         toggle.hidden = true; return;
       }
       isOn = st.on;
-      state.textContent = st.on ? "On for this device." : "Off for this device.";
+      state.textContent = st.on ? "System notifications are on for this device." : "System notifications are off for this device.";
       toggle.textContent = st.on ? "Turn off" : "Turn on notifications";
       toggle.className = st.on ? "btn-quiet" : "btn-primary";
-      test.hidden = !st.on; prefs.hidden = !st.on;
+      test.hidden = !st.on;
+      systemColumn(st.on, "Turn on system notifications above to choose which ones this device gets.");
     }
     toggle.addEventListener("click", async () => {
       toggle.disabled = true;

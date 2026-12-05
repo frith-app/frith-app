@@ -12,7 +12,7 @@
   const items = new Map();
   const viewing = { chat: null, code: null, image: "image" };
   const listeners = new Set();
-  let v = -1, ctl = null, wake = null;
+  let v = -1, ctl = null, wake = null, primed = false;
 
   const device = (() => {
     let id = localStorage.getItem("qwen.device");
@@ -44,8 +44,17 @@
   }
 
   function apply(list) {
+    const before = new Map([...items].map(([k, it]) => [k, it.state]));
     items.clear();
     for (const it of list || []) items.set(it.key, it);
+    // finished since the last look (not on the first load): worth a card for a while
+    const now = Date.now();
+    for (const it of items.values()) {
+      if ((it.state === "done" || it.state === "error") && !it.seen && primed && before.get(it.key) !== it.state) {
+        fresh.set(shutId(it), now + FRESH_MS);
+      }
+    }
+    primed = true;
     seeViewed();
     emit();
   }
@@ -100,10 +109,32 @@
     (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   }
 
+  // ------------------------------------------------------------ prefs
+  // Per device: which events show as a card in the app, and which as a system notification (sent by
+  // the server while you're away from the app; its copy goes with the push subscription).
+  const PREFS = "qwen.notify.prefs";
+  const KINDS = ["waiting", "chat", "code", "image"];
+  function allPrefs() {
+    let raw = {};
+    try { raw = JSON.parse(localStorage.getItem(PREFS)) || {}; } catch {}
+    const done = raw.done !== false;     // saved before the split: {waiting, done}
+    const fill = (o, d) => Object.fromEntries(KINDS.map((k) => [k, typeof o?.[k] === "boolean" ? o[k] : d(k)]));
+    return {
+      system: fill(raw.system, (k) => (k === "waiting" ? raw.waiting !== false : done)),
+      inapp: fill(raw.inapp, () => true),
+    };
+  }
+  function savePrefs(p) { localStorage.setItem(PREFS, JSON.stringify(p)); }
+
   // ------------------------------------------------------------ notices
-  // A card for each Code session waiting for an OK that isn't on screen: at the bottom of the sidebar
-  // where there is one, else under the top bar. It goes once the session is answered or opened, or
-  // when closed; closing hides that one request, not the next one.
+  // Cards for what isn't on screen: a Code session waiting for an OK (until it's answered), and work
+  // that finished while the app was open or in the background (for a while). At the bottom of the
+  // sidebar where there is one, else under the top bar. A card goes once its item is opened, or when
+  // closed; closing hides that one request, not the next one. The installed app's first launch adds
+  // one offering system notifications.
+  const FRESH_MS = 12000;
+  const fresh = new Map();      // shutId -> show until (ms)
+  let freshTimer = 0;
   const SHUT = "qwen.notices.shut";
   const shut = new Set((() => { try { return JSON.parse(sessionStorage.getItem(SHUT)) || []; } catch { return []; } })());
   const shutId = (it) => `${it.key}@${it.at || 0}`;
@@ -140,8 +171,10 @@
     const card = document.createElement("div");
     card.className = "notice";
     card.dataset.key = it.key;
-    const title = it.title || "A Code session";
-    const ask = String(it.body || "").replace(/^Needs your OK\.\s*/, "");
+    card.dataset.state = it.state;
+    const kind = kindOf(it.key);
+    const title = it.title || (kind === "chat" ? "A chat" : kind === "image" ? "Image" : "A Code session");
+    const ask = it.state === "waiting" ? String(it.body || "").replace(/^Needs your OK\.\s*/, "") : String(it.body || "");
     const open = document.createElement("button");
     open.type = "button";
     open.className = "notice-go";
@@ -152,7 +185,7 @@
     text.className = "notice-text";
     const strong = document.createElement("strong");
     strong.textContent = title;
-    text.append(strong, " needs your OK");
+    text.append(strong, ` ${LABEL[it.state] || ""}`);
     if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; text.append(s); }
     const x = document.createElement("button");
     x.type = "button";
@@ -218,28 +251,84 @@
     card.addEventListener("pointercancel", end);
   }
 
+  function noticeWanted(it, inapp, now) {
+    if (isViewed(it.key) || shut.has(shutId(it))) return false;
+    if (it.state === "waiting") return inapp.waiting;
+    if (it.state !== "done" && it.state !== "error") return false;
+    return !it.seen && inapp[kindOf(it.key)] !== false && (fresh.get(shutId(it)) || 0) > now;
+  }
+
   function paintNotices() {
-    const want = [...items.values()]
-      .filter((it) => it.state === "waiting" && !isViewed(it.key) && !shut.has(shutId(it)))
-      .sort((a, b) => (a.at || 0) - (b.at || 0));
-    if (!want.length) { box?.remove(); box = null; return; }
+    const now = Date.now();
+    const inapp = allPrefs().inapp;
+    for (const [id, until] of fresh) if (until <= now) fresh.delete(id);
+    const want = [...items.values()].filter((it) => noticeWanted(it, inapp, now)).sort((a, b) => (a.at || 0) - (b.at || 0));
+    // repaint when the next finished card is due to go
+    clearTimeout(freshTimer);
+    const next = Math.min(...want.filter((it) => it.state !== "waiting").map((it) => fresh.get(shutId(it))));
+    if (Number.isFinite(next)) freshTimer = setTimeout(paintNotices, next - now + 50);
+    const asking = askDue();
+    if (!want.length && !asking) { box?.remove(); box = null; return; }
     if (!box) {
       box = document.createElement("section");
       box.className = "notices";
-      box.setAttribute("aria-label", "Needs your OK");
+      box.setAttribute("aria-label", "Notices");
       box.setAttribute("aria-live", "polite");
     }
     const keep = new Set(want.map((it) => it.key));
+    if (asking) keep.add(ASK_KEY);
     for (const c of [...box.children]) if (!keep.has(c.dataset.key)) c.remove();
     for (const it of want) {
       let c = box.querySelector(`:scope > [data-key="${CSS.escape(it.key)}"]`);
-      const sig = `${it.at}|${it.title}|${it.body}`;
+      const sig = `${it.state}|${it.at}|${it.title}|${it.body}`;
       if (c && c.dataset.sig !== sig) { c.remove(); c = null; }
       if (!c) { c = noticeCard(it); c.dataset.sig = sig; }
       box.append(c);    // oldest first; the newest is last (and the one a phone shows)
     }
-    box.dataset.more = want.length > 1 ? String(want.length - 1) : "";
+    if (asking) box.append(box.querySelector(`:scope > [data-key="${ASK_KEY}"]`) || askCard());
+    const n = box.children.length;
+    box.dataset.more = n > 1 ? String(n - 1) : "";
     place();
+  }
+
+  // First launch of the installed app: offer system notifications. Browsers show their permission
+  // dialog only from a tap (iOS insists), so this card's button is what opens it.
+  const ASKED = "qwen.notify.asked", ASK_KEY = "__ask";
+  let askReady = false;
+  function askDue() {
+    const P = window.Push;
+    return askReady && !!P && P.supported && P.standalone && P.permission() === "default" && !localStorage.getItem(ASKED);
+  }
+  function askCard() {
+    const card = document.createElement("div");
+    card.className = "notice notice-offer";
+    card.dataset.key = ASK_KEY;
+    const text = document.createElement("p");
+    text.className = "notice-text";
+    const strong = document.createElement("strong");
+    strong.textContent = "Turn on notifications?";
+    const sub = document.createElement("span");
+    sub.className = "notice-sub";
+    sub.textContent = "Hear when Qwen needs your OK or finishes, even with the app closed.";
+    text.append(strong, " ", sub);
+    const later = document.createElement("button");
+    later.type = "button"; later.className = "btn-quiet"; later.textContent = "Not now";
+    const yes = document.createElement("button");
+    yes.type = "button"; yes.className = "btn-primary"; yes.textContent = "Turn on";
+    const acts = document.createElement("div");
+    acts.className = "notice-actions";
+    acts.append(later, yes);
+    const done = (msg, opts) => { localStorage.setItem(ASKED, String(Date.now())); paintNotices(); if (msg) window.appShell?.toast(msg, opts); };
+    const notNow = () => done("You can turn them on any time in Settings, under Notifications.");
+    later.addEventListener("click", notNow);
+    yes.addEventListener("click", async () => {
+      yes.disabled = later.disabled = true;
+      try { await window.Push.enable(); done("Notifications are on for this device."); }
+      catch (e) { done(e.message, { error: true, ms: 7000 }); }
+    });
+    swipeUp(card, notNow, () => {});
+    card.append(text, acts);
+    return card;
   }
   wide.addEventListener("change", place);
   addEventListener("resize", () => { if (box && !box.classList.contains("docked")) place(); });
@@ -303,7 +392,6 @@
   };
 
   // ------------------------------------------------------------ push
-  const PREFS = "qwen.notify.prefs";
   const ua = navigator.userAgent;
   const isIOS = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -316,7 +404,7 @@
     const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
     return `${standalone ? "Qwen app" : br} on ${os}`;
   }
-  const prefs = () => { try { return { waiting: true, done: true, ...JSON.parse(localStorage.getItem(PREFS)) }; } catch { return { waiting: true, done: true }; } };
+  const prefs = () => allPrefs().system;
   const keyBytes = (k) => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
   const sameKey = (a, b) => a && b && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
 
@@ -371,11 +459,15 @@
       await window.Api.req("POST", "/api/push/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
       await sub.unsubscribe();
     },
-    async setPrefs(p) {
-      const next = { ...prefs(), ...p };
-      localStorage.setItem(PREFS, JSON.stringify(next));
+    allPrefs,
+    // channel "inapp" or "system"; kind "waiting", "chat", "code" or "image"
+    async setPref(channel, kind, value) {
+      const all = allPrefs();
+      all[channel] = { ...all[channel], [kind]: !!value };
+      savePrefs(all);
+      if (channel === "inapp") { paintNotices(); return; }
       const sub = await currentSub();
-      if (sub) await send(sub, next);
+      if (sub) await send(sub, all.system);
     },
     async test() {
       const sub = await currentSub();
@@ -397,6 +489,10 @@
       }
     });
   }
-  const begin = () => { loop(); presence(); };
+  const begin = () => {
+    loop(); presence();
+    // the offer waits a moment, so it doesn't land on top of the app opening
+    setTimeout(() => { askReady = true; paintNotices(); }, 1500);
+  };
   if (document.readyState === "loading") addEventListener("DOMContentLoaded", begin); else begin();
 })();

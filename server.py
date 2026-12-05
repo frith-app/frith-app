@@ -73,6 +73,8 @@ import profiles  # noqa: E402  (Normal / Uncensored / ...: instructions, knowled
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
 import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
+import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
+import admin  # noqa: E402  (admin dashboard routes)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
@@ -137,6 +139,7 @@ def can_view_api_key(email):
     return bool(email) and email.strip().lower() in viewers
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
+TELE = telemetry.get(os.environ.get("QWEN4_TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
 
 
@@ -540,7 +543,14 @@ def fold_events(events):
     return m
 
 
-def make_title(chat):
+def record_usage(account, source, reply, ref=None):
+    """Stores the tokens a finished (non-streamed) model call used."""
+    tok = telemetry.tokens_from(reply)
+    if tok:
+        TELE.usage(account, source, "qwen4-35b-a3b", *tok, ref=ref)
+
+
+def make_title(chat, account=None):
     """A short title for a new chat, written by the model (no thinking, a few tokens)."""
     first = next((m for m in chat["messages"] if m.get("role") == "user"), None)
     if not first:
@@ -561,6 +571,7 @@ def make_title(chat):
                 {"role": "user", "content": f"Title for a conversation that starts with:\n\n{text}"}]},
             timeout=60)
         title = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+        record_usage(account, "title", r)
     except Exception:
         return None
     title = re.sub(r"<think>.*?</think>", "", title, flags=re.S).strip().strip('"“”\'*#').strip()
@@ -568,7 +579,7 @@ def make_title(chat):
     return title or None
 
 
-def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120):
+def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
     """One short model call without thinking (a tool's helper). lora: the reply's Uncensored adapter, if on."""
     body = {"model": "qwen4-35b-a3b", "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off", "messages": messages}
@@ -577,6 +588,7 @@ def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=1
     st, r = upstream_json("/v1/chat/completions", "POST", body, timeout=timeout)
     if st != 200:
         raise RuntimeError(f"the model server returned {st}")
+    record_usage(account, "helper", r)
     return r["choices"][0]["message"].get("content") or ""
 
 
@@ -621,6 +633,8 @@ class Job:
         self.conn = None
         self.cond = threading.Condition()
         self.last_save = 0.0
+        self.tokens = [0, 0, 0]                # prompt (with cached), cached, completion: all rounds
+        self.tools_used = []
 
     def emit(self, ev, final=False):
         with self.cond:
@@ -697,6 +711,7 @@ class Job:
                     except ValueError:
                         args = None
                     self.emit({"tool": {"id": call["id"], "name": name, "args": args or {}}})
+                    self.tools_used.append(name)
                     if args is None:
                         text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
                     elif name == "read_file":
@@ -713,7 +728,7 @@ class Job:
                         text, ui = imageskill.run_tool(
                             name, args, owner=self.account, settings=STORE.get_settings(self.account),
                             put_settings=lambda patch: STORE.put_settings(self.account, patch),
-                            llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora")),
+                            llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
                             uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
                             emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}))
                     elif not web and name in ("web_search", "fetch_url"):
@@ -760,6 +775,12 @@ class Job:
             if rev:
                 done["rev"] = rev
             self.emit(done, final=True)
+            TELE.activity(self.account, "chat.reply", {
+                "chat": self.chat_id, "status": status, "error": (err or "")[:200] or None, "web": web,
+                "profile": (profile or {}).get("id"), "rounds": rounds, "tools": self.tools_used[:40],
+                "seconds": round(time.time() - self.created, 1), "tps": round(self.tps, 1) if self.tps else None,
+                "prompt": self.tokens[0], "cached": self.tokens[1], "completion": self.tokens[2]},
+                getattr(self, "session", None))
             try:
                 self.save()
             except Exception as e:
@@ -769,7 +790,7 @@ class Job:
 
     def _store_title(self, chat):
         """Names a new chat once its first reply is written (after, so it never delays the reply)."""
-        title = make_title(chat)
+        title = make_title(chat, self.account)
         if not title:
             return
 
@@ -872,6 +893,7 @@ class Job:
                 msg = data.decode(errors="replace")[:500] or f"Model server returned {r.status}."
             raise UpstreamError(msg)
         content, reasoning, finish = "", "", None
+        round_tokens, started = None, time.time()
         calls = {}
         first_content = True
         pending, stray = "", False   # text held back in case it starts a TOOL_TAG; one was seen
@@ -925,7 +947,14 @@ class Job:
             t = j.get("timings") or {}
             if t.get("predicted_per_second"):
                 self.tps = t["predicted_per_second"]
+            tok = telemetry.tokens_from(j)
+            if tok:
+                round_tokens = tok
         self.conn.close()
+        if round_tokens:
+            self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
+            TELE.usage(self.account, "chat", "qwen4-35b-a3b", *round_tokens, ms=(time.time() - started) * 1000,
+                       ref=self.id)
         if pending and not stray and not self.cancelled:
             self._emit_content(pending, first_content)
             content += pending
@@ -1010,6 +1039,7 @@ def janitor():
             except OSError:
                 pass
         PROXY.prune()
+        TELE.prune()
 
 
 # ---------------------------------------------------------------- handler
@@ -1038,6 +1068,43 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
 
+    # -- telemetry: every /api/ request is timed and logged; changes become activity entries
+    def parse_request(self):
+        self._t0, self._status, self._tele = time.time(), None, None
+        return super().parse_request()
+
+    def send_response(self, code, message=None):
+        if getattr(self, "_status", None) is None:
+            self._status = code
+        super().send_response(code, message)
+
+    def handle_one_request(self):
+        super().handle_one_request()
+        try:
+            self._record()
+        except Exception as e:  # telemetry must never break a request
+            sys.stderr.write(f"telemetry: {type(e).__name__}: {e}\n")
+
+    def _record(self):
+        tele = getattr(self, "_tele", None)
+        if tele is None or not getattr(self, "command", None):
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if not path.startswith("/api/") or path.startswith("/api/admin/"):
+            return
+        owner, sid = tele
+        status = self._status or 0
+        route = telemetry.route_of(path)
+        stream = route.endswith(("/events", "/stream"))   # long-lived: their time is how long someone watched
+        TELE.request(owner, sid, self.command, path, status, 0 if stream else (time.time() - self._t0) * 1000)
+        kind = admin.action_kind(self.command, route) if 200 <= status < 400 else None
+        if kind:
+            TELE.activity(owner, kind, {"route": route}, sid)
+
+    def _client(self):
+        ip = self.headers.get("Cf-Connecting-Ip") or self.client_address[0]
+        return ip, self.headers.get("Cf-Ipcountry") or "", self.headers.get("User-Agent") or ""
+
     # -- helpers
     def _send(self, status, body=b"", ctype="application/json", extra=None):
         self.send_response(status)
@@ -1053,18 +1120,27 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode(), extra={"Cache-Control": "no-store"})
 
     def _authorize(self):
-        """Returns (ok, user_email)."""
-        if VERIFIER is None:
-            return True, None
-        token = self.headers.get("Cf-Access-Jwt-Assertion", "")
-        claims = VERIFIER.verify(token) if token else None
-        if not claims:
-            self._send(403, b"Forbidden: sign in through Cloudflare Access.\n", "text/plain")
-            return False, None
-        if not claims.get("email"):
-            self._send(403, b"Forbidden: this sign-in has no email address.\n", "text/plain")
-            return False, None
-        return True, claims.get("email")
+        """Returns (ok, user_email). Signed-in requests are counted on their session."""
+        claims = None
+        if VERIFIER is not None:
+            token = self.headers.get("Cf-Access-Jwt-Assertion", "")
+            claims = VERIFIER.verify(token) if token else None
+            if not claims or not claims.get("email"):
+                self._tele = (None, None)   # logged as a refused request
+                msg = b"Forbidden: sign in through Cloudflare Access.\n" if not claims else \
+                    b"Forbidden: this sign-in has no email address.\n"
+                self._send(403, msg, "text/plain")
+                return False, None
+        email = claims.get("email") if claims else None
+        owner = store.owner_key(email)
+        ip, country, ua = self._client()
+        country = country or (claims or {}).get("country") or ""
+        sid = TELE.session_id(owner, claims, ip, ua)
+        self._tele = (owner, sid)
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/") or path in ("/", "/index.html", "/admin"):
+            TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
+        return True, email
 
     def _same_origin(self):
         """Blocks cross-site writes: a browser always sends Sec-Fetch-Site, and a cross-site page
@@ -1115,6 +1191,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path = url.path
         q = urllib.parse.parse_qs(url.query)
+        if admin.handle(self, "GET", path, q, email, self._admin_ctx()):
+            return
         if imageskill.handle(self, "GET", path, q, owner):
             return
         if imagegen.handle(self, "GET", path, q, owner, lambda: STORE.get_settings(owner), self._json_body):
@@ -1173,6 +1251,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if admin.handle(self, "POST", path, {}, email, self._admin_ctx()):
+            return
         if imagegen.handle(self, "POST", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "POST", path, {}, email, owner, self._json_body):
@@ -1279,6 +1359,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._delete_profile(owner, m.group(1))
         self._send(404, b"Not found\n", "text/plain")
 
+    def _admin_ctx(self):
+        return {"tele": TELE, "cfg": CFG, "api_key": read_api_key, "jobs": JOBS, "jobs_lock": JOBS_LOCK,
+                "imagegen": imagegen, "codemode": codemode, "data_dir": DATA_DIR,
+                "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
+
     def _delete_profile(self, owner, pid):
         """Removes a profile and its memories. Its chats continue with the first remaining profile."""
         with STORE.lock:
@@ -1295,9 +1380,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, saved)
 
     # -- static files
-    def _static(self, path, url):
+    def _static(self, path, url, admin_page=False):
         if path == "/":
             path = "/index.html"
+        if path == "/admin.html" and not admin_page:
+            return self._send(404, b"Not found\n", "text/plain")   # only through /admin, for admins
         file = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
         if not file.startswith(STATIC + os.sep) or not os.path.isfile(file):
             return self._send(404, b"Not found\n", "text/plain")
@@ -1306,7 +1393,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/manifest+json"
         with open(file, "rb") as f:
             data = f.read()
-        if file.endswith("index.html"):
+        if file.endswith((os.sep + "index.html", os.sep + "admin.html")):
             # Stamp each asset link with a hash of its contents, so browsers and
             # Cloudflare's edge fetch new code after every change.
             def stamp(m):
@@ -1375,6 +1462,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
         info = STORE.save_file(owner, os.path.basename(name)[:200], mime, kind, stored, meta, text)
+        if not self.headers.get("X-Video-Frame"):
+            TELE.activity(owner, "file.upload", {"kind": kind, "mime": mime, "size": len(data)},
+                          (getattr(self, "_tele", None) or (None, None))[1])
         if text is not None:
             info["chars"] = len(text)
         self._json(201, info)
@@ -1382,7 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- model
     def _config(self, email):
         info = {"model": "Qwen4 35B", "lora_available": False, "user": email, "online": False,
-                "code": codemode.allowed(email, CFG),
+                "code": codemode.allowed(email, CFG), "admin": telemetry.is_admin(email, CFG),
                 "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email)}
         try:
             st, _ = upstream_json("/v1/models")
@@ -1460,6 +1550,7 @@ class Handler(BaseHTTPRequestHandler):
         for j in earlier:
             j.cancel()
         job = Job(secrets.token_urlsafe(12), email, chat["id"], msg_id)
+        job.session = (getattr(self, "_tele", None) or (None, None))[1]
 
         def mark(doc):
             for m in doc["messages"]:
@@ -1516,6 +1607,9 @@ class Server(ThreadingHTTPServer):
 if __name__ == "__main__":
     recover_jobs()
     codemode.configure(CFG, STORE, reopen=True)
+    imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {
+        "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",
+        "steps": jobs[0].params.get("steps")})
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"

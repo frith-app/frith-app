@@ -10,6 +10,9 @@ This works on the OpenAI API (/v1/chat/completions, /v1/completions). llama-serv
 API (/v1/messages) ignores per-request adapters, so names that need one are refused there.
 Everything else (paths, headers, streaming) passes through untouched. The proxy never
 adds the API key: llama-server still checks the caller's Authorization / x-api-key.
+Token counts of each reply are recorded for the web UI's admin dashboard (telemetry.py):
+source "api" for requests that came through Cloudflare (the public API), "code" for local
+ones (Qwen Code on this Mac).
 
 Standard library only. Config: ~/.config/qwen4/api-proxy.json (QWEN4_API_PROXY_CONFIG overrides)
   {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080",
@@ -23,8 +26,12 @@ import http.client
 import json
 import os
 import sys
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
+import telemetry  # noqa: E402  (token usage for the admin dashboard)
 
 CONFIG_PATH = os.environ.get("QWEN4_API_PROXY_CONFIG") or os.path.expanduser("~/.config/qwen4/api-proxy.json")
 MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
@@ -139,11 +146,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(413, "Request too large.")
         body = self.rfile.read(length) if length else b""
         path = urllib.parse.urlsplit(self.path).path
+        self._meter = None
+        if self.command == "POST" and getattr(self.server, "tele", None) and path.startswith("/v1/"):
+            self._meter = {"t0": time.time(), "model": None, "path": path, "tokens": None}
         if body and self.command == "POST":
             try:
                 doc = json.loads(body)
             except ValueError:
                 doc = None
+            if self._meter and isinstance(doc, dict) and isinstance(doc.get("model"), str):
+                self._meter["model"] = doc["model"][:100]
             new, err = rewrite_request(doc, cfg["models"], lora_mode(path))
             if err:
                 return self._error(400, err, anthropic=path.startswith("/v1/messages"))
@@ -178,6 +190,48 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # closing upstream below makes llama-server stop the reply
         finally:
             conn.close()
+            self._record_usage()
+
+    # -- token usage
+    def _watch(self, chunk, done=False):
+        """Feeds the reply through, keeping the token counts it reports (a JSON reply, or SSE lines)."""
+        m = self._meter
+        if not m:
+            return
+        if m.get("json") is not None:           # a whole JSON reply: parse it at the end
+            if len(m["json"]) < 8 * 2**20:
+                m["json"] += chunk
+            if done:
+                try:
+                    self._keep(telemetry.tokens_from(json.loads(m["json"])))
+                except ValueError:
+                    pass
+            return
+        buf = m.get("buf", b"") + chunk
+        lines = buf.split(b"\n")
+        m["buf"] = b"" if done else lines.pop()[-65536:]
+        for line in lines:
+            if line.startswith(b"data:") and (b'"timings"' in line or b'"usage"' in line):
+                try:
+                    self._keep(telemetry.tokens_from(json.loads(line[5:])))
+                except ValueError:
+                    pass
+
+    def _keep(self, tok):
+        if not tok:
+            return
+        old = self._meter["tokens"]
+        if old and not tok[0] and old[0]:   # Anthropic streams: input tokens first, output at the end
+            tok = (old[0], old[1], tok[2])
+        self._meter["tokens"] = tok
+
+    def _record_usage(self):
+        m = getattr(self, "_meter", None)
+        if not m or not m["tokens"]:
+            return
+        via_cloudflare = bool(self.headers.get("Cf-Ray") or self.headers.get("Cf-Connecting-Ip"))
+        self.server.tele.usage(None, "api" if via_cloudflare else "code", m["model"], *m["tokens"],
+                               ms=(time.time() - m["t0"]) * 1000, ref=m["path"])
 
     def _start(self, resp, length=None, chunked=False):
         self.send_response(resp.status, resp.reason)
@@ -196,15 +250,23 @@ class Handler(BaseHTTPRequestHandler):
         if no_body:
             self._start(resp, length=cl)
             return
+        if self._meter is not None and resp.status != 200:
+            self._meter = None
+        if self._meter is not None and "json" in (resp.getheader("Content-Type") or ""):
+            self._meter["json"] = b""
         if cl is not None:
             self._start(resp, length=cl)
             while chunk := resp.read1(65536):
                 self.wfile.write(chunk)
+                self._watch(chunk)
+            self._watch(b"", done=True)
             return
         self._start(resp, chunked=True)  # streamed replies: pass each piece on as it arrives
         while chunk := resp.read1(65536):
             self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
             self.wfile.flush()
+            self._watch(chunk)
+        self._watch(b"", done=True)
         self.wfile.write(b"0\r\n\r\n")
 
 
@@ -212,12 +274,14 @@ def make_server(host, port, cfg):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     httpd.cfg = {"models": {}, **cfg}
+    httpd.tele = None   # main() turns token recording on
     return httpd
 
 
 def main():
     cfg = load_config()
     httpd = make_server(cfg["listen"], cfg["port"], cfg)
+    httpd.tele = telemetry.get(cfg.get("telemetry_db"))
     print(f"qwen4-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
           f"[{', '.join(cfg['models']) or 'no model names'}]", flush=True)
     httpd.serve_forever()

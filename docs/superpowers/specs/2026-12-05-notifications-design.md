@@ -19,7 +19,15 @@
   on return.
 - **No push while the user is using the app.** Pages report presence (visible, focused, input in the last
   two minutes) every 20 s and on blur/hide; while any page of the account was in use in the last 45 s,
-  pushes are held back. The marks and an in-page toast ("… needs your OK") cover that case.
+  pushes are held back. The marks and an in-page notice cover that case.
+- **In-page notices, not a toast.** Each Code session waiting for an OK that isn't on screen gets a card:
+  "<title> needs your OK · <what it asks>" clamped to two lines, and a square button on the right that
+  opens it. On desktop the cards dock at the bottom of the sidebar (three at most), with a close button on
+  the card's corner on hover; where there is no sidebar column (phones, Image mode) the newest is pinned
+  under the top bar, with a "+N" count, and sits under the slide-out list. On touch screens that card is
+  swiped up to hide (a grab handle shows it can be; a short drag springs back) instead of a small close
+  button, which stays for screen readers only. A card goes when the request is answered anywhere or the session is
+  opened; closing one hides that request only (per tab), so the next request shows again.
 - **Web Push done by hand with `cryptography`** (RFC 8291 aes128gcm + RFC 8292 VAPID, ~80 lines) instead of
   pywebpush and its dependencies. Tested against the RFC 8291 example vector byte for byte.
 - **Push endpoints are allow-listed** (Apple, Google, Mozilla, Microsoft push hosts over https), so a page

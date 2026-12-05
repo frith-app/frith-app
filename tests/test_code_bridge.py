@@ -456,6 +456,25 @@ class ActivityReports(unittest.TestCase):
         self.assertEqual([r[0] for r in self.reports], ["running", "waiting", "running", "done"])
         self.assertEqual(self.reports[-1][1], "All tests pass.")
 
+    def test_answer_from_the_page_clears_waiting(self):
+        """Working again as soon as the page's answer is accepted, without waiting for the daemon."""
+        self.hub.prompt("s1", "hello")
+        self.fake.perm("r1", shell_call("make test"))
+        self.assertTrue(wait_for(lambda: self.reports and self.reports[-1][0] == "waiting"))
+        self.assertTrue(self.hub.answer("s1", "r1", True, "me@x"))
+        self.assertEqual(self.reports[-1][0], "running")
+        self.fake.push("permission_resolved", {"requestId": "r1", "outcome": {"outcome": "selected", "optionId": "proceed_once"}})
+        time.sleep(0.15)
+        self.assertEqual([r[0] for r in self.reports], ["running", "waiting", "running"])   # said once
+
+    def test_mode_change_that_approves_clears_waiting(self):
+        self.hub.prompt("s1", "hello")
+        self.fake.perm("r1", shell_call("make test"))
+        self.assertTrue(wait_for(lambda: self.reports and self.reports[-1][0] == "waiting"))
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.assertTrue(self.fake.votes)                     # full access approved it
+        self.assertEqual(self.reports[-1][0], "running")
+
     def test_auto_approved_edits_do_not_wait(self):
         self.fake.perm("r2", edit_call(self.P + "/a.txt"))
         self.assertTrue(wait_for(lambda: self.fake.votes))
@@ -481,6 +500,8 @@ class ActivityReports(unittest.TestCase):
             try:
                 hub.open("s1", P)
                 self.assertEqual(got, ["waiting"])      # still waiting after a restart; the old turn isn't news
+                hub.answer("s1", "r7", True, "me@x")    # the turn began before the restart: still working
+                self.assertEqual(got, ["waiting", "running"])
             finally:
                 hub.close_all()
                 fake.close()

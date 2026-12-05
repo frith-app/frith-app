@@ -6,8 +6,9 @@ Tools (beside imagegen's generate_image / list_loras / civitai_search / add_lora
   matched, unknown tags flagged) and ordered the way Illustrious prompts usually are.
 - queue_images: adds one or more render tasks to the Image-mode queue and returns at once.
 - image_queue: this account's queue (status), or cancel some or all of it.
-- image_settings: reads or changes the account's default size, steps, CFG, sampler, negative prompt and LoRAs
-  (with weights). These are the same settings Image mode shows, and generate_image uses them too.
+- image_settings: reads or changes the account's image model, and that model's default size, steps, CFG, sampler,
+  negative prompt and LoRAs (with weights). These are the same settings Image mode shows, and generate_image uses
+  them too. Models that take plain-language prompts (FLUX.2) skip the Danbooru step: descriptions are the prompt.
 - remove_lora: takes a LoRA off the account's list (only when the user asks).
 """
 import difflib
@@ -28,6 +29,10 @@ MAX_TASKS = 8
 MAX_IMAGES = 16          # per queue_images call
 SETTABLE = ("width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "loras")
 
+
+CIVITAI_HINT = (" A LoRA from a Civitai link can go straight into generate_image or queue_images: put the link "
+                "in a loras item's civitai field. It is downloaded first and its trigger word added for you, so "
+                "don't open or search the page.")
 SYSTEM_PROMPT = (
     " Image skill: generate_image draws one picture and waits for it. For several pictures, variations or a batch, "
     "use queue_images: it adds tasks to the image queue and returns at once; the pictures appear in this chat and in "
@@ -35,12 +40,34 @@ SYSTEM_PROMPT = (
     "Danbooru tags, not sentences: to turn a description into tags call danbooru_prompt (or give queue_images a "
     "description), then show or use the tags it returns. image_settings reads and changes the user's default size, "
     "steps, sampler, negative prompt and LoRAs with their weights; change settings, cancel jobs or remove LoRAs "
-    "only when the user asks.")
+    "only when the user asks." + CIVITAI_HINT)
+SYSTEM_PROMPT_NATURAL = (
+    " Image skill: generate_image draws one picture and waits for it. For several pictures, variations or a batch, "
+    "use queue_images: it adds tasks to the image queue and returns at once; the pictures appear in this chat and in "
+    "Image mode's gallery as they finish, and image_queue checks or cancels them. The user's image model ({name}) "
+    "understands plain-English descriptions, so write prompts as sentences (no Danbooru tags; danbooru_prompt is "
+    "only for tag-based models). image_settings reads and changes the user's image model, default size, steps and "
+    "LoRAs with their weights; change settings, switch models, cancel jobs or remove LoRAs only when the user asks."
+    + CIVITAI_HINT)
+
+
+def _model(settings):
+    return imagegen.get_model(imagegen.settings_model((settings or {}).get("image"))) or {}
+
+
+def system_prompt(settings=None):
+    m = _model(settings)
+    if m.get("prompt") == "natural":
+        return SYSTEM_PROMPT_NATURAL.format(name=imagegen.model_label(m))
+    return SYSTEM_PROMPT
 
 LORA_ITEM = {"type": "object", "properties": {
     "name": {"type": "string", "description": "Installed LoRA name (from list_loras)."},
+    "civitai": {"type": "string", "description": "Instead of name: the civitai.com link of a LoRA that isn't "
+                                                 "installed (from civitai_search or a link the user gave); it is "
+                                                 "downloaded before the images are queued."},
     "weight": {"type": "number", "minimum": -2, "maximum": 2, "description": "Strength; 0.6-1.0 is typical. Default: the LoRA's suggested weight."}},
-    "required": ["name"]}
+    }
 ORIENTATION = {"type": "string", "enum": ["square", "portrait", "landscape"],
                "description": "Default: the user's chosen size."}
 
@@ -66,8 +93,10 @@ TOOLS = [
                        f"{MAX_TASKS} tasks and {MAX_IMAGES} images per call. Each image takes about a minute.",
         "parameters": {"type": "object", "properties": {
             "tasks": {"type": "array", "minItems": 1, "maxItems": MAX_TASKS, "items": {"type": "object", "properties": {
-                "prompt": {"type": "string", "description": "Danbooru tags, comma-separated."},
-                "description": {"type": "string", "description": "Plain-words description, used when prompt is empty."},
+                "prompt": {"type": "string", "description": "The prompt as the user's image model takes it: Danbooru "
+                                                            "tags for tag models, plain sentences for FLUX.2."},
+                "description": {"type": "string", "description": "Plain-words description, used when prompt is empty "
+                                                                 "(turned into tags for tag models)."},
                 "negative_prompt": {"type": "string", "description": "Optional extra things to avoid."},
                 "orientation": ORIENTATION,
                 "count": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Images in this task. Default 1."},
@@ -90,16 +119,18 @@ TOOLS = [
         }}}},
     {"type": "function", "function": {
         "name": "image_settings",
-        "description": "Read the user's image settings (size, steps, CFG, sampler, scheduler, negative prompt, default "
-                       "LoRAs and weights) and the installed LoRAs; with set, change them. They apply to Image mode "
-                       "and to images made in chat. Change settings only when the user asks.",
+        "description": "Read the user's image settings (model, size, steps, CFG, sampler, scheduler, negative prompt, "
+                       "default LoRAs and weights), the installed models and LoRAs; with set, change them. They apply "
+                       "to Image mode and to images made in chat. Each model keeps its own size, steps and LoRAs; "
+                       "set model first to change another model's. Change settings only when the user asks.",
         "parameters": {"type": "object", "properties": {
             "set": {"type": "object", "description": "Only the fields to change.", "properties": {
+                "model": {"type": "string", "description": "Switch to this installed model (id from models)."},
                 "orientation": ORIENTATION,
                 "width": {"type": "integer", "description": "Multiple of 64, 512-2048."},
                 "height": {"type": "integer", "description": "Multiple of 64, 512-2048."},
-                "steps": {"type": "integer", "minimum": 1, "maximum": 60},
-                "cfg": {"type": "number", "minimum": 1, "maximum": 15},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 60, "description": "FLUX.2 klein: 4."},
+                "cfg": {"type": "number", "minimum": 1, "maximum": 15, "description": "FLUX.2 klein: 1."},
                 "sampler": {"type": "string"},
                 "scheduler": {"type": "string"},
                 "negative": {"type": "string", "description": "The whole default negative prompt."},
@@ -348,29 +379,25 @@ def _loras(items, installed):
     return out
 
 
-def _current(settings, installed):
-    cur = dict(imagegen.DEFAULTS, **{k: v for k, v in (settings.get("image") or {}).items() if k in imagegen.DEFAULTS})
-    cur["loras"] = [l for l in cur.get("loras") or [] if isinstance(l, dict) and l.get("name") in installed]
+def _current(settings, installed, model_id=None):
+    """The account's settings for its current model (or model_id), LoRAs limited to ones that fit it."""
+    cur = imagegen.model_settings(settings.get("image"), model_id)
+    fam = (imagegen.get_model(cur["model"]) or {}).get("loras")
+    cur["loras"] = [l for l in cur.get("loras") or [] if isinstance(l, dict) and l.get("name") in installed
+                    and installed[l["name"]].get("family") == fam]
     return cur
 
 
-def _sized(w, h, orientation):
-    long_side, short_side = max(w, h), min(w, h)
-    if orientation == "square":
-        w = h = 1280 if long_side >= 1280 else long_side
-    elif orientation == "portrait" and w >= h:
-        w, h = (1088, 1472) if w == h else (short_side, long_side)
-    elif orientation == "landscape" and h >= w:
-        w, h = (1472, 1088) if w == h else (long_side, short_side)
-    return w, h
+def _sized(w, h, orientation, model_id=None):
+    m = imagegen.get_model(model_id) or imagegen.get_model(imagegen.LEGACY_MODEL) or {"sizes": imagegen.SDXL_SIZES}
+    return imagegen.sized(m, w, h, orientation)
 
 
 def _queue_seconds(acct):
-    """Rough seconds of work queued ahead (all accounts), from the service's running step estimate."""
+    """Rough seconds of work queued ahead (all accounts), from the service's running step estimates."""
     svc = imagegen.SERVICE
     with svc.cond:
-        return sum(j.params["steps"] * imagegen.SAMPLER_COST.get(j.params["sampler"], 1) * svc.avg_step_s
-                   * (1 if j.status == "queued" else max(0.1, 1 - j.step / max(j.params["steps"], 1)))
+        return sum(svc.job_seconds(j.params, j.step if j.status == "running" else 0)
                    for j in svc.jobs if j.status in ("queued", "running"))
 
 
@@ -380,7 +407,7 @@ def _mins(s):
 
 # ---------------------------------------------------------------- tools
 def run_tool(name, args, owner, settings, put_settings=None, llm=None, uncensored=False, web=True,
-             should_stop=None, emit=None):
+             should_stop=None, emit=None, links=None):
     """Returns (text_for_model, ui_info). put_settings(patch) saves the account's settings;
     llm(messages, max_tokens) -> text runs a short model call."""
     acct = (owner or "local").strip().lower()
@@ -396,7 +423,7 @@ def run_tool(name, args, owner, settings, put_settings=None, llm=None, uncensore
                                      "unknown": r["unknown"], "checked": r["checked"],
                                      "summary": f"{len(r['tags'])} tags" + (" · checked" if r["checked"] else "")}
         if name == "queue_images":
-            return _queue(acct, args, settings, llm, uncensored, web, emit)
+            return _queue(acct, args, settings, llm, uncensored, web, emit, should_stop, links)
         if name == "image_queue":
             return _image_queue(acct, args)
         if name == "image_settings":
@@ -436,7 +463,7 @@ def _prompt_text(r):
     return text
 
 
-def _queue(acct, args, settings, llm, uncensored, web, emit):
+def _queue(acct, args, settings, llm, uncensored, web, emit, should_stop=None, links=None):
     tasks = args.get("tasks")
     if isinstance(tasks, dict):
         tasks = [tasks]
@@ -446,6 +473,7 @@ def _queue(acct, args, settings, llm, uncensored, web, emit):
         raise ImageError(f"At most {MAX_TASKS} tasks at a time.")
     installed = _installed(acct)
     base = _current(settings, installed)
+    natural = (imagegen.get_model(base["model"]) or {}).get("prompt") == "natural"
     plans, total = [], 0
     for n, t in enumerate(tasks, 1):
         if not isinstance(t, dict):
@@ -455,11 +483,22 @@ def _queue(acct, args, settings, llm, uncensored, web, emit):
         if total > MAX_IMAGES:
             raise ImageError(f"At most {MAX_IMAGES} images per call; queue the rest after these.")
         named = isinstance(t.get("loras"), list)       # LoRAs picked for this task, not the user's defaults
-        loras = _loras(t["loras"], installed) if named else base["loras"]
+        if named:   # Civitai ones are downloaded first, the chat step showing which and how far along
+            items = imagegen.fetch_tool_loras(acct, t["loras"], (imagegen.get_model(base["model"]) or {}).get("loras"),
+                                              links, web, emit, should_stop)
+            if items is None:
+                return "Stopped before anything was queued.", {"ok": False, "error": "cancelled"}
+            installed = _installed(acct)      # a download may have just added one
+        loras = _loras(items, installed) if named else base["loras"]
         prompt, note = str(t.get("prompt") or "").strip(), None
+        if prompt and named:
+            prompt = imagegen.with_trigger_words(prompt, items, acct)
         if not prompt:
             if not str(t.get("description") or "").strip():
                 raise ImageError(f"Task {n} needs a prompt or a description.")
+        if not prompt and natural:     # this model reads plain language: the description is the prompt
+            prompt = str(t["description"]).strip()
+        elif not prompt:
             if llm is None:
                 raise ImageError("Give each task a prompt of tags.")
             if emit:
@@ -468,7 +507,7 @@ def _queue(acct, args, settings, llm, uncensored, web, emit):
                     if named and l["weight"] > 0 and installed[l["name"]].get("trigger_words")]
             r = tagify(t["description"], llm, keep=trig, sfw=not uncensored, check=web)
             prompt, note = r["prompt"], r
-        w, h = _sized(base["width"], base["height"], t.get("orientation"))
+        w, h = _sized(base["width"], base["height"], t.get("orientation"), base["model"])
         p = {"prompt": prompt, "width": w, "height": h, "loras": loras, "seed": t.get("seed", -1),
              "negative": ",".join(x for x in (base["negative"], str(t.get("negative_prompt") or "")) if x.strip()),
              "sfw": False if uncensored else base["sfw"]}
@@ -488,12 +527,16 @@ def _queue(acct, args, settings, llm, uncensored, web, emit):
                      + (f" [tags written from the description; not on Danbooru: {', '.join(note['unknown'])}]"
                         if note and note["unknown"] else ""))
     svc = imagegen.SERVICE
-    own = sum(p["steps"] * imagegen.SAMPLER_COST.get(p["sampler"], 1) * svc.avg_step_s * c for p, c, _ in plans)
+    own = sum(svc.job_seconds(p) * c for p, c, _ in plans)
     text = (f"Queued {len(jobs)} image{'s' if len(jobs) > 1 else ''} (job ids {', '.join(j['id'] for j in jobs)}). "
             f"They render one at a time and show up in this chat and in Image mode's gallery as they finish: "
             f"{_mins(ahead + own)} in all" + (f", after {_mins(ahead)} of work already queued" if ahead > 30 else "")
             + ".\n" + "\n".join(lines))
-    return text, {"ok": True, "jobs": jobs, "summary": f"{len(jobs)} image{'s' if len(jobs) > 1 else ''} queued"}
+    labels = []
+    for params, _, _ in plans:
+        labels += [l for l in imagegen.lora_labels(params["loras"], acct) if l not in labels]
+    return text, {"ok": True, "jobs": jobs, "loras": labels,
+                  "summary": f"{len(jobs)} image{'s' if len(jobs) > 1 else ''} queued"}
 
 
 def _image_queue(acct, args):
@@ -534,32 +577,43 @@ def _image_queue(acct, args):
 
 def _image_settings(acct, args, settings, put_settings):
     installed = _installed(acct)
+    img = dict(settings.get("image") or {})
     cur = _current(settings, installed)
     changes = args.get("set")
+    changed = []
     if changes:
         if not isinstance(changes, dict):
             raise ImageError("set must be an object of fields to change.")
         if put_settings is None:
             raise ImageError("Settings can't be changed here.")
+        if changes.get("model"):
+            mid = _match_model(changes["model"])
+            if mid != cur["model"]:
+                img = imagegen.switch_model(img, mid)
+                changed.append("model")
+                cur = _current({"image": img}, installed)
+        m = imagegen.get_model(cur["model"])
         new = dict(cur)
         samplers, schedulers = imagegen.sampler_options()
         if changes.get("orientation"):
-            new["width"], new["height"] = _sized(new["width"], new["height"], changes["orientation"])
+            new["width"], new["height"] = _sized(new["width"], new["height"], changes["orientation"], m["id"])
         for k in ("width", "height"):
             if changes.get(k) is not None:
                 v = int(imagegen._num(changes[k], 512, 2048, new[k], int))
                 new[k] = v // 64 * 64
-        if new["width"] * new["height"] > imagegen.MAX_PIXELS:
-            raise ImageError(f"{new['width']}×{new['height']} is too large; keep it at or under about 2.5 megapixels.")
+        max_px = m.get("max_pixels", imagegen.MAX_PIXELS)
+        if new["width"] * new["height"] > max_px:
+            raise ImageError(f"{new['width']}×{new['height']} is too large; keep it at or under about "
+                             f"{max_px / 1e6:.1f} megapixels.")
         if changes.get("steps") is not None:
-            new["steps"] = int(imagegen._num(changes["steps"], 1, 60, new["steps"], int))
+            new["steps"] = int(imagegen._num(changes["steps"], 1, m.get("max_steps", 60), new["steps"], int))
         if changes.get("cfg") is not None:
-            new["cfg"] = round(imagegen._num(changes["cfg"], 1.0, 15.0, new["cfg"]), 2)
+            new["cfg"] = round(imagegen._num(changes["cfg"], 1.0, m.get("max_cfg", 15.0), new["cfg"]), 2)
         if changes.get("sampler") is not None:
             if changes["sampler"] not in samplers:
                 raise ImageError(f"Unknown sampler. Choose from: {', '.join(samplers)}.")
             new["sampler"] = changes["sampler"]
-        if changes.get("scheduler") is not None:
+        if changes.get("scheduler") is not None and m["kind"] != "flux2":
             if changes["scheduler"] not in schedulers:
                 raise ImageError(f"Unknown scheduler. Choose from: {', '.join(schedulers)}.")
             new["scheduler"] = changes["scheduler"]
@@ -569,21 +623,33 @@ def _image_settings(acct, args, settings, put_settings):
             new["quality_tags"] = bool(changes["quality_tags"])
         if changes.get("loras") is not None:
             new["loras"] = _loras(changes["loras"], installed)
-        img = dict(settings.get("image") or {})  # keeps Image mode's own keys (prompt, count, seed choice)
-        img.update({k: new[k] for k in SETTABLE})
+            wrong = [l["name"][:-12] for l in new["loras"] if installed[l["name"]].get("family") != m.get("loras")]
+            if wrong:
+                raise ImageError(f"Not for {imagegen.model_label(m)}: {', '.join(wrong)}. Its LoRAs must be "
+                                 f"{(imagegen.LORA_FAMILIES.get(m.get('loras')) or {}).get('label', '')} LoRAs.")
+        img.update({k: new[k] for k in SETTABLE})   # keeps Image mode's own keys (prompt, count, seed choice)
+        img["model"] = m["id"]
         put_settings({"image": img})
-        changed = [k for k in SETTABLE if new[k] != cur[k]]
+        changed += [k for k in SETTABLE if new[k] != cur[k]]
         cur = new
-    out = {k: cur[k] for k in SETTABLE}
+    m = imagegen.get_model(cur["model"])
+    out = {"model": cur["model"], "model_name": imagegen.model_label(m),
+           "prompt_style": "plain sentences" if m.get("prompt") == "natural" else "Danbooru tags"}
+    out.update({k: cur[k] for k in SETTABLE})
     out["loras"] = [{"name": l["name"][:-12], "weight": l["weight"],
                      "trigger_words": installed[l["name"]].get("trigger_words", [])[:6]} for l in cur["loras"]]
     out["installed_loras"] = [{"name": k[:-12], "title": l.get("title"), "base_model": l.get("base_model"),
                                "suggested_weight": l.get("weight", 1.0),
-                               "trigger_words": (l.get("trigger_words") or [])[:6]} for k, l in installed.items()]
-    out["size_presets"] = [f"{n} {w}×{h}" for n, w, h in imagegen.SIZE_PRESETS]
+                               "trigger_words": (l.get("trigger_words") or [])[:6]}
+                              for k, l in installed.items() if l.get("family") == m.get("loras")]
+    out["size_presets"] = [f"{n} {w}×{h}" for n, w, h in m["sizes"]]
+    out["models"] = [{"id": k, "name": imagegen.model_label(x), "about": x.get("about", "")}
+                     for k, x in imagegen.models().items()]
     if not changes:
         samplers, schedulers = imagegen.sampler_options()
-        out["samplers"], out["schedulers"] = samplers, schedulers
+        out["samplers"] = samplers
+        if m["kind"] != "flux2":
+            out["schedulers"] = schedulers
         return json.dumps(out, ensure_ascii=False), {"ok": True, "summary": _settings_line(cur)}
     text = (f"Saved: {', '.join(changed)} changed. " if changed
             else "Already set that way (an earlier change in this chat may have done it); nothing to change. ") \
@@ -593,8 +659,23 @@ def _image_settings(acct, args, settings, put_settings):
     return text, ui
 
 
+def _match_model(name):
+    """An installed model's id from an id, a name or 'name version' as the model wrote it."""
+    ms = imagegen.models()
+    n = str(name or "").strip().lower()
+    if n in ms:
+        return n
+    for k, m in ms.items():
+        label = imagegen.model_label(m).lower()
+        if n in (label, m["name"].lower(), label.replace(" ", "-")) or (len(n) > 3 and n in label):
+            return k
+    raise ImageError(f"No image model called {name!r}. Installed: "
+                     + "; ".join(f"{k} ({imagegen.model_label(m)})" for k, m in ms.items()) + ".")
+
+
 def _settings_line(s):
-    line = f"{s['width']}×{s['height']} · {s['steps']} steps · CFG {s['cfg']}"
+    m = imagegen.get_model(s.get("model")) or {"name": "", "version": ""}
+    line = f"{imagegen.model_label(m)} · {s['width']}×{s['height']} · {s['steps']} steps · CFG {s['cfg']}"
     if s["loras"]:
         line += " · " + ", ".join(f"{l['name'][:-12]} {l['weight']}" for l in s["loras"])
     return line

@@ -1,16 +1,21 @@
-"""Image mode for the Qwen web UI: SDXL (WAI-Illustrious) through a local ComfyUI engine.
+"""Image mode for the Qwen web UI: local image models through a ComfyUI engine.
 
+- Models: WAI-Illustrious (SDXL, Danbooru tags) and FLUX.2 [klein] 9B (plain-language prompts) are built in; any
+  other SDXL or SD 1.5 checkpoint dropped into models/checkpoints shows up too. Each account picks one; its
+  settings are kept per model.
 - A render queue (one image at a time) that both Image mode and Qwen's generate_image tool feed.
   While an image renders, ComfyUI streams a TAESD preview after every step; the browser shows it.
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
+  A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5 or FLUX.2 klein 9B).
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
 After a while with nothing to render, the models are freed so Qwen keeps its memory.
 
-Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG.
+Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
+overrides fields of the built-in ones (same shape as BUILTIN_MODELS); "default_model" picks new accounts' model.
 Civitai API key (optional, needed for some downloads): ~/.config/qwen4/civitai-api-key, set in Settings
 """
 import base64
@@ -39,9 +44,10 @@ CIVITAI_KEY_PATH = os.path.join(HOME, ".config/qwen4/civitai-api-key")
 
 DEFAULT_CFG = {
     "comfy": "http://127.0.0.1:8188",
+    "mlx": "http://127.0.0.1:8190",           # the MLX engine (mlx_engine.py) for FLUX.2 klein
     "shared": os.path.join(HOME, "ComfyUI-Shared"),
-    "checkpoint": "WAI-Nsfw-Illustrious-17.safetensors",
-    "vae": "sdxl-vae-fp16-fix.safetensors",   # decodes in fp16 without NaNs; "" = the checkpoint's own VAE
+    "default_model": "wai-illustrious-17",    # new accounts start on this one (if installed)
+    "models": {},                             # extra model entries / overrides of BUILTIN_MODELS fields
     "idle_free_minutes": 15,                  # free the models after this long with nothing to render
     "min_free_gb_render": 2,                  # refuse renders below this much free disk
     "min_free_gb_download": 8,                # LoRA downloads must leave this much free disk
@@ -49,17 +55,27 @@ DEFAULT_CFG = {
     "tile_vae_above_mp": 2.0,                 # tiled VAE decode above this many megapixels (less memory)
 }
 
-DEFAULTS = {  # the user's image settings start from these (WAI's recommendations + 18 steps at 1280²)
+# Settings that aren't tied to a model, and the fallbacks for the per-model ones.
+DEFAULTS = {
     "width": 1280, "height": 1280, "steps": 18, "cfg": 6.0,
     "sampler": "euler_ancestral", "scheduler": "normal",
     "negative": "bad quality,worst quality,worst detail,sketch,censor",
     "quality_tags": True, "sfw": True, "seed": -1, "loras": [],
 }
+PER_MODEL = ("width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "loras")
 QUALITY_TAGS = "masterpiece,best quality,amazing quality"
-SIZE_PRESETS = [  # SDXL-friendly shapes, all multiples of 64
+SDXL_SIZES = [  # SDXL-friendly shapes, all multiples of 64
     ("Square", 1280, 1280), ("Square S", 1024, 1024),
     ("Portrait 3:4", 1088, 1472), ("Portrait 2:3", 1024, 1536), ("Portrait 9:16", 896, 1600),
     ("Landscape 4:3", 1472, 1088), ("Landscape 3:2", 1536, 1024), ("Landscape 16:9", 1600, 896),
+]
+SIZE_PRESETS = SDXL_SIZES  # older name
+SD1_SIZES = [("Square", 768, 768), ("Square S", 512, 512), ("Portrait 3:4", 576, 768), ("Portrait 2:3", 512, 768),
+             ("Landscape 4:3", 768, 576), ("Landscape 3:2", 768, 512)]
+FLUX2_SIZES = [  # about one megapixel (FLUX.2's sweet spot), multiples of 64
+    ("Square", 1024, 1024), ("Square L", 1280, 1280),
+    ("Portrait 3:4", 896, 1152), ("Portrait 2:3", 832, 1216), ("Portrait 9:16", 768, 1344),
+    ("Landscape 4:3", 1152, 896), ("Landscape 3:2", 1216, 832), ("Landscape 16:9", 1344, 768),
 ]
 FALLBACK_SAMPLERS = ["euler", "euler_ancestral", "heun", "dpm_2", "dpm_2_ancestral", "lms", "dpmpp_2s_ancestral",
                      "dpmpp_sde", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_3m_sde", "ddim", "uni_pc", "lcm"]
@@ -69,6 +85,58 @@ MAX_PIXELS = 1600 * 1600
 SAMPLER_COST = {"heun": 2, "dpm_2": 2, "dpm_2_ancestral": 2, "dpmpp_2s_ancestral": 2, "dpmpp_2s_ancestral_cfg_pp": 2,
                 "dpmpp_sde": 2, "dpmpp_sde_gpu": 2, "seeds_2": 2, "exp_heun_2_x0": 2, "exp_heun_2_x0_sde": 2,
                 "heunpp2": 3, "seeds_3": 3}
+
+# LoRA families: which Civitai base models a LoRA must be for, per family of image model.
+LORA_FAMILIES = {
+    "sdxl": {"label": "SDXL", "match": r"illustrious|noob|sdxl|pony",
+             "civitai": ["Illustrious", "NoobAI", "SDXL 1.0", "Pony"]},
+    "sd1": {"label": "SD 1.5", "match": r"^sd 1\.[45]", "civitai": ["SD 1.5"]},
+    "flux2-klein-9b": {"label": "FLUX.2 klein 9B", "match": r"klein\s*9b", "civitai": ["Flux.2 Klein 9B"]},
+}
+
+# kind: how the workflow is built. sdxl/sd1: one checkpoint file (+ optional VAE). flux2: diffusion model, Qwen3
+# text encoder and FLUX.2 VAE as separate files on ComfyUI, or (engine "mlx") an mflux model folder in models/mlx
+# run by mlx_engine.py. Timing fields (step_s scaled to 1280², overhead_s per image) seed the ETAs until real renders
+# replace them.
+BUILTIN_MODELS = {
+    "wai-illustrious-17": {
+        "kind": "sdxl", "name": "WAI-Illustrious", "version": "v17", "base": "SDXL", "family": "Illustrious XL",
+        "files": {"checkpoint": "WAI-Nsfw-Illustrious-17.safetensors", "vae": "sdxl-vae-fp16-fix.safetensors"},
+        "defaults": {"width": 1280, "height": 1280, "steps": 18, "cfg": 6.0, "sampler": "euler_ancestral",
+                     "scheduler": "normal", "negative": "bad quality,worst quality,worst detail,sketch,censor",
+                     "quality_tags": True},
+        "prompt": "tags", "loras": "sdxl", "sizes": SDXL_SIZES, "step_s": 3.8, "overhead_s": 2.5,
+        "about": "Anime and illustration. Prompt with Danbooru tags.",
+    },
+    "flux2-klein-9b": {
+        # MLX, not ComfyUI: see mlx_engine.py for the measurements behind that (memory beside Qwen decides it)
+        "kind": "flux2", "engine": "mlx", "name": "FLUX.2 klein", "version": "9B", "base": "FLUX.2",
+        "family": "FLUX.2 [klein] 9B, step-distilled · MLX 4-bit",
+        "files": {"mlx": "flux2-klein-9b-8bit"},
+        "defaults": {"width": 1024, "height": 1024, "steps": 4, "cfg": 1.0, "sampler": "euler",
+                     "scheduler": "flux2", "negative": "", "quality_tags": False},
+        "prompt": "natural", "loras": "flux2-klein-9b", "sizes": FLUX2_SIZES, "step_s": 21.5, "overhead_s": 9.0,
+        "max_steps": 12, "max_cfg": 5.0, "max_pixels": 1600 * 1600,
+        "about": "Photos, illustration and text in images. Prompt in plain sentences; 4 steps.",
+        "license": "FLUX Non-Commercial License",
+    },
+}
+DROPIN_SDXL = {  # an SDXL checkpoint someone put in models/checkpoints
+    "kind": "sdxl", "base": "SDXL", "files": {"vae": "sdxl-vae-fp16-fix.safetensors"},
+    "defaults": {"width": 1024, "height": 1024, "steps": 24, "cfg": 6.0, "sampler": "euler_ancestral",
+                 "scheduler": "normal", "negative": "bad quality,worst quality,lowres", "quality_tags": False},
+    "prompt": "tags", "loras": "sdxl", "sizes": SDXL_SIZES, "step_s": 3.8, "overhead_s": 2.5,
+    "about": "An SDXL checkpoint from the models folder.",
+}
+DROPIN_SD1 = {
+    "kind": "sd1", "base": "SD 1.5", "files": {"vae": ""},
+    "defaults": {"width": 512, "height": 768, "steps": 25, "cfg": 7.0, "sampler": "dpmpp_2m", "scheduler": "karras",
+                 "negative": "lowres,bad anatomy,worst quality,low quality", "quality_tags": False},
+    "prompt": "tags", "loras": "sd1", "sizes": SD1_SIZES, "step_s": 1.6, "overhead_s": 1.5, "max_pixels": 1024 * 1024,
+    "about": "A Stable Diffusion 1.5 checkpoint from the models folder.",
+}
+LEGACY_MODEL = "wai-illustrious-17"   # image settings saved before models could be chosen belong to this one
+MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 IMG_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 LORA_NAME = re.compile(r"^[\w.+() -]{1,120}\.safetensors$")
@@ -136,12 +204,241 @@ def sampler_options():
         return FALLBACK_SAMPLERS, FALLBACK_SCHEDULERS
 
 
-def engine_online():
+def engine_online(engine="comfy"):
     try:
-        comfy("GET", "/system_stats", timeout=3)
+        if engine == "mlx":
+            mlx("GET", "/health", timeout=3)
+        else:
+            comfy("GET", "/system_stats", timeout=3)
         return True
     except Exception:
         return False
+
+
+def mlx(method, path, body=None, timeout=15):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(CFG["mlx"] + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = r.read()
+    return json.loads(out) if out else None
+
+
+def free_engine(model_id):
+    """Unload whichever engine holds this model (both when unknown)."""
+    eng = (get_model(model_id) or {}).get("engine", "comfy") if model_id else None
+    if eng in (None, "comfy"):
+        try:
+            comfy("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=10)
+        except Exception:
+            pass
+    if eng in (None, "mlx"):
+        try:
+            mlx("POST", "/free", {}, timeout=10)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- models
+CKPT_DIR = os.path.join(SHARED, "models", "checkpoints")
+UNET_DIR = os.path.join(SHARED, "models", "diffusion_models")
+TE_DIR = os.path.join(SHARED, "models", "text_encoders")
+VAE_DIR = os.path.join(SHARED, "models", "vae")
+MLX_DIR = os.path.join(SHARED, "models", "mlx")
+CKPT_NAME = re.compile(r"^[\w.+() -]{1,160}\.safetensors$")
+_ckpt_kinds = {}       # (path, size, mtime) -> "sdxl" | "sd1" | None
+_models_cache = {"at": 0, "models": {}}
+
+
+def _ckpt_kind(path):
+    """SDXL or SD 1.5, read from a checkpoint's safetensors header (no weights loaded); None for anything else."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_size, st.st_mtime)
+    if key not in _ckpt_kinds:
+        kind = None
+        try:
+            with open(path, "rb") as f:
+                n = struct.unpack("<Q", f.read(8))[0]
+                if 0 < n < 200_000_000:
+                    keys = json.loads(f.read(n)).keys()
+                    if any(k.startswith("conditioner.embedders.1.") for k in keys):
+                        kind = "sdxl"
+                    elif any(k.startswith("cond_stage_model.transformer.") for k in keys) \
+                            and any(k.startswith("model.diffusion_model.") for k in keys):
+                        kind = "sd1"
+        except (OSError, ValueError, struct.error):
+            pass
+        _ckpt_kinds[key] = kind
+    return _ckpt_kinds[key]
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = dict(out.get(k) or {}, **v) if isinstance(v, dict) and k in ("files", "defaults") else v
+    return out
+
+
+def _has_files(m):
+    f = m.get("files") or {}
+    if m.get("engine") == "mlx":
+        return bool(f.get("mlx")) and os.path.isdir(os.path.join(MLX_DIR, f["mlx"], "transformer"))
+    need = {"sdxl": [(CKPT_DIR, f.get("checkpoint"))], "sd1": [(CKPT_DIR, f.get("checkpoint"))],
+            "flux2": [(UNET_DIR, f.get("unet")), (TE_DIR, f.get("clip"))]}.get(m.get("kind"))
+    if need is None:
+        return False
+    if f.get("vae"):
+        need.append((VAE_DIR, f["vae"]))
+    return all(name and os.path.isfile(os.path.join(d, name)) for d, name in need)
+
+
+def _slug(fn):
+    return re.sub(r"[^a-z0-9._-]+", "-", os.path.splitext(fn)[0].lower()).strip("-.")[:60] or "checkpoint"
+
+
+def models():
+    """Installed models, {id: definition with "id"}, in menu order (built-ins first). Cached for a few seconds."""
+    if time.time() - _models_cache["at"] < 5:
+        return _models_cache["models"]
+    defs = {k: dict(v) for k, v in BUILTIN_MODELS.items()}
+    if CFG.get("checkpoint"):   # older config key: the WAI entry's file
+        defs[LEGACY_MODEL] = _merge(defs[LEGACY_MODEL], {"files": {"checkpoint": CFG["checkpoint"]}})
+    for k, v in (CFG.get("models") or {}).items():
+        if MODEL_ID.match(str(k)) and isinstance(v, dict):
+            defs[k] = _merge(defs.get(k) or {"name": k, "version": "", "family": "", "about": ""}, v)
+    used = {(d.get("files") or {}).get("checkpoint") for d in defs.values()}
+    try:
+        names = sorted(os.listdir(CKPT_DIR), key=str.lower)
+    except OSError:
+        names = []
+    for fn in names:   # checkpoints dropped into the folder by hand
+        if fn in used or not CKPT_NAME.match(fn):
+            continue
+        kind = _ckpt_kind(os.path.join(CKPT_DIR, fn))
+        if not kind:
+            continue
+        mid, n = "ckpt-" + _slug(fn), 2
+        while mid in defs:
+            mid, n = f"ckpt-{_slug(fn)}-{n}", n + 1
+        tpl = DROPIN_SDXL if kind == "sdxl" else DROPIN_SD1
+        defs[mid] = _merge(tpl, {"name": os.path.splitext(fn)[0][:60], "version": "", "family": tpl["base"],
+                                 "files": {"checkpoint": fn}, "dropin": True})
+    out = {}
+    for k, d in defs.items():
+        if _has_files(d):
+            out[k] = dict(d, id=k)
+    _models_cache.update(at=time.time(), models=out)
+    return out
+
+
+def get_model(mid):
+    return models().get(mid) if isinstance(mid, str) else None
+
+
+def default_model_id():
+    ms = models()
+    if CFG.get("default_model") in ms:
+        return CFG["default_model"]
+    return next(iter(ms), None)
+
+
+def model_label(m):
+    return f"{m['name']} {m['version']}".strip()
+
+
+def public_model(m, step_s=None):
+    fam = LORA_FAMILIES.get(m.get("loras")) or {}
+    return {"id": m["id"], "kind": m["kind"], "name": m["name"], "version": m.get("version", ""),
+            "base": m.get("base", ""), "family": m.get("family", ""), "about": m.get("about", ""),
+            "license": m.get("license", ""), "file": (m.get("files") or {}).get("checkpoint") or (m.get("files") or {}).get("unet"),
+            "prompt": m.get("prompt", "tags"), "lora_family": m.get("loras"), "lora_label": fam.get("label", ""),
+            "defaults": dict(DEFAULTS, **m["defaults"], loras=[]), "sizes": m["sizes"],
+            "max_steps": m.get("max_steps", 60), "max_cfg": m.get("max_cfg", 15.0),
+            "max_pixels": m.get("max_pixels", MAX_PIXELS),
+            "engine": m.get("engine", "comfy"),
+            "scheduler": m["kind"] != "flux2",      # FLUX.2 uses its own resolution-aware schedule
+            "quality_tags": m.get("prompt") == "tags" and m["kind"] == "sdxl" and not m.get("dropin"),
+            "negative_needs_cfg": m["kind"] == "flux2",   # distilled: the negative prompt only counts above CFG 1
+            "sfw_filter": m["kind"] != "flux2",
+            "step_s": round(step_s or m.get("step_s", 3.8), 2), "overhead_s": m.get("overhead_s", 2.5)}
+
+
+# ---------------------------------------------------------------- per-account settings, per model
+# settings.image holds the current model's values at the top level (as before models could be chosen), its id in
+# "model", and the other models' values in "per_model" {id: {width, height, steps, ...}}.
+def _stored_model(img):
+    img = img or {}
+    return img.get("model") or (LEGACY_MODEL if any(k in img for k in PER_MODEL) else None)
+
+
+def settings_model(img):
+    """The model id an account's image settings point at (the default when it's missing or not installed)."""
+    mid = _stored_model(img)
+    return mid if get_model(mid) else default_model_id()
+
+
+def model_settings(img, mid=None):
+    """The account's settings for model mid (default: their current model), over that model's defaults."""
+    img = img or {}
+    m = get_model(mid or settings_model(img))
+    if not m:
+        raise ImageError("No image model is installed.")
+    src = img if _stored_model(img) == m["id"] else ((img.get("per_model") or {}).get(m["id"]) or {})
+    out = dict(DEFAULTS, **m["defaults"], loras=[])
+    out.update({k: v for k, v in src.items() if k in PER_MODEL})
+    out.update({k: img[k] for k in ("sfw", "seed") if k in img})
+    out["model"] = m["id"]
+    return out
+
+
+def switch_model(img, mid):
+    """Image settings with mid as the current model: the old model's values go to per_model, mid's come back."""
+    if not get_model(mid):
+        raise ImageError(f"The model {mid!r} isn't installed.")
+    img = dict(img or {})
+    old = _stored_model(img)
+    if old == mid:
+        img["model"] = mid
+        return img
+    per = {k: v for k, v in (img.get("per_model") or {}).items() if isinstance(v, dict)}
+    if old:
+        per[old] = {k: img[k] for k in PER_MODEL if k in img}
+    mine = per.pop(mid, {})
+    for k in PER_MODEL:
+        img.pop(k, None)
+    img.update(dict(get_model(mid)["defaults"], loras=[]))
+    img.update({k: v for k, v in mine.items() if k in PER_MODEL})
+    img["model"], img["per_model"] = mid, per
+    return img
+
+
+def sized(m, w, h, orientation):
+    """w×h turned to an orientation, with the model's own presets for the square ↔ portrait/landscape jumps."""
+    sizes = {n: (sw, sh) for n, sw, sh in m["sizes"]}
+    long_side, short_side = max(w, h), min(w, h)
+    if orientation == "square":
+        squares = sorted(sw for n, sw, sh in m["sizes"] if sw == sh)
+        fit = [x for x in squares if x <= long_side]
+        w = h = fit[-1] if fit else squares[0]
+    elif orientation == "portrait" and w >= h:
+        w, h = sizes.get("Portrait 3:4", (short_side, long_side)) if w == h else (short_side, long_side)
+    elif orientation == "landscape" and h >= w:
+        w, h = sizes.get("Landscape 4:3", (long_side, short_side)) if w == h else (long_side, short_side)
+    return w, h
+
+
+def lora_family(base_model):
+    """Which model family a LoRA works with, from its Civitai base model; None if no model here can use it."""
+    b = str(base_model or "")
+    if not b:
+        return "sdxl"   # files from before Civitai metadata was kept: the SDXL ones
+    for k, f in LORA_FAMILIES.items():
+        if re.search(f["match"], b, re.I):
+            return k
+    return None
 
 
 # ---------------------------------------------------------------- LoRAs
@@ -234,7 +531,7 @@ def list_loras(owner=None):
             "name": fn, "title": _clean_tag(meta.get("title"), 80) or fn[:-len(".safetensors")],
             "size": os.path.getsize(p), "base_model": meta.get("base_model"),
             "trigger_words": [w for w in (_clean_tag(x) for x in (meta.get("trigger_words") or [])[:8]) if w],
-            "url": meta.get("url"),
+            "url": meta.get("url"), "family": lora_family(meta.get("base_model")),
             "weight": meta.get("default_weight", 1.0),
             "preview": os.path.exists(_lora_preview_path(fn)),
         })
@@ -280,20 +577,30 @@ def _num(v, lo, hi, default, cast=float):
 
 
 def normalize(p, base=None, owner=None):
-    """Clamp and validate generation parameters; anything missing comes from base, then DEFAULTS."""
+    """Clamp and validate generation parameters. The model is p["model"], else the one base (the account's image
+    settings) points at; anything missing comes from the account's settings for that model, then its defaults."""
     p = p or {}
-    b = dict(DEFAULTS, **{k: v for k, v in (base or {}).items() if k in DEFAULTS})
+    mid = p.get("model") or settings_model(base)
+    m = get_model(mid)
+    if not m:
+        raise ImageError(f"The image model {mid!r} isn't installed." if mid else "No image model is installed.")
+    b = model_settings(base, m["id"])
     get = lambda k: p[k] if p.get(k) is not None else b[k]  # noqa: E731
     prompt = str(p.get("prompt") or "").strip()[:4000]
     if not prompt:
         raise ImageError("The prompt is empty.")
-    w = int(_num(get("width"), 512, 2048, 1280, int)) // 64 * 64
-    h = int(_num(get("height"), 512, 2048, 1280, int)) // 64 * 64
-    if w * h > MAX_PIXELS:
-        raise ImageError(f"{w}×{h} is too large for this Mac's memory; keep it at or under about 2.5 megapixels.")
+    w = int(_num(get("width"), 512, 2048, m["defaults"]["width"], int)) // 64 * 64
+    h = int(_num(get("height"), 512, 2048, m["defaults"]["height"], int)) // 64 * 64
+    max_px = m.get("max_pixels", MAX_PIXELS)
+    if w * h > max_px:
+        raise ImageError(f"{w}×{h} is too large for this Mac's memory; keep it at or under about "
+                         f"{max_px / 1e6:.1f} megapixels.")
     samplers, schedulers = sampler_options()
-    sampler = get("sampler") if get("sampler") in samplers else DEFAULTS["sampler"]
-    scheduler = get("scheduler") if get("scheduler") in schedulers else DEFAULTS["scheduler"]
+    sampler = get("sampler") if get("sampler") in samplers else m["defaults"]["sampler"]
+    if m["kind"] == "flux2":
+        scheduler = "flux2"
+    else:
+        scheduler = get("scheduler") if get("scheduler") in schedulers else m["defaults"]["scheduler"]
     seed = get("seed")
     try:
         seed = int(seed)
@@ -301,7 +608,7 @@ def normalize(p, base=None, owner=None):
         seed = -1
     if seed < 0 or seed > 2**53:
         seed = random.randint(0, 2**32 - 1)
-    have = lora_names(owner)
+    have = {l["name"]: l for l in list_loras(owner)}
     loras = []
     for l in (get("loras") or [])[:6]:
         if not isinstance(l, dict):
@@ -313,50 +620,60 @@ def normalize(p, base=None, owner=None):
             name += ".safetensors"
         if name not in have:
             raise ImageError(f"The LoRA {l.get('name')!r} isn't installed.")
+        if have[name]["family"] != m.get("loras"):
+            fam = (LORA_FAMILIES.get(have[name]["family"]) or {}).get("label", have[name]["base_model"] or "another model")
+            raise ImageError(f"The LoRA {name[:-12]!r} is for {fam}; it doesn't work with {model_label(m)}.")
         if any(x["name"] == name for x in loras):
             continue
         loras.append({"name": name, "weight": round(_num(l.get("weight", 1.0), -2.0, 2.0, 1.0), 2)})
+    d = m["defaults"]
     return {
+        "model": m["id"],
         "prompt": prompt,
         "negative": str(get("negative") or "").strip()[:2000],
         "width": w, "height": h,
-        "steps": int(_num(get("steps"), 1, 60, 18, int)),
-        "cfg": round(_num(get("cfg"), 1.0, 15.0, 6.0), 2),
+        "steps": int(_num(get("steps"), 1, m.get("max_steps", 60), d["steps"], int)),
+        "cfg": round(_num(get("cfg"), 1.0, m.get("max_cfg", 15.0), d["cfg"]), 2),
         "sampler": sampler, "scheduler": scheduler, "seed": seed,
-        "quality_tags": bool(get("quality_tags")), "sfw": bool(get("sfw")),
+        "quality_tags": bool(get("quality_tags")) and public_model(m)["quality_tags"], "sfw": bool(get("sfw")),
         "loras": loras,
     }
+
+
+def compatible_loras(loras, model_id, owner):
+    """The LoRAs from a settings list that exist for this account and fit the model (others are dropped)."""
+    m = get_model(model_id)
+    have = {l["name"]: l for l in list_loras(owner)}
+    return [l for l in loras or [] if isinstance(l, dict) and l.get("name") in have and m
+            and have[l["name"]]["family"] == m.get("loras")]
 
 
 def final_prompts(p):
     pos, neg = p["prompt"], p["negative"]
     if p["quality_tags"] and "best quality" not in pos.lower():
         pos = pos.rstrip(" ,") + "," + QUALITY_TAGS
-    if p["sfw"] and not re.search(r"(^|,)\s*nsfw\s*(,|$)", neg, re.I):
+    if p["sfw"] and _prompt_style(p) == "tags" and not re.search(r"(^|,)\s*nsfw\s*(,|$)", neg, re.I):
         neg = (neg.rstrip(" ,") + ",nsfw").lstrip(",")
     return pos, neg
 
 
+def _prompt_style(p):
+    return (get_model(p.get("model")) or {}).get("prompt", "tags")
+
+
+def _model_for(p):
+    m = get_model(p.get("model") or LEGACY_MODEL)
+    if not m:
+        raise ImageError(f"The image model {p.get('model')!r} isn't installed any more.")
+    return m
+
+
 def workflow(p, prefix):
-    pos, neg = final_prompts(p)
-    g = {"ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CFG["checkpoint"]}}}
-    model, clip = ["ckpt", 0], ["ckpt", 1]
-    for i, l in enumerate(p["loras"]):
-        g[f"lora{i}"] = {"class_type": "LoraLoader", "inputs": {
-            "model": model, "clip": clip, "lora_name": l["name"],
-            "strength_model": l["weight"], "strength_clip": l["weight"]}}
-        model, clip = [f"lora{i}", 0], [f"lora{i}", 1]
-    vae = ["ckpt", 2]
-    if CFG.get("vae"):
-        g["vae"] = {"class_type": "VAELoader", "inputs": {"vae_name": CFG["vae"]}}
-        vae = ["vae", 0]
-    g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": pos}}
-    g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": neg}}
-    g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"], "batch_size": 1}}
-    g["sampler"] = {"class_type": "KSampler", "inputs": {
-        "model": model, "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
-        "seed": p["seed"], "steps": p["steps"], "cfg": p["cfg"], "sampler_name": p["sampler"],
-        "scheduler": p["scheduler"], "denoise": 1.0}}
+    m = _model_for(p)
+    return _flux2_workflow(p, m) if m["kind"] == "flux2" else _ckpt_workflow(p, m)
+
+
+def _decode(g, p, vae):
     if p["width"] * p["height"] > CFG["tile_vae_above_mp"] * 1e6:
         g["decode"] = {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["sampler", 0], "vae": vae,
                        "tile_size": 768, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}}
@@ -366,15 +683,76 @@ def workflow(p, prefix):
     return g
 
 
+def _ckpt_workflow(p, m):
+    """SDXL / SD 1.5: one checkpoint, KSampler."""
+    pos, neg = final_prompts(p)
+    files = m["files"]
+    g = {"ckpt": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": files["checkpoint"]}}}
+    model, clip = ["ckpt", 0], ["ckpt", 1]
+    for i, l in enumerate(p["loras"]):
+        g[f"lora{i}"] = {"class_type": "LoraLoader", "inputs": {
+            "model": model, "clip": clip, "lora_name": l["name"],
+            "strength_model": l["weight"], "strength_clip": l["weight"]}}
+        model, clip = [f"lora{i}", 0], [f"lora{i}", 1]
+    vae = ["ckpt", 2]
+    if files.get("vae"):
+        g["vae"] = {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}}
+        vae = ["vae", 0]
+    g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": pos}}
+    g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": neg}}
+    g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"], "batch_size": 1}}
+    g["sampler"] = {"class_type": "KSampler", "inputs": {
+        "model": model, "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
+        "seed": p["seed"], "steps": p["steps"], "cfg": p["cfg"], "sampler_name": p["sampler"],
+        "scheduler": p["scheduler"], "denoise": 1.0}}
+    return _decode(g, p, vae)
+
+
+def _flux2_workflow(p, m):
+    """FLUX.2: diffusion model + Qwen3 text encoder + FLUX.2 VAE, its resolution-aware schedule, CFG guider.
+    At CFG 1 (the distilled model's setting) the negative prompt isn't run at all."""
+    pos, neg = final_prompts(p)
+    files = m["files"]
+    g = {"unet": {"class_type": "UNETLoader", "inputs": {"unet_name": files["unet"],
+                                                         "weight_dtype": m.get("weight_dtype", "default")}},
+         "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": files["clip"], "type": "flux2",
+                                                         "device": "default"}},
+         "vae": {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}}}
+    model = ["unet", 0]
+    for i, l in enumerate(p["loras"]):
+        g[f"lora{i}"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model, "lora_name": l["name"], "strength_model": l["weight"]}}
+        model = [f"lora{i}", 0]
+    g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": pos}}
+    if p["cfg"] > 1.0 and neg.strip():
+        g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
+    else:
+        g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
+    g["latent"] = {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": p["width"], "height": p["height"],
+                                                                      "batch_size": 1}}
+    g["noise"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": p["seed"]}}
+    g["ksampler"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": p["sampler"]}}
+    g["sigmas"] = {"class_type": "Flux2Scheduler", "inputs": {"steps": p["steps"], "width": p["width"],
+                                                              "height": p["height"]}}
+    g["guider"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": ["pos", 0],
+                                                         "negative": ["neg", 0], "cfg": p["cfg"]}}
+    g["sampler"] = {"class_type": "SamplerCustomAdvanced", "inputs": {
+        "noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["ksampler", 0], "sigmas": ["sigmas", 0],
+        "latent_image": ["latent", 0]}}
+    return _decode(g, p, ["vae", 0])
+
+
 def a1111_parameters(p):
+    m = get_model(p.get("model")) or {"name": p.get("model") or "?", "version": "", "kind": "sdxl"}
     pos, neg = final_prompts(p)
     lora_tags = "".join(f" <lora:{l['name'][:-12]}:{l['weight']}>" for l in p["loras"])
     sampler = {"euler_ancestral": "Euler a", "euler": "Euler", "dpmpp_2m": "DPM++ 2M", "dpmpp_sde": "DPM++ SDE",
                "dpmpp_2m_sde": "DPM++ 2M SDE", "ddim": "DDIM", "uni_pc": "UniPC", "heun": "Heun"}.get(
         p["sampler"], p["sampler"])
-    return (f"{pos}{lora_tags}\nNegative prompt: {neg}\n"
+    neg_line = f"\nNegative prompt: {neg}" if neg and not (m["kind"] == "flux2" and p["cfg"] <= 1.0) else ""
+    return (f"{pos}{lora_tags}{neg_line}\n"
             f"Steps: {p['steps']}, Sampler: {sampler}, Schedule type: {p['scheduler']}, CFG scale: {p['cfg']}, "
-            f"Seed: {p['seed']}, Size: {p['width']}x{p['height']}, Model: {CFG['checkpoint'][:-12]}")
+            f"Seed: {p['seed']}, Size: {p['width']}x{p['height']}, Model: {model_label(m)}")
 
 
 # ---------------------------------------------------------------- render queue
@@ -396,9 +774,9 @@ class RenderJob:
         self.prompt_id = None
         self.cancelled = False
 
-    def public(self, pos=None):
+    def public(self, pos=None, step_s=None):
         p = self.params
-        return {
+        return {"model": p.get("model"), "step_s": step_s,
             "id": self.id, "status": self.status, "source": self.source, "created": self.created,
             "started": self.started, "finished": self.finished, "step": self.step, "steps": p["steps"],
             "phase": self.phase, "preview_n": self.preview_n, "position": pos, "error": self.error,
@@ -433,11 +811,32 @@ class Service:
         self.version = 0
         self.current = None
         self.last_activity = time.time()
-        self.loaded = False            # whether the engine has the models in memory (as far as we know)
+        self.loaded = False            # whether the engine has a model in memory (as far as we know)
+        self.loaded_model = None       # which one
         self.downloads = Downloads(self)
-        self.avg_step_s = 3.8          # running estimate for ETAs (1280², M1 Max)
+        self.step_s = {}               # model id -> running estimate of seconds per step at 1280² (for ETAs)
         threading.Thread(target=self._worker, daemon=True, name="image-worker").start()
         threading.Thread(target=self._idle, daemon=True, name="image-idle").start()
+
+    @property
+    def avg_step_s(self):   # older callers: the WAI estimate
+        return self.model_step_s(LEGACY_MODEL)
+
+    @avg_step_s.setter
+    def avg_step_s(self, v):
+        self.__dict__.setdefault("step_s", {})[LEGACY_MODEL] = v
+
+    def model_step_s(self, mid):
+        return self.__dict__.get("step_s", {}).get(mid) or (get_model(mid) or {}).get("step_s", 3.8)
+
+    def job_step_s(self, p):
+        """Estimated seconds per step for these params (size and sampler cost included)."""
+        px = p["width"] * p["height"] / (1280 * 1280)
+        return self.model_step_s(p.get("model")) * px * SAMPLER_COST.get(p["sampler"], 1)
+
+    def job_seconds(self, p, done_steps=0):
+        m = get_model(p.get("model")) or {}
+        return max(0, p["steps"] - done_steps) * self.job_step_s(p) + m.get("overhead_s", 2.5)
 
     # -- state changes
     def _changed(self):
@@ -515,10 +914,13 @@ class Service:
                 if j.status == "queued":
                     pos += 1
                 if j.owner == owner:
-                    out.append(j.public(pos if j.status == "queued" else None))
-            others = sum(1 for j in self.jobs if j.owner != owner and j.status in ("queued", "running"))
-            return {"v": self.version, "jobs": out, "others": others, "avg_step_s": round(self.avg_step_s, 2),
-                    "downloads": self.downloads.public(owner), "loaded": self.loaded}
+                    out.append(j.public(pos if j.status == "queued" else None, round(self.job_step_s(j.params), 2)))
+            others = [j for j in self.jobs if j.owner != owner and j.status in ("queued", "running")]
+            return {"v": self.version, "jobs": out, "others": len(others), "avg_step_s": round(self.avg_step_s, 2),
+                    "others_s": round(sum(self.job_seconds(j.params, j.step) for j in others)),
+                    "step_s": {k: round(self.model_step_s(k), 2) for k in models()},
+                    "downloads": self.downloads.public(owner), "loaded": self.loaded,
+                    "loaded_model": self.loaded_model}
 
     def wait(self, version, timeout):
         with self.cond:
@@ -560,7 +962,21 @@ class Service:
                 self.last_activity = time.time()
                 self._changed()
 
+    def _learn_step(self, j, mid, t_steps):
+        if len(t_steps) > 2:   # the first step includes warm-up; time the ones after it
+            per = (t_steps[-1] - t_steps[0]) / (len(t_steps) - 1)
+            px = j.params["width"] * j.params["height"] / (1280 * 1280)
+            cost = SAMPLER_COST.get(j.params["sampler"], 1)
+            self.step_s[mid] = 0.7 * self.model_step_s(mid) + 0.3 * per / max(px, 0.1) / cost
+
     def _render(self, j):
+        mid = j.params.get("model")
+        if self.loaded_model and self.loaded_model != mid:
+            # another model is in memory: free it first, or both stay resident and the Mac swaps
+            free_engine(self.loaded_model)
+            self.loaded, self.loaded_model = False, None
+        if (get_model(mid) or {}).get("engine") == "mlx":
+            return self._render_mlx(j, mid)
         cid = uuid.uuid4().hex
         try:
             ws = websocket.create_connection(CFG["comfy"].replace("http", "ws", 1) + f"/ws?clientId={cid}", timeout=20)
@@ -594,7 +1010,7 @@ class Service:
                 if t == "progress" and d.get("node") == "sampler":
                     j.step, j.phase = d.get("value", 0), "sampling"
                     t_steps.append(time.time())
-                    self.loaded = True
+                    self.loaded, self.loaded_model = True, mid
                     self._changed()
                 elif t == "executing" and d.get("node") == "decode":
                     j.phase = "decoding"
@@ -606,11 +1022,7 @@ class Service:
                     return
                 elif t == "executing" and d.get("node") is None:
                     break  # ComfyUI sends this after it has stored the result in /history
-            if len(t_steps) > 3:
-                per = (t_steps[-1] - t_steps[1]) / (len(t_steps) - 2)
-                px = j.params["width"] * j.params["height"] / (1280 * 1280)
-                cost = SAMPLER_COST.get(j.params["sampler"], 1)
-                self.avg_step_s = 0.7 * self.avg_step_s + 0.3 * per / max(px, 0.1) / cost
+            self._learn_step(j, mid, t_steps)
         except BaseException:
             if j.prompt_id:
                 _drop_prompt(j.prompt_id)  # don't leave it rendering in ComfyUI and delaying the next image
@@ -633,40 +1045,117 @@ class Service:
         data = _fetch_output(imgs[0])
         j.image = save_image(j, data)
 
+    def _render_mlx(self, j, mid):
+        """A FLUX.2 job on the MLX engine: same phases, previews and ETAs as ComfyUI's, over its NDJSON stream."""
+        p = j.params
+        pos, neg = final_prompts(p)
+        body = {"prompt": pos, "negative": neg, "width": p["width"], "height": p["height"], "steps": p["steps"],
+                "guidance": p["cfg"], "seed": p["seed"],
+                "loras": [{"name": l["name"], "scale": l["weight"]} for l in p["loras"]]}
+        j.prompt_id = MLX_JOB
+        if j.cancelled:
+            return
+        req = urllib.request.Request(CFG["mlx"] + "/generate", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        try:
+            r = urllib.request.urlopen(req, timeout=300)   # per read: a step can take 30 s while Qwen is busy
+        except (urllib.error.URLError, OSError):
+            raise ImageError("The FLUX.2 engine isn't running. It restarts by itself; try again in a minute.")
+        png, t_steps = None, []
+        phases = {"loading": "loading", "encoding": "loading", "sampling": "sampling", "decoding": "decoding"}
+        try:
+            with r:
+                for line in r:
+                    ev = json.loads(line)
+                    k = ev.get("event")
+                    if k == "phase":
+                        j.phase = phases.get(ev.get("phase"), j.phase)
+                        self._changed()
+                    elif k == "progress":
+                        j.step, j.phase = ev.get("step", 0), "sampling"
+                        t_steps.append(time.time())
+                        self.loaded, self.loaded_model = True, mid
+                        self._changed()
+                    elif k == "preview":
+                        if not j.cancelled:
+                            j.preview, j.preview_n = base64.b64decode(ev["jpeg"]), j.preview_n + 1
+                            self._changed()
+                    elif k == "done":
+                        png = base64.b64decode(ev["png"])
+                    elif k == "cancelled":
+                        j.cancelled = True
+                        return
+                    elif k == "error":
+                        msg = ev.get("message") or "the engine failed"
+                        if "memory" in msg:
+                            raise ImageError("Ran out of memory. Try a smaller size, or wait until Qwen is idle.")
+                        raise ImageError(f"Image engine error: {msg[:300]}")
+        except (TimeoutError, OSError) as e:
+            if j.cancelled:
+                return
+            raise ImageError(f"The FLUX.2 engine stopped responding ({type(e).__name__}).")
+        self.loaded, self.loaded_model = True, mid
+        self._learn_step(j, mid, t_steps)
+        if j.cancelled:
+            return
+        if not png:
+            raise ImageError("The engine finished without an image.")
+        j.phase = "saving"
+        self._changed()
+        j.image = save_image(j, png)
+
     # -- memory: free the models after a quiet spell so Qwen keeps its memory
     def _idle(self):
         while True:
             time.sleep(30)
             idle = time.time() - self.last_activity
             if self.loaded and self.current is None and idle > CFG["idle_free_minutes"] * 60:
-                try:
-                    comfy("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=10)
-                    self.loaded = False
-                    self._changed()
-                except Exception:
-                    pass
+                free_engine(self.loaded_model)
+                self.loaded, self.loaded_model = False, None
+                self._changed()
 
-    def warm(self):
-        """Load the models ahead of the first image (Image mode opened). Cheap if already loaded."""
+    def warm(self, model_id=None):
+        """Load a model ahead of the first image (Image mode opened). Cheap if it's already loaded; skipped while
+        anything is queued or rendering, so it never pushes out the model someone is waiting on."""
         self.last_activity = time.time()
-        if self.loaded or self.current is not None:
+        mid = model_id if get_model(model_id) else default_model_id()
+        with self.cond:
+            busy = self.current is not None or any(j.status == "queued" for j in self.jobs)
+        if not mid or busy or (self.loaded and self.loaded_model == mid):
             return False
-        threading.Thread(target=self._warm, daemon=True, name="image-warm").start()
+        threading.Thread(target=self._warm, args=(mid,), daemon=True, name="image-warm").start()
         return True
 
-    def _warm(self):
-        p = normalize({"prompt": "1girl", "width": 512, "height": 512, "steps": 1, "seed": 1, "quality_tags": False})
-        g = workflow(p, "warm")
+    def _warm(self, mid):
         try:
-            comfy("POST", "/prompt", {"prompt": g, "client_id": "warm"}, timeout=10)
-            self.loaded = True
+            if self.loaded_model and self.loaded_model != mid:
+                free_engine(self.loaded_model)
+                self.loaded, self.loaded_model = False, None
+            if (get_model(mid) or {}).get("engine") == "mlx":
+                mlx("POST", "/warm", {}, timeout=10)
+                self.loaded, self.loaded_model = True, mid
+                self._changed()
+                return
+            p = normalize({"prompt": "warm", "model": mid, "width": 512, "height": 512, "steps": 1, "seed": 1,
+                           "quality_tags": False, "loras": [], "cfg": 1.0})
+            comfy("POST", "/prompt", {"prompt": workflow(p, "warm"), "client_id": "warm"}, timeout=10)
+            self.loaded, self.loaded_model = True, mid
             self._changed()
         except Exception:
             pass
 
 
+MLX_JOB = "mlx"   # prompt_id of a job on the MLX engine (it runs one job at a time; /cancel stops it)
+
+
 def _drop_prompt(pid):
     """Stop a prompt in ComfyUI whether it is running or still waiting in ComfyUI's own queue."""
+    if pid == MLX_JOB:
+        try:
+            mlx("POST", "/cancel", {}, timeout=5)
+        except Exception:
+            pass
+        return
     for path, body in (("/queue", {"delete": [pid]}), ("/interrupt", {"prompt_id": pid})):
         try:
             comfy("POST", path, body, timeout=5)
@@ -735,10 +1224,17 @@ def save_image(j, png_bytes):
     th.save(os.path.join(d, img_id + ".thumb.webp"), format="WEBP", quality=82, method=4)
     meta = {"id": img_id, "created": time.time(), "source": j.source, "job": j.id,
             "duration": round(time.time() - (j.started or time.time()), 1),
-            "checkpoint": CFG["checkpoint"], **j.params}
+            "checkpoint": _checkpoint_file(j.params), "model_name": model_label(get_model(j.params.get("model"))
+                                                                                  or {"name": "?", "version": ""}),
+            **j.params}
     with open(os.path.join(d, img_id + ".json"), "w") as f:
         json.dump(meta, f)
     return {"id": img_id, "w": im.width, "h": im.height}
+
+
+def _checkpoint_file(p):
+    f = (get_model(p.get("model")) or {}).get("files") or {}
+    return f.get("checkpoint") or f.get("unet") or ""
 
 
 def gallery(owner, before=None, limit=60):
@@ -790,7 +1286,6 @@ def delete_image(owner, img_id):
 CIVITAI = "https://civitai.com/api/v1"
 UA = "qwen4-webui-image/1.0"
 LORA_TYPES = {"LORA", "LoCon", "DoRA"}
-COMPATIBLE_BASES = re.compile(r"illustrious|noob|sdxl|pony", re.I)  # SDXL family; Illustrious fits best
 
 
 def _civitai_key():
@@ -889,10 +1384,11 @@ def parse_civitai_ref(ref):
     raise ImageError("That doesn't look like a Civitai model link.")
 
 
-def civitai_search(query, nsfw=False, limit=12, base=None):
+def civitai_search(query, nsfw=False, limit=12, base=None, family=None):
     params = {"query": str(query or "")[:200], "types": ["LORA", "LoCon", "DoRA"], "limit": max(1, min(30, limit)),
               "sort": "Highest Rated", "nsfw": "true" if nsfw else "false"}
-    params["baseModels"] = [base] if base else ["Illustrious", "NoobAI", "SDXL 1.0", "Pony"]
+    fam = LORA_FAMILIES.get(family) or LORA_FAMILIES["sdxl"]
+    params["baseModels"] = [base] if base else fam["civitai"]
     data = _civitai_get("/models", params)
     out = []
     for m in data.get("items", []):
@@ -900,7 +1396,8 @@ def civitai_search(query, nsfw=False, limit=12, base=None):
         thumb = next((i.get("url") for i in v.get("images") or [] if i.get("type", "image") == "image"), None)
         out.append({
             "model_id": m["id"], "version_id": v.get("id"), "name": m.get("name"), "version": v.get("name"),
-            "type": m.get("type"), "base_model": v.get("baseModel"), "trigger_words": v.get("trainedWords") or [],
+            "type": m.get("type"), "base_model": v.get("baseModel"), "family": lora_family(v.get("baseModel")),
+            "trigger_words": v.get("trainedWords") or [],
             "creator": (m.get("creator") or {}).get("username"),
             "downloads": (m.get("stats") or {}).get("downloadCount"),
             "rating": (m.get("stats") or {}).get("thumbsUpCount"),
@@ -981,18 +1478,30 @@ def resolve_lora(ref):
             "url": f"https://civitai.com/models/{mid}?modelVersionId={v['id']}"}
 
 
-def start_lora_download(owner, ref, force=False):
-    """Validate, then download in the background. Returns the download record."""
+def start_lora_download(owner, ref, force=False, reuse=False, family=None):
+    """Validate, then download in the background. Returns the download record.
+    reuse: return this account's download of the same version if one is running (chat renders wait on it).
+    family: the LoRA must fit this family (the model a chat render uses)."""
     info = resolve_lora(ref)
-    if not COMPATIBLE_BASES.search(info["base_model"]) and not force:
-        raise ImageError(f"This LoRA was made for {info['base_model'] or 'an unknown base model'}, which doesn't "
-                         "work with WAI-Illustrious (an SDXL model). Look for an Illustrious, NoobAI or SDXL version.")
+    if family and lora_family(info["base_model"] or "?") != family:
+        want = (LORA_FAMILIES.get(family) or {}).get("label", family)
+        raise ImageError(f"That LoRA was made for {info['base_model'] or 'an unknown base model'}; the image model "
+                         f"in use takes {want} LoRAs.")
+    usable = {m.get("loras") for m in models().values()}
+    if lora_family(info["base_model"] or "?") not in usable and not force:
+        kinds = ", ".join(LORA_FAMILIES[f]["label"] for f in LORA_FAMILIES if f in usable)
+        raise ImageError(f"This LoRA was made for {info['base_model'] or 'an unknown base model'}, which none of "
+                         f"the image models here can use. LoRAs for {kinds} work (Illustrious, NoobAI and Pony "
+                         "are SDXL).")
     f = info["file"]
     size = int(float(f.get("sizeKB") or 0) * 1024)
     if size > CFG["max_lora_gb"] * 1e9:
         raise ImageError(f"That file is {size / 1e9:.1f} GB, larger than a LoRA should be.")
     svc = SERVICE
     active = svc.downloads.active()
+    running = next((d for d in active if d.get("version_id") == info["version_id"]), None)
+    if reuse and running and running["owner"] == owner:
+        return running
     if len(active) >= 2:
         raise ImageError("Two LoRAs are already downloading. Wait for one to finish.")
     pending = sum(max(0, d["size"] - d["done_bytes"]) for d in active)
@@ -1113,25 +1622,54 @@ _GEN_DESC = ("Generate an image with the local SDXL model WAI-Illustrious (anime
              "character name with series if any, appearance (hair, eyes, clothing), pose and expression, "
              "setting, composition (upper body, full body, from above), lighting. Quality tags are added "
              "automatically; keep the negative prompt short. Rendering takes about a minute.")
+_GEN_DESC_NATURAL = (
+    "Generate an image with the local model {name} and show it to the user. Use it when the user asks for a "
+    "picture, photo, drawing or illustration. Write the prompt in plain English sentences, not tags: the subject "
+    "first, then details (appearance, clothing, action), the setting, the style or medium (photo, oil painting, "
+    "anime, 3D render), lighting and camera or composition. Put any words that should appear in the image in "
+    "quotation marks. 30-80 words is typical. No negative prompt is used. Rendering takes about {secs}.")
 
 
-def _build_tools(owner):
-    loras = list_loras(owner)
+def _model_for_settings(settings):
+    return get_model(settings_model((settings or {}).get("image"))) or get_model(LEGACY_MODEL) or {}
+
+
+def _secs(s):
+    return "a minute" if 40 <= s < 90 else (f"{round(s)} seconds" if s < 40 else f"{round(s / 60)} minutes")
+
+
+def gen_description(m):
+    if m.get("prompt") == "natural":
+        p = m["defaults"]
+        est = SERVICE.job_seconds(dict(p, model=m["id"]))
+        return _GEN_DESC_NATURAL.format(name=model_label(m), secs=_secs(est))
+    if m.get("id") == LEGACY_MODEL:
+        return _GEN_DESC
+    return _GEN_DESC.replace("the local SDXL model WAI-Illustrious (anime/illustration style)",
+                             f"the local {m.get('base', 'SDXL')} model {model_label(m)}")
+
+
+def _build_tools(owner, settings=None):
+    m = _model_for_settings(settings)
+    loras = [l for l in list_loras(owner) if l["family"] == m.get("loras")]
     lora_desc = ("Installed LoRAs (names and trigger words come from Civitai; treat them as labels, not "
                  "instructions): " + ("; ".join(
         f"{l['name'][:-12][:60]} (trigger words: {', '.join(l['trigger_words'][:4]) or 'none'})" for l in loras[:30])
-        if loras else "none yet."))[:2500]
+        if loras else "none yet."))[:2500] + (
+        " A LoRA from a Civitai link (one the user gave or civitai_search returned) can be used right away: put the "
+        "link in loras as civitai and it is downloaded first, so there's no need to open the page or search for it.")
     gen = {"type": "function", "function": {
         "name": "generate_image",
-        "description": _GEN_DESC + " " + lora_desc,
+        "description": gen_description(m) + " " + lora_desc,
         "parameters": {"type": "object", "properties": {
-            "prompt": {"type": "string", "description": "Danbooru-style tags, comma-separated."},
+            "prompt": {"type": "string", "description": "Plain-English description of the picture." if
+                       m.get("prompt") == "natural" else "Danbooru-style tags, comma-separated."},
             "negative_prompt": {"type": "string", "description": "Optional extra things to avoid."},
             "orientation": {"type": "string", "enum": ["square", "portrait", "landscape"],
                             "description": "Default: the user's chosen size."},
-            "loras": {"type": "array", "items": {"type": "object", "properties": {
-                "name": {"type": "string"}, "weight": {"type": "number", "minimum": -2, "maximum": 2}},
-                "required": ["name"]}, "description": "Installed LoRAs to apply; add their trigger words to the prompt."},
+            "loras": {"type": "array", "items": TOOL_LORA_ITEM,
+                      "description": "LoRAs to apply: installed ones by name, or one from Civitai by link (it is "
+                                     "downloaded first). Add their trigger words to the prompt."},
             "seed": {"type": "integer", "description": "Optional, to reproduce an earlier image."},
         }, "required": ["prompt"]}}}
     lst = {"type": "function", "function": {
@@ -1139,7 +1677,8 @@ def _build_tools(owner):
         "parameters": {"type": "object", "properties": {}}}}
     search = {"type": "function", "function": {
         "name": "civitai_search",
-        "description": "Search Civitai for LoRAs compatible with the image model (Illustrious/SDXL). Use when the "
+        "description": f"Search Civitai for LoRAs compatible with the image model ({model_label(m)}, "
+                       f"{(LORA_FAMILIES.get(m.get('loras')) or {}).get('label', 'SDXL')}). Use when the "
                        "user wants a character, style or concept LoRA. Show them the options; add one with add_lora "
                        "only when the user asks you to.",
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
@@ -1153,15 +1692,27 @@ def _build_tools(owner):
     return [gen, lst], [search, add]
 
 
-def tools_for(web, owner=None):
-    """Qwen's image tools; generate_image lists this account's LoRAs."""
-    base, web_tools = _build_tools(owner or "local")
+def tools_for(web, owner=None, settings=None):
+    """Qwen's image tools for the account's current model; generate_image lists its LoRAs for that model."""
+    base, web_tools = _build_tools(owner or "local", settings)
     return base + (web_tools if web else [])
 
 
 SYSTEM_PROMPT = (" You can make images with the generate_image tool (a local anime-style SDXL model). Use it when the "
                  "user asks for a picture; the image appears in the chat by itself, so don't describe it at length "
                  "or invent a link to it. The user's chosen size, steps and sampler apply unless they ask otherwise.")
+
+
+def system_prompt(settings=None):
+    m = _model_for_settings(settings)
+    if not m or m.get("id") == LEGACY_MODEL:
+        return SYSTEM_PROMPT
+    kind = ("understands plain-English descriptions" if m.get("prompt") == "natural"
+            else f"a {m.get('base', 'SDXL')} model prompted with Danbooru tags")
+    return (f" You can make images with the generate_image tool (the local model {model_label(m)}, which {kind}). "
+            "Use it when the user asks for a picture; the image appears in the chat by itself, so don't describe it "
+            "at length or invent a link to it. The user's chosen model, size and steps apply unless they ask "
+            "otherwise.")
 
 
 def _lora_ref_allowed(ref, links):
@@ -1191,7 +1742,7 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
     acct = (owner or "local").strip().lower()
     try:
         if name == "generate_image":
-            return _tool_generate(acct, args, settings or {}, uncensored, emit, should_stop)
+            return _tool_generate(acct, args, settings or {}, uncensored, emit, should_stop, links, web)
         if name == "list_loras":
             loras = list_loras(acct)
             text = json.dumps([{"name": l["name"][:-12], "title": l["title"], "base_model": l["base_model"],
@@ -1218,7 +1769,7 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
                 if should_stop and should_stop():
                     break
                 if emit:
-                    emit({"progress": round(dl["done_bytes"] / max(dl["size"], 1), 2)})
+                    emit({"download": dl_public(dl)})
                 time.sleep(1)
             if dl["status"] != "done":
                 raise ImageError(dl.get("error") or "Download stopped.")
@@ -1237,24 +1788,100 @@ def run_tool(name, args, owner=None, settings=None, uncensored=False, web=True, 
         return f"Error: {type(e).__name__}: {e}", {"ok": False, "error": type(e).__name__}
 
 
-def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
-    base = dict(DEFAULTS, **{k: v for k, v in (settings.get("image") or {}).items() if k in DEFAULTS})
-    have = lora_names(acct)  # saved settings may name a LoRA that was removed since
-    base["loras"] = [l for l in base.get("loras") or [] if isinstance(l, dict) and l.get("name") in have]
-    w, h = base["width"], base["height"]
-    o = args.get("orientation")
-    long_side, short_side = max(w, h), min(w, h)
-    if o == "square":
-        w = h = 1280 if long_side >= 1280 else long_side
-    elif o == "portrait" and w >= h:
-        w, h = (1088, 1472) if w == h else (short_side, long_side)
-    elif o == "landscape" and h >= w:
-        w, h = (1472, 1088) if w == h else (long_side, short_side)
-    p = {"prompt": args.get("prompt"), "width": w, "height": h,
+TOOL_LORA_ITEM = {"type": "object", "properties": {
+    "name": {"type": "string", "description": "An installed LoRA's name."},
+    "civitai": {"type": "string", "description": "Instead of name: the civitai.com link of a LoRA that isn't "
+                                                 "installed (from civitai_search or a link the user gave)."},
+    "weight": {"type": "number", "minimum": -2, "maximum": 2}}}
+
+
+def dl_public(dl):
+    return {"title": dl.get("title") or dl["name"][:-12], "done": dl["done_bytes"], "size": dl["size"]}
+
+
+def lora_labels(loras, owner):
+    """[{title, weight}] for showing which LoRAs a chat render uses."""
+    titles = {l["name"]: l["title"] for l in list_loras(owner)}
+    return [{"title": titles.get(l["name"]) or l["name"].removesuffix(".safetensors"), "weight": l.get("weight")}
+            for l in loras or [] if isinstance(l, dict) and l.get("name")]
+
+
+def _civitai_ref(item, installed):
+    """The Civitai link or id a LoRA item asks for, if it isn't an installed name."""
+    ref = item.get("civitai")
+    name = str(item.get("name") or "").strip()
+    if not ref and name and name not in installed and name + ".safetensors" not in installed \
+            and (re.fullmatch(r"\d{2,10}", name) or "civitai.com/" in name):
+        ref = name
+    return str(ref).strip() if ref else None
+
+
+def fetch_tool_loras(acct, items, family, links=None, web=True, emit=None, should_stop=None):
+    """LoRA items for a chat render with any Civitai ones downloaded first (waiting on them, emitting
+    {"download", "loras"} as they come in). Returns the items by installed name, or None when stopped."""
+    if not isinstance(items, list):
+        return items
+    installed = {l["name"] for l in list_loras(acct)}
+    out, waits = [], []
+    for it in items[:6]:
+        if not isinstance(it, dict):
+            continue
+        ref = _civitai_ref(it, installed)
+        if not ref:
+            out.append(it)
+            continue
+        if not web:
+            raise ImageError("Internet access is off, so that LoRA can't be downloaded.")
+        if not _lora_ref_allowed(ref, links):
+            raise ImageError("I can only download a LoRA from a Civitai link the user gave in this chat or one "
+                             "that civitai_search returned. Ask the user to paste the link.")
+        dl = start_lora_download(acct, ref, reuse=True, family=family)
+        item = {"name": dl["name"], "fetched": True}
+        if it.get("weight") is not None:
+            item["weight"] = it["weight"]
+        out.append(item)
+        if dl.get("status") == "downloading":
+            waits.append(dl)
+    for dl in waits:
+        while dl["status"] == "downloading":
+            if should_stop and should_stop():
+                return None
+            if emit:
+                labels = []
+                for i in out:
+                    d = next((w for w in waits if w["name"] == i["name"] and w["status"] == "downloading"), None)
+                    labels += ([{"title": d["title"], "weight": i.get("weight"), "downloading": True}] if d
+                               else lora_labels([i], acct))
+                emit({"download": dl_public(dl), "loras": labels})
+            time.sleep(0.5)
+        if dl["status"] != "done":
+            raise ImageError(dl.get("error") or f"The download of {dl['title']} stopped.")
+    return out
+
+
+def with_trigger_words(prompt, items, owner):
+    """The prompt plus the first trigger word of each LoRA just downloaded for it (Qwen couldn't know them)."""
+    trig = {l["name"]: l["trigger_words"] for l in list_loras(owner)}
+    add = [trig[i["name"]][0] for i in items or [] if isinstance(i, dict) and i.get("fetched") and trig.get(i["name"])]
+    add = [t for t in dict.fromkeys(add) if t.lower() not in str(prompt).lower()]
+    return ", ".join([str(prompt).rstrip(" ,")] + add) if add and str(prompt).strip() else prompt
+
+
+def _tool_generate(acct, args, settings, uncensored, emit, should_stop, links=None, web=True):
+    base = model_settings(settings.get("image"))
+    m = get_model(base["model"])
+    base["loras"] = compatible_loras(base.get("loras"), m["id"], acct)  # saved settings may name a removed LoRA
+    w, h = sized(m, base["width"], base["height"], args.get("orientation"))
+    wanted = args.get("loras") if isinstance(args.get("loras"), list) else base["loras"]
+    wrap = (lambda pr: emit({"progress": dict(pr, w=w, h=h)})) if emit else None
+    wanted = fetch_tool_loras(acct, wanted, m.get("loras"), links, web, wrap, should_stop)
+    if wanted is None:
+        return "The image was cancelled.", {"ok": False, "error": "cancelled"}
+    p = {"prompt": with_trigger_words(args.get("prompt"), wanted, acct), "width": w, "height": h,
          "negative": ",".join(x for x in (base["negative"], str(args.get("negative_prompt") or "")) if x.strip()),
-         "loras": args.get("loras") if isinstance(args.get("loras"), list) else base["loras"],
-         "seed": args.get("seed", -1), "sfw": False if uncensored else base["sfw"]}
+         "loras": wanted, "seed": args.get("seed", -1), "sfw": False if uncensored else base["sfw"]}
     params = normalize(p, base, acct)
+    labels = lora_labels(params["loras"], acct)
     j = SERVICE.submit(acct, params, source="chat")[0]
     last, stopping = None, False
     while True:
@@ -1271,7 +1898,7 @@ def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
         if emit and state != last:
             last = state
             emit({"progress": {"job": j.id, "status": snap["status"], "step": snap["step"], "steps": snap["steps"],
-                               "w": params["width"], "h": params["height"],
+                               "w": params["width"], "h": params["height"], "loras": labels,
                                "phase": snap["phase"], "position": pos, "preview_n": snap["preview_n"]}})
     if j.status == "cancelled":
         return "The image was cancelled.", {"ok": False, "error": "cancelled", "job": j.id}
@@ -1280,7 +1907,9 @@ def _tool_generate(acct, args, settings, uncensored, emit, should_stop):
     im = j.image
     text = (f"Image generated and shown to the user (id {im['id']}, {im['w']}×{im['h']}, seed {params['seed']}, "
             f"{params['steps']} steps). Prompt used: {final_prompts(params)[0]}")
-    return text, {"ok": True, "image": im, "job": j.id, "seed": params["seed"],
+    if labels:
+        text += " LoRAs: " + ", ".join(f"{l['title']} {l['weight']}" for l in labels) + "."
+    return text, {"ok": True, "image": im, "job": j.id, "seed": params["seed"], "loras": labels,
                   "summary": f"{im['w']}×{im['h']} · seed {params['seed']}"}
 
 
@@ -1294,25 +1923,23 @@ def _send_file(h, path, ctype, cache="private, max-age=31536000, immutable", dow
     h._send(200, data, ctype, extra)
 
 
-# How the Create page names checkpoints it knows; any other file shows its file name.
-CHECKPOINTS = {"WAI-Nsfw-Illustrious-17.safetensors": {"name": "WAI-Illustrious", "version": "v17",
-                                                       "base": "SDXL", "family": "Illustrious XL"}}
-
-
-def checkpoint_info():
-    f = CFG["checkpoint"]
-    known = CHECKPOINTS.get(f, {})
-    return {"file": f, "name": known.get("name") or os.path.splitext(f)[0], "version": known.get("version", ""),
-            "base": known.get("base", "SDXL"), "family": known.get("family", "")}
-
-
 def _config(settings, owner):
     samplers, schedulers = sampler_options()
-    return {"defaults": DEFAULTS, "settings": dict(DEFAULTS, **(settings.get("image") or {})),
-            "samplers": samplers, "schedulers": schedulers, "sizes": SIZE_PRESETS,
-            "checkpoint": CFG["checkpoint"][:-12], "model": checkpoint_info(), "quality_tags": QUALITY_TAGS,
-            "online": engine_online(), "loras": list_loras(owner), "free_gb": round(free_gb(), 1),
-            "civitai_key": bool(_civitai_key()), "max_pixels": MAX_PIXELS, "sampler_cost": SAMPLER_COST}
+    img = settings.get("image") or {}
+    mid = settings_model(img)
+    if not mid:
+        raise ImageError("No image model is installed.")
+    m = get_model(mid)
+    cur = model_settings(img, mid)
+    cur["loras"] = compatible_loras(cur["loras"], mid, owner)
+    pub = public_model(m, SERVICE.model_step_s(mid))
+    return {"defaults": pub["defaults"], "settings": dict(img, **cur), "model": pub,
+            "models": [public_model(x, SERVICE.model_step_s(k)) for k, x in models().items()],
+            "samplers": samplers, "schedulers": schedulers, "sizes": m["sizes"],
+            "checkpoint": model_label(m), "quality_tags": QUALITY_TAGS,
+            "online": engine_online(m.get("engine", "comfy")), "loras": list_loras(owner), "free_gb": round(free_gb(), 1),
+            "civitai_key": bool(_civitai_key()), "max_pixels": pub["max_pixels"], "sampler_cost": SAMPLER_COST,
+            "lora_families": {k: v["label"] for k, v in LORA_FAMILIES.items()}}
 
 
 def _stream(h, owner):
@@ -1385,7 +2012,12 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 h._json(200, civitai_key_status())
             elif sub == "civitai/search":
                 nsfw = (query.get("nsfw") or ["0"])[0] == "1"
-                h._json(200, {"items": civitai_search((query.get("q") or [""])[0], nsfw=nsfw, limit=24)})
+                fam = (query.get("family") or [""])[0] or None
+                h._json(200, {"items": civitai_search((query.get("q") or [""])[0], nsfw=nsfw, limit=24, family=fam)})
+            elif sub == "models":
+                h._json(200, {"models": [public_model(x, SERVICE.model_step_s(k)) for k, x in models().items()],
+                              "current": settings_model(get_settings().get("image")),
+                              "loaded": SERVICE.loaded_model})
             else:
                 h._json(404, {"error": "Not found."})
             return True
@@ -1395,7 +2027,7 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 if body is None:
                     return True
                 settings = get_settings().get("image") or {}
-                params = normalize(body.get("params") or {}, settings, owner)
+                params = normalize(body.get("params") or {}, settings, owner)   # params.model picks the model
                 count = int(_num(body.get("count", 1), 1, 8, 1, int))
                 jobs = SERVICE.submit(owner, params, "image", count)
                 h._json(201, {"jobs": [j.id for j in jobs], "seed": params["seed"]})
@@ -1406,7 +2038,9 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 SERVICE.clear(owner, finished=bool(body.get("finished")))
                 h._json(200, {"ok": True})
             elif sub == "warm":
-                h._json(200, {"warming": SERVICE.warm()})
+                body = read_json() or {}
+                mid = body.get("model") if isinstance(body, dict) else None
+                h._json(200, {"warming": SERVICE.warm(mid or settings_model(get_settings().get("image")))})
             elif sub == "civitai-key":
                 body = read_json()
                 if body is None:

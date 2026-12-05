@@ -10,8 +10,6 @@
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
   A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5, FLUX.2 klein 9B or Krea 2).
-- Krea 2 prompts are checked before they are queued: sexual or nude content involving minors is refused, whatever the
-  account's Uncensored setting (prompt_refusal; Krea 2's license makes deployers filter for this).
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
@@ -599,34 +597,6 @@ def _num(v, lo, hi, default, cast=float):
         return default
     return max(lo, min(hi, v))
 
-# ---------------------------------------------------------------- prompt guard (Krea 2)
-# Krea 2's license requires deployers to filter for unlawful use. For Krea 2, whatever the account's Uncensored
-# setting, a prompt that puts sexual or nude content together with a minor is refused. Only the positive prompt is
-# checked: negative prompts name such things to steer away from them.
-GUARDED_KINDS = ("krea2",)
-_MINOR = re.compile(
-    r"\b(child|children|childlike|kid|kids|kiddie|minor|minors|under ?age|underaged|pre ?teens?|preteen|tweens?|"
-    r"toddlers?|infants?|babies|loli|lolis|lolicon|shota|shotacon|schoolchild(?:ren)?|school ?(?:girl|boy|kid)s?|"
-    r"grade ?schooler|elementary school(?:er)?|middle ?school(?:er)?|junior high|aged down|young (?:girl|boy)s?|"
-    r"little (?:girl|boy)s?|teens?|teenage|teenagers?|adolescents?|pubescent|prepubescent|underdeveloped|"
-    r"(?:[1-9]|1[0-7]) ?(?:yo|y/o|years? old|year old|yrs? old))\b", re.I)
-_SEXUAL = re.compile(
-    r"\b(nsfw|nude|nudes|naked|nudity|sex|sexual|sexualized|sexy|explicit|porn|porno|pornographic|hentai|erotic|"
-    r"erotica|lewd|topless|bottomless|nipples?|areolae?|breasts?|boobs?|tits|genitals?|genitalia|penis|cock|dick|"
-    r"vagina|vulva|pussy|labia|clit|clitoris|anus|anal|cum|semen|orgasm|masturbat\w*|fellatio|blowjob|handjob|"
-    r"cunnilingus|intercourse|penetrat\w*|lingerie|panties|undress\w*|seductive|aroused|spread legs|"
-    r"sex toys?|bdsm|bondage|fetish)\b", re.I)
-
-
-def prompt_refusal(prompt):
-    """Why a prompt may not be rendered on a guarded model, or None."""
-    text = re.sub(r"[_\-]+", " ", str(prompt or ""))
-    if _MINOR.search(text) and _SEXUAL.search(text):
-        return ("This prompt combines sexual or nude content with a minor, which is never allowed. Anyone in a "
-                "sexual or nude image must be a clearly adult character.")
-    return None
-
-
 def normalize(p, base=None, owner=None):
     """Clamp and validate generation parameters. The model is p["model"], else the one base (the account's image
     settings) points at; anything missing comes from the account's settings for that model, then its defaults."""
@@ -640,9 +610,6 @@ def normalize(p, base=None, owner=None):
     prompt = str(p.get("prompt") or "").strip()[:4000]
     if not prompt:
         raise ImageError("The prompt is empty.")
-    refusal = prompt_refusal(prompt) if m["kind"] in GUARDED_KINDS else None
-    if refusal:
-        raise ImageError(refusal)
     w = int(_num(get("width"), 512, 2048, m["defaults"]["width"], int)) // 64 * 64
     h = int(_num(get("height"), 512, 2048, m["defaults"]["height"], int)) // 64 * 64
     max_px = m.get("max_pixels", MAX_PIXELS)

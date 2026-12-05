@@ -67,8 +67,9 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 ## Requirements
 
 - **macOS on Apple Silicon** for the setup as written. Services run under launchd, Code mode restarts its
-  daemon with `launchctl`, and the MLX engine needs Apple Silicon. Chat alone has no macOS dependency and
-  should run on Linux with any llama.cpp build.
+  daemon with `launchctl`, and the MLX engine needs Apple Silicon. Chat alone has no macOS dependency.
+  **On Linux**, see [docs/linux.md](docs/linux.md): systemd units, AMD/ROCm notes, image models through
+  ComfyUI, and the Code mode changes.
 - Python 3.11+
 - A `llama-server` build and a GGUF model. Add an `--mmproj` file if you want image input.
 - Enough memory for your model. Image models need roughly 10–14 GB on top of that.

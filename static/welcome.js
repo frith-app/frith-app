@@ -1,0 +1,116 @@
+// A short welcome for an account's first visit: a card (not a full page) listing what the app can
+// do beyond plain chat. It lists only what this account can use (Uncensored if it has that profile,
+// Code and API keys if the server lets it), and shows once per account: closing it stores
+// "welcomed" in the account's settings. window.Welcome.show() opens it again.
+(() => {
+  "use strict";
+  const LOCAL = "qwen.welcomed";   // per-browser copy (per account), in case saving to the account fails
+  const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const ICONS = {
+    unlock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.7-1.5"/>'),
+    image: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-8 8"/>'),
+    code: svg('<path d="M8.5 8L4.5 12l4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13"/>'),
+  };
+
+  function h(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === "class") e.className = v;
+      else if (k === "html") e.innerHTML = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v);
+    }
+    for (const kid of kids) if (kid != null && kid !== false) e.append(kid);
+    return e;
+  }
+
+  // What to list, from /api/config and the account's settings.
+  function features(cfg, settings) {
+    const list = [];
+    const ps = Array.isArray(settings.profiles) ? settings.profiles : [];
+    const spicy = ps.find((p) => p.lora > 0);
+    if (spicy) list.push({
+      icon: "unlock", title: "Uncensored mode",
+      text: `Pick ${spicy.name || "Uncensored"} in the sidebar or next to the message box. Replies come without the usual refusals, web search turns SafeSearch off, and image prompts aren't filtered.`,
+      // the sidebar's profile switch does the rest (a new chat if the open one is in another profile)
+      actions: [[`Switch to ${spicy.name || "Uncensored"}`, () => {
+        window.appShell?.setMode("chat");
+        document.querySelector(`#profileModes [data-id="${CSS.escape(spicy.id)}"]`)?.click();
+      }]],
+    });
+    list.push({
+      icon: "image", title: "Image generation",
+      text: "Describe a picture in the Image tab, or just ask for one in a chat. Add LoRAs and adjust size and steps in its settings.",
+      actions: [["Open Image", () => window.appShell?.setMode("image")]],
+    });
+    if (cfg.code || cfg.api_access) {
+      const parts = [], actions = [];
+      if (cfg.code) {
+        parts.push("The Code tab runs a coding agent in a project on the Mac: it reads, edits and runs code, and asks before it changes anything.");
+        actions.push(["Open Code", () => window.appShell?.setMode("code")]);
+      }
+      if (cfg.api_access) {
+        parts.push(`${cfg.code ? "You can also connect" : "Connect"} Claude Code, Cursor, Cline or Qwen Code to this model with your own API key.`);
+        actions.push(["Get your API key", () => window.appShell?.openSettings()]);
+      }
+      list.push({ icon: "code", title: "Coding agents", text: parts.join(" "), actions });
+    }
+    return list;
+  }
+
+  let dlg = null;
+  function show(cfg, settings) {
+    if (dlg?.open) return;
+    dlg?.remove();
+    const name = (settings.profile?.name || "").trim();
+    const close = () => dlg.close();
+    const items = features(cfg || {}, settings || {});
+    dlg = h("dialog", { class: "welcome", "aria-labelledby": "welcomeTitle", "aria-describedby": "welcomeLead" },
+      h("h2", { id: "welcomeTitle" }, name ? `Welcome, ${name}.` : "Welcome to Qwen."),
+      h("p", { class: "welcome-lead", id: "welcomeLead" },
+        `Chat with ${cfg?.model || "Qwen"}, running privately on a Mac. It can search the web and read what you attach. A few more things it does:`),
+      h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
+        h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
+        h("div", { class: "welcome-text" },
+          h("h3", null, f.title),
+          h("p", null, f.text),
+          f.actions?.length ? h("div", { class: "welcome-actions" }, ...f.actions.map(([label, run]) =>
+            h("button", { type: "button", class: "welcome-link", onclick: () => { close(); run(); } }, label))) : null)))),
+      h("div", { class: "welcome-foot" },
+        h("button", { type: "button", class: "btn-primary", onclick: close, autofocus: "" }, "Start chatting")));
+    // a click on the backdrop (outside the card) closes it, like Escape does
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+    dlg.addEventListener("close", markSeen, { once: true });
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  let who = "";
+  function markSeen() {
+    try { localStorage.setItem(LOCAL + ":" + who, "1"); } catch {}
+    window.Api.req("PUT", "/api/settings", { welcomed: Date.now() }).catch((e) => console.warn("welcome", e));
+  }
+
+  async function start() {
+    let cfg, settings;
+    try {
+      [cfg, settings] = await Promise.all([window.Api.req("GET", "/api/config"), window.Api.req("GET", "/api/settings")]);
+    } catch { return; }  // signed out or offline: try again on the next visit
+    who = cfg.user || "";
+    let seenHere = false;
+    try { seenHere = localStorage.getItem(LOCAL + ":" + who) === "1"; } catch {}
+    if (settings.welcomed) return;
+    // seen in this browser, but saving that to the account failed: save it now rather than show it again
+    if (seenHere) { markSeen(); return; }
+    show(cfg, settings);
+  }
+
+  window.Welcome = {
+    async show() {
+      const [cfg, settings] = await Promise.all([window.Api.req("GET", "/api/config"), window.Api.req("GET", "/api/settings")]);
+      who = cfg.user || "";
+      show(cfg, settings);
+    },
+  };
+  start();
+})();

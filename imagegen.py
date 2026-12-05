@@ -1,6 +1,7 @@
 """Image mode for the Qwen web UI: local image models through a ComfyUI engine.
 
-- Models: WAI-Illustrious (SDXL, Danbooru tags) and FLUX.2 [klein] 9B (plain-language prompts) are built in; any
+- Models: WAI-Illustrious (SDXL, Danbooru tags), FLUX.2 [klein] 9B and Krea 2 Turbo (plain-language prompts) are
+  built in; any
   other SDXL or SD 1.5 checkpoint dropped into models/checkpoints shows up too. Each account picks one; its
   settings are kept per model.
 - A render queue (one image at a time) that both Image mode and Qwen's generate_image tool feed.
@@ -8,7 +9,9 @@
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
-  A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5 or FLUX.2 klein 9B).
+  A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5, FLUX.2 klein 9B or Krea 2).
+- Krea 2 prompts are checked before they are queued: sexual or nude content involving minors is refused, whatever the
+  account's Uncensored setting (prompt_refusal; Krea 2's license makes deployers filter for this).
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
@@ -44,7 +47,7 @@ CIVITAI_KEY_PATH = os.path.join(HOME, ".config/qwen4/civitai-api-key")
 
 DEFAULT_CFG = {
     "comfy": "http://127.0.0.1:8188",
-    "mlx": "http://127.0.0.1:8190",           # the MLX engine (mlx_engine.py) for FLUX.2 klein
+    "mlx": "http://127.0.0.1:8190",           # the MLX engine (mlx_engine.py) for FLUX.2 klein and Krea 2
     "shared": os.path.join(HOME, "ComfyUI-Shared"),
     "default_model": "wai-illustrious-17",    # new accounts start on this one (if installed)
     "models": {},                             # extra model entries / overrides of BUILTIN_MODELS fields
@@ -92,7 +95,11 @@ LORA_FAMILIES = {
              "civitai": ["Illustrious", "NoobAI", "SDXL 1.0", "Pony"]},
     "sd1": {"label": "SD 1.5", "match": r"^sd 1\.[45]", "civitai": ["SD 1.5"]},
     "flux2-klein-9b": {"label": "FLUX.2 klein 9B", "match": r"klein\s*9b", "civitai": ["Flux.2 Klein 9B"]},
+    "krea2": {"label": "Krea 2", "match": r"^krea\s*2\b", "civitai": ["Krea 2"]},
 }
+# Models that run step-distilled at CFG 1 with their own schedule: no scheduler choice, no negative pass at CFG 1,
+# no SFW-by-negative.
+DISTILLED_KINDS = ("flux2", "krea2")
 
 # kind: how the workflow is built. sdxl/sd1: one checkpoint file (+ optional VAE). flux2: diffusion model, Qwen3
 # text encoder and FLUX.2 VAE as separate files on ComfyUI, or (engine "mlx") an mflux model folder in models/mlx
@@ -119,6 +126,20 @@ BUILTIN_MODELS = {
         "max_steps": 12, "max_cfg": 5.0, "max_pixels": 1600 * 1600,
         "about": "Photos, illustration and text in images. Prompt in plain sentences; 4 steps.",
         "license": "FLUX Non-Commercial License",
+    },
+    "krea2-turbo": {
+        # MLX too: the mflux-community 4-bit save (transformer ~7 GB) with the text encoder loaded only to encode
+        # a prompt; see mlx_engine.py and ~/ComfyUI-Installs/README-qwen-image.md for the measurements.
+        "kind": "krea2", "engine": "mlx", "name": "Krea 2", "version": "Turbo", "base": "Krea 2",
+        "family": "Krea 2 Turbo 12B, step-distilled · MLX 4-bit",
+        "files": {"mlx": "krea2-turbo-q4"},
+        "defaults": {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0, "sampler": "er_sde",
+                     "scheduler": "krea2", "negative": "", "quality_tags": False},
+        "samplers": ["er_sde", "euler"],
+        "prompt": "natural", "loras": "krea2", "sizes": FLUX2_SIZES, "step_s": 20.0, "overhead_s": 8.0,
+        "max_steps": 16, "max_cfg": 5.0, "max_pixels": 1600 * 1600,
+        "about": "Photoreal people and scenes; uncensored with Krea 2 LoRAs from Civitai. Plain sentences; 8 steps.",
+        "license": "Krea 2 Community License",
     },
 }
 DROPIN_SDXL = {  # an SDXL checkpoint someone put in models/checkpoints
@@ -284,8 +305,10 @@ def _merge(base, over):
 
 def _has_files(m):
     f = m.get("files") or {}
-    if m.get("engine") == "mlx":
-        return bool(f.get("mlx")) and os.path.isdir(os.path.join(MLX_DIR, f["mlx"], "transformer"))
+    if m.get("engine") == "mlx":   # an mflux save: transformer/ (FLUX.2) or shards + index at the top (Krea 2)
+        d = os.path.join(MLX_DIR, f.get("mlx") or "")
+        return bool(f.get("mlx")) and (os.path.isdir(os.path.join(d, "transformer")) or
+                                       os.path.isfile(os.path.join(d, "model.safetensors.index.json")))
     need = {"sdxl": [(CKPT_DIR, f.get("checkpoint"))], "sd1": [(CKPT_DIR, f.get("checkpoint"))],
             "flux2": [(UNET_DIR, f.get("unet")), (TE_DIR, f.get("clip"))]}.get(m.get("kind"))
     if need is None:
@@ -359,10 +382,11 @@ def public_model(m, step_s=None):
             "max_steps": m.get("max_steps", 60), "max_cfg": m.get("max_cfg", 15.0),
             "max_pixels": m.get("max_pixels", MAX_PIXELS),
             "engine": m.get("engine", "comfy"),
-            "scheduler": m["kind"] != "flux2",      # FLUX.2 uses its own resolution-aware schedule
+            "scheduler": m["kind"] not in DISTILLED_KINDS,   # FLUX.2 / Krea 2 use their own schedules
+            "samplers": m.get("samplers"),              # None: ComfyUI's list
             "quality_tags": m.get("prompt") == "tags" and m["kind"] == "sdxl" and not m.get("dropin"),
-            "negative_needs_cfg": m["kind"] == "flux2",   # distilled: the negative prompt only counts above CFG 1
-            "sfw_filter": m["kind"] != "flux2",
+            "negative_needs_cfg": m["kind"] in DISTILLED_KINDS,   # the negative prompt only counts above CFG 1
+            "sfw_filter": m["kind"] not in DISTILLED_KINDS,
             "step_s": round(step_s or m.get("step_s", 3.8), 2), "overhead_s": m.get("overhead_s", 2.5)}
 
 
@@ -575,6 +599,33 @@ def _num(v, lo, hi, default, cast=float):
         return default
     return max(lo, min(hi, v))
 
+# ---------------------------------------------------------------- prompt guard (Krea 2)
+# Krea 2's license requires deployers to filter for unlawful use. For Krea 2, whatever the account's Uncensored
+# setting, a prompt that puts sexual or nude content together with a minor is refused. Only the positive prompt is
+# checked: negative prompts name such things to steer away from them.
+GUARDED_KINDS = ("krea2",)
+_MINOR = re.compile(
+    r"\b(child|children|childlike|kid|kids|kiddie|minor|minors|under ?age|underaged|pre ?teens?|preteen|tweens?|"
+    r"toddlers?|infants?|babies|loli|lolis|lolicon|shota|shotacon|schoolchild(?:ren)?|school ?(?:girl|boy|kid)s?|"
+    r"grade ?schooler|elementary school(?:er)?|middle ?school(?:er)?|junior high|aged down|young (?:girl|boy)s?|"
+    r"little (?:girl|boy)s?|teens?|teenage|teenagers?|adolescents?|pubescent|prepubescent|underdeveloped|"
+    r"(?:[1-9]|1[0-7]) ?(?:yo|y/o|years? old|year old|yrs? old))\b", re.I)
+_SEXUAL = re.compile(
+    r"\b(nsfw|nude|nudes|naked|nudity|sex|sexual|sexualized|sexy|explicit|porn|porno|pornographic|hentai|erotic|"
+    r"erotica|lewd|topless|bottomless|nipples?|areolae?|breasts?|boobs?|tits|genitals?|genitalia|penis|cock|dick|"
+    r"vagina|vulva|pussy|labia|clit|clitoris|anus|anal|cum|semen|orgasm|masturbat\w*|fellatio|blowjob|handjob|"
+    r"cunnilingus|intercourse|penetrat\w*|lingerie|panties|undress\w*|seductive|aroused|spread legs|"
+    r"sex toys?|bdsm|bondage|fetish)\b", re.I)
+
+
+def prompt_refusal(prompt):
+    """Why a prompt may not be rendered on a guarded model, or None."""
+    text = re.sub(r"[_\-]+", " ", str(prompt or ""))
+    if _MINOR.search(text) and _SEXUAL.search(text):
+        return ("This prompt combines sexual or nude content with a minor, which is never allowed. Anyone in a "
+                "sexual or nude image must be a clearly adult character.")
+    return None
+
 
 def normalize(p, base=None, owner=None):
     """Clamp and validate generation parameters. The model is p["model"], else the one base (the account's image
@@ -589,6 +640,9 @@ def normalize(p, base=None, owner=None):
     prompt = str(p.get("prompt") or "").strip()[:4000]
     if not prompt:
         raise ImageError("The prompt is empty.")
+    refusal = prompt_refusal(prompt) if m["kind"] in GUARDED_KINDS else None
+    if refusal:
+        raise ImageError(refusal)
     w = int(_num(get("width"), 512, 2048, m["defaults"]["width"], int)) // 64 * 64
     h = int(_num(get("height"), 512, 2048, m["defaults"]["height"], int)) // 64 * 64
     max_px = m.get("max_pixels", MAX_PIXELS)
@@ -596,9 +650,10 @@ def normalize(p, base=None, owner=None):
         raise ImageError(f"{w}×{h} is too large for this Mac's memory; keep it at or under about "
                          f"{max_px / 1e6:.1f} megapixels.")
     samplers, schedulers = sampler_options()
+    samplers = m.get("samplers") or samplers
     sampler = get("sampler") if get("sampler") in samplers else m["defaults"]["sampler"]
-    if m["kind"] == "flux2":
-        scheduler = "flux2"
+    if m["kind"] in DISTILLED_KINDS:
+        scheduler = m["kind"]
     else:
         scheduler = get("scheduler") if get("scheduler") in schedulers else m["defaults"]["scheduler"]
     seed = get("seed")
@@ -670,6 +725,8 @@ def _model_for(p):
 
 def workflow(p, prefix):
     m = _model_for(p)
+    if m["kind"] == "krea2":
+        raise ImageError("Krea 2 runs on the MLX engine only.")
     return _flux2_workflow(p, m) if m["kind"] == "flux2" else _ckpt_workflow(p, m)
 
 
@@ -746,10 +803,10 @@ def a1111_parameters(p):
     m = get_model(p.get("model")) or {"name": p.get("model") or "?", "version": "", "kind": "sdxl"}
     pos, neg = final_prompts(p)
     lora_tags = "".join(f" <lora:{l['name'][:-12]}:{l['weight']}>" for l in p["loras"])
-    sampler = {"euler_ancestral": "Euler a", "euler": "Euler", "dpmpp_2m": "DPM++ 2M", "dpmpp_sde": "DPM++ SDE",
+    sampler = {"euler_ancestral": "Euler a", "euler": "Euler", "er_sde": "ER-SDE", "dpmpp_2m": "DPM++ 2M", "dpmpp_sde": "DPM++ SDE",
                "dpmpp_2m_sde": "DPM++ 2M SDE", "ddim": "DDIM", "uni_pc": "UniPC", "heun": "Heun"}.get(
         p["sampler"], p["sampler"])
-    neg_line = f"\nNegative prompt: {neg}" if neg and not (m["kind"] == "flux2" and p["cfg"] <= 1.0) else ""
+    neg_line = f"\nNegative prompt: {neg}" if neg and not (m["kind"] in DISTILLED_KINDS and p["cfg"] <= 1.0) else ""
     return (f"{pos}{lora_tags}{neg_line}\n"
             f"Steps: {p['steps']}, Sampler: {sampler}, Schedule type: {p['scheduler']}, CFG scale: {p['cfg']}, "
             f"Seed: {p['seed']}, Size: {p['width']}x{p['height']}, Model: {model_label(m)}")
@@ -1046,10 +1103,11 @@ class Service:
         j.image = save_image(j, data)
 
     def _render_mlx(self, j, mid):
-        """A FLUX.2 job on the MLX engine: same phases, previews and ETAs as ComfyUI's, over its NDJSON stream."""
+        """A FLUX.2 / Krea 2 job on the MLX engine: same phases, previews and ETAs as ComfyUI's, over its NDJSON
+        stream."""
         p = j.params
         pos, neg = final_prompts(p)
-        body = {"prompt": pos, "negative": neg, "width": p["width"], "height": p["height"], "steps": p["steps"],
+        body = {**_mlx_target(mid), "sampler": p["sampler"], "prompt": pos, "negative": neg, "width": p["width"], "height": p["height"], "steps": p["steps"],
                 "guidance": p["cfg"], "seed": p["seed"],
                 "loras": [{"name": l["name"], "scale": l["weight"]} for l in p["loras"]]}
         j.prompt_id = MLX_JOB
@@ -1060,7 +1118,7 @@ class Service:
         try:
             r = urllib.request.urlopen(req, timeout=300)   # per read: a step can take 30 s while Qwen is busy
         except (urllib.error.URLError, OSError):
-            raise ImageError("The FLUX.2 engine isn't running. It restarts by itself; try again in a minute.")
+            raise ImageError("The MLX image engine isn't running. It restarts by itself; try again in a minute.")
         png, t_steps = None, []
         phases = {"loading": "loading", "encoding": "loading", "sampling": "sampling", "decoding": "decoding"}
         try:
@@ -1093,7 +1151,7 @@ class Service:
         except (TimeoutError, OSError) as e:
             if j.cancelled:
                 return
-            raise ImageError(f"The FLUX.2 engine stopped responding ({type(e).__name__}).")
+            raise ImageError(f"The MLX image engine stopped responding ({type(e).__name__}).")
         self.loaded, self.loaded_model = True, mid
         self._learn_step(j, mid, t_steps)
         if j.cancelled:
@@ -1132,7 +1190,7 @@ class Service:
                 free_engine(self.loaded_model)
                 self.loaded, self.loaded_model = False, None
             if (get_model(mid) or {}).get("engine") == "mlx":
-                mlx("POST", "/warm", {}, timeout=10)
+                mlx("POST", "/warm", _mlx_target(mid), timeout=10)
                 self.loaded, self.loaded_model = True, mid
                 self._changed()
                 return
@@ -1143,6 +1201,12 @@ class Service:
             self._changed()
         except Exception:
             pass
+
+
+def _mlx_target(mid):
+    """Which model the MLX engine should run for model id mid: its architecture and model folder."""
+    m = get_model(mid) or {}
+    return {"arch": m.get("kind", "flux2"), "model": (m.get("files") or {}).get("mlx")}
 
 
 MLX_JOB = "mlx"   # prompt_id of a job on the MLX engine (it runs one job at a time; /cancel stops it)

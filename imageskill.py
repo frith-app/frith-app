@@ -8,7 +8,7 @@ Tools (beside imagegen's generate_image / list_loras / civitai_search / add_lora
 - image_queue: this account's queue (status), or cancel some or all of it.
 - image_settings: reads or changes the account's image model, and that model's default size, steps, CFG, sampler,
   negative prompt and LoRAs (with weights). These are the same settings Image mode shows, and generate_image uses
-  them too. Models that take plain-language prompts (FLUX.2) skip the Danbooru step: descriptions are the prompt.
+  them too. Models that take plain-language prompts (FLUX.2, Krea 2) skip the Danbooru step: descriptions are the prompt.
 - remove_lora: takes a LoRA off the account's list (only when the user asks).
 """
 import difflib
@@ -94,7 +94,7 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "tasks": {"type": "array", "minItems": 1, "maxItems": MAX_TASKS, "items": {"type": "object", "properties": {
                 "prompt": {"type": "string", "description": "The prompt as the user's image model takes it: Danbooru "
-                                                            "tags for tag models, plain sentences for FLUX.2."},
+                                                            "tags for tag models, plain sentences for FLUX.2 and Krea 2."},
                 "description": {"type": "string", "description": "Plain-words description, used when prompt is empty "
                                                                  "(turned into tags for tag models)."},
                 "negative_prompt": {"type": "string", "description": "Optional extra things to avoid."},
@@ -129,8 +129,8 @@ TOOLS = [
                 "orientation": ORIENTATION,
                 "width": {"type": "integer", "description": "Multiple of 64, 512-2048."},
                 "height": {"type": "integer", "description": "Multiple of 64, 512-2048."},
-                "steps": {"type": "integer", "minimum": 1, "maximum": 60, "description": "FLUX.2 klein: 4."},
-                "cfg": {"type": "number", "minimum": 1, "maximum": 15, "description": "FLUX.2 klein: 1."},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 60, "description": "FLUX.2 klein: 4. Krea 2 Turbo: 8."},
+                "cfg": {"type": "number", "minimum": 1, "maximum": 15, "description": "FLUX.2 klein and Krea 2 Turbo: 1."},
                 "sampler": {"type": "string"},
                 "scheduler": {"type": "string"},
                 "negative": {"type": "string", "description": "The whole default negative prompt."},
@@ -595,6 +595,7 @@ def _image_settings(acct, args, settings, put_settings):
         m = imagegen.get_model(cur["model"])
         new = dict(cur)
         samplers, schedulers = imagegen.sampler_options()
+        samplers = m.get("samplers") or samplers
         if changes.get("orientation"):
             new["width"], new["height"] = _sized(new["width"], new["height"], changes["orientation"], m["id"])
         for k in ("width", "height"):
@@ -613,7 +614,7 @@ def _image_settings(acct, args, settings, put_settings):
             if changes["sampler"] not in samplers:
                 raise ImageError(f"Unknown sampler. Choose from: {', '.join(samplers)}.")
             new["sampler"] = changes["sampler"]
-        if changes.get("scheduler") is not None and m["kind"] != "flux2":
+        if changes.get("scheduler") is not None and m["kind"] not in imagegen.DISTILLED_KINDS:
             if changes["scheduler"] not in schedulers:
                 raise ImageError(f"Unknown scheduler. Choose from: {', '.join(schedulers)}.")
             new["scheduler"] = changes["scheduler"]
@@ -647,8 +648,8 @@ def _image_settings(acct, args, settings, put_settings):
                      for k, x in imagegen.models().items()]
     if not changes:
         samplers, schedulers = imagegen.sampler_options()
-        out["samplers"] = samplers
-        if m["kind"] != "flux2":
+        out["samplers"] = m.get("samplers") or samplers
+        if m["kind"] not in imagegen.DISTILLED_KINDS:
             out["schedulers"] = schedulers
         return json.dumps(out, ensure_ascii=False), {"ok": True, "summary": _settings_line(cur)}
     text = (f"Saved: {', '.join(changed)} changed. " if changed

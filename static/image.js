@@ -1,4 +1,4 @@
-// Image mode: the installed image models (WAI-Illustrious SDXL, FLUX.2 klein, drop-in checkpoints) through the
+// Image mode: the installed image models (WAI-Illustrious SDXL, FLUX.2 klein, Krea 2 Turbo, drop-in checkpoints) through the
 // server's render queue. Each model keeps its own settings (settings.image.per_model).
 // Create (model, prompt, settings, LoRAs, live preview, queue) · Gallery · LoRAs (installed + Civitai).
 // Also provides window.renderImageStep(step) so chat shows Qwen's generate_image calls inline.
@@ -212,7 +212,7 @@
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
     const steps = slider("Steps", 1, m.max_steps || 60, 1, () => s.steps, (v) => (s.steps = v));
     const cfgS = slider("CFG", 1, m.max_cfg || 15, 0.5, () => s.cfg, (v) => { s.cfg = v; ctl.negWrap && ctl.negWrap.classList.toggle("dim", m.negative_needs_cfg && v <= 1); });
-    const sampler = selectEl("Sampler", cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
+    const sampler = selectEl("Sampler", m.samplers || cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
       (v) => samplerName(v) + (cost(v) > 1 ? ` (${cost(v)}× slower)` : ""));
     const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
     const seedIn = h("input", { type: "number", class: "seed-in", min: 0, max: 4294967295, "aria-label": "Seed" });
@@ -303,7 +303,7 @@
 
   const samplerName = (v) => ({ euler: "Euler", euler_ancestral: "Euler a", dpmpp_2m: "DPM++ 2M", dpmpp_2m_sde: "DPM++ 2M SDE",
     dpmpp_sde: "DPM++ SDE", dpmpp_3m_sde: "DPM++ 3M SDE", dpmpp_2s_ancestral: "DPM++ 2S a", uni_pc: "UniPC", ddim: "DDIM",
-    heun: "Heun", lms: "LMS", lcm: "LCM", dpm_2: "DPM2", dpm_2_ancestral: "DPM2 a" }[v] || v);
+    heun: "Heun", lms: "LMS", lcm: "LCM", dpm_2: "DPM2", dpm_2_ancestral: "DPM2 a", er_sde: "ER-SDE" }[v] || v);
   const rand = () => Math.floor(Math.random() * 4294967295);
 
   function numInput(label, min, max, step, get, set) {
@@ -639,7 +639,7 @@
     const prev = idx > 0 ? gallery.items[idx - 1] : null, next = idx >= 0 && idx < gallery.items.length - 1 ? gallery.items[idx + 1] : null;
     const loras = (it.loras || []).map((l) => `${loraLabel(l.name)} ${l.weight}`).join(", ");
     const rows = [["Model", it.model_name || modelOf(it.model || "wai-illustrious-17")?.name || ""], ["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg],
-      ["Sampler", it.scheduler === "flux2" ? samplerName(it.sampler) : `${samplerName(it.sampler)} · ${it.scheduler}`],
+      ["Sampler", ["flux2", "krea2"].includes(it.scheduler) ? samplerName(it.sampler) : `${samplerName(it.sampler)} · ${it.scheduler}`],
       ["Seed", it.seed], ["LoRAs", loras || "None"], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
     lightbox.innerHTML = "";
     lightbox.append(
@@ -685,7 +685,7 @@
       }
       Object.assign(s, { width: it.width, height: it.height, steps: it.steps, cfg: it.cfg, sampler: it.sampler,
         negative: it.negative, quality_tags: it.quality_tags, sfw: it.sfw, seed: it.seed, fixedSeed: true },
-        it.scheduler && it.scheduler !== "flux2" ? { scheduler: it.scheduler } : {});
+        it.scheduler && !["flux2", "krea2"].includes(it.scheduler) ? { scheduler: it.scheduler } : {});
       const have = new Set(fitLoras().map((l) => l.name));
       s.loras = (it.loras || []).filter((l) => have.has(l.name));
       if ((it.loras || []).length > s.loras.length) toast("Some LoRAs from that image aren't installed anymore.");

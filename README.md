@@ -1,1 +1,322 @@
-# chat.feng.works
+# Qwen4 Web UI
+
+A self-hosted web UI for a local LLM served by [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
+`llama-server`. It was built to run Qwen4 35B-A3B on one Mac (M1 Max, 64 GB) and to be shared with a few
+people over a Cloudflare Tunnel. Accounts come from Cloudflare Access.
+
+There is no build step and no JavaScript framework. The server is Python with a few pip packages. The page
+is plain HTML, CSS and JS in `static/`.
+
+## What it does
+
+**Chat**
+- Replies run as background jobs on the server, so they keep going if the tab closes or the phone sleeps.
+  Pages reconnect and replay the stream from where they left off.
+- Tools: web search (SearXNG, Brave or keyless `ddgs`), and a page/PDF reader that only connects to public
+  addresses.
+- You can upload images, PDFs, Word files and text. Remote images are loaded through the server, so the
+  page's CSP stays `img-src 'self'`.
+- Markdown, code highlighting, KaTeX and Mermaid render in the page.
+- Profiles (such as *Normal* and *Uncensored*) each have their own instructions, knowledge and memories.
+  A profile can also switch on a LoRA adapter in llama-server.
+- Chats, settings and files are stored per account on the server, so they show up on every device. Edits
+  carry a revision number, so one device can't silently overwrite another's changes.
+- The page installs as a PWA.
+
+**Image mode** (optional)
+- A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
+  with a live preview after every step and a gallery per account.
+- SDXL / SD 1.5 checkpoints run through [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
+- FLUX.2 [klein] 9B and Krea 2 Turbo run through a small MLX engine (`mlx_engine.py`, based on
+  [mflux](https://github.com/filipstrand/mflux)). It's sized to fit next to the LLM.
+- You can search and install Civitai LoRAs from the UI or from chat. Downloads are hash-checked and
+  limited to safetensors files.
+- After a quiet spell the image models are unloaded, giving the memory back to the LLM.
+
+**Code mode** (optional)
+- A web front end for [Qwen Code](https://github.com/QwenLM/qwen-code)'s daemon (`qwen serve`).
+- File edits inside the project folder are approved automatically. Commands, installs and anything
+  outside the folder wait for you to tap Allow, even with no browser open.
+
+**Model API for coding agents** (optional)
+- `api_proxy.py` exposes the model under names such as `qwen4-35b-a3b` and `qwen4-35b-a3b-uncensored`.
+  The second name switches the LoRA on, which agents normally can't do because they can't send
+  llama-server's per-request `lora` field.
+- Each account gets its own API key from Settings. The proxy swaps it for llama-server's key and limits it
+  to the model endpoints.
+
+**Admin dashboard** (`/admin`)
+- Sign-in sessions, activity, token usage by account, source and model, and request timing, with CSV
+  export.
+
+## How the pieces fit
+
+```
+browser ──► Cloudflare Access + Tunnel ──► server.py :8090 ──► llama-server :8080   (the model)
+                                              │
+                                              ├──► ComfyUI :8188          (SDXL / SD 1.5)   optional
+                                              ├──► mlx_engine.py :8190    (FLUX.2, Krea 2)  optional
+                                              ├──► qwen serve :4170       (Code mode)       optional
+                                              └──► SearXNG :8888          (web search)      optional
+
+coding agents ──► Cloudflare Tunnel ──► api_proxy.py :8081 ──► llama-server :8080           optional
+```
+
+All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
+
+## Requirements
+
+- **macOS on Apple Silicon** for the setup as written. Services run under launchd, Code mode restarts its
+  daemon with `launchctl`, and the MLX engine needs Apple Silicon. Chat alone has no macOS dependency and
+  should run on Linux with any llama.cpp build.
+- Python 3.11+
+- A `llama-server` build and a GGUF model. Add an `--mmproj` file if you want image input.
+- Enough memory for your model. Image models need roughly 10–14 GB on top of that.
+
+## Quick start (chat only)
+
+1. **Start llama-server** with an API key file and the model alias the UI expects:
+
+   ```bash
+   mkdir -p ~/.config/qwen4 && openssl rand -hex 32 > ~/.config/qwen4/api-key && chmod 600 ~/.config/qwen4/api-key
+   ```
+
+   ```bash
+   llama-server -m /path/to/model.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 \
+     --host 127.0.0.1 --port 8080 --api-key-file ~/.config/qwen4/api-key
+   ```
+
+   Optional extras:
+   - `--mmproj` for image input.
+   - `--lora-scaled /path/adapter.gguf:0` loads an adapter switched off. The *Uncensored* profile then turns
+     on adapter id 0 per request.
+
+2. **Install the web UI:**
+
+   ```bash
+   git clone https://github.com/<you>/<your-fork>.git ~/.local/share/qwen4-webui
+   ```
+
+   ```bash
+   cd ~/.local/share/qwen4-webui && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+   ```
+
+3. **Run it:**
+
+   ```bash
+   venv/bin/python server.py
+   ```
+
+   Open <http://127.0.0.1:8090>. With no config file, everything belongs to a single `local` account,
+   which is also the admin.
+
+> Without Cloudflare Access, anyone who can reach the port has full access, including the admin dashboard
+> and Code mode. Keep `listen` on `127.0.0.1` unless `require_access` is on.
+
+## Configuration
+
+All config and secrets live outside the repo, in `~/.config/qwen4/`. Every file is optional except
+`api-key`.
+
+| File | Used by | What it holds |
+|---|---|---|
+| `api-key` | server.py, api_proxy.py | llama-server's API key (first line). |
+| `webui.json` | server.py | Main config, below. `QWEN4_WEBUI_CONFIG` overrides the path. |
+| `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `QWEN4_API_PROXY_CONFIG` overrides the path. |
+| `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `QWEN4_API_KEYS` overrides the path. |
+| `imagegen.json` | imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `imagegen.py`. |
+| `brave-api-key` | tools.py | Brave Search API key. Used if SearXNG isn't running. |
+| `civitai-api-key` | imagegen.py | Civitai key. Set it from Settings; some downloads need it. |
+
+### `webui.json`
+
+```json
+{
+  "listen": "127.0.0.1",
+  "port": 8090,
+  "upstream": "http://127.0.0.1:8080",
+
+  "require_access": true,
+  "cf_team_domain": "yourteam.cloudflareaccess.com",
+  "cf_aud": "<Access application AUD tag>",
+
+  "admins": ["you@example.com"],
+  "code_users": ["you@example.com"],
+
+  "api_public_url": "https://api.example.com",
+  "api_key_viewers": ["you@example.com"],
+  "api_users": "*",
+  "api_models_from": "http://127.0.0.1:8081"
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `require_access`, `cf_team_domain`, `cf_aud` | Verify the `Cf-Access-Jwt-Assertion` header on every request. This is defence in depth behind your Access policy. Each Access email becomes an account with its own data. |
+| `admins` | Emails that can open `/admin`. Without Access, the `local` account is admin. |
+| `code_users` | Emails that get Code mode. |
+| `api_public_url` | Public address of the model API, shown in Settings. |
+| `api_key_viewers` | Emails shown llama-server's own key. |
+| `api_users` | `"*"` or a list of emails. Matching accounts get a key of their own from Settings. **At startup, keys of accounts no longer listed are deleted.** |
+| `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names. |
+| `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `codemode.py`. |
+
+## Optional components
+
+### Web search
+`tools.py` tries these in order:
+1. A [SearXNG](https://docs.searxng.org/) instance on `127.0.0.1:8888` with the JSON format enabled.
+2. The Brave Search API, if `brave-api-key` exists.
+3. Keyless `ddgs`.
+
+SafeSearch is set by the server, never by the model. It turns off only while the Uncensored adapter is on.
+
+### Image generation
+Models live in one shared folder, `~/ComfyUI-Shared` by default (the `shared` key in `imagegen.json`):
+
+```
+~/ComfyUI-Shared/models/
+  checkpoints/   SDXL / SD 1.5 .safetensors (any file here shows up as a model)
+  vae/           sdxl-vae-fp16-fix.safetensors
+  loras/         Civitai downloads land here
+  mlx/           flux2-klein-9b-8bit/, krea2-turbo-q4/   (mflux saves)
+```
+
+- **ComfyUI** on `127.0.0.1:8188`. Point its `extra_model_paths.yaml` at the shared folder. The built-in
+  SDXL entry expects `WAI-Nsfw-Illustrious-17.safetensors`. You can change or add models through
+  `"models"` in `imagegen.json`, using the same shape as `BUILTIN_MODELS`.
+- **MLX engine**: give it its own venv (`pip install mlx mflux numpy`) and run
+  `python mlx_engine.py` (port 8190).
+  - Environment variables `MLX_ENGINE_*` override paths, bits, port and cache size. See the top of the file.
+  - Krea 2 needs an 8-bit text encoder, made once with `python mlx_engine.py --krea-te8 <krea2 folder>`.
+- Check the model licenses before you deploy. FLUX.2 [klein] is non-commercial. The Krea 2 Community
+  License makes the deployer responsible for filtering content. This repo ships no prompt filter for
+  Krea 2.
+
+### Code mode
+- Install Qwen Code and run `qwen serve --port 4170 --no-web --require-auth --workspace <project> ...`.
+  Point Qwen Code's own settings at the model API.
+- The web UI reads the daemon token from `~/.config/qwen-code/server-token` and the project list from
+  `projects.json` in the same folder.
+- It restarts the daemon with `launchctl kickstart` on the service named in `code_service`
+  (default `local.qwen4.code`). Set `code_service` to `null` to turn that off.
+
+### Model API proxy
+Copy the example config from the docstring at the top of `api_proxy.py` into
+`~/.config/qwen4/api-proxy.json`, then run:
+
+```bash
+venv/bin/python api_proxy.py
+```
+
+Adapter ids are the ones llama-server lists on `GET /lora-adapters`. Manage account keys from a terminal
+with:
+
+```bash
+venv/bin/python api_keys.py list
+```
+
+### Cloudflare Tunnel and Access
+- Route one hostname to `http://127.0.0.1:8090` (the UI). If you want the public API, route a second one
+  to `:8081`.
+- Put an Access application in front of the UI hostname, then copy its AUD tag and your team domain into
+  `webui.json`.
+- The server sends a keep-alive every 15 s so streams survive Cloudflare's 100-second idle limit.
+
+## Running as services (macOS)
+
+Each process runs as a launchd agent in `~/Library/LaunchAgents/`. The names used here are
+`local.qwen4.server` (llama-server), `local.qwen4.webui`, `local.qwen4.apiproxy`, `local.qwen4.code`,
+`local.comfyui.engine`, `local.mlx.engine` and the `cloudflared` tunnel. A minimal agent for the web UI:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.qwen4.webui</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/YOU/.local/share/qwen4-webui/venv/bin/python</string>
+    <string>-I</string>
+    <string>/Users/YOU/.local/share/qwen4-webui/server.py</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/qwen4/webui.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/qwen4/webui.log</string>
+</dict></plist>
+```
+
+Load the agent:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.qwen4.webui.plist
+```
+
+Restart it after changes:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/local.qwen4.webui
+```
+
+## Making it yours
+
+Things that are specific to the original setup, and where to find them:
+
+- **Model name.** `qwen4-35b-a3b` is hard-coded in `server.py`, `code_bridge.py` and `static/admin.js`.
+  The display name "Qwen4 35B" is in `server.py` and `static/index.html`. The easiest fix is to start
+  llama-server with `--alias qwen4-35b-a3b`. Otherwise, search for the name and replace it.
+- **Branding.** The page title, PWA name and icons are in `static/index.html`, `static/admin.html`,
+  `static/manifest.webmanifest` and `static/icon*`. The welcome card is in `static/welcome.js`.
+- **The Uncensored profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no
+  adapter loaded, the switch stays hidden.
+- **Ports and service names** are defaults in each module, and most can be set in config.
+- **Memory tuning.** `MAX_RUNNING` in `server.py`, the idle timeout in `imagegen.json`, and the bit depth
+  and tile size in `mlx_engine.py` were tuned for a 64 GB Mac running a ~50 GB model.
+- `docs/superpowers/` has the design notes behind each feature. Read them if you want to know why
+  something works the way it does.
+
+## Data
+
+Runtime data stays in the repo folder but is git-ignored:
+
+- `data/app.db` holds chats, settings and memories.
+- `data/telemetry.db` holds the admin dashboard's data.
+- `data/files/` holds uploads.
+- `jobs/` holds finished replies for 7 days.
+
+Image gallery files and the LoRA ownership list are stored outside the repo, in
+`~/ComfyUI-Shared/output/qwen-webui/`. Back up `data/` and that folder if they matter to you. Secrets are
+never stored in the repo.
+
+## Tests
+
+```bash
+venv/bin/python -m unittest discover tests
+```
+
+Most tests use temporary folders and mocked network calls.
+
+## Repo layout
+
+```
+server.py        HTTP server, auth, chat jobs, tool loop, routes
+store.py         per-account sqlite storage (chats, settings, files, memories)
+profiles.py      profiles and memories
+tools.py         web_search, fetch_url (SSRF-safe)
+media.py         uploads and the image proxy
+imagegen.py      Image mode: models, queue, gallery, ComfyUI/MLX clients, Civitai
+imageskill.py    the chat model's image tools (Danbooru prompts, queue, settings)
+mlx_engine.py    standalone MLX image engine (own venv)
+codemode.py      Code mode routes;  code_bridge.py  daemon bridge;  code_policy.py  approval rules
+api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
+telemetry.py     usage and activity recording;  admin.py  dashboard routes
+static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
+tests/           unittest suite
+docs/            design specs and plans
+```
+
+## License
+
+[MIT](LICENSE). Vendored libraries keep their own licenses: KaTeX (MIT, included), highlight.js
+(BSD-3-Clause) and Mermaid (MIT). Image models have their own licenses too (see
+[Image generation](#image-generation)).

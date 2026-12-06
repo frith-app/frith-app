@@ -799,6 +799,11 @@
     const num = el("span", "vnum", `${pos + 1} / ${total}`);
     num.setAttribute("aria-hidden", "true");   // the group's label says it in words
     v.append(prev, num, next);
+    // replies from different models (imported side-by-side answers): say whose this one is
+    if (m.model && m.alts.some((x) => x.model && x.model !== m.model)) {
+      v.append(el("span", "vmodel", m.model));
+      v.setAttribute("aria-label", `${what} from ${m.model}, version ${pos + 1} of ${total}`);
+    }
     return v;
   }
   // After a switch re-renders a message, the keyboard stays on its switcher (the same arrow if it can
@@ -1053,11 +1058,11 @@
       if (m?.role === "assistant") {
         if (m.content || m.steps?.length) {
           const snap = { n: m.n || 1 };
-          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"]) if (m[k] !== undefined) snap[k] = m[k];
+          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
           m.alts = [...(m.alts || []), snap];
           m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
         }
-        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen"]) delete m[k];
+        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
         Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 });
         return m;
       }
@@ -1069,7 +1074,7 @@
   function switchVersion(m, n, label) {
     const i = (m.alts || []).findIndex((x) => x.n === n);
     if (i < 0 || m.streaming) return;
-    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"];
+    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"];
     const cur = { n: m.n || 1 };
     for (const k of keys) if (m[k] !== undefined) cur[k] = m[k];
     const next = m.alts[i];

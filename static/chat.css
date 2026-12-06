@@ -541,6 +541,7 @@
 .actions > :not(.stat, .tag) + :is(.stat, .tag) { margin-left: auto; }
 .versions { display: inline-flex; align-items: center; margin-right: var(--s1); }
 .versions .vnum { min-width: 2.75rem; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.versions .vmodel { margin-left: var(--s1); color: var(--ink-2); font-size: var(--t-sm); max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions .stat { margin-left: var(--s2); font-weight: 400; font-variant-numeric: tabular-nums; }
 :root:not([data-details="on"]) .actions .speed { display: none; }
 .actions .tag { margin-left: var(--s2); background: var(--signal-soft); color: var(--signal-text); }

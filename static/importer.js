@@ -7,7 +7,7 @@
   const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
   const code = (t) => el("code", null, t);
 
-  // How to get the data out of each app. Open WebUI's reader isn't here yet: shown, not choosable.
+  // How to get the data out of each app.
   const APPS = {
     hermes: {
       steps: () => [
@@ -18,8 +18,21 @@
       ],
       note: "Keys and passwords in the backup are never read. Chats, notes, skills and the MCP servers in config.yaml come over; scheduled jobs, plugins and scripts don't.",
       accept: ".zip,.tar.gz,.tgz,.jsonl,.db",
+      path: "/Users/name/.hermes",
     },
-    openwebui: { soon: true },
+    openwebui: {
+      steps: () => [
+        ["In Open WebUI, open ", el("strong", null, "Settings › Data Controls"), " and choose ", el("strong", null, "Export Chats"),
+          ". It saves a file named like ", code("chat-export-….json"), "."],
+        ["Choose that file below. Your chats come over with every edited message and regenerated reply."],
+        ["Admins bringing the whole team over: zip Open WebUI's data folder (the one holding ", code("webui.db"), " and ",
+          code("uploads"), "; in Docker, the ", code("open-webui"), " volume at ", code("/app/backend/data"),
+          ") and choose the zip, or read the folder from this server below. You'll choose whose account each person's things go to."],
+      ],
+      note: "Passwords, API keys and sign-in tokens are never read. Chats, memories, prompts, skills and MCP tool servers come over; tools, functions and pipelines are code, so they don't. A chat export holds only the names of attached files: the data folder brings the files too.",
+      accept: ".json,.ndjson,.jsonl,.zip,.tar.gz,.tgz,.db",
+      path: "/app/backend/data",
+    },
   };
   const LABEL = { new: "New", updated: "Updated", unchanged: "Already here", kept: "Kept your copy", deleted: "Deleted here",
     too_large: "Too large", skipped: "Can't come over", matched: "Goes to", known: "Already remembered", waiting: "Already waiting" };
@@ -74,7 +87,7 @@
     let view;
     if (uploading) view = progressView("Sending your file…", uploading.pct, uploading.total, () => { uploading.xhr.abort(); });
     else if (!j) view = chooseView();
-    else if (j.state === "reading") view = progressView("Reading your file…", null, null, stop);
+    else if (j.state === "reading") view = readingView(j);
     else if (j.state === "importing") view = importingView(j);
     else if (j.state === "ready") view = previewView(j);
     else if (j.state === "done") view = doneView(j);
@@ -119,7 +132,7 @@
     if (info?.admin) {
       const d = el("details", "imp-server");
       d.append(el("summary", null, "Admins: read it from this server instead"));
-      const path = el("input", "input"); path.type = "text"; path.placeholder = "/Users/name/.hermes"; path.spellcheck = false;
+      const path = el("input", "input"); path.type = "text"; path.placeholder = a.path || ""; path.spellcheck = false;
       path.setAttribute("aria-label", "Folder on the server");
       const go = el("button", "btn-quiet", "Read folder"); go.type = "button";
       go.onclick = async () => {
@@ -191,6 +204,12 @@
   }
   const STAGES = { reading: "Reading your file", starting: "Starting", profiles: "Setting up profiles", chats: "Bringing in chats",
     notes: "Adding notes for you to review", skills: "Adding skills for you to review", commands: "Adding commands for you to review", servers: "Adding MCP servers" };
+  function readingView(j) {   // reading, then the preview going through it: a bar once it knows how much there is
+    const p = j.progress || {};
+    if (!p.total || p.stage === "reading") return progressView("Reading your file…", null, null, stop);
+    const pct = Math.min(100, Math.round(p.done / p.total * 100));
+    return progressView("Reading your file…", pct, null, stop, `Looked through ${p.done.toLocaleString()} of ${plural(p.total, "item")}`);
+  }
   function importingView(j) {
     const p = j.progress || {};
     const pct = p.total ? Math.min(100, Math.round(p.done / p.total * 100)) : 0;
@@ -264,6 +283,9 @@
     if (extra.length) box.append(el("p", "field-hint", extra.join("; ") + "."));
     box.append(el("p", "field-hint", `From ${j.file || "your file"}. Nothing has been changed yet.`));
     let accounts = null;
+    if (rep.users?.length > 1 && !info?.admin) {
+      box.append(el("p", "field-hint imp-own", `This holds things from ${plural(rep.users.length, "person", "people")}. Only yours (matched by your email) will come over; an admin can bring in everyone's.`));
+    }
     if (rep.users?.length && info?.admin) {
       accounts = {};
       const map = el("fieldset", "imp-map");
@@ -271,6 +293,7 @@
       for (const u of rep.users) {
         const lab = el("label", "imp-map-row");
         const inp = el("input", "input"); inp.type = "email"; inp.value = u.email || ""; inp.placeholder = "name@example.com";
+        inp.setAttribute("aria-label", `Frith account for ${u.name || u.email || u.id}`);
         accounts[u.id] = inp.value;
         inp.addEventListener("input", () => { accounts[u.id] = inp.value.trim(); });
         lab.append(el("span", null, u.name || u.email || u.id), inp);

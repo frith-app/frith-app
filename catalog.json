@@ -114,6 +114,7 @@
       "repo": "Qwen/Qwen4-35B-A3B-GGUF",
       "fallback_repos": ["unsloth/Qwen3-30B-A3B-GGUF"],
       "params": 35,
+      "sizeParams": 55.4,
       "moe": true,
       "vision": true,
       "lora": true,

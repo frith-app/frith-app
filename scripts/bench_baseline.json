@@ -1,0 +1,35 @@
+{
+  "_comment": "Ceilings for scripts/bench_desktop.py. 'macos' = measured on an M-series dev Mac x headroom (3x timings, 1.08x sizes; regenerate with --write-baseline --platform macos). 'ci' = loose ceilings for shared GitHub runners (any OS), meant to catch order-of-magnitude regressions.",
+  "ci": {
+    "binary_bytes": 20000000,
+    "fts200_ms_p50": 3.0,
+    "fts200_ms_p95": 8.0,
+    "gateway_boot_ms_max": 600.0,
+    "gateway_boot_ms_p50": 150.0,
+    "hwprobe_cold_ms_median": 2500.0,
+    "hwprobe_warm_ms_median": 2000.0,
+    "setup_first_state_ms": 5000.0,
+    "setup_proxy_overhead_ms_p50": 10.0,
+    "setup_ready_ms": 3000.0,
+    "setup_server_idle_rss_kb": 80000,
+    "setup_server_ready_ms_median": 3000.0
+  },
+  "macos": {
+    "app_bundle_bytes": 22273509.0,
+    "binary_bytes": 12385181,
+    "dmg_bytes": 10373892.0,
+    "fts200_ms_p50": 0.866,
+    "fts200_ms_p95": 0.935,
+    "gateway_boot_ms_max": 9.782,
+    "gateway_boot_ms_p50": 7.292,
+    "hwprobe_cold_ms_median": 143.554,
+    "hwprobe_warm_ms_median": 137.021,
+    "setup_first_state_ms": 396.592,
+    "setup_proxy_overhead_ms_p50": 0.336,
+    "setup_ready_ms": 290.411,
+    "setup_server_idle_rss_kb": 43896.0,
+    "setup_server_ready_ms_median": 264.231,
+    "setup_state_direct_ms_p50": 1.35,
+    "setup_state_gateway_ms_p50": 1.685
+  }
+}

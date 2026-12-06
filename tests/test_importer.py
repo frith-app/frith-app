@@ -328,6 +328,21 @@ class CoreForLargeSources(Base):
         self.assertEqual(seen[-1][1], seen[-1][2], "progress ends at its total")
         self.assertIn(("chats", 30, seen[0][2]), seen)
 
+    def test_chat_cap_counts_what_is_written_so_running_again_brings_the_rest(self):
+        old = importer.MAX_CHATS
+        importer.MAX_CHATS = 12
+        self.addCleanup(setattr, importer, "MAX_CHATS", old)
+        b = bundle()
+        b["chats"] = LazyChats(b, 30)
+        first = self.writer().run(b, write=True)
+        self.assertEqual(first["counts"]["chats"], {"new": 12})
+        self.assertIn("18 more chats", [s["name"] for s in first["skipped"]])
+        second = self.writer().run(b, write=True)
+        self.assertEqual(second["counts"]["chats"], {"unchanged": 12, "new": 12})
+        third = self.writer().run(b, write=True)
+        self.assertEqual(third["counts"]["chats"], {"unchanged": 24, "new": 6})
+        self.assertEqual(len(self.st.list_chats(ME)), 30)
+
     def test_versions_keep_source_numbers_models_and_sources(self):
         b = bundle(chats=[{"id": "v", "title": "V", "messages": [
             {"id": "1", "role": "user", "text": "Q", "n": 1, "alts": [{"text": "Q2", "n": 2, "tail": []}]},

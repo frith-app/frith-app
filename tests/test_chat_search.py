@@ -89,6 +89,13 @@ class Indexing(Base):
         shown = self.search("nata")[0]["hits"][0]
         self.assertEqual(shown["path"], [])
 
+    def test_chat_list_says_which_chats_have_a_finished_reply(self):
+        self.put(ME, chat("chat1", [user("u1", "hi")]))
+        self.put(ME, chat("chat2", [user("u1", "hi"), bot("a1", "hello")]))
+        self.put(ME, chat("chat3", [user("u1", "hi"), bot("a1", "hel", streaming=True)]))
+        got = {c["id"]: c["replied"] for c in self.st.list_chats(ME)}
+        self.assertEqual(got, {"chat1": False, "chat2": True, "chat3": False})
+
     def test_unchanged_text_skips_reindexing(self):
         self.put(ME, chat("chat1", [user("u1", "remember the milk"), bot("a1", "noted")]))
         before = [r[0] for r in self.st.db.execute("SELECT rowid FROM chat_msgs")]

@@ -43,6 +43,9 @@ API (all JSON):
   GET  /api/img?u=URL&w=N              remote image through the server (checked, cached, resized)
   GET|POST /api/profiles/<p>/memories  a profile's memories; POST {"text"} adds one
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
+  GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
+  GET  /api/profiles/<p>/proposals     one profile's waiting suggestions {"proposals", "count"}
+  POST /api/proposals/<id>/approve     {"text"?: edited words} does it (memory limits apply); /dismiss sets it aside
   POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev", "profile"}
                                        saves the chat, builds the model input on the server, and writes
                                        the finished reply back into the stored chat. A chat's memory
@@ -346,6 +349,11 @@ def ensure_settings(owner):
     settings = STORE.get_settings(owner)
     patch = profiles.migrate(settings)
     return STORE.put_settings(owner, patch) if patch else settings
+
+
+def public_proposal(p):
+    """A proposal as the page sees it (store.Store._proposal without the owner)."""
+    return {k: v for k, v in p.items() if k != "owner"}
 
 
 # ---------------------------------------------------------------- prompt + model input
@@ -890,8 +898,12 @@ class Job:
                     elif name == "read_file":
                         text, ui = self._read_file(args)
                     elif name in profiles.TOOL_NAMES and memory:
+                        # web pages or apps read earlier in this reply may have planted the request
+                        outside = any(connectors.tool_kind(n) or n in self.app_names for n in self.tools_used[:-1])
                         text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
-                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account))
+                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account),
+                                                     review=bool(profile.get("review")), flagged=outside,
+                                                     msg_id=self.msg_id)
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
@@ -1410,6 +1422,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+        if path == "/api/proposals":
+            counts = STORE.count_proposals(owner)
+            return self._json(200, {"proposals": [public_proposal(p) for p in STORE.list_proposals(owner)],
+                                    "counts": counts, "total": sum(counts.values())})
+        m = re.match(r"^/api/profiles/([\w-]+)/proposals$", path)
+        if m:
+            ps = [public_proposal(p) for p in STORE.list_proposals(owner, m.group(1))]
+            return self._json(200, {"proposals": ps, "count": len(ps)})
         if path == "/api/chats":
             return self._json(200, {"chats": STORE.list_chats(owner)})
         if path == "/api/export":
@@ -1481,6 +1501,9 @@ class Handler(BaseHTTPRequestHandler):
                                                         if isinstance(body, dict) else None))
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
+        m = re.match(r"^/api/proposals/(\d+)/(approve|dismiss)$", path)
+        if m:
+            return self._decide_proposal(owner, int(m.group(1)), m.group(2))
         m = re.match(r"^/api/jobs/([^/]+)/approve$", path)
         if m:
             job = self._job_for(m.group(1), email)
@@ -1601,7 +1624,29 @@ class Handler(BaseHTTPRequestHandler):
                 patch["defaults"] = {**d, "profile": left[0]["id"]}
             saved = STORE.put_settings(owner, patch)
             STORE.clear_memories(owner, pid)
+            STORE.clear_proposals(owner, pid)
         self._json(200, saved)
+
+    def _decide_proposal(self, owner, pid, action):
+        """POST /api/proposals/<id>/approve {"text"?} or /dismiss: the user's answer to a suggestion."""
+        body = self._json_body(4096)
+        if body is None:
+            return
+        body = body if isinstance(body, dict) else {}
+        if action == "dismiss":
+            if not STORE.dismiss_proposal(owner, pid):
+                return self._json(404, {"error": "That suggestion isn't waiting any more."})
+            return self._json(200, {"ok": True})
+        text = body.get("text")
+        if text is not None and not isinstance(text, str):
+            return self._json(400, {"error": "The note must be text."})
+        try:
+            p, result = STORE.approve_proposal(owner, pid, text)
+        except LookupError as e:
+            return self._json(404, {"error": str(e)})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result})
 
     # -- static files
     def _static(self, path, url, admin_page=False):

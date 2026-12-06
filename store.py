@@ -185,6 +185,15 @@ class Store:
             CREATE INDEX IF NOT EXISTS chat_msgs_chat ON chat_msgs(owner, chat_id);
             CREATE TABLE IF NOT EXISTS chat_index (
                 owner TEXT NOT NULL, chat_id TEXT NOT NULL, hash TEXT, PRIMARY KEY (owner, chat_id));
+            -- Things Frith (or later an import, or a team library) suggests keeping, waiting for a
+            -- person's OK. kind is open-ended (memory | forget | skill | ...), payload is JSON for it,
+            -- target_id what it acts on (a memory id for forget). flagged: it came up while outside
+            -- material (web pages, apps) was in play, so it may carry a planted instruction.
+            CREATE TABLE IF NOT EXISTS proposals (
+                id INTEGER PRIMARY KEY, owner TEXT NOT NULL, profile TEXT, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, target_id TEXT, source_chat TEXT, source_msg TEXT,
+                flagged INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', created REAL NOT NULL, decided REAL);
+            CREATE INDEX IF NOT EXISTS proposals_owner ON proposals(owner, status);
         """)
         self.fts = self._make_fts()
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
@@ -287,10 +296,12 @@ class Store:
     # ------------------------------------------------------------ chats
     def list_chats(self, owner):
         with self.lock:
-            rows = self.db.execute("SELECT id, title, created, updated, pinned, rev, profile FROM chats WHERE owner=? "
-                                   "ORDER BY updated DESC", (owner,)).fetchall()
+            # replied: it has a finished reply somewhere (from the search index), so it can be saved as a skill
+            rows = self.db.execute("SELECT id, title, created, updated, pinned, rev, profile, EXISTS(SELECT 1 FROM "
+                                   "chat_msgs m WHERE m.owner=chats.owner AND m.chat_id=chats.id AND m.role='assistant') "
+                                   "FROM chats WHERE owner=? ORDER BY updated DESC", (owner,)).fetchall()
         return [{"id": r[0], "title": r[1], "created": r[2], "updated": r[3], "pinned": bool(r[4]), "rev": r[5],
-                 "profile": r[6]} for r in rows]
+                 "profile": r[6], "replied": bool(r[7])} for r in rows]
 
     def get_chat(self, owner, chat_id):
         with self.lock:
@@ -560,6 +571,125 @@ class Store:
     def clear_memories(self, owner, profile):
         with self.lock:
             self.db.execute("DELETE FROM memories WHERE owner=? AND profile=?", (owner, profile))
+
+    # ------------------------------------------------------------ proposals (waiting for the user's OK)
+    def _proposal(self, r):
+        try:
+            payload = json.loads(r[4] or "{}")
+        except ValueError:
+            payload = {}
+        return {"id": r[0], "owner": r[1], "profile": r[2], "kind": r[3], "payload": payload,
+                "text": payload.get("text") if isinstance(payload, dict) else None, "target_id": r[5],
+                "source_chat": r[6], "source_msg": r[7], "flagged": bool(r[8]), "status": r[9],
+                "created": r[10], "decided": r[11], "source_title": r[12] if len(r) > 12 else None}
+
+    _P_COLS = ("p.id, p.owner, p.profile, p.kind, p.payload, p.target_id, p.source_chat, p.source_msg, "
+               "p.flagged, p.status, p.created, p.decided, c.title")
+    _P_FROM = "FROM proposals p LEFT JOIN chats c ON c.owner=p.owner AND c.id=p.source_chat"
+
+    def add_proposal(self, owner, profile, kind, payload, target_id=None, source_chat=None, source_msg=None,
+                     flagged=False):
+        """Queues a suggestion for the user's OK. Returns (proposal, how) where how is "new", "pending"
+        (the same suggestion is already waiting: that one is returned, flagged if either was) or
+        "exists" (a memory with these words is already kept: proposal is that memory, nothing is queued)."""
+        payload = dict(payload or {})
+        if "text" in payload:
+            payload["text"] = re.sub(r"\s+", " ", str(payload["text"] or "")).strip()[:MEMORY_CHARS]
+            if not payload["text"] and kind == "memory":
+                raise ValueError("the memory is empty")
+        target = None if target_id is None else str(target_id)
+        with self.lock:
+            if kind == "memory":
+                key = payload["text"].lower()
+                same = next((m for m in self.list_memories(owner, profile) if m["text"].lower() == key), None)
+                if same:
+                    return same, "exists"
+            for p in self.list_proposals(owner, profile):
+                if p["kind"] == kind and (p["target_id"] == target if kind == "forget"
+                                          else (p["text"] or "").lower() == (payload.get("text") or "").lower()):
+                    if flagged and not p["flagged"]:
+                        self.db.execute("UPDATE proposals SET flagged=1 WHERE id=?", (p["id"],))
+                        p["flagged"] = True
+                    return p, "pending"
+            cur = self.db.execute(
+                "INSERT INTO proposals(owner, profile, kind, payload, target_id, source_chat, source_msg, flagged, "
+                "status, created) VALUES(?,?,?,?,?,?,?,?, 'pending', ?)",
+                (owner, profile, kind, json.dumps(payload, ensure_ascii=False), target, source_chat, source_msg,
+                 1 if flagged else 0, time.time()))
+            return self.get_proposal(owner, cur.lastrowid), "new"
+
+    def get_proposal(self, owner, pid):
+        with self.lock:
+            r = self.db.execute(f"SELECT {self._P_COLS} {self._P_FROM} WHERE p.owner=? AND p.id=?", (owner, pid)).fetchone()
+        return self._proposal(r) if r else None
+
+    def list_proposals(self, owner, profile=None, status="pending"):
+        """An owner's proposals with this status (oldest first), for one profile or all of them."""
+        q, args = f"SELECT {self._P_COLS} {self._P_FROM} WHERE p.owner=? AND p.status=?", [owner, status]
+        if profile is not None:
+            q += " AND p.profile=?"
+            args.append(profile)
+        with self.lock:
+            return [self._proposal(r) for r in self.db.execute(q + " ORDER BY p.id", args).fetchall()]
+
+    def count_proposals(self, owner):
+        """{profile id: how many are waiting}."""
+        with self.lock:
+            return dict(self.db.execute("SELECT profile, count(*) FROM proposals WHERE owner=? AND status='pending' "
+                                        "GROUP BY profile", (owner,)).fetchall())
+
+    def _decide(self, owner, pid, status):
+        self.db.execute("UPDATE proposals SET status=?, decided=? WHERE owner=? AND id=?", (status, time.time(), owner, pid))
+
+    def approve_proposal(self, owner, pid, text=None):
+        """Does what a waiting proposal suggests and marks it approved. text: the user's edited words for a
+        memory. Returns (proposal, result). LookupError if there's no such waiting proposal; ValueError with
+        a message for the user if it can't be done (too long, memory full), leaving it waiting."""
+        with self.lock:
+            p = self.get_proposal(owner, pid)
+            if not p or p["status"] != "pending":
+                raise LookupError("That suggestion isn't waiting any more.")
+            if p["kind"] == "memory":
+                words = re.sub(r"\s+", " ", str(p["text"] if text is None else text)).strip()
+                if not words:
+                    raise ValueError("The note is empty. Write something to remember, or choose Not now.")
+                if len(words) > MEMORY_CHARS:
+                    raise ValueError(f"That's {len(words)} characters; a memory can be at most {MEMORY_CHARS}. "
+                                     "Shorten it and try again.")
+                try:
+                    result = self.add_memory(owner, p["profile"], words)
+                except ValueError as e:
+                    if "full" in str(e):
+                        raise ValueError(f"Memory is full ({MAX_MEMORIES} notes). Forget something you no longer "
+                                         "need in Settings, then try again.") from None
+                    raise
+                if words != p["text"]:
+                    p["payload"]["text"] = p["text"] = words
+                    self.db.execute("UPDATE proposals SET payload=? WHERE id=?",
+                                    (json.dumps(p["payload"], ensure_ascii=False), pid))
+            elif p["kind"] == "forget":
+                mid = int(p["target_id"]) if str(p["target_id"] or "").isdigit() else None
+                gone = self.get_memory(owner, p["profile"], mid) if mid is not None else None
+                result = {"forgotten": bool(gone and self.delete_memory(owner, p["profile"], mid)),
+                          "text": gone["text"] if gone else p["text"]}
+            else:
+                raise ValueError("This kind of suggestion can't be approved here yet.")
+            self._decide(owner, pid, "approved")
+            p["status"] = "approved"
+            return p, result
+
+    def dismiss_proposal(self, owner, pid):
+        """Sets a waiting proposal aside. False if there's no such waiting proposal."""
+        with self.lock:
+            cur = self.db.execute("UPDATE proposals SET status='dismissed', decided=? WHERE owner=? AND id=? "
+                                  "AND status='pending'", (time.time(), owner, pid))
+        return cur.rowcount > 0
+
+    def clear_proposals(self, owner, profile):
+        """Drops a profile's waiting proposals (the profile is being deleted)."""
+        with self.lock:
+            self.db.execute("UPDATE proposals SET status='dismissed', decided=? WHERE owner=? AND profile=? "
+                            "AND status='pending'", (time.time(), owner, profile))
 
     # ------------------------------------------------------------ Code mode installs
     def add_install(self, owner, session, command, target, outcome):

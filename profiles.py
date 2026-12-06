@@ -35,7 +35,10 @@ def _profile(raw):
                 ref["chars"] = f["chars"]
             files.append(ref)
     p = {"id": raw["id"], "name": _text(raw.get("name"), LIMITS["name"]) or raw["id"],
-         "lora": 1.0 if lora > 0 else 0.0, "files": files, "memory": raw.get("memory") is not False}
+         "lora": 1.0 if lora > 0 else 0.0, "files": files, "memory": raw.get("memory") is not False,
+         # "Ask me before remembering": remember/forget wait for the user's OK. Off unless set, so
+         # profiles from before it keep saving as they did; new profiles and new accounts turn it on.
+         "review": raw.get("review") is True}
     for k in ("about", "instructions", "notes"):
         p[k] = _text(raw.get(k), LIMITS[k])
     return p
@@ -65,8 +68,10 @@ def migrate(settings):
             return None
     except ValueError:
         pass
+    fresh = not settings.get("_updated") and not settings.get("profile") and not settings.get("instructions")
     base = {"about": (settings.get("profile") or {}).get("about") or "",
-            "instructions": settings.get("instructions") or "", "notes": "", "files": [], "memory": True}
+            "instructions": settings.get("instructions") or "", "notes": "", "files": [], "memory": True,
+            "review": bool(fresh)}   # a new account asks before remembering; one from before keeps its ways
     profiles = normalize([dict(base, id="normal", name="Normal", lora=0),
                           dict(base, id="unfiltered", name="Unfiltered", lora=1)])
     defaults = dict(settings.get("defaults") or {})
@@ -238,10 +243,46 @@ def search_chat(st, owner, pid, args, chat_id=None, settings=None):
     return text, {"ok": True, "summary": f"{len(links)} chat{'s' if len(links) != 1 else ''}", "chats": links}
 
 
-def run_tool(st, owner, pid, name, args, chat_id=None, settings=None):
-    """Returns (text for the model, ui dict for the page). chat_id: the chat the tool runs in."""
+WAITING = ("It's shown under your reply, where the user can approve, edit or skip it. Mention that in a few "
+           "words at most; don't ask again or repeat the note.")
+
+
+def _queued(p, how, flagged, verb):
+    why = ("This came up while web pages or apps were being read, so it waits for the user's OK. "
+           if flagged else "")
+    if how == "pending":
+        text = f"The same request is already waiting for the user's OK. {WAITING}"
+    else:
+        text = f"Not {verb} yet: {why}it's waiting for the user's OK. {WAITING}"
+    return text, {"ok": True, "summary": p["text"], "pending": True,
+                  "proposal": {"id": p["id"], "kind": p["kind"], "text": p["text"], "flagged": p["flagged"]}}
+
+
+def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=False, flagged=False, msg_id=None):
+    """Returns (text for the model, ui dict for the page). chat_id, msg_id: the chat and reply the tool
+    runs in. review: the profile asks before remembering, so remember and forget are queued as proposals
+    for the user's OK instead. flagged: this reply read web pages or apps (a possible planted instruction):
+    queued then too, whatever review says, and marked so the page can say so."""
     if name == "search_chat":
         return search_chat(st, owner, pid, args, chat_id=chat_id, settings=settings)
+    if name == "remember" and (review or flagged):
+        try:
+            p, how = st.add_proposal(owner, pid, "memory", {"text": args.get("text")}, source_chat=chat_id,
+                                     source_msg=msg_id, flagged=flagged)
+        except ValueError as e:
+            return f"Error: {e}", {"ok": False, "error": str(e)}
+        if how == "exists":
+            return (f"Already in your memory as m{p['id']}; nothing to save."), \
+                {"ok": True, "summary": p["text"], "memory_id": p["id"]}
+        return _queued(p, how, flagged, "saved")
+    if name == "forget" and (review or flagged):
+        raw = str(args.get("id") or "").strip().lower().lstrip("[m").rstrip("]")
+        gone = st.get_memory(owner, pid, int(raw)) if raw.isdigit() else None
+        if not gone:
+            return "Error: no memory with that id.", {"ok": False, "error": "no such memory"}
+        p, how = st.add_proposal(owner, pid, "forget", {"text": gone["text"]}, target_id=gone["id"],
+                                 source_chat=chat_id, source_msg=msg_id, flagged=flagged)
+        return _queued(p, how, flagged, "forgotten")
     if name == "remember":
         try:
             m = st.add_memory(owner, pid, args.get("text"))

@@ -158,7 +158,7 @@
     const host = noticeHost();
     const docked = host !== document.body;
     if (docked) {
-      const foot = host.querySelector(":scope > .account");
+      const foot = host.querySelector(":scope > .drawer-foot, :scope > .account");
       if (box.parentNode !== host || box.nextElementSibling !== foot) host.insertBefore(box, foot);
     } else if (box.parentNode !== document.body) document.body.append(box);
     box.classList.toggle("docked", docked);

@@ -1,34 +1,73 @@
-# Qwen4 Web UI
+<p align="center">
+  <img src="docs/assets/frith-banner.svg" alt="Frith: a private, self-hosted AI workspace. Chat, images and code, on hardware you own." width="100%">
+</p>
 
-A self-hosted web UI for a local LLM served by [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
-`llama-server`. It was built to run Qwen4 35B-A3B on one Mac (M1 Max, 64 GB) and to be shared with a few
-people over a Cloudflare Tunnel. Accounts come from Cloudflare Access.
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1D4AF2?style=flat-square&labelColor=0A0A0B"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-1D4AF2?style=flat-square&labelColor=0A0A0B">
+  <img alt="Platforms: macOS (Apple Silicon) and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux-1D4AF2?style=flat-square&labelColor=0A0A0B">
+  <img alt="No build step" src="https://img.shields.io/badge/build%20step-none-1D4AF2?style=flat-square&labelColor=0A0A0B">
+</p>
 
-There is no build step and no JavaScript framework. The server is Python with a few pip packages. The page
-is plain HTML, CSS and JS in `static/`.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="DESIGN.md">Design system</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-## What it does
+> **frith** /frɪθ/ *noun · Old English*: peace, protection, sanctuary; a sheltered place of your own.
 
-**Chat**
+**Frith** is a self-hosted AI workspace for a local model served by
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. It gives you chat, image generation and a
+coding agent in one installable web app, on hardware you own, shared with the few people you choose. Your
+conversations stay on your machine; only the web searches, pages and connectors you use reach the internet.
+
+It was built to run Qwen4 35B-A3B on a single Mac (M1 Max, 64 GB) and runs on Linux too. There is no build
+step and no JavaScript framework: the server is Python with a handful of pip packages, and the app is plain
+HTML, CSS and JavaScript in `static/`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-chat-dark.png">
+  <img alt="Frith's chat screen: the sidebar on the left, the doorway mark and the line &quot;Make yourself at home.&quot; in the middle, and the message box below." src="docs/assets/screenshot-chat-light.png">
+</picture>
+
+## Highlights
+
+- **Private by default.** The model, your chats and your files stay on your machine. All services listen on
+  `127.0.0.1`, and the way in from outside is a Cloudflare Tunnel behind Cloudflare Access.
+- **Replies that survive.** Generation runs as a server-side job, so a reply keeps going when the tab closes
+  or the phone sleeps, and every device picks the stream up where it left off.
+- **One app, three modes.** Chat, Image and Code share accounts, notifications and a single visual language.
+- **Bring your own tools.** Add remote MCP servers, skills and Claude plugins per account, with OAuth sign-in
+  and per-tool approval.
+- **Built for a small group.** Each Access email is its own account with its own chats, profiles, memories,
+  connectors, gallery and API key.
+
+## Features
+
+### Chat
 - Replies run as background jobs on the server, so they keep going if the tab closes or the phone sleeps.
   Pages reconnect and replay the stream from where they left off.
 - Tools: web search (SearXNG, Brave or keyless `ddgs`), and a page/PDF reader that only connects to public
   addresses.
-- You can upload images, PDFs, Word files and text. Remote images are loaded through the server, so the
-  page's CSP stays `img-src 'self'`.
+- Upload images, PDFs, Word files and text. Remote images are loaded through the server, so the page's CSP
+  stays `img-src 'self'`.
 - Markdown, code highlighting, KaTeX and Mermaid render in the page.
 - Profiles (such as *Normal* and *Unfiltered*) each have their own instructions, knowledge and memories.
   A profile can also switch on a LoRA adapter in llama-server.
 - Chats, settings and files are stored per account on the server, so they show up on every device. Edits
   carry a revision number, so one device can't silently overwrite another's changes.
-- The page installs as a PWA.
+- Installs as a PWA.
 - Sidebar rows and the Chat / Image / Code tabs show what's working, what needs your OK and what finished
   since you last looked, on every device.
 - Push notifications (per device, turned on in Settings) when a Code session needs your OK or a reply,
   Code task or batch of images finishes, unless you're using the app at that moment. On iPhone and
   iPad they need the app added to the Home Screen (iOS 16.4+); Android and desktop browsers work in a tab.
 
-**Connectors: apps, skills and plugins** (per account)
+### Connectors: apps, skills and plugins
 - A Connectors window (the plug button by the message box, `/connectors`, or Settings) to add and remove
   remote MCP servers, skills and Claude plugins. Each account picks its own; nobody else sees them.
 - Directories: a list of popular remote MCP servers, search of the official
@@ -39,42 +78,45 @@ is plain HTML, CSS and JS in `static/`.
   Tokens stay on the server.
 - Type `/` in the message box for a menu of your skills, plugin commands, apps and their prompts.
 - Read-only tools run on their own. Others ask first in the reply (Allow once, Always allow, Deny), and you
-  can set each tool to Auto, Ask or Off. Past 30 tools Qwen looks tools up instead of getting all of them.
-- Servers that run on the Mac (stdio, such as `npx` packages) and private-network addresses are admin-only.
+  can set each tool to Auto, Ask or Off. Past 30 tools, the model looks tools up instead of getting all of them.
+- Servers that run on the host (stdio, such as `npx` packages) and private-network addresses are admin-only.
 
-**Image mode** (optional)
+### Image *(optional)*
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
   with a live preview after every step and a gallery per account.
-- SDXL / SD 1.5 checkpoints run through [ComfyUI](https://github.com/comfyanonymous/ComfyUI).
+- SDXL / SD 1.5 checkpoints run through [ComfyUI](https://github.com/comfyanonymous/ComfyUI). On macOS, an SDXL
+  model that also has a [Draw Things](https://drawthings.ai) copy renders through `draw-things-cli` instead: one
+  process per image, about 1.2× faster than ComfyUI and a fifth of the memory. LoRA jobs still go to ComfyUI.
 - FLUX.2 [klein] 9B and Krea 2 Turbo run through a small MLX engine (`mlx_engine.py`, based on
-  [mflux](https://github.com/filipstrand/mflux)). It's sized to fit next to the LLM.
-- You can search and install Civitai LoRAs from the UI or from chat. Downloads are hash-checked and
-  limited to safetensors files.
+  [mflux](https://github.com/filipstrand/mflux)), sized to fit next to the LLM.
+- Search and install Civitai LoRAs from the UI or from chat. Downloads are hash-checked and limited to
+  safetensors files.
 - After a quiet spell the image models are unloaded, giving the memory back to the LLM.
 
-**Code mode** (optional)
+### Code *(optional)*
 - A web front end for [Qwen Code](https://github.com/QwenLM/qwen-code)'s daemon (`qwen serve`).
 - File edits inside the project folder are approved automatically. Commands, installs and anything
   outside the folder wait for you to tap Allow, even with no browser open.
 
-**Model API for coding agents** (optional)
+### Model API for coding agents *(optional)*
 - `api_proxy.py` exposes the model under names such as `qwen4-35b-a3b` and `qwen4-35b-a3b-unfiltered`.
   The second name switches the LoRA on, which agents normally can't do because they can't send
   llama-server's per-request `lora` field.
 - Each account gets its own API key from Settings. The proxy swaps it for llama-server's key and limits it
   to the model endpoints.
 
-**Admin dashboard** (`/admin`)
+### Admin dashboard (`/admin`)
 - Sign-in sessions, activity, token usage by account, source and model, and request timing, with CSV
   export.
 
-## How the pieces fit
+## Architecture
 
 ```
 browser ──► Cloudflare Access + Tunnel ──► server.py :8090 ──► llama-server :8080   (the model)
                                               │
                                               ├──► ComfyUI :8188          (SDXL / SD 1.5)   optional
                                               ├──► mlx_engine.py :8190    (FLUX.2, Krea 2)  optional
+                                              ├──► draw-things-cli        (SDXL, Krea 2)    optional
                                               ├──► qwen serve :4170       (Code mode)       optional
                                               └──► SearXNG :8888          (web search)      optional
 
@@ -93,7 +135,9 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 - A `llama-server` build and a GGUF model. Add an `--mmproj` file if you want image input.
 - Enough memory for your model. Image models need roughly 10–14 GB on top of that.
 
-## Quick start (chat only)
+## Quick start
+
+This gets chat running on one machine. Image, Code and the model API are add-ons you can turn on later.
 
 1. **Start llama-server** with an API key file and the model alias the UI expects:
 
@@ -114,7 +158,7 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/<you>/<your-fork>.git ~/.local/share/qwen4-webui
+   git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/qwen4-webui
    ```
 
    ```bash
@@ -208,6 +252,15 @@ Models live in one shared folder, `~/ComfyUI-Shared` by default (the `shared` ke
 - **ComfyUI** on `127.0.0.1:8188`. Point its `extra_model_paths.yaml` at the shared folder. The built-in
   SDXL entry expects `WAI-Nsfw-Illustrious-17.safetensors`. You can change or add models through
   `"models"` in `imagegen.json`, using the same shape as `BUILTIN_MODELS`.
+- **Draw Things** (macOS, optional): install `draw-things-cli` from the
+  [draw-things-community releases](https://github.com/drawthingsai/draw-things-community/releases) (v26.1128 or
+  later for Krea 2; the Homebrew formula can lag behind) and set `drawthings_cli` to it. Then import the SDXL
+  checkpoint in the Draw Things app (check that the prediction objective is right: WAI-Illustrious is epsilon,
+  not v). The built-in SDXL entry expects `waiillustrioussdxl_v170_f16.ckpt` in the app's models folder.
+  - Krea 2 Turbo: `draw-things-cli models ensure --model krea_2_turbo_i4x.ckpt` (12.4 GB with its text encoder
+    and VAE). About 1.1× faster than the MLX engine and far less memory; LoRA jobs stay on MLX.
+  `imagegen.json` keys: `drawthings` (on/off), `drawthings_cli` (path), `drawthings_models` (folder).
+  Samplers without a faithful Draw Things match (and any job with LoRAs) render on ComfyUI.
 - **MLX engine**: give it its own venv (`pip install mlx mflux numpy`) and run
   `python mlx_engine.py` (port 8190).
   - Environment variables `MLX_ENGINE_*` override paths, bits, port and cache size. See the top of the file.
@@ -283,13 +336,14 @@ launchctl kickstart -k gui/$(id -u)/local.qwen4.webui
 
 ## Making it yours
 
-Things that are specific to the original setup, and where to find them:
+Frith was tuned for one setup. These are the places to change for yours:
 
 - **Model name.** Set `model_id` (the name sent to llama-server, i.e. its `--alias`) and `model_name` (what
   the page shows) in `webui.json`. They default to `qwen4-35b-a3b` and "Qwen4 35B". Code mode uses
   `model_id` and `model_id-unfiltered`; rename the entries in `api-proxy.json` to match.
-- **Branding.** The page title, PWA name and icons are in `static/index.html`, `static/admin.html`,
-  `static/manifest.webmanifest` and `static/icon*`. The welcome card is in `static/welcome.js`.
+- **Branding.** The mark and logo are `static/frith-*.svg` (source and alternates in `design/frith-logo/`),
+  the app icons are `static/icon*` and `static/favicon*`, and the name appears in `static/index.html`,
+  `static/admin.html` and `static/manifest.webmanifest`. The welcome card is in `static/welcome.js`.
 - **The Unfiltered profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no
   adapter loaded, the switch stays hidden.
 - **Ports and service names** are defaults in each module, and most can be set in config.
@@ -313,15 +367,32 @@ Image gallery files and the LoRA ownership list are stored outside the repo, in
 `~/ComfyUI-Shared/output/qwen-webui/`. Back up `data/` and that folder if they matter to you. Secrets are
 never stored in the repo.
 
-## Tests
+## Development
 
 ```bash
 venv/bin/python -m unittest discover tests
 ```
 
-Most tests use temporary folders and mocked network calls.
+Most tests use temporary folders and mocked network calls. Static files are read from disk on each request,
+so front-end changes show up on reload without restarting the server.
 
-## Repo layout
+### Design system
+
+Frith's look is a small, strict system, written down in [DESIGN.md](DESIGN.md) and implemented in
+`static/frith.css`, which every page loads first:
+
+- **Tiles on a black ground.** Working surfaces are rounded tiles separated by a narrow gutter; navigation
+  sits on the ground itself.
+- **Two voices.** Uncut Sans for titles and large text,
+  [Inter](https://rsms.me/inter/) for everything you read or operate.
+- **Functional color only.** One cobalt accent, signal orange for "needs your attention", green and red for
+  status.
+- **The lit doorway.** The mark's dawn gradient appears only on the mark and on "Frith is working right now"
+  states, never on buttons or decoration.
+
+Read DESIGN.md before changing anything in `static/`.
+
+### Repo layout
 
 ```
 server.py        HTTP server, auth, chat jobs, tool loop, routes
@@ -340,11 +411,39 @@ notify.py        activity marks (running / needs your OK / finished) and Web Pus
 deploy/          systemd user units and the Qwen Code launcher for Linux
 static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 tests/           unittest suite
-docs/            design specs and plans
+design/          logo explorations and the build script for the mark
+docs/            design specs and plans; docs/assets/ holds README images
+DESIGN.md        the Frith design system
 ```
+
+## Contributing
+
+Issues and pull requests are welcome. A few things keep changes easy to review:
+
+- Keep it dependency-light. No build step, no front-end framework; new pip packages need a good reason.
+- Follow [DESIGN.md](DESIGN.md) for anything visual, and use the tokens in `static/frith.css` rather than new
+  colors or sizes.
+- Add or update tests in `tests/` for server changes, and run the suite before opening a pull request.
+- Never commit secrets or runtime data. Config lives in `~/.config/qwen4/`; `data/` and `jobs/` are
+  git-ignored.
+
+## Security
+
+Frith is meant to sit behind Cloudflare Access, which also supplies its accounts. Without it, anyone who
+can reach the port is the admin. If you find a vulnerability, please report it privately through
+[GitHub's security advisories](https://github.com/TigerFeng37/chat.feng.works/security/advisories/new)
+rather than in a public issue.
 
 ## License
 
 [MIT](LICENSE). Vendored libraries keep their own licenses: KaTeX (MIT, included), highlight.js
-(BSD-3-Clause) and Mermaid (MIT). Image models have their own licenses too (see
+(BSD-3-Clause), Mermaid (MIT), and the Inter and Uncut Sans fonts (SIL Open Font License, included). Image models have their own licenses too (see
 [Image generation](#image-generation)).
+
+## Acknowledgements
+
+Frith stands on [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
+[Qwen Code](https://github.com/QwenLM/qwen-code), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),
+[Draw Things](https://drawthings.ai), [MLX](https://github.com/ml-explore/mlx) and
+[mflux](https://github.com/filipstrand/mflux), and is set in Inter (Rasmus Andersson, OFL) and Uncut Sans
+(Kasper Nordkvist, OFL).

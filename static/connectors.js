@@ -104,6 +104,7 @@
   }
 
   function open(which) {
+    window.appShell?.closeDrawer();
     if (!dlg) build();
     if (!dlg.open) dlg.showModal();
     setTab(which || (loaded && !data.servers.length && !data.skills.length ? "apps" : "yours"));

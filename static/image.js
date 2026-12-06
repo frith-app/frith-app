@@ -212,13 +212,17 @@
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
     prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
-    const count = h("select", { class: "count", "aria-label": "How many images" },
-      [1, 2, 3, 4, 6, 8].map((n) => h("option", { value: n }, n === 1 ? "1 image" : `${n} images`)));
-    count.value = s.count || 1;
-    count.addEventListener("change", () => { s.count = +count.value; save(); updateGenerate(); });
+    const countBtn = h("button", { type: "button", class: "pill menu-pill count", "aria-label": "How many images", "aria-haspopup": "listbox", "aria-expanded": "false",
+      html: '<span class="menu-val">1 image</span><svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>' });
+    const countMenu = window.appShell.pillMenu(countBtn, {
+      heading: "Batch size",
+      options: [1, 2, 3, 4, 6, 8].map((n) => ({ value: n, label: n === 1 ? "1 image" : `${n} images` })),
+      value: s.count || 1,
+      onSelect: (n) => { s.count = +n; save(); updateGenerate(); },
+    });
     const genBtn = h("button", { type: "button", class: "btn primary gen", onclick: generate }, "Generate");
     const eta = h("p", { class: "gen-eta" });
-    ctl.prompt = prompt; ctl.count = count; ctl.gen = genBtn; ctl.eta = eta;
+    ctl.prompt = prompt; ctl.count = countMenu; ctl.gen = genBtn; ctl.eta = eta;
 
     // settings
     // shapes drawn to scale: the longest side of the largest size fills the box
@@ -327,7 +331,7 @@
         h("div", { class: "ctl-prompt" }, prompt),
         negWrap, model, settings, loras),
       h("div", { class: "ctl-foot" },
-        h("div", { class: "gen-row" }, h("span", { class: "count-wrap" }, count), genBtn),
+        h("div", { class: "gen-row" }, h("span", { class: "count-wrap" }, countBtn), genBtn),
         eta));
     createEl.append(controls, stage, queue);
     syncControls();
@@ -392,7 +396,7 @@
     if (!ctl.prompt) return;
     if (document.activeElement !== ctl.prompt) ctl.prompt.value = s.prompt || "";
     if (document.activeElement !== ctl.neg) ctl.neg.value = s.negative || "";
-    ctl.count.value = s.count || 1;
+    ctl.count.setValue(s.count || 1);
     for (const x of [ctl.wIn, ctl.hIn, ctl.steps, ctl.cfgS, ctl.sampler, ctl.scheduler, ctl.qt, ctl.sfw]) x.sync();
     let shape = "Custom";
     for (const b of ctl.sizeChips.children) {

@@ -13,6 +13,9 @@
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
+FLUX.2 klein and Krea 2 run on the MLX engine (mlx_engine.py, :8190). Models with a Draw Things copy
+(files["drawthings"]: WAI-Illustrious, Krea 2) render through draw-things-cli instead, one process per image, when
+the CLI is installed and the sampler maps; LoRA jobs and anything the CLI can't load go to the model's own engine.
 After a while with nothing to render, the models are freed so Qwen keeps its memory.
 
 Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
@@ -24,11 +27,14 @@ import hashlib
 import io
 import json
 import os
+import pty
 import random
 import re
 import secrets
 import shutil
 import struct
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -56,6 +62,9 @@ DEFAULT_CFG = {
     "min_free_gb_download": 8,                # LoRA downloads must leave this much free disk
     "max_lora_gb": 2.5,
     "tile_vae_above_mp": 2.0,                 # tiled VAE decode above this many megapixels (less memory)
+    "drawthings": True,                       # render models that have a Draw Things copy with draw-things-cli
+    "drawthings_cli": "",                     # its path; empty: PATH, then Homebrew's bin folders
+    "drawthings_models": os.path.join(HOME, "Library/Containers/com.liuliu.draw-things/Data/Documents/Models"),
 }
 
 # Settings that aren't tied to a model, and the fallbacks for the per-model ones.
@@ -108,11 +117,15 @@ DISTILLED_KINDS = ("flux2", "krea2")
 BUILTIN_MODELS = {
     "wai-illustrious-17": {
         "kind": "sdxl", "name": "WAI-Illustrious", "version": "v17", "base": "SDXL", "family": "Illustrious XL",
-        "files": {"checkpoint": "WAI-Nsfw-Illustrious-17.safetensors", "vae": "sdxl-vae-fp16-fix.safetensors"},
+        "files": {"checkpoint": "WAI-Nsfw-Illustrious-17.safetensors", "vae": "sdxl-vae-fp16-fix.safetensors",
+                  # the same checkpoint imported into Draw Things (epsilon objective): 1.63 s/step at 1024² and
+                  # 2.2 GB peak against ComfyUI's ~2.3 s and 11 GB (measured 2026-12-05 beside an idle Qwen)
+                  "drawthings": "waiillustrioussdxl_v170_f16.ckpt"},
         "defaults": {"width": 1280, "height": 1280, "steps": 18, "cfg": 6.0, "sampler": "euler_ancestral",
                      "scheduler": "normal", "negative": "bad quality,worst quality,worst detail,sketch,censor",
                      "quality_tags": True},
         "prompt": "tags", "loras": "sdxl", "sizes": SDXL_SIZES, "step_s": 3.8, "overhead_s": 2.5,
+        "dt_step_s": 2.55, "dt_overhead_s": 6.0, "dt_config": {"clipSkip": 2},
         "about": "Anime and illustration. Prompt with Danbooru tags.",
     },
     "flux2-klein-9b": {
@@ -132,7 +145,13 @@ BUILTIN_MODELS = {
         # a prompt; see mlx_engine.py and ~/ComfyUI-Installs/README-qwen-image.md for the measurements.
         "kind": "krea2", "engine": "mlx", "name": "Krea 2", "version": "Turbo", "base": "Krea 2",
         "family": "Krea 2 Turbo 12B, step-distilled · MLX 4-bit",
-        "files": {"mlx": "krea2-turbo-q4"},
+        "files": {"mlx": "krea2-turbo-q4",
+                  # Draw Things' 4-bit build: 14.8 s/step at 1024² and 1.6 GB footprint (weights mapped from disk)
+                  # against MLX's 17.7 s and 10 GB (measured 2026-12-06 beside an idle Qwen). Needs draw-things-cli
+                  # v26.1128+; older builds don't know Krea 2.
+                  "drawthings": "krea_2_turbo_i4x.ckpt"},
+        # Draw Things has no ER-SDE: both choices use its recommended sampler (Euler A Trailing, shift 3)
+        "dt_samplers": {"er_sde": "default", "euler": "default"}, "dt_step_s": 23.1, "dt_overhead_s": 12.0,
         "defaults": {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0, "sampler": "er_sde",
                      "scheduler": "krea2", "negative": "", "quality_tags": False},
         "samplers": ["er_sde", "euler"],
@@ -260,6 +279,75 @@ def free_engine(model_id):
             pass
 
 
+# ---------------------------------------------------------------- Draw Things (draw-things-cli)
+# The CLI's SamplerType numbers, for the ComfyUI (sampler, scheduler) pairs it renders the same way. None for the
+# scheduler: any. Pairs not listed render on ComfyUI.
+DT_SAMPLERS = {("euler_ancestral", None): 1, ("dpmpp_2m", "karras"): 0, ("dpmpp_sde", "karras"): 4,
+               ("ddim", None): 2, ("uni_pc", None): 5, ("lcm", None): 6}
+DT_JOB = "drawthings"
+DT_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+DT_STEP = re.compile(r"^Sampling\.\.\.\s+(\d+)\s*/\s*(\d+)")    # prompt_id of a job running in draw-things-cli (one process at a time; cancel kills it)
+_dt = {"proc": None, "lock": threading.Lock()}
+
+
+def dt_sampler(sampler, scheduler):
+    return DT_SAMPLERS.get((sampler, scheduler), DT_SAMPLERS.get((sampler, None)))
+
+
+def dt_sampler_for(m, p):
+    """Draw Things' sampler for a job: a SamplerType number, "default" (the model's recommended one), or None when
+    there's no faithful match. A model's own "dt_samplers" table replaces the SDXL one."""
+    table = (m or {}).get("dt_samplers")
+    if table is not None:
+        return table.get(p.get("sampler"))
+    return dt_sampler(p.get("sampler"), p.get("scheduler"))
+
+
+def dt_cli():
+    """Path of draw-things-cli, or None. The web UI runs under launchd, whose PATH lacks Homebrew."""
+    c = CFG.get("drawthings_cli")
+    if c:
+        return c if os.path.isfile(c) and os.access(c, os.X_OK) else None
+    for c in (shutil.which("draw-things-cli"), "/opt/homebrew/bin/draw-things-cli", "/usr/local/bin/draw-things-cli"):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def dt_ckpt(m):
+    """The model's Draw Things checkpoint when Draw Things can render it here, else None."""
+    name = ((m or {}).get("files") or {}).get("drawthings")
+    if not (name and CFG.get("drawthings") and dt_cli()):
+        return None
+    return name if os.path.isfile(os.path.join(CFG.get("drawthings_models") or "", name)) else None
+
+
+def use_drawthings(p):
+    """Whether this job renders in Draw Things: the model has a copy there, no LoRAs (those are ComfyUI / MLX
+    files), and the sampler has a faithful match."""
+    m = get_model(p.get("model"))
+    return bool(dt_ckpt(m)) and not p.get("loras") and dt_sampler_for(m, p) is not None
+
+
+def model_online(m):
+    return bool(dt_ckpt(m)) or engine_online((m or {}).get("engine", "comfy"))
+
+
+def _dt_stop():
+    with _dt["lock"]:
+        proc = _dt["proc"]
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+class _DTLoadFailed(Exception):
+    """draw-things-cli failed before sampling began (model missing, bad config): ComfyUI can still render it."""
+
+
 # ---------------------------------------------------------------- models
 CKPT_DIR = os.path.join(SHARED, "models", "checkpoints")
 UNET_DIR = os.path.join(SHARED, "models", "diffusion_models")
@@ -381,13 +469,14 @@ def public_model(m, step_s=None):
             "defaults": dict(DEFAULTS, **m["defaults"], loras=[]), "sizes": m["sizes"],
             "max_steps": m.get("max_steps", 60), "max_cfg": m.get("max_cfg", 15.0),
             "max_pixels": m.get("max_pixels", MAX_PIXELS),
-            "engine": m.get("engine", "comfy"),
+            "engine": "drawthings" if dt_ckpt(m) else m.get("engine", "comfy"),
             "scheduler": m["kind"] not in DISTILLED_KINDS,   # FLUX.2 / Krea 2 use their own schedules
             "samplers": m.get("samplers"),              # None: ComfyUI's list
             "quality_tags": m.get("prompt") == "tags" and m["kind"] == "sdxl" and not m.get("dropin"),
             "negative_needs_cfg": m["kind"] in DISTILLED_KINDS,   # the negative prompt only counts above CFG 1
             "sfw_filter": m["kind"] not in DISTILLED_KINDS,
-            "step_s": round(step_s or m.get("step_s", 3.8), 2), "overhead_s": m.get("overhead_s", 2.5)}
+            "step_s": round(step_s or m.get("step_s", 3.8), 2),
+            "overhead_s": m.get("dt_overhead_s", 6.0) if dt_ckpt(m) else m.get("overhead_s", 2.5)}
 
 
 # ---------------------------------------------------------------- per-account settings, per model
@@ -801,6 +890,7 @@ class RenderJob:
         self.error = None
         self.prompt_id = None
         self.cancelled = False
+        self.engine = None             # "drawthings" when draw-things-cli rendered it
 
     def public(self, pos=None, step_s=None):
         p = self.params
@@ -854,17 +944,25 @@ class Service:
     def avg_step_s(self, v):
         self.__dict__.setdefault("step_s", {})[LEGACY_MODEL] = v
 
-    def model_step_s(self, mid):
-        return self.__dict__.get("step_s", {}).get(mid) or (get_model(mid) or {}).get("step_s", 3.8)
+    def model_step_s(self, mid, dt=None):
+        """Seconds per step at 1280² for model mid on the engine that renders it (Draw Things when it can, unless
+        dt says otherwise); each engine keeps its own running estimate."""
+        m = get_model(mid) or {}
+        if dt is None:
+            dt = bool(dt_ckpt(m))
+        if dt:
+            return self.__dict__.get("step_s", {}).get(mid + "@drawthings") or m.get("dt_step_s") or m.get("step_s", 3.8)
+        return self.__dict__.get("step_s", {}).get(mid) or m.get("step_s", 3.8)
 
     def job_step_s(self, p):
         """Estimated seconds per step for these params (size and sampler cost included)."""
         px = p["width"] * p["height"] / (1280 * 1280)
-        return self.model_step_s(p.get("model")) * px * SAMPLER_COST.get(p["sampler"], 1)
+        return self.model_step_s(p.get("model"), use_drawthings(p)) * px * SAMPLER_COST.get(p["sampler"], 1)
 
     def job_seconds(self, p, done_steps=0):
         m = get_model(p.get("model")) or {}
-        return max(0, p["steps"] - done_steps) * self.job_step_s(p) + m.get("overhead_s", 2.5)
+        over = m.get("dt_overhead_s", 6.0) if use_drawthings(p) else m.get("overhead_s", 2.5)
+        return max(0, p["steps"] - done_steps) * self.job_step_s(p) + over
 
     # -- state changes
     def _changed(self):
@@ -1006,12 +1104,13 @@ class Service:
                 self.last_activity = time.time()
                 self._changed()
 
-    def _learn_step(self, j, mid, t_steps):
+    def _learn_step(self, j, mid, t_steps, dt=False):
         if len(t_steps) > 2:   # the first step includes warm-up; time the ones after it
             per = (t_steps[-1] - t_steps[0]) / (len(t_steps) - 1)
             px = j.params["width"] * j.params["height"] / (1280 * 1280)
             cost = SAMPLER_COST.get(j.params["sampler"], 1)
-            self.step_s[mid] = 0.7 * self.model_step_s(mid) + 0.3 * per / max(px, 0.1) / cost
+            key = mid + "@drawthings" if dt else mid
+            self.step_s[key] = 0.7 * self.model_step_s(mid, dt) + 0.3 * per / max(px, 0.1) / cost
 
     def _render(self, j):
         mid = j.params.get("model")
@@ -1019,8 +1118,20 @@ class Service:
             # another model is in memory: free it first, or both stay resident and the Mac swaps
             free_engine(self.loaded_model)
             self.loaded, self.loaded_model = False, None
-        if (get_model(mid) or {}).get("engine") == "mlx":
+        mlx_model = (get_model(mid) or {}).get("engine") == "mlx"
+        if use_drawthings(j.params):
+            try:
+                return self._render_dt(j, mid)
+            except _DTLoadFailed as e:
+                print(f"imagegen: draw-things-cli couldn't start ({e}); rendering on "
+                      f"{'MLX' if mlx_model else 'ComfyUI'}", flush=True)
+                j.step, j.phase, j.prompt_id, j.engine = 0, "loading", None, None
+                self._changed()
+        if mlx_model:
             return self._render_mlx(j, mid)
+        return self._render_comfy(j, mid)
+
+    def _render_comfy(self, j, mid):
         cid = uuid.uuid4().hex
         try:
             ws = websocket.create_connection(CFG["comfy"].replace("http", "ws", 1) + f"/ws?clientId={cid}", timeout=20)
@@ -1088,6 +1199,116 @@ class Service:
             raise ImageError("The engine finished without an image.")
         data = _fetch_output(imgs[0])
         j.image = save_image(j, data)
+
+    def _render_dt(self, j, mid):
+        """An SDXL or Krea 2 job in draw-things-cli, one process per image. It maps the weights through the page cache, so a
+        warm reload costs seconds and nothing stays resident between images. Steps and phases come from its
+        terminal output (it has no previews). Raises _DTLoadFailed if it fails before sampling starts."""
+        p, m = j.params, get_model(mid)
+        if self.loaded and self.loaded_model == mid:   # ComfyUI still holds this model: give that memory back
+            free_engine(mid)
+            self.loaded, self.loaded_model = False, None
+        cli, ckpt = dt_cli(), dt_ckpt(m)
+        if not (cli and ckpt):
+            raise _DTLoadFailed("draw-things-cli or the model is gone")
+        pos, neg = final_prompts(p)
+        conf = dict(m.get("dt_config") or {})
+        sampler = dt_sampler_for(m, p)
+        if sampler != "default":
+            conf["sampler"] = sampler
+        j.prompt_id, j.engine = DT_JOB, "drawthings"
+        if j.cancelled:
+            return
+        with tempfile.TemporaryDirectory(prefix="drawthings-") as tmp:
+            pf, nf, out = (os.path.join(tmp, n) for n in ("prompt.txt", "negative.txt", "out.png"))
+            with open(pf, "w") as f:
+                f.write(pos)
+            with open(nf, "w") as f:    # always given, even empty: otherwise the CLI adds a recommended one
+                f.write(neg)
+            argv = [cli, "generate", "--offline", "--no-download-missing", "--disable-preview",
+                    "--models-dir", CFG["drawthings_models"], "--model", ckpt,
+                    "--prompt-file", pf, "--negative-prompt-file", nf,
+                    "--width", str(p["width"]), "--height", str(p["height"]), "--steps", str(p["steps"]),
+                    "--cfg", str(p["cfg"]), "--seed", str(p["seed"] % 2**32),   # its seeds are 32-bit
+                    "--config-json", json.dumps(conf), "-o", out]
+            # On a pipe the CLI holds its progress back until it exits; a pseudo-terminal gets each step live.
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.Popen(argv, stdout=slave, stderr=slave, stdin=subprocess.DEVNULL, cwd=tmp)
+            except BaseException:
+                os.close(master)
+                raise
+            finally:
+                os.close(slave)
+            with _dt["lock"]:
+                _dt["proc"] = proc
+            lines = []   # its output lines, read on a thread so a silent CLI can't hang this one
+
+            def read():
+                buf = b""
+                while True:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError:    # EIO: the CLI exited and closed the terminal
+                        chunk = b""
+                    if not chunk:
+                        break
+                    parts = re.split(rb"[\r\n]", buf + chunk)
+                    buf = parts.pop()
+                    lines.extend(parts)
+                if buf:
+                    lines.append(buf)
+            reader = threading.Thread(target=read, daemon=True, name="drawthings-output")
+            reader.start()
+            t_steps, tail, seen, last = [], [], 0, time.time()
+            try:
+                while reader.is_alive() or seen < len(lines):
+                    if seen >= len(lines):
+                        reader.join(0.2)
+                        if time.time() - last > 300:   # a cold load beside a busy Qwen is slow, not this slow
+                            _dt_stop()
+                            raise ImageError("Draw Things stopped responding.")
+                        continue
+                    line = DT_ANSI.sub("", lines[seen].decode("utf-8", "replace")).strip()
+                    seen, last = seen + 1, time.time()
+                    step = DT_STEP.match(line)
+                    if step:
+                        k = int(step.group(1))
+                        if k != j.step or j.phase != "sampling":
+                            j.step, j.phase = k, "sampling"
+                            t_steps.append(time.time())
+                            self._changed()
+                    elif line.startswith("Finishing"):
+                        if j.phase != "decoding":
+                            j.phase = "decoding"
+                            self._changed()
+                    elif line and not line.startswith(("Starting", "Processing", "Generated", "Wrote:",
+                                                       "Models directory", "Backend:")):
+                        tail = (tail + [line])[-6:]
+                rc = proc.wait()
+            finally:
+                with _dt["lock"]:
+                    _dt["proc"] = None
+                if proc.poll() is None:
+                    proc.kill()
+                reader.join(5)
+                os.close(master)
+            if j.cancelled:
+                return
+            if rc != 0 or not os.path.isfile(out):
+                errs = [x for x in tail if "rror" in x] or tail or [f"exit status {rc}"]
+                msg = errs[-1][:300]
+                if not t_steps:
+                    raise _DTLoadFailed(msg)
+                if "memory" in msg.lower():
+                    raise ImageError("Ran out of memory. Try a smaller size, or wait until Frith is idle.")
+                raise ImageError(f"Draw Things failed: {msg}")
+            with open(out, "rb") as f:
+                png = f.read()
+        self._learn_step(j, mid, t_steps, dt=True)
+        j.phase = "saving"
+        self._changed()
+        j.image = save_image(j, png)
 
     def _render_mlx(self, j, mid):
         """A FLUX.2 / Krea 2 job on the MLX engine: same phases, previews and ETAs as ComfyUI's, over its NDJSON
@@ -1164,6 +1385,8 @@ class Service:
         anything is queued or rendering, so it never pushes out the model someone is waiting on."""
         self.last_activity = time.time()
         mid = model_id if get_model(model_id) else default_model_id()
+        if mid and dt_ckpt(get_model(mid)):   # draw-things-cli loads per image; nothing to preload
+            return False
         with self.cond:
             busy = self.current is not None or any(j.status == "queued" for j in self.jobs)
         if not mid or busy or (self.loaded and self.loaded_model == mid):
@@ -1201,6 +1424,9 @@ MLX_JOB = "mlx"   # prompt_id of a job on the MLX engine (it runs one job at a t
 
 def _drop_prompt(pid):
     """Stop a prompt in ComfyUI whether it is running or still waiting in ComfyUI's own queue."""
+    if pid == DT_JOB:
+        _dt_stop()
+        return
     if pid == MLX_JOB:
         try:
             mlx("POST", "/cancel", {}, timeout=5)
@@ -1275,7 +1501,9 @@ def save_image(j, png_bytes):
     th.save(os.path.join(d, img_id + ".thumb.webp"), format="WEBP", quality=82, method=4)
     meta = {"id": img_id, "created": time.time(), "source": j.source, "job": j.id,
             "duration": round(time.time() - (j.started or time.time()), 1),
-            "checkpoint": _checkpoint_file(j.params), "model_name": model_label(get_model(j.params.get("model"))
+            "checkpoint": _checkpoint_file(j.params),
+            "engine": getattr(j, "engine", None) or (get_model(j.params.get("model")) or {}).get("engine", "comfy"),
+            "model_name": model_label(get_model(j.params.get("model"))
                                                                                   or {"name": "?", "version": ""}),
             **j.params}
     with open(os.path.join(d, img_id + ".json"), "w") as f:
@@ -2006,7 +2234,7 @@ def _config(settings, owner):
             "models": [public_model(x, SERVICE.model_step_s(k)) for k, x in models().items()],
             "samplers": samplers, "schedulers": schedulers, "sizes": m["sizes"],
             "checkpoint": model_label(m), "quality_tags": QUALITY_TAGS,
-            "online": engine_online(m.get("engine", "comfy")), "loras": list_loras(owner), "free_gb": round(free_gb(), 1),
+            "online": model_online(m), "loras": list_loras(owner), "free_gb": round(free_gb(), 1),
             "civitai_key": bool(_civitai_key()), "max_pixels": pub["max_pixels"], "sampler_cost": SAMPLER_COST,
             "lora_families": {k: v["label"] for k, v in LORA_FAMILIES.items()}}
 

@@ -30,8 +30,13 @@ class ApiKeyEndpoint(unittest.TestCase):
         cls.httpd.shutdown()
 
     def setUp(self):
-        cfg = {**server.CFG, "api_public_url": "https://api.example.com", "api_key_viewers": ["owner@example.com"]}
+        # api_users pinned closed: the live config may allow every account ("*") a key of its own.
+        cfg = {**server.CFG, "api_public_url": "https://api.example.com", "api_key_viewers": ["owner@example.com"],
+               "api_users": []}
+        # never touch the real key file, whatever the endpoint decides
+        keys = server.api_keys.KeyFile(os.path.join(_tempfile.mkdtemp(), "api-keys.json"))
         for p in (mock.patch.object(server, "CFG", cfg),
+                  mock.patch.object(server, "API_KEYS", keys),
                   mock.patch.object(server, "read_api_key", return_value="sk-test-123"),
                   mock.patch.object(server, "list_api_models",
                                     return_value=["qwen4-35b-a3b", "qwen4-35b-a3b-unfiltered"])):

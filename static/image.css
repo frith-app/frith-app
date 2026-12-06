@@ -1,8 +1,8 @@
 /* Image mode: a studio of tiles on the black ground.
-   Create  = [controls tile | stage tile (always dark) | queue tile], Gallery = pictures straight on the
-   ground, LoRAs = one tile, the lightbox = black with an info tile. Built on frith.css tokens and its
-   shared components (.btn, .chip, .tag, .input, .switch, .icon-btn, .door, .live-text); nothing here
-   redefines them. Chat's image steps (.img-step, .qstep, .tag-step) are at the end. */
+   Create  = [queue tile (drawer width) | stage tile (always dark) | controls tile], Gallery = pictures
+   straight on the ground, LoRAs = one tile, the lightbox = black with an info tile. Built on frith.css
+   tokens and its shared components (.btn, .chip, .tag, .input, .switch, .icon-btn, .door, .live-text);
+   nothing here redefines them. Chat's image steps (.img-step, .qstep, .tag-step) are at the end. */
 
 #view-image { flex-direction: column; overflow: hidden; }
 .img-shell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
@@ -11,8 +11,11 @@
 
 /* ------------------------------------------------ the section switch, on the ground */
 .img-bar { flex: none; display: flex; align-items: center; gap: var(--s4); min-height: 2.25rem; }
-/* the shared .segmented.on-ground (a sibling of the mode switcher) */
+/* the shared .segmented.on-ground (lines up directly beneath the mode switcher in the top strip) */
 .img-tabs { flex: none; align-self: center; }
+@media (min-width: 861px) {
+  .img-tabs { margin-left: calc(var(--drawer) + var(--gap)); }
+}
 .img-bar-meta { margin: 0 0 0 auto; padding-right: var(--s2); color: var(--on-ground-muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* a text action inside a tile */
@@ -53,11 +56,15 @@
 #view-image input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--tile), 0 0 0 4px var(--accent); }
 
 /* ================================================================ Create */
+/* Queue on the left at exact --drawer width so the seam lines up with Chat/Code and the navbar switcher. */
 .img-create {
   display: grid; gap: var(--gap);
-  grid-template-columns: minmax(20rem, 23rem) minmax(0, 1fr) minmax(15rem, 18rem);
+  grid-template-columns: var(--drawer) minmax(0, 1fr) minmax(20rem, 23rem);
   grid-template-rows: minmax(0, 1fr);
 }
+.img-create > .queue { grid-column: 1; grid-row: 1; }
+.img-create > .stage { grid-column: 2; grid-row: 1; }
+.img-create > .img-controls { grid-column: 3; grid-row: 1; }
 
 /* ---------------------------------------------------- the controls tile */
 .img-controls {
@@ -206,14 +213,10 @@
 }
 .gen-row { display: flex; gap: var(--s2); }
 .count-wrap { flex: none; display: flex; }
-select.count {
-  -webkit-appearance: none; appearance: none; height: 2.75rem; padding: 0 2.1rem 0 1rem;
-  border: 0; border-radius: var(--r-pill); background-color: var(--fill-1); color: var(--ink);
-  font: 500 var(--t-sm)/1 var(--font); font-variant-numeric: tabular-nums; cursor: pointer;
-  background-image: var(--chevron); background-position: right .8rem center; background-size: 1rem 1rem; background-repeat: no-repeat;
-  transition: background-color var(--dur-1) var(--ease);
+.count.menu-pill {
+  height: 2.75rem; min-height: 2.75rem; padding: 0 .85rem 0 1rem; gap: .4rem;
+  color: var(--ink); font-variant-numeric: tabular-nums;
 }
-select.count:hover { background-color: var(--fill-2); }
 .gen-row .gen { flex: 1; min-height: 2.75rem; font-size: var(--t-base); }
 .gen-eta { margin: 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.35; font-variant-numeric: tabular-nums; text-align: center; }
 
@@ -508,10 +511,11 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
 
 /* ================================================================ narrower desktops: the queue drops under the stage */
 @media (max-width: 1100px) and (min-width: 861px) {
-  .img-create { grid-template-columns: minmax(19rem, 22rem) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .img-controls { grid-row: 1 / span 2; }
-  .stage { grid-column: 2; grid-row: 1; }
-  .queue { grid-column: 2; grid-row: 2; max-height: 13.5rem; }
+  .img-create { grid-template-columns: minmax(0, 1fr) minmax(19rem, 22rem); grid-template-rows: minmax(0, 1fr) auto; }
+  .img-create > .stage { grid-column: 1; grid-row: 1; }
+  .img-create > .queue { grid-column: 1; grid-row: 2; max-height: 13.5rem; }
+  .img-create:has(.queue.is-empty) > .stage { grid-row: 1 / span 2; }
+  .img-create > .img-controls { grid-column: 2; grid-row: 1 / span 2; }
   .queue.is-empty { display: none; }
   .img-lightbox .lb-main { padding: var(--s12) var(--s12); }
   .img-lightbox { grid-template-columns: minmax(0, 1fr) 20rem; }
@@ -519,6 +523,13 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
 
 /* ================================================================ phones: one column on the ground */
 @media (max-width: 860px) {
+  /* center Create / Gallery / LoRAs directly beneath the centered main mode switcher */
+  .img-bar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center; gap: var(--s2);
+  }
+  .img-tabs { grid-column: 2; justify-self: center; }
+  .img-bar-meta { grid-column: 3; justify-self: end; margin: 0; padding-right: var(--s2); max-width: 100%; }
   .img-tabs button { min-height: 2.5rem; }
   #view-image .input { min-height: 2.5rem; }
   .img-create { display: flex; flex-direction: column; gap: var(--gap); overflow-y: auto; overscroll-behavior: contain; }
@@ -538,7 +549,6 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
   .ctl-body { overflow: visible; }
   .ctl-foot { border-radius: 0 0 var(--r-tile) var(--r-tile); padding-bottom: var(--s3); }
   .sec-row, .model-row { min-height: 3rem; }
-  select.count { font-size: 1rem; }   /* 16px: no zoom on focus (.input is 16px on phones in frith.css) */
   .shape-opt { height: 2.5rem; }
   .q-x, .lora-x, .seed-line .icon-btn, .li-actions .icon-btn, .dl-row .icon-btn { width: 2.5rem; height: 2.5rem; }
   .civ-act .btn, .gal-more .btn, .lb-actions .btn, .civ-add .btn, .civ-search .btn, .queue-tools .btn, .li-actions .btn { min-height: 2.5rem; }
@@ -560,6 +570,11 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
   .civ-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s5) var(--s3); }
   .dl-row { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
   .civ-add .input, .civ-search .input { flex-basis: 100%; }   /* the field gets the row; its button sits under it */
+}
+@media (max-width: 480px) {
+  .img-bar { grid-template-columns: 1fr; justify-items: center; gap: var(--s1); }
+  .img-tabs { grid-column: 1; }
+  .img-bar-meta { grid-column: 1; justify-self: center; padding-right: 0; }
 }
 @media (max-width: 440px) {
   .slider-row { grid-template-columns: 3.25rem minmax(0, 1fr) 4rem; }

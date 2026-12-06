@@ -418,6 +418,15 @@
 .sources a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); text-decoration: none; }
 .sources a:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: .2em; }
 .sources span { flex: none; color: var(--muted); font-size: var(--t-xs); }
+/* earlier chats search_chat found: links that open them */
+.chat-hits a { color: var(--accent-text); }
+
+/* the message a link from an earlier-chats search opened at: a brief cobalt wash */
+.msg.jump-hit { border-radius: var(--r-card); box-shadow: 0 0 0 .5rem var(--accent-soft); background: var(--accent-soft);
+                transition: background-color .6s ease, box-shadow .6s ease; }
+.msg:focus { outline: none; }
+.msg:focus-visible { outline: 2px solid var(--accent); outline-offset: .5rem; }
+@media (prefers-reduced-motion: reduce) { .msg.jump-hit { transition: none; } }
 
 /* ======================================================================== search results */
 .slot-results:empty { display: none; }

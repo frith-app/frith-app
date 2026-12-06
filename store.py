@@ -24,6 +24,111 @@ MEMORY_CHARS = 300
 MAX_MEMORIES = 200
 OLD_UNFILTERED_ID = "uncensored"   # the Unfiltered profile's id before the rename; Store moves it once
 
+# Cross-chat recall: every chat's words (user text, finished replies, the gist) as rows of chat_msgs,
+# searched through the full-text index chat_fts. Bump INDEX_VERSION when index_entries changes: the
+# startup backfill then indexes every chat again.
+INDEX_VERSION = "1"
+INDEX_BODY_CHARS = 20000           # per row; the rest of a very long reply isn't searchable
+SEARCH_CHATS = 5
+SEARCH_SNIPPETS = 2
+SEARCH_OUT_CHARS = 1200
+WINDOW_CHARS = 1500
+CJK = re.compile(r"[⺀-鿿가-힯豈-﫿\U00020000-\U0002fa1f]")
+
+
+def branch_walk(messages):
+    """(message list, path) for each of a chat's message lists: `messages` (the path on screen), then
+    the tails kept with each earlier version of an edited user message (m["alts"][k]["tail"]), at any
+    depth. path is the version switches that show that list: [{"id": message id, "n": version}].
+    Iterative, so a deeply branched chat can't hit the recursion limit; anything malformed is skipped."""
+    todo = [(messages, [])]
+    while todo:
+        lst, path = todo.pop()
+        if not isinstance(lst, list):
+            continue
+        yield lst, path
+        for m in lst:
+            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("alts"), list):
+                todo.extend((a["tail"], path + [{"id": m.get("id"), "n": a.get("n")}]) for a in m["alts"]
+                            if isinstance(a, dict) and isinstance(a.get("tail"), list))
+
+
+def branch_lists(messages):
+    for lst, _ in branch_walk(messages):
+        yield lst
+
+
+def iter_messages(messages):
+    """Every message in a chat, including those in the hidden tails of earlier branches."""
+    for lst in branch_lists(messages):
+        for m in lst:
+            if isinstance(m, dict):
+                yield m
+
+
+def index_entries(doc):
+    """What of a chat is searchable: [(msg id, role, at, body, path)]. The user's words and the finished
+    replies (on screen, earlier versions of a message, and in hidden branch tails), plus the chat's gist.
+    Never reasoning, tool calls or tool output."""
+    out = []
+
+    def add(mid, role, at, body, path):
+        if isinstance(body, str) and body.strip():
+            out.append((mid if isinstance(mid, str) else None, role,
+                        at if isinstance(at, (int, float)) else None, body[:INDEX_BODY_CHARS], path))
+    for lst, path in branch_walk(doc.get("messages")):
+        for m in lst:
+            if not isinstance(m, dict):
+                continue
+            role, mid = m.get("role"), m.get("id")
+            key = "text" if role == "user" else "content" if role == "assistant" else None
+            if not key or (role == "assistant" and m.get("streaming")):
+                continue
+            add(mid, role, m.get("at"), m.get(key), path)
+            for a in m.get("alts") or []:   # earlier versions of this message (their own words)
+                if isinstance(a, dict) and a.get(key) != m.get(key):
+                    add(mid, role, a.get("at"), a.get(key), path + [{"id": mid, "n": a.get("n")}])
+    if isinstance(doc.get("gist"), str):
+        add(None, "gist", None, doc["gist"], [])
+    return out
+
+
+def search_terms(query):
+    """(terms for the trigram index, short terms for a plain substring match) from what the model asked.
+    Each term is matched as a quoted string, so nothing in the query can be read as search syntax.
+    A long run of Chinese/Japanese/Korean (written without spaces) is split into overlapping 3-character
+    pieces, so a phrase still finds the words it shares with a chat."""
+    words = re.findall(r"[^\s\"'“”‘’`,，、。.!?！？;；:：()（）\[\]{}<>《》*^+\-|/\\~]+", str(query or ""))
+    long_, short = [], []
+    for w in words[:16]:
+        if CJK.search(w) and len(w) > 4:
+            long_ += [w[i:i + 3] for i in range(0, len(w) - 2)][:8]
+        elif len(w) >= 3:
+            long_.append(w)
+        else:
+            short.append(w)
+    dedupe = lambda xs: list(dict.fromkeys(x.lower() for x in xs))[:16]  # noqa: E731
+    return dedupe(long_), dedupe(short)
+
+
+def _snippet(body, terms, width=80):
+    """About `width` characters of body around the first term it contains, on one line."""
+    flat = re.sub(r"\s+", " ", body).strip()
+    low = flat.lower()
+    hits = [i for i in (low.find(t) for t in terms) if i >= 0]
+    at = min(hits) if hits else 0
+    start = max(0, at - width // 3)
+    end = min(len(flat), start + width)
+    start = max(0, end - width)
+    return ("…" if start else "") + flat[start:end].strip() + ("…" if end < len(flat) else "")
+
+
+def _day(ms):
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(float(ms) / 1000))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "date unknown"
+
 
 def chat_profile(doc):
     """The profile id a chat belongs to. Chats from before profiles had a per-reply Unfiltered
@@ -74,7 +179,14 @@ class Store:
             CREATE TABLE IF NOT EXISTS code_sessions (
                 session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS code_sessions_owner ON code_sessions(owner);
+            CREATE TABLE IF NOT EXISTS chat_msgs (
+                rowid INTEGER PRIMARY KEY, owner TEXT NOT NULL, profile TEXT, chat_id TEXT NOT NULL,
+                msg_id TEXT, role TEXT NOT NULL, at REAL, body TEXT NOT NULL, path TEXT);
+            CREATE INDEX IF NOT EXISTS chat_msgs_chat ON chat_msgs(owner, chat_id);
+            CREATE TABLE IF NOT EXISTS chat_index (
+                owner TEXT NOT NULL, chat_id TEXT NOT NULL, hash TEXT, PRIMARY KEY (owner, chat_id));
         """)
+        self.fts = self._make_fts()
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
         # chats from before profiles: file them under the profile they'll continue with
@@ -86,6 +198,31 @@ class Store:
             if pid:
                 self.db.execute("UPDATE chats SET profile=? WHERE owner=? AND id=?", (pid, owner, cid))
         self._rename_profile(OLD_UNFILTERED_ID, "unfiltered")
+
+    def _make_fts(self):
+        """The full-text index over chat_msgs.body, kept in step by triggers. Tokenizer: trigram (any
+        3 characters in a row), because users write in Chinese as well as English: unicode61 would read
+        a whole unspaced Chinese sentence as one word, and porter stemming is English-only. Trigram finds
+        any word of 3+ characters in any script, and substrings ("invoice" in "invoices"); terms of 1-2
+        characters fall back to a plain substring match (search_chats). Without FTS5 trigram support
+        (SQLite < 3.34) search still works by substring alone."""
+        try:
+            self.db.executescript("""
+                CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+                    body, content='chat_msgs', content_rowid='rowid', tokenize='trigram case_sensitive 0');
+                CREATE TRIGGER IF NOT EXISTS chat_msgs_ai AFTER INSERT ON chat_msgs BEGIN
+                    INSERT INTO chat_fts(rowid, body) VALUES (new.rowid, new.body); END;
+                CREATE TRIGGER IF NOT EXISTS chat_msgs_ad AFTER DELETE ON chat_msgs BEGIN
+                    INSERT INTO chat_fts(chat_fts, rowid, body) VALUES ('delete', old.rowid, old.body); END;
+                CREATE TRIGGER IF NOT EXISTS chat_msgs_au AFTER UPDATE ON chat_msgs BEGIN
+                    INSERT INTO chat_fts(chat_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
+                    INSERT INTO chat_fts(rowid, body) VALUES (new.rowid, new.body); END;
+            """)
+            return True
+        except sqlite3.OperationalError as e:
+            import sys
+            sys.stderr.write(f"store: no full-text index ({e}); chat search uses substring matching\n")
+            return False
 
     def _rename_profile(self, old, new):
         """Moves settings, chats and memories filed under profile id old to new (once; then a no-op)."""
@@ -115,6 +252,7 @@ class Store:
                     raw = json.dumps(doc, ensure_ascii=False)
                 self.db.execute("UPDATE chats SET profile=?, doc=? WHERE owner=? AND id=?", (new, raw, owner, cid))
             self.db.execute("UPDATE memories SET profile=? WHERE profile=?", (new, old))
+            self.db.execute("UPDATE chat_msgs SET profile=? WHERE profile=?", (new, old))
 
     # ------------------------------------------------------------ settings
     def get_settings(self, owner):
@@ -174,6 +312,7 @@ class Store:
             "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev, profile=excluded.profile",
             (owner, doc["id"], raw, doc.get("title"), doc.get("created"), doc.get("updated"),
              1 if doc.get("pinned") else 0, rev, chat_profile(doc)))
+        self.index_chat(owner, doc)
         return doc
 
     def put_chat(self, owner, doc, base_rev):
@@ -205,10 +344,182 @@ class Store:
     def delete_chat(self, owner, chat_id):
         with self.lock:
             self.db.execute("DELETE FROM chats WHERE owner=? AND id=?", (owner, chat_id))
+            self.db.execute("DELETE FROM chat_msgs WHERE owner=? AND chat_id=?", (owner, chat_id))
+            self.db.execute("DELETE FROM chat_index WHERE owner=? AND chat_id=?", (owner, chat_id))
 
     def delete_all_chats(self, owner):
         with self.lock:
             self.db.execute("DELETE FROM chats WHERE owner=?", (owner,))
+            self.db.execute("DELETE FROM chat_msgs WHERE owner=?", (owner,))
+            self.db.execute("DELETE FROM chat_index WHERE owner=?", (owner,))
+
+    # ------------------------------------------------------------ cross-chat search
+    def index_chat(self, owner, doc):
+        """Brings a chat's rows in chat_msgs (and so chat_fts) up to date with doc. Skipped when the
+        searchable text and profile are unchanged since the last time (a hash), so the many saves that
+        only touch titles, pins, steps or streaming state cost one small lookup. Never raises: search
+        is a convenience and must not stop a chat from saving (the backfill retries a failed one)."""
+        cid = doc.get("id")
+        try:
+            entries = index_entries(doc)
+            prof = chat_profile(doc)
+            digest = INDEX_VERSION + ":" + hashlib.sha1(json.dumps(
+                [prof, entries], ensure_ascii=False, default=str).encode()).hexdigest()
+            with self.lock:
+                row = self.db.execute("SELECT hash FROM chat_index WHERE owner=? AND chat_id=?", (owner, cid)).fetchone()
+                if row and row[0] == digest:
+                    return False
+                self.db.execute("SAVEPOINT idx")
+                try:
+                    self.db.execute("DELETE FROM chat_msgs WHERE owner=? AND chat_id=?", (owner, cid))
+                    self.db.executemany(
+                        "INSERT INTO chat_msgs(owner, profile, chat_id, msg_id, role, at, body, path) VALUES(?,?,?,?,?,?,?,?)",
+                        [(owner, prof, cid, mid, role, at, body, json.dumps(path) if path else None)
+                         for mid, role, at, body, path in entries])
+                    self.db.execute("INSERT INTO chat_index(owner, chat_id, hash) VALUES(?,?,?) "
+                                    "ON CONFLICT(owner, chat_id) DO UPDATE SET hash=excluded.hash", (owner, cid, digest))
+                    self.db.execute("RELEASE idx")
+                except BaseException:
+                    self.db.execute("ROLLBACK TO idx")
+                    self.db.execute("RELEASE idx")
+                    raise
+            return True
+        except Exception as e:  # noqa: BLE001
+            import sys
+            sys.stderr.write(f"store: couldn't index chat {cid}: {type(e).__name__}: {e}\n")
+            return False
+
+    def backfill_index(self, batch=25, pause=0.05, should_stop=None):
+        """Indexes chats that aren't yet (or were by an older INDEX_VERSION), a batch at a time with the
+        lock let go in between, so it can run in a thread at startup without holding up requests. Each
+        chat is indexed in one transaction: interrupted, it starts again where it was. Returns how many."""
+        done = 0
+        stale = INDEX_VERSION + ":%"
+        while not (should_stop and should_stop()):
+            with self.lock:
+                rows = self.db.execute(
+                    "SELECT c.owner, c.id FROM chats c LEFT JOIN chat_index i ON i.owner=c.owner AND i.chat_id=c.id "
+                    "WHERE i.hash IS NULL OR i.hash NOT LIKE ? LIMIT ?", (stale, batch)).fetchall()
+            if not rows:
+                break
+            progressed = False
+            for owner, cid in rows:
+                with self.lock:
+                    doc = self.get_chat(owner, cid)
+                    if doc is None:
+                        continue
+                    if self.index_chat(owner, doc):
+                        progressed = True
+                    else:   # unreadable: mark it so the loop moves on (a later save indexes it)
+                        self.db.execute("INSERT INTO chat_index(owner, chat_id, hash) VALUES(?,?,?) ON CONFLICT(owner, chat_id) "
+                                        "DO UPDATE SET hash=excluded.hash", (owner, cid, INDEX_VERSION + ":failed"))
+                done += 1
+            if pause:
+                time.sleep(pause)
+            if not progressed and len(rows) < batch:
+                break
+        return done
+
+    def _scope_sql(self, profiles):
+        """WHERE clause for chats of a profile. profiles: (profile id, is the account's first profile,
+        all profile ids). Chats filed under no profile, or one since deleted, continue with the first."""
+        pid, first, known = profiles
+        if not first:
+            return "m.profile = ?", [pid]
+        known = [k for k in known if k] or [pid]
+        return (f"(m.profile = ? OR m.profile IS NULL OR m.profile NOT IN ({','.join('?' * len(known))}))",
+                [pid, *known])
+
+    def search_chats(self, owner, profiles, query, exclude_chat=None):
+        """The chats of one owner and profile that best match query, ranked by bm25: up to SEARCH_CHATS
+        of {"id", "title", "date", "hits": [{"msg", "role", "path", "snippet"}]} (SEARCH_SNIPPETS each)."""
+        long_, short = search_terms(query)
+        if not long_ and not short:
+            return []
+        scope, sargs = self._scope_sql(profiles)
+        base = ("FROM chat_msgs m JOIN chats c ON c.owner=m.owner AND c.id=m.chat_id "
+                f"WHERE m.owner=? AND {scope} AND m.chat_id != ?")
+        args = [owner, *sargs, exclude_chat or ""]
+        rows = []
+        with self.lock:
+            if long_ and self.fts:
+                # each term quoted (a " inside doubled), joined by OR: no user text is read as FTS syntax
+                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in long_)
+                rows = self.db.execute(
+                    "SELECT m.chat_id, m.msg_id, m.role, m.body, m.path, c.title, c.updated "
+                    f"FROM chat_fts JOIN chat_msgs m ON m.rowid = chat_fts.rowid "
+                    f"JOIN chats c ON c.owner=m.owner AND c.id=m.chat_id "
+                    f"WHERE chat_fts MATCH ? AND m.owner=? AND {scope} AND m.chat_id != ? "
+                    "ORDER BY bm25(chat_fts) LIMIT 200", [match, *args]).fetchall()
+            # short words (two Chinese characters, "AI") are too short for the trigram index; without
+            # the index at all, every word goes this way
+            terms = short if self.fts else long_ + short
+            if not rows and terms:
+                like = " OR ".join("m.body LIKE ? ESCAPE '\\'" for _ in terms)
+                esc = ["%" + re.sub(r"([\\%_])", r"\\\1", t) + "%" for t in terms]
+                rows = self.db.execute(f"SELECT m.chat_id, m.msg_id, m.role, m.body, m.path, c.title, c.updated "
+                                       f"{base} AND ({like}) ORDER BY c.updated DESC LIMIT 200", args + esc).fetchall()
+        terms = long_ + short
+        out, by_id = [], {}
+        for cid, mid, role, body, path, title, updated in rows:
+            hit = by_id.get(cid)
+            if hit is None:
+                if len(out) >= SEARCH_CHATS:
+                    continue
+                hit = by_id[cid] = {"id": cid, "title": title or "Untitled chat", "date": _day(updated), "hits": []}
+                out.append(hit)
+            if len(hit["hits"]) < SEARCH_SNIPPETS and all(h["msg"] != mid or h["role"] != role for h in hit["hits"]):
+                hit["hits"].append({"msg": mid, "role": role, "path": json.loads(path) if path else [],
+                                    "snippet": _snippet(body, terms)})
+        return out
+
+    def chat_window(self, owner, profiles, chat_id, around_msg=None, chars=WINDOW_CHARS):
+        """About `chars` characters of one chat of this owner and profile, around message around_msg
+        (else from the start), in the branch that holds it. None if there's no such chat for them."""
+        scope, sargs = self._scope_sql(profiles)
+        with self.lock:
+            ok = self.db.execute(f"SELECT 1 FROM chats m WHERE m.owner=? AND m.id=? AND {scope}",
+                                 [owner, chat_id, *sargs]).fetchone()
+            doc = self.get_chat(owner, chat_id) if ok else None
+        if doc is None:
+            return None
+        lists = list(branch_walk(doc.get("messages")))
+        lst, path = lists[0] if lists else ([], [])
+        if around_msg:
+            lst, path = next(((l, p) for l, p in lists if any(isinstance(m, dict) and m.get("id") == around_msg for m in l)),
+                             (lst, path))
+        entries = [(m.get("id"), m.get("role"), m.get("text") if m.get("role") == "user" else m.get("content"))
+                   for m in lst if isinstance(m, dict) and m.get("role") in ("user", "assistant") and not m.get("streaming")]
+        entries = [(i, r, re.sub(r"\n{3,}", "\n\n", t).strip()) for i, r, t in entries if isinstance(t, str) and t.strip()]
+        at = next((k for k, e in enumerate(entries) if e[0] == around_msg), 0)
+        each = max(200, chars // 3)
+        clip = lambda t: t if len(t) <= each else t[:each - 1].rstrip() + "…"  # noqa: E731
+        line = lambda e: f"[{'user' if e[1] == 'user' else 'you (assistant)'}, msg={e[0]}] {clip(e[2])}"  # noqa: E731
+        lo = hi = at
+        picked = [line(entries[at])] if entries else []
+        used = len(picked[0]) if picked else 0
+        while entries and (lo > 0 or hi < len(entries) - 1):
+            grew = False
+            for side in (1, -1):
+                k = hi + 1 if side > 0 else lo - 1
+                if 0 <= k < len(entries):
+                    t = line(entries[k])
+                    if used + len(t) > chars:
+                        continue
+                    used += len(t)
+                    grew = True
+                    if side > 0:
+                        hi = k
+                        picked.append(t)
+                    else:
+                        lo = k
+                        picked.insert(0, t)
+            if not grew:
+                break
+        return {"id": chat_id, "title": doc.get("title") or "Untitled chat", "date": _day(doc.get("updated")),
+                "path": path, "msg": around_msg if around_msg and entries and entries[at][0] == around_msg else None,
+                "gist": doc.get("gist") if isinstance(doc.get("gist"), str) else None,
+                "text": "\n".join(picked), "more_before": lo > 0, "more_after": hi < len(entries) - 1}
 
     # ------------------------------------------------------------ memories (per account and profile)
     def list_memories(self, owner, profile):

@@ -266,6 +266,96 @@ class TrustTests(Base):
         self.assertEqual(self.st.list_chats("admin@example.com"), [])
         self.assertEqual(rep["counts"]["chats"]["skipped"], 1)
 
+    def _two_people(self):
+        b = bundle(users=[{"id": "u1", "email": ME}, {"id": "u2", "email": "b@x.org"}])
+        b["chats"][0]["user"] = "u1"
+        b["chats"].append({"id": "c2", "user": "u2", "title": "Theirs", "messages": [{"id": "1", "role": "user", "text": "hi"}]})
+        for k in ("memories", "skills", "commands"):
+            for x in b[k]:
+                x["user"] = "u2"
+        return b
+
+    def test_someone_not_an_admin_brings_in_only_their_own(self):
+        rep = self.writer(can_map=False).run(self._two_people(), write=True)
+        self.assertEqual([c["title"] for c in self.st.list_chats(ME)], ["Bread"])
+        self.assertEqual(self.st.list_chats("b@x.org"), [])
+        self.assertEqual(self.st.list_proposals(ME), [], "someone else's notes and skills don't come over")
+        self.assertIn("Only an admin", rep["items"]["chats"][-1]["reason"])
+        # even accounts passed in are ignored without the right to map
+        rep = self.writer(email="eve@example.com", can_map=False, accounts={"u2": "eve@example.com"}).run(
+            self._two_people(), write=True)
+        self.assertEqual(self.st.list_chats("eve@example.com"), [])
+        self.assertEqual(rep["counts"]["chats"], {"skipped": 2})
+
+    def test_admin_default_mapping_and_mapping_nobody(self):
+        b = self._two_people()
+        pre = self.writer(email="admin@example.com", can_map=True).run(copy.deepcopy(b), write=False)
+        real = self.writer(email="admin@example.com", can_map=True).run(copy.deepcopy(b), write=True)
+        self.assertEqual(pre["counts"], real["counts"])
+        self.assertEqual([c["title"] for c in self.st.list_chats("b@x.org")], ["Theirs"])
+        self.assertEqual(self.st.list_chats("admin@example.com"), [])
+        rep = self.writer(email="admin@example.com", can_map=True, accounts={}).run(copy.deepcopy(b), write=True)
+        self.assertEqual(rep["counts"]["chats"], {"skipped": 2}, "an empty mapping skips everyone")
+
+
+class LazyChats:
+    """A source that streams its chats and reports what it skipped as it goes."""
+    def __init__(self, b, n):
+        self.b, self.n, self.iterations = b, n, 0
+
+    def __len__(self):
+        return self.n
+
+    def __iter__(self):
+        self.iterations += 1
+        self.b["skipped"] = [s for s in self.b["skipped"] if s.get("kind") != "file"]
+        for i in range(self.n):
+            yield {"id": f"z{i}", "title": f"Chat {i}", "messages": [{"id": "1", "role": "user", "text": f"hello {i}"}]}
+        self.b["skipped"].append({"kind": "file", "name": "2 attached files", "reason": "Not in the export.", "count": 2})
+
+
+class CoreForLargeSources(Base):
+    def test_lazy_chats_are_streamed_and_late_skips_reported(self):
+        b = bundle()
+        b["chats"] = LazyChats(b, 30)
+        seen = []
+        pre = self.writer().run(b, write=False, progress=lambda st, d, t: seen.append((st, d, t)))
+        real = self.writer().run(b, write=True)
+        self.assertEqual(b["chats"].iterations, 2)
+        self.assertEqual(pre["counts"], real["counts"])
+        self.assertEqual(real["counts"]["chats"], {"new": 30})
+        self.assertEqual(sum(1 for s in real["skipped"] if s["kind"] == "file"), 1, "reported once, not per run")
+        self.assertEqual(seen[-1][1], seen[-1][2], "progress ends at its total")
+        self.assertIn(("chats", 30, seen[0][2]), seen)
+
+    def test_versions_keep_source_numbers_models_and_sources(self):
+        b = bundle(chats=[{"id": "v", "title": "V", "messages": [
+            {"id": "1", "role": "user", "text": "Q", "n": 1, "alts": [{"text": "Q2", "n": 2, "tail": []}]},
+            {"id": "2", "role": "assistant", "content": "A from llama", "model": "llama", "n": 2,
+             "steps": [{"id": "s", "name": "web_search", "sources": [{"title": "Ex", "url": "https://ex.org"},
+                                                                     {"title": "bad", "url": "javascript:x"}]}],
+             "alts": [{"content": "A from qwen", "model": "qwen", "n": 1}, {"content": "A3", "n": 3}]}]}])
+        self.writer().run(b, write=True)
+        u, a = self.st.get_chat(ME, importer.chat_id_for("test", "v"))["messages"]
+        self.assertEqual((u["n"], [x["n"] for x in u["alts"]]), (1, [2]))
+        self.assertEqual((a["n"], [x["n"] for x in a["alts"]]), (2, [1, 3]))
+        self.assertEqual(a["alts"][0]["model"], "qwen")
+        self.assertEqual(a["steps"][0]["sources"], [{"title": "Ex", "url": "https://ex.org"}])
+
+    def test_text_sidecar_used_when_frith_cant_read_the_file(self):
+        side = os.path.join(self.dir, "side.txt")
+        with open(side, "w") as f:
+            f.write("Quarterly numbers: up 4%")
+
+        def ingest(name, mime, data):
+            raise ValueError("can't read xlsx files yet")
+        b = bundle(attachments={"sha256:x": {"name": "q.xlsx", "data": b"PK fake", "text_path": side}})
+        w = importer.Writer(self.st, self.cx, store.owner_key(ME), ME, ingest=ingest)
+        w.run(b, write=True)
+        f = self.st.get_chat(ME, importer.chat_id_for("test", "c1"))["messages"][0]["files"][0]
+        self.assertEqual(f["name"], "q.xlsx")
+        self.assertEqual(f["chars"], len("Quarterly numbers: up 4%"))
+
 
 def _zip(path, members):
     with zipfile.ZipFile(path, "w") as z:
@@ -341,6 +431,25 @@ class ArchiveTests(unittest.TestCase):
         open(single, "w").write("{}\n")
         st = importer.unpack(single, os.path.join(self.dir, "o2"), name="../../export.jsonl")
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "o2", "export.jsonl")))
+
+    def test_optional_files_left_out_past_the_limits_not_failing(self):
+        old = importer.MAX_UNPACKED, importer.MAX_UPLOAD
+        importer.MAX_UNPACKED = importer.MAX_UPLOAD = 1000
+        self.addCleanup(lambda: (setattr(importer, "MAX_UNPACKED", old[0]), setattr(importer, "MAX_UPLOAD", old[1])))
+        members = [("d/webui.db", b"d" * 300, 0), ("d/uploads/a", b"a" * 400, 0), ("d/uploads/b", b"b" * 400, 0),
+                   ("d/vector_db/big", b"v" * 5000, 0)]
+        opt = lambda rel: "/uploads/" in "/" + rel   # noqa: E731
+        want = lambda rel: "vector_db" not in rel     # noqa: E731
+        st = importer.unpack(_zip(os.path.join(self.dir, "o.zip"), members), self.out, want, optional=opt)
+        self.assertEqual((st["files"], st["left_out"]), (2, 1), "unwanted members don't count against the limit")
+        src = os.path.join(self.dir, "srcdir")
+        for name, data, _ in members:
+            os.makedirs(os.path.dirname(os.path.join(src, name)), exist_ok=True)
+            with open(os.path.join(src, name), "wb") as f:
+                f.write(data)
+        st = importer.copy_tree(src, os.path.join(self.dir, "o3"), want, lambda d: d.endswith("vector_db"), opt)
+        self.assertEqual((st["files"], st["left_out"]), (2, 1))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "o3", "d", "webui.db")), "what's needed is copied first")
 
     def test_copy_tree_skips_links(self):
         src = os.path.join(self.dir, "src")

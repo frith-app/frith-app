@@ -23,11 +23,19 @@ READER CONTRACT (one module per source, registered in SOURCES below)
     LABEL = "Hermes Agent"            # shown to people
     def wanted(rel: str) -> bool      # which archive members / server files to unpack (rel uses "/")
     def prune(rel_dir: str) -> bool   # optional: True skips a whole folder when copying a server path
+    def optional(rel: str) -> bool    # optional: files that are left out (and counted) rather than
+                                      # failing the import when the copy would pass the size limits
     def read(root: str, limits: dict) -> dict   # the bundle; raise ImportProblem(plain words) if
                                                 # root holds nothing this reader understands
 root is a scratch folder only this import uses: the unpacked archive, the copied server folder, or a
 single uploaded file under its own name. Open SQLite with open_sqlite() (read-only, a scratch copy,
 untrusted schema off). Never execute anything found in root. limits: {"max_chats", "max_messages"}.
+A reader may write its own scratch files (decoded images, text sidecars) under root/.frith-import/.
+
+Large sources: "chats" may be a lazy collection instead of a list: an object with __len__ (how many
+chats it will yield, for progress) whose __iter__ streams chat dicts afresh each time it is iterated
+(the preview and the import each iterate it once, possibly in different threads). It may add to
+"attachments", "skipped" and "warnings" while it streams; the writer reads those when it finishes.
 
 BUNDLE (what read() returns; every key optional except "source"; text is str, times are ms epoch)
 ---------------------------------------------------------------------------------------------------
@@ -40,6 +48,7 @@ BUNDLE (what read() returns; every key optional except "source"; text is str, ti
       "id": str (stable source id), "ids"?: [every source id merged into it, e.g. a session chain],
       "title", "created", "updated", "pinned"?: bool, "archived"?: bool,
       "profile"?: profile id, "user"?: user id, "model"?: str, "branch_of"?: source chat id,
+      "folder"?: str, "tags"?: [str],          # kept with the chat's import record (Frith has neither yet)
       "messages": [Message, ...],
   }],
   "memories": [{"id", "text", "profile"?, "user"?, "file"?: where it came from}],
@@ -51,18 +60,24 @@ BUNDLE (what read() returns; every key optional except "source"; text is str, ti
   "servers":  [{"id", "name", "url"? | "command"? + "args"?: [str], "transport"?: "http"|"sse"|"stdio",
                 "needs"?: [names of headers / env vars it needs: never their values],
                 "oauth"?: bool, "profile"?, "user"?}],
-  "attachments": {key: {"name", "mime"?, "data"?: bytes, "path"?: absolute path inside root}},
-                # key: stable and content-derived (e.g. "sha256:<hex>"); messages list keys
+  "attachments": {key: {"name", "mime"?, "data"?: bytes, "path"?: absolute path inside root,
+                        "text_path"?: text the source app extracted from it (a sidecar inside root)}},
+                # key: stable (content-derived like "sha256:<hex>", or the source's file id);
+                # messages list keys. The sidecar is used when Frith can't read the file itself.
   "skipped":  [{"kind", "name", "reason", "count"?: n}],   # seen but not importable, in plain words
   "warnings": [str],
 }
 Message = {"id": str, "role": "user"|"assistant", "at"?: ms,
            "text": str (user) | "content": str (assistant), "reasoning"?: str,
-           "steps"?: [{"id", "name", "args"?: dict|str, "ok"?: bool, "output"?: str}],   # tool calls
+           "steps"?: [{"id", "name", "args"?: dict|str, "ok"?: bool, "output"?: str,
+                       "sources"?: [{"title", "url"}]}],   # tool calls (sources: web pages it used)
            "files"?: [attachment key], "model"?: str,
-           "alts"?: earlier versions. user: [{"text", "at"?, "files"?, "tail": [Message, ...]}]
+           "alts"?: other versions. user: [{"text", "at"?, "files"?, "tail": [Message, ...]}]
                     (an edit: the messages that followed that version); assistant:
-                    [{"content", "reasoning"?, "steps"?, "at"?}] (regenerated replies)}
+                    [{"content", "reasoning"?, "steps"?, "at"?, "model"?}] (regenerated replies, or
+                    answers from other models),
+           "n"?: this version's number; give it on the message and every alt (1..len(alts)+1, each
+                 once) to keep the source's order, else the shown version is numbered last}
 
 HTTP (per account; admins may also read a server path and map source users to accounts)
   GET  /api/import                      {sources, job, admin}
@@ -73,6 +88,7 @@ HTTP (per account; admins may also read a server path and map source users to ac
 """
 import hashlib
 import importlib
+import itertools
 import json
 import os
 import re
@@ -207,21 +223,28 @@ def _place(dest, rel):
     return path
 
 
-def unpack(archive, dest, wanted=lambda rel: True, name=None):
+def unpack(archive, dest, wanted=lambda rel: True, name=None, optional=lambda rel: False):
     """Unpacks a zip or tar(.gz) into dest, only members wanted() accepts, safely: no paths outside
-    dest, no links or devices, bounded size and count. Anything else is copied in as a single file
-    under its own name. Returns {"files", "bytes", "refused": [(name, reason)]}."""
+    dest, no links or devices, bounded size and count. Members optional() accepts are left out (and
+    counted in "left_out") instead of failing when they would pass the limits. Anything else is copied
+    in as a single file under its own name. Returns {"files", "bytes", "refused": [(name, reason)],
+    "left_out": n}."""
     os.makedirs(dest, mode=0o700, exist_ok=True)
-    refused, files, total = [], 0, 0
+    refused, files, total, left_out = [], 0, 0, 0
     base = os.path.basename(name or archive) or "upload"
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             infos = z.infolist()
-            if len(infos) > MAX_MEMBERS:
+            if len(infos) > MAX_MEMBERS * 10:
+                raise ImportProblem(f"This archive holds more than {MAX_MEMBERS * 10} files. Export just the app's data folder.")
+            want = [i for i in infos if not i.is_dir() and safe_rel(i.filename) and wanted(safe_rel(i.filename))]
+            need = [i for i in want if not optional(safe_rel(i.filename))]
+            if len(need) > MAX_MEMBERS:
                 raise ImportProblem(f"This archive holds more than {MAX_MEMBERS} files. Export just the app's data folder.")
-            declared = sum(i.file_size for i in infos)
-            if declared > MAX_UNPACKED:
+            if sum(i.file_size for i in need) > MAX_UNPACKED:
                 raise ImportProblem("This archive is too large to unpack here (over 2 GB). Export just the app's data folder.")
+            budget = MAX_UNPACKED - sum(i.file_size for i in need)   # what optional members may use
+            count_left = MAX_MEMBERS - len(need)
             for i in infos:
                 mode = (i.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:
@@ -238,6 +261,12 @@ def unpack(archive, dest, wanted=lambda rel: True, name=None):
                     continue
                 if not wanted(rel):
                     continue
+                if optional(rel):
+                    if i.file_size > budget or count_left <= 0:
+                        left_out += 1
+                        continue
+                    budget -= i.file_size
+                    count_left -= 1
                 if i.file_size > 1024 * 1024 and i.compress_size and i.file_size / i.compress_size > MAX_RATIO:
                     raise ImportProblem("This archive looks damaged or unsafe (a file inside grows far too much "
                                         "when unpacked), so it wasn't opened.")
@@ -248,18 +277,18 @@ def unpack(archive, dest, wanted=lambda rel: True, name=None):
                 with z.open(i) as src:
                     total += _copy_limited(src, path, min(i.file_size, MAX_UNPACKED - total))
                 files += 1
-        return {"files": files, "bytes": total, "refused": refused}
+        return {"files": files, "bytes": total, "refused": refused, "left_out": left_out}
     try:
         tf = tarfile.open(archive, "r:*")
     except (tarfile.TarError, OSError):
         tf = None
     if tf is not None:
         with tf:
-            count = 0
+            count, kept = 0, 0
             for m in tf:
                 count += 1
-                if count > MAX_MEMBERS:
-                    raise ImportProblem(f"This archive holds more than {MAX_MEMBERS} files. Export just the app's data folder.")
+                if count > MAX_MEMBERS * 10:
+                    raise ImportProblem(f"This archive holds more than {MAX_MEMBERS * 10} files. Export just the app's data folder.")
                 if m.isdir():
                     continue
                 if m.issym() or m.islnk():
@@ -274,8 +303,14 @@ def unpack(archive, dest, wanted=lambda rel: True, name=None):
                     continue
                 if not wanted(rel):
                     continue
-                if total + m.size > MAX_UNPACKED:
+                if optional(rel):   # may use up to 3/4 of the room, so what's needed still fits
+                    if total + m.size > MAX_UNPACKED * 3 // 4 or kept >= MAX_MEMBERS * 3 // 4:
+                        left_out += 1
+                        continue
+                elif total + m.size > MAX_UNPACKED:
                     raise ImportProblem("This archive is too large to unpack here (over 2 GB). Export just the app's data folder.")
+                if kept >= MAX_MEMBERS:
+                    raise ImportProblem(f"This archive holds more than {MAX_MEMBERS} files. Export just the app's data folder.")
                 path = _place(dest, rel)
                 if path is None or os.path.exists(path):
                     refused.append((m.name, "unsafe path" if path is None else "duplicate"))
@@ -286,21 +321,24 @@ def unpack(archive, dest, wanted=lambda rel: True, name=None):
                 with src:
                     total += _copy_limited(src, path, m.size)
                 files += 1
-        return {"files": files, "bytes": total, "refused": refused}
+                kept += 1
+        return {"files": files, "bytes": total, "refused": refused, "left_out": left_out}
     rel = safe_rel(base) or "upload"
     path = _place(dest, rel)
     shutil.copyfile(archive, path)
-    return {"files": 1, "bytes": os.path.getsize(path), "refused": []}
+    return {"files": 1, "bytes": os.path.getsize(path), "refused": [], "left_out": 0}
 
 
-def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False):
+def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False, optional=lambda rel: False):
     """Copies the wanted files of a server folder (or one file) into dest. Links are never followed
-    or copied; a database is copied with its -wal and -shm so the copy is consistent."""
+    or copied; a database is copied with its -wal and -shm so the copy is consistent. Files optional()
+    accepts are copied last, while they fit the limits; the rest are counted in "left_out"."""
     src = os.path.abspath(src)
     if os.path.islink(src):
         raise ImportProblem("That path is a link. Give the folder itself.")
     os.makedirs(dest, mode=0o700, exist_ok=True)
-    total, files = 0, 0
+    total, files, left_out = 0, 0, 0
+    extra = []                      # optional files, copied after the needed ones while they fit
     if os.path.isfile(src):
         pairs = [(src, os.path.basename(src))]
     elif os.path.isdir(src):
@@ -313,14 +351,23 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False):
             for n in names:
                 rel = (reld + "/" if reld else "") + n
                 if wanted(rel) and not os.path.islink(os.path.join(d, n)):
-                    pairs.append((os.path.join(d, n), rel))
+                    if not optional(rel):
+                        pairs.append((os.path.join(d, n), rel))
+                    elif len(extra) < MAX_MEMBERS * 10:
+                        extra.append((os.path.join(d, n), rel))
+                    else:
+                        left_out += 1
             if len(pairs) > MAX_MEMBERS:
                 raise ImportProblem(f"That folder holds more than {MAX_MEMBERS} files to read.")
     else:
         raise ImportProblem("Nothing was found at that path on the server.")
-    for path, rel in pairs:
+    for path, rel in pairs + extra:
+        is_extra = optional(rel)
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode):
+            continue
+        if is_extra and (total + st.st_size > MAX_UPLOAD or files >= MAX_MEMBERS):
+            left_out += 1
             continue
         total += st.st_size
         if total > MAX_UPLOAD:
@@ -329,7 +376,7 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False):
         if out:
             shutil.copyfile(path, out, follow_symlinks=False)
             files += 1
-    return {"files": files, "bytes": total, "refused": []}
+    return {"files": files, "bytes": total, "refused": [], "left_out": left_out}
 
 
 # ------------------------------------------------------------------ memory splitting
@@ -392,7 +439,7 @@ class Writer:
     are what the import will do."""
 
     def __init__(self, store, connectors, owner, email=None, can_stdio=False, can_private=False, ingest=None,
-                 accounts=None):
+                 accounts=None, can_map=None):
         self.st = store
         self.cx = connectors
         self.owner = owner
@@ -400,7 +447,8 @@ class Writer:
         self.can_stdio = can_stdio
         self.can_private = can_private
         self.ingest = ingest
-        self.accounts = accounts or {}      # source user id -> owner key (admin bulk import)
+        self.accounts = accounts            # source user id -> owner key (admin bulk import); None = not chosen
+        self.can_map = accounts is not None if can_map is None else bool(can_map)   # an admin
         with store.lock:
             store.db.executescript(SCHEMA)
 
@@ -418,11 +466,30 @@ class Writer:
                                "hash=excluded.hash, frith_id=excluded.frith_id, at=excluded.at",
                                (owner, source, kind, str(sid), h, None if fid is None else str(fid), time.time()))
 
+    def _routes(self, bundle):
+        """Where each source person's things go. None: a one-person source, all to this account. An admin
+        maps people to accounts (by default each to the account with their email; unmapped people are
+        skipped). Anyone else brings in only their own things: those of the person with their email, or
+        of the only person in the source."""
+        users = [u for u in bundle.get("users") or [] if isinstance(u, dict) and u.get("id") is not None]
+        if not users:
+            return None
+        if self.can_map:
+            acc = self.accounts if self.accounts is not None else \
+                {str(u["id"]): store_mod.owner_key(u["email"]) for u in users if u.get("email")}
+            self.unrouted = "No Frith account was chosen for this person."
+            return {str(k): v for k, v in acc.items() if v}
+        mine = (self.email or "").strip().lower()
+        self.unrouted = ("It belongs to someone else in the other app. Only an admin can bring in other "
+                         "people's things.")
+        return {str(u["id"]): self.owner for u in users
+                if len(users) == 1 or (mine and str(u.get("email") or "").strip().lower() == mine)}
+
     def owner_of(self, item):
         u = item.get("user") if isinstance(item, dict) else None
-        if u is not None and str(u) in self.accounts:
-            return self.accounts[str(u)]
-        return None if (u is not None and self.accounts) else self.owner
+        if self.route is None or u is None:   # things that belong to no one person go to whoever imports
+            return self.owner
+        return self.route.get(str(u))
 
     # -- the whole run
     def run(self, bundle, write=False, progress=None, should_stop=None):
@@ -430,46 +497,44 @@ class Writer:
         label = str(bundle.get("label") or src)
         self.src, self.label, self.write = src, label, write
         self.bundle = bundle
+        self.unrouted = "No Frith account was chosen for this person."
+        self.route = self._routes(bundle)
         rep = {"source": src, "label": label, "write": write, "counts": {}, "items": {}, "skipped": [],
-               "warnings": list(bundle.get("warnings") or [])[:50], "too_large": [], "profiles": [],
+               "warnings": [], "too_large": [], "profiles": [],
                "users": [{k: u.get(k) for k in ("id", "email", "name")} for u in bundle.get("users") or []
                          if isinstance(u, dict)]}
         self.rep = rep
-        for s in bundle.get("skipped") or []:
-            if isinstance(s, dict):
-                rep["skipped"].append({"kind": str(s.get("kind") or "other"), "name": clip(s.get("name") or "", 200),
-                                       "reason": clip(s.get("reason") or "", 400), "count": s.get("count")})
         stages = [("profiles", bundle.get("profiles"), self._profile), ("chats", bundle.get("chats"), self._chat),
                   ("notes", bundle.get("memories"), self._memory), ("skills", bundle.get("skills"), self._skill),
                   ("commands", bundle.get("commands"), self._command), ("servers", bundle.get("servers"), self._server)]
-        total = sum(len(x or []) for _, x, _ in stages)
+        chats = bundle.get("chats") or []
+        total = sum(min(len(x or []), MAX_CHATS) if stage == "chats" else len(x or []) for stage, x, _ in stages)
         done = 0
         self.profile_map = {}     # (owner, source profile id) -> frith profile id
         self.file_seen = {}       # sha -> file ref (this run)
         self.memory_seen = set()
-        chats = bundle.get("chats") or []
         if len(chats) > MAX_CHATS:
             rep["skipped"].append({"kind": "chat", "name": f"{len(chats) - MAX_CHATS} more chats",
                                    "reason": f"One import brings in at most {MAX_CHATS} chats. Run it again for the rest.",
                                    "count": len(chats) - MAX_CHATS})
-        for stage, items, fn in stages:
-            items = [x for x in (items or []) if isinstance(x, dict)]
+        for stage, items, fn in stages:   # streamed: a lazy "chats" is never held whole
+            items = (x for x in (items or []) if isinstance(x, dict))
             if stage == "chats":
-                items = items[:MAX_CHATS]
+                items = itertools.islice(items, MAX_CHATS)
             for item in items:
                 if should_stop and should_stop():
                     rep["stopped"] = True
                     return self._finish(rep)
                 owner = self.owner_of(item)
                 if owner is None:
-                    self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"),
-                                "No Frith account was chosen for this person.")
+                    self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"), self.unrouted)
                 else:
                     try:
                         fn(owner, item)
                     except ImportProblem as e:
                         self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"), str(e))
                 done += 1
+                total = max(total, done)   # a lazy source may yield a few more than it counted
                 if progress:
                     progress(stage, done, total)
                 if write and done % 20 == 0:
@@ -477,6 +542,12 @@ class Writer:
         return self._finish(rep)
 
     def _finish(self, rep):
+        # what the reader skipped or warned about, read now: a lazy source adds to them as it streams
+        mine = rep["skipped"]
+        rep["skipped"] = [{"kind": str(s.get("kind") or "other"), "name": clip(s.get("name") or "", 200),
+                           "reason": clip(s.get("reason") or "", 400), "count": s.get("count")}
+                          for s in self.bundle.get("skipped") or [] if isinstance(s, dict)] + mine
+        rep["warnings"] = ([str(w) for w in self.bundle.get("warnings") or []] + rep["warnings"])[:50]
         c = rep["counts"]
         rep["summary"] = {
             "chats": c.get("chats", {}).get("new", 0) + c.get("chats", {}).get("updated", 0),
@@ -592,11 +663,18 @@ class Writer:
         else:
             if self.ingest is None:
                 return None
+            side = self._sidecar(att)
             try:
                 kind, mime, stored, text, meta = self.ingest(name, att.get("mime") or "", bytes(data))
             except Exception as e:  # noqa: BLE001  (media.MediaError and anything a broken file raises)
-                self._count("files", "skipped", name, f"Couldn't be read: {e}")
-                return None
+                if not side:
+                    self._count("files", "skipped", name, f"Couldn't be read: {e}")
+                    return None
+                # Frith can't read this kind of file, but the other app had pulled its text out
+                kind, mime, stored, text, meta = "document", att.get("mime") or "application/octet-stream", \
+                    bytes(data), side, {"note": "Its text was read by the app it came from."}
+            if side and not (text or "").strip() and kind == "document":
+                text = side
             info = self.st.save_file(owner, name, mime, kind, stored, meta, text)
             self._remember(owner, "file", "sha256", sha, sha, info["id"])
             ref = {"id": info["id"], "name": name, "kind": kind}
@@ -605,6 +683,19 @@ class Writer:
             self._count("files", "new", name)
         self.file_seen[(owner, sha)] = ref
         return ref
+
+    @staticmethod
+    def _sidecar(att):
+        """The text the source app extracted from an attachment (a file inside root), or None."""
+        p = att.get("text_path")
+        if not p:
+            return None
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                text = f.read(8 * 1024 * 1024)
+        except OSError:
+            return None
+        return text if text.strip() else None
 
     def _steps(self, steps, cid, mid):
         out = []
@@ -628,8 +719,23 @@ class Writer:
                     st["error"] = clip(first, 200)
                 else:
                     st["summary"] = clip(first, 80)
+            srcs = [{"title": clip(str(x.get("title") or x["url"]), 200), "url": clip(str(x["url"]), 2000)}
+                    for x in s.get("sources") or [] if isinstance(x, dict)
+                    and re.match(r"^https?://", str(x.get("url") or ""), re.I)][:20]
+            if srcs:
+                st["sources"] = srcs
             out.append(st)
         return out
+
+    @staticmethod
+    def _numbers(m, alts):
+        """Version numbers for alts, then for the shown message: the source's own when it gives a
+        whole set (1..k+1, each once), else 1..k for the alts and k+1 for the shown one."""
+        given = [a.get("n") for a in alts] + [m.get("n")]
+        if all(isinstance(x, int) and not isinstance(x, bool) for x in given) and \
+                sorted(given) == list(range(1, len(given) + 1)):
+            return given
+        return list(range(1, len(alts) + 2))
 
     def _messages(self, owner, msgs, cid, depth=0):
         out = []
@@ -647,7 +753,8 @@ class Writer:
                 alts = [a for a in m.get("alts") or [] if isinstance(a, dict)]
                 if alts and depth < 20:
                     fm["alts"] = []
-                    for n, a in enumerate(alts, 1):
+                    nums = self._numbers(m, alts)
+                    for n, a in zip(nums, alts):
                         v = {"n": n, "text": str(a.get("text") or ""), "edited": n > 1,
                              "tail": self._messages(owner, a.get("tail") or [], cid, depth + 1)}
                         if a.get("at"):
@@ -656,8 +763,8 @@ class Writer:
                         if af:
                             v["files"] = af
                         fm["alts"].append(v)
-                    fm["n"] = len(alts) + 1
-                    fm["edited"] = True
+                    fm["n"] = nums[-1]
+                    fm["edited"] = fm["n"] > 1
             else:
                 fm = {"id": mid, "role": "assistant", "content": str(m.get("content") or ""),
                       "reasoning": str(m.get("reasoning") or ""), "streaming": False}
@@ -670,13 +777,17 @@ class Writer:
                 alts = [a for a in m.get("alts") or [] if isinstance(a, dict)]
                 if alts:
                     fm["alts"] = []
-                    for n, a in enumerate(alts, 1):
+                    nums = self._numbers(m, alts)
+                    for n, a in zip(nums, alts):
                         v = {"n": n, "content": str(a.get("content") or ""), "reasoning": str(a.get("reasoning") or "")}
                         sv = self._steps(a.get("steps"), cid, f"{mid}:{n}")
                         if sv:
                             v["steps"] = sv
+                        for k in ("at", "model"):
+                            if a.get(k):
+                                v[k] = a[k]
                         fm["alts"].append(v)
-                    fm["n"] = len(alts) + 1
+                    fm["n"] = nums[-1]
             out.append(fm)
         return out
 
@@ -729,6 +840,10 @@ class Writer:
         for k in ("model", "archived", "branch_of"):
             if c.get(k):
                 doc["import"][k] = c[k]
+        if c.get("folder"):
+            doc["import"]["folder"] = clip(str(c["folder"]), 200)
+        if isinstance(c.get("tags"), list) and c["tags"]:
+            doc["import"]["tags"] = [clip(str(t), 60) for t in c["tags"][:30]]
         if len(json.dumps(doc, ensure_ascii=False)) > store_mod.MAX_CHAT_BYTES:
             what = self._trim(doc)
             if len(json.dumps(doc, ensure_ascii=False)) > store_mod.MAX_CHAT_BYTES:
@@ -919,7 +1034,7 @@ class Job:
         self.file_name = None
         self.upload = None            # the received file (kept so the job can be read again)
         self.server_path = None
-        self.accounts = {}
+        self.accounts = None          # source user id -> account, once an admin chose; None = not chosen
         self.stop = threading.Event()
         self.bundle = None
         self.created = self.changed = time.time()
@@ -973,7 +1088,7 @@ class Importer:
                 j = Job(d["id"], d["owner"], d["source"], folder)
                 j.state, j.preview, j.result, j.error = d["state"], d.get("preview"), d.get("result"), d.get("error")
                 j.progress, j.file_name, j.created = d.get("progress") or j.progress, d.get("file"), d.get("created", now)
-                j.upload, j.server_path, j.accounts = d.get("upload"), d.get("server_path"), d.get("accounts") or {}
+                j.upload, j.server_path, j.accounts = d.get("upload"), d.get("server_path"), d.get("accounts")
                 if j.state in ("reading", "importing"):
                     j.state = "interrupted"
                     j.error = ("The server restarted during this import. Start it again: what was already brought in "
@@ -1051,7 +1166,7 @@ class Importer:
             if j.state not in ("ready", "interrupted", "stopped", "done"):
                 raise ImportProblem("This import can't be started right now." if j.state != "importing"
                                     else "This import is already running.")
-            if accounts:
+            if accounts is not None:
                 if not self.is_admin(email):
                     raise PermissionError
                 j.accounts = {str(k): store_mod.owner_key(v) for k, v in accounts.items()
@@ -1083,16 +1198,21 @@ class Importer:
         root = os.path.join(j.folder, "root")
         shutil.rmtree(root, ignore_errors=True)
         wanted = getattr(r, "wanted", lambda rel: True)
+        optional = getattr(r, "optional", lambda rel: False)
         if j.server_path:
-            stats = copy_tree(j.server_path, root, wanted, getattr(r, "prune", lambda rel: False))
+            stats = copy_tree(j.server_path, root, wanted, getattr(r, "prune", lambda rel: False), optional)
         else:
-            stats = unpack(j.upload, root, wanted, name=j.file_name)
+            stats = unpack(j.upload, root, wanted, name=j.file_name, optional=optional)
         if not stats["files"]:
             raise ImportProblem(f"Nothing in that file looks like {SOURCES[j.source][1]} data. Check you chose the "
                                 "right file (see the steps above), then try again.")
         bundle = r.read(root, {"max_chats": MAX_CHATS, "max_messages": MAX_MESSAGES})
         bundle.setdefault("source", j.source)
         bundle.setdefault("label", SOURCES[j.source][1])
+        if stats.get("left_out"):
+            bundle.setdefault("warnings", []).append(
+                f"{stats['left_out']} attached file(s) were left out to keep this import under the size limits; "
+                "chats that used them say so.")
         if stats["refused"]:
             bundle.setdefault("warnings", []).append(
                 f"{len(stats['refused'])} item(s) in the archive were skipped for safety (links or paths outside the folder).")
@@ -1103,7 +1223,7 @@ class Importer:
         return Writer(self.st, self.cx, j.owner, email,
                       can_stdio=bool(self.cx and self.cx.can_stdio(email)),
                       can_private=bool(self.cx and self.cx.can_private(email)),
-                      ingest=self.ingest, accounts=j.accounts if can_admin else None)
+                      ingest=self.ingest, accounts=j.accounts if can_admin else None, can_map=can_admin)
 
     def _run(self, j, email, write):
         with self.slots:

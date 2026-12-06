@@ -154,8 +154,17 @@
 
   // ------------------------------------------------------------ chats
   const TRANSIENT = ["thinkingOpen", "reconnecting", "thinkingLive", "seen", "_local", "cancelRequested"];
+  // also the messages kept with earlier versions of an edited message (alts[k].tail), at any depth
+  function cleanMsg(m) {
+    const x = { ...m };
+    for (const k of TRANSIENT) delete x[k];
+    if (x.role === "user" && Array.isArray(x.alts)) {
+      x.alts = x.alts.map((a) => (a && Array.isArray(a.tail) ? { ...a, tail: a.tail.map(cleanMsg) } : a));
+    }
+    return x;
+  }
   function clean(chat) {
-    const c = { ...chat, messages: chat.messages.map((m) => { const x = { ...m }; for (const k of TRANSIENT) delete x[k]; return x; }) };
+    const c = { ...chat, messages: chat.messages.map(cleanMsg) };
     delete c.rev; delete c._loaded;
     return c;
   }

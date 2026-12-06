@@ -541,29 +541,49 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     return out, has_docs
 
 
+def _branch_lists(messages):
+    """The chat's message lists: `messages` (the path on screen), then the tails kept with each
+    earlier version of an edited user message (m["alts"][k]["tail"]), at any depth. Iterative,
+    so a deeply branched chat can't hit the recursion limit; anything malformed is skipped."""
+    todo = [messages]
+    while todo:
+        lst = todo.pop()
+        if not isinstance(lst, list):
+            continue
+        yield lst
+        for m in lst:
+            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("alts"), list):
+                todo.extend(a["tail"] for a in m["alts"] if isinstance(a, dict) and isinstance(a.get("tail"), list))
+
+
+def iter_messages(messages):
+    """Every message in a chat, including those in the hidden tails of earlier branches."""
+    for lst in _branch_lists(messages):
+        for m in lst:
+            if isinstance(m, dict):
+                yield m
+
+
+def find_message(messages, msg_id, role=None):
+    """The message with this id, wherever it is: on screen, or in a branch the user switched away
+    from (so a reply that finishes after a switch is written into its own message, not lost)."""
+    if not msg_id:
+        return None
+    return next((m for m in iter_messages(messages)
+                 if m.get("id") == msg_id and (role is None or m.get("role") == role)), None)
+
+
 def protect_replies(owner, doc, keep_streaming=None):
     """A client copy may hold an out-of-date version of a reply the server already finished
     (or is writing). The server's copy of those messages wins. Placeholders with no job are
-    closed so no device shows them as still being written."""
+    closed so no device shows them as still being written. This holds in hidden branch tails
+    too, where a reply may finish after the user switched to another version of a message."""
     cur = STORE.get_chat(owner, doc.get("id")) if isinstance(doc.get("id"), str) else None
-    stored = {m.get("id"): m for m in (cur or {}).get("messages", []) if isinstance(m, dict)}
-    out = []
-    for m in doc.get("messages") or []:
-        if not isinstance(m, dict):
-            continue
-        s = stored.get(m.get("id"))
-        if s and s.get("role") == "assistant" and s.get("jobId") and m.get("streaming") \
-                and m.get("jobId") in (None, s.get("jobId")) and m.get("id") != keep_streaming:
-            job = get_job(s["jobId"])
-            if not s.get("streaming") or (job and not job.done):
-                m = s
-        elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
-            m = {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
-        elif s and s.get("role") == "user" and m.get("role") == "user" and "at" in s and "at" not in m \
-                and m.get("text") == s.get("text"):
-            m = {**m, "at": s["at"]}
-        out.append(m)
-    doc["messages"] = out
+    stored = {m.get("id"): m for m in iter_messages((cur or {}).get("messages", []))}
+    if not isinstance(doc.get("messages"), list):
+        doc["messages"] = []
+    for lst in _branch_lists(doc["messages"]):
+        lst[:] = [_protect_one(m, stored.get(m.get("id")), keep_streaming) for m in lst if isinstance(m, dict)]
     if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
         doc["profile"] = cur["profile"]
     # the context snapshot is the server's: a client can neither drop nor forge it
@@ -571,6 +591,50 @@ def protect_replies(owner, doc, keep_streaming=None):
     if cur and isinstance(cur.get("ctx"), dict):
         doc["ctx"] = cur["ctx"]
     return doc
+
+
+def _protect_one(m, s, keep_streaming):
+    """protect_replies for one client message m, given the stored message s with its id (or None)."""
+    if s and s.get("role") == "assistant" and s.get("jobId") and m.get("streaming") \
+            and m.get("jobId") in (None, s.get("jobId")) and m.get("id") != keep_streaming:
+        job = get_job(s["jobId"])
+        if not s.get("streaming") or (job and not job.done):
+            return s
+    elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
+        return {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
+    elif s and s.get("role") == "user" and m.get("role") == "user":
+        return _keep_send_times(m, s)
+    return m
+
+
+def _keep_send_times(m, s):
+    """The server stamps a user message's send time ("at"); a client copy that lacks it gets it back,
+    for the version on screen and for earlier versions of an edited message (m["alts"]), matched
+    by version number and text."""
+    known = {s.get("n") or 1: s}
+    known.update((a.get("n"), a) for a in s.get("alts") or [] if isinstance(a, dict))
+
+    def stamp(v, n, fallback=None):
+        for k in (known.get(n), fallback):
+            if isinstance(k, dict) and "at" in k and k.get("text") == v.get("text"):
+                return k["at"]
+        return None
+    at = stamp(m, m.get("n") or 1, s) if "at" not in m else None
+    alts = m.get("alts")
+    fixed = None
+    if isinstance(alts, list):
+        fixed = [{**a, "at": t} if isinstance(a, dict) and "at" not in a and (t := stamp(a, a.get("n"))) is not None
+                 else a for a in alts]
+        if all(x is y for x, y in zip(fixed, alts)):
+            fixed = None
+    if at is None and fixed is None:
+        return m
+    m = {**m}
+    if at is not None:
+        m["at"] = at
+    if fixed is not None:
+        m["alts"] = fixed
+    return m
 
 
 def fold_events(events):
@@ -960,17 +1024,16 @@ class Job:
         fields = fold_events(self.events + [final_ev])
         fields["jobId"] = self.id
         def apply(doc):
-            for m in doc["messages"]:
-                if m.get("id") == self.msg_id and m.get("role") == "assistant":
-                    if m.get("jobId") not in (None, self.id):
-                        return False  # a newer reply has taken this message over
-                    for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
-                        m.pop(k, None)
-                    m.update(fields)
-                    m.pop("reconnecting", None)
-                    m.pop("thinkingLive", None)
-                    return True
-            return False
+            # found on screen or in a branch the user switched away from while it was being written
+            m = find_message(doc.get("messages"), self.msg_id, role="assistant")
+            if m is None or m.get("jobId") not in (None, self.id):
+                return False  # gone, or a newer reply has taken this message over
+            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
+                m.pop(k, None)
+            m.update(fields)
+            m.pop("reconnecting", None)
+            m.pop("thinkingLive", None)
+            return True
         try:
             doc = STORE.update_chat(self.account, self.chat_id, apply)
             return doc["rev"] if doc else None
@@ -1707,11 +1770,11 @@ class Handler(BaseHTTPRequestHandler):
         job.session = (getattr(self, "_tele", None) or (None, None))[1]
 
         def mark(doc):
-            for m in doc["messages"]:
-                if m.get("id") == msg_id:
-                    m["jobId"], m["streaming"] = job.id, True
-                    return True
-            return False
+            m = find_message(doc.get("messages"), msg_id)
+            if m is None:
+                return False
+            m["jobId"], m["streaming"] = job.id, True
+            return True
         saved = STORE.update_chat(owner, chat["id"], mark)
         title_for = chat if chat.get("autoTitle") and sum(m.get("role") == "user" for m in msgs) == 1 else None
         with JOBS_LOCK:

@@ -1,12 +1,11 @@
-# ComfyUI on 127.0.0.1:8188, for Image mode. Optional. Assumes ComfyUI in ~/ComfyUI with its own venv;
-# point its extra_model_paths.yaml at ~/ComfyUI-Shared/models (see the README).
+# ComfyUI on 127.0.0.1:8188, for Image mode. Optional. Assumes ComfyUI in ~/ComfyUI with its own venv
+# and shared models/temp/output under ~/ComfyUI-Shared (matching Frith's default imagegen.json).
 [Unit]
 Description=ComfyUI image engine for Frith
-After=network-online.target
 
 [Service]
 WorkingDirectory=%h/ComfyUI
-ExecStart=%h/ComfyUI/venv/bin/python main.py --listen 127.0.0.1 --port 8188
+ExecStart=%h/ComfyUI/venv/bin/python main.py --listen 127.0.0.1 --port 8188 --base-directory %h/ComfyUI-Shared --preview-method taesd --preview-size 512
 Restart=always
 RestartSec=10
 

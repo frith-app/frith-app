@@ -5,7 +5,7 @@
     {
       "id": "qwen-acp",
       "label": "Qwen Code, private",
-      "description": "Runs just for this session and rests when you step away; picks up where it left off.",
+      "description": "Dedicated per-session process; stops when idle and resumes automatically.",
       "protocol": "acp",
       "verified": true,
       "command": "qwen",
@@ -41,7 +41,7 @@
     {
       "id": "opencode",
       "label": "OpenCode",
-      "description": "An open-source coding helper.",
+      "description": "Open-source coding agent.",
       "protocol": "acp",
       "verified": false,
       "command": "opencode",

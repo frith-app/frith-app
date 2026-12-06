@@ -11,7 +11,9 @@ Everything OS-specific goes through here, so the other modules don't test sys.pl
 
 Standard library only.
 """
+import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -101,6 +103,60 @@ def restart_service(name, run=subprocess.run):
         return run(cmd, timeout=20, check=False, capture_output=True).returncode == 0
     except (subprocess.TimeoutExpired, OSError):
         return False
+
+
+def _ver_key(path):
+    """Numeric sort key for version folder names like v22.12.0."""
+    return tuple(int(x) for x in re.findall(r"\d+", os.path.basename(os.path.dirname(path))))
+
+
+def _nvm_bin(home):
+    """nvm's default Node bin dir (~/.nvm/alias/default when it resolves), else the newest installed."""
+    root = os.path.join(home, ".nvm")
+    bins = [d for d in glob.glob(os.path.join(root, "versions", "node", "*", "bin")) if os.path.isdir(d)]
+    if not bins:
+        return None
+    bins.sort(key=_ver_key, reverse=True)
+    alias = os.path.join(root, "alias", "default")
+    try:
+        with open(alias) as f:
+            want = f.read().strip()
+        seen = set()
+        while want and want not in seen:
+            seen.add(want)
+            nxt = os.path.join(root, "alias", want)
+            if os.path.isfile(nxt):
+                with open(nxt) as f:
+                    want = f.read().strip()
+            else:
+                break
+        if want and want not in ("node", "stable"):
+            pref = want if want.startswith("v") else "v" + want
+            for d in bins:
+                ver = os.path.basename(os.path.dirname(d))
+                if ver == pref or ver.startswith(pref + "."):
+                    return d
+    except OSError:
+        pass
+    return bins[0]
+
+
+def node_dirs(home=None):
+    """Existing user toolchain bin dirs (nvm, fnm, volta, mise, asdf, ~/.local/bin) that a service's
+    PATH lacks, best first. Used for coding agents and stdio MCP servers (npx, uvx)."""
+    h = home or HOME
+    cands = [_nvm_bin(h),
+             os.path.join(h, ".local", "share", "fnm", "aliases", "default", "bin"),
+             os.path.join(h, ".volta", "bin"),
+             os.path.join(h, ".local", "share", "mise", "shims"),
+             os.path.join(h, ".asdf", "shims"),
+             os.path.join(h, ".local", "bin")]
+    seen, out = set(), []
+    for d in cands:
+        if d and os.path.isdir(d) and d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
 
 
 def tool_dirs():

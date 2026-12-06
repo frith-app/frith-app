@@ -16,9 +16,9 @@
         ["Choose that zip below. Or zip your ", code(".hermes"), " folder yourself and choose that."],
         ["Only want your chats? Run ", code("hermes sessions export hermes-chats.jsonl"), " and choose the file it writes."],
       ],
-      note: "Keys and passwords in the backup are never read. Chats, notes, skills and the MCP servers in config.yaml come over; scheduled jobs, plugins and scripts don't.",
+      note: "Keys and passwords in the backup are never read. Chats, notes, skills, and MCP servers in config.yaml are imported; scheduled jobs, plugins, and scripts are skipped.",
       accept: ".zip,.tar.gz,.tgz,.jsonl,.db",
-      path: "/Users/name/.hermes",
+      path: (host) => (host === "mac" ? "/Users/name/.hermes" : "/home/name/.hermes"),
     },
     openwebui: {
       steps: () => [
@@ -29,13 +29,13 @@
           code("uploads"), "; in Docker, the ", code("open-webui"), " volume at ", code("/app/backend/data"),
           ") and choose the zip, or read the folder from this server below. You'll choose whose account each person's things go to."],
       ],
-      note: "Passwords, API keys and sign-in tokens are never read. Chats, memories, prompts, skills and MCP tool servers come over; tools, functions and pipelines are code, so they don't. A chat export holds only the names of attached files: the data folder brings the files too.",
+      note: "Passwords, API keys, and sign-in tokens are never read. Chats, memories, prompts, skills, and MCP tool servers are imported; tools, functions, and pipelines are code and are skipped. Chat exports only include attachment filenames—import the data folder to include the files.",
       accept: ".json,.ndjson,.jsonl,.zip,.tar.gz,.tgz,.db",
-      path: "/app/backend/data",
+      path: (host) => (host === "mac" ? "/Users/name/open-webui/data" : "/var/lib/docker/volumes/open-webui/_data"),
     },
   };
   const LABEL = { new: "New", updated: "Updated", unchanged: "Already here", kept: "Kept your copy", deleted: "Deleted here",
-    too_large: "Too large", skipped: "Can't come over", matched: "Goes to", known: "Already remembered", waiting: "Already waiting" };
+    too_large: "Too large", skipped: "Unsupported", matched: "Goes to", known: "Already remembered", waiting: "Pending review" };
   const KINDS = [["chats", "Chats"], ["notes", "Notes"], ["skills", "Skills"], ["commands", "Commands"],
     ["servers", "MCP servers"], ["profiles", "Profiles"], ["files", "Attached files"]];
 
@@ -66,7 +66,7 @@
     h.tabIndex = -1;
     const live = el("p", "imp-live"); live.setAttribute("role", "status"); live.setAttribute("aria-live", "polite");
     const body = el("div", "imp-body");
-    sec.append(h, el("p", "field-hint", "Bring your chats, notes and skills from an app you used before. Notes and skills wait for your OK, and nothing new runs until you switch it on."), body, live);
+    sec.append(h, el("p", "field-hint", "Import your chats, memories, and skills from another app. Imported memories and skills wait for your review, and new servers start disabled."), body, live);
     mounted = sec;
     sec._body = body; sec._live = live;
     if (info) paint();
@@ -95,7 +95,7 @@
     body.replaceChildren(view);
     if (changed) {
       say({ reading: "Reading your file.", ready: "Preview ready.", importing: "Importing.", done: "Import finished.",
-        error: "The import didn't work.", interrupted: "The import was interrupted.", stopped: "The import was stopped." }[state] || "");
+        error: "Import failed.", interrupted: "The import was interrupted.", stopped: "The import was stopped." }[state] || "");
       if (state !== "idle") focusFirst(body);
     }
     poll();
@@ -120,7 +120,7 @@
     if (!a || a.soon) return box;
     const ol = el("ol", "imp-howto");
     for (const parts of a.steps()) { const li = el("li"); li.append(...parts); ol.append(li); }
-    box.append(el("p", "field-label", "Get your data out of it"), ol, el("p", "field-hint", a.note));
+    box.append(el("p", "field-label", "Export your data"), ol, el("p", "field-hint", a.note));
     const input = el("input"); input.type = "file"; input.accept = a.accept; input.id = "imp-file"; input.className = "imp-file";
     const pick = el("label", "btn-primary imp-pick", "Choose file…"); pick.htmlFor = "imp-file";
     pick.tabIndex = 0; pick.setAttribute("role", "button");
@@ -132,7 +132,7 @@
     if (info?.admin) {
       const d = el("details", "imp-server");
       d.append(el("summary", null, "Admins: read it from this server instead"));
-      const path = el("input", "input"); path.type = "text"; path.placeholder = a.path || ""; path.spellcheck = false;
+      const path = el("input", "input"); path.type = "text"; path.placeholder = typeof a.path === "function" ? a.path(info?.host) : (a.path || ""); path.spellcheck = false;
       path.setAttribute("aria-label", "Folder on the server");
       const go = el("button", "btn-quiet", "Read folder"); go.type = "button";
       go.onclick = async () => {
@@ -163,7 +163,7 @@
     xhr.onload = () => {
       let d = null; try { d = JSON.parse(xhr.responseText); } catch {}
       if (xhr.status === 202 && d?.job) { info.job = d.job; done(); }
-      else done(d?.error || (xhr.status === 413 ? "That file is too large." : `The server answered ${xhr.status}. Try again.`));
+      else done(d?.error || (xhr.status === 413 ? "That file is too large." : `The server returned ${xhr.status}. Try again.`));
     };
     xhr.onerror = () => done("Couldn't reach the server. Check your connection and try again.");
     xhr.onabort = () => done("");
@@ -191,7 +191,7 @@
       bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100"); bar.setAttribute("aria-valuenow", String(pct));
       const fill = el("span"); fill.style.width = pct + "%"; bar.append(fill);
       box.append(bar, el("p", "field-hint imp-pct", detail || `${pct}%${total ? ` of ${(total / 1048576).toFixed(total > 1048576 * 10 ? 0 : 1)} MB` : ""}`));
-    } else box.append(el("p", "field-hint", "Large exports can take a few minutes. You can leave this page; it carries on."));
+    } else box.append(el("p", "field-hint", "Large exports can take a few minutes. You can leave this page—the import continues in the background."));
     if (onStop) {
       const b = el("button", "btn-quiet small", "Stop"); b.type = "button"; b.onclick = onStop;
       const row = el("div", "btn-row"); row.append(b); box.append(row);
@@ -208,7 +208,7 @@
     const p = j.progress || {};
     if (!p.total || p.stage === "reading") return progressView("Reading your file…", null, null, stop);
     const pct = Math.min(100, Math.round(p.done / p.total * 100));
-    return progressView("Reading your file…", pct, null, stop, `Looked through ${p.done.toLocaleString()} of ${plural(p.total, "item")}`);
+    return progressView("Reading your file…", pct, null, stop, `Scanned ${p.done.toLocaleString()} of ${plural(p.total, "item")}`);
   }
   function importingView(j) {
     const p = j.progress || {};
@@ -261,7 +261,7 @@
       if (total) box.append(details(title, total, items));
     }
     const nb = notBrought(rep);
-    if (nb.length) box.append(details(past ? "Not brought over" : "Can't come over", rep.summary?.not_brought || nb.length, nb, !past));
+    if (nb.length) box.append(details(past ? "Not imported" : "Unsupported", rep.summary?.not_brought || nb.length, nb, !past));
     if (rep.warnings?.length) {
       const w = el("ul", "imp-warn");
       for (const t of rep.warnings.slice(0, 20)) w.append(el("li", null, t));
@@ -274,17 +274,17 @@
     const box = el("div", "imp-step");
     const bits = headline(rep, false);
     const same = n(rep, "chats", "unchanged") + n(rep, "notes", "unchanged") + n(rep, "skills", "unchanged") + n(rep, "servers", "unchanged");
-    const h = el("p", "imp-head imp-sum", bits.length ? `Ready to bring in ${bits.join(", ")}.` : same ? "Everything in this file is already in Frith." : "There's nothing in this file Frith can bring in.");
+    const h = el("p", "imp-head imp-sum", bits.length ? `Ready to import ${bits.join(", ")}.` : same ? "Everything in this file is already in Frith." : "Nothing in this file can be imported.");
     h.tabIndex = -1; h.dataset.focus = "";
     box.append(h);
     const extra = [];
-    if (same) extra.push(`${plural(same, "thing")} already here will be left as they are`);
-    if (rep.summary?.not_brought) extra.push(`${plural(rep.summary.not_brought, "thing")} can't come over (see below)`);
+    if (same) extra.push(`${plural(same, "item")} already in Frith will be skipped`);
+    if (rep.summary?.not_brought) extra.push(`${plural(rep.summary.not_brought, "item")} can't be imported (see below)`);
     if (extra.length) box.append(el("p", "field-hint", extra.join("; ") + "."));
     box.append(el("p", "field-hint", `From ${j.file || "your file"}. Nothing has been changed yet.`));
     let accounts = null;
     if (rep.users?.length > 1 && !info?.admin) {
-      box.append(el("p", "field-hint imp-own", `This holds things from ${plural(rep.users.length, "person", "people")}. Only yours (matched by your email) will come over; an admin can bring in everyone's.`));
+      box.append(el("p", "field-hint imp-own", `This export contains data for ${plural(rep.users.length, "person", "people")}. Only your data (matched by email) will be imported; an admin can import all accounts.`));
     }
     if (rep.users?.length && info?.admin) {
       accounts = {};
@@ -328,7 +328,7 @@
     const rep = j.result || {};
     const box = el("div", "imp-step");
     const bits = headline(rep, true);
-    const h = el("p", "imp-head imp-sum", bits.length ? `Done. Brought in ${bits.join(", ")}.` : "Done. Nothing new needed bringing in.");
+    const h = el("p", "imp-head imp-sum", bits.length ? `Done. Imported ${bits.join(", ")}.` : "Nothing new to import.");
     h.tabIndex = -1; h.dataset.focus = "";
     box.append(h);
     const next = el("ul", "imp-next");
@@ -340,16 +340,16 @@
     const chats = n(rep, "chats", "new", "updated");
     if (chats) add(`${plural(chats, "chat")} ${chats === 1 ? "is" : "are"} in your chat list, marked “Imported from ${rep.label}”. Frith can find them when you mention them.`);
     const notes = n(rep, "notes", "new");
-    if (notes) add(`${plural(notes, "note")} ${notes === 1 ? "is" : "are"} waiting for your OK. Frith won't use ${notes === 1 ? "it" : "them"} until you say so.`, "Review notes",
+    if (notes) add(`${plural(notes, "note")} ${notes === 1 ? "is" : "are"} pending review. Frith won't use ${notes === 1 ? "it" : "them"} until you approve.`, "Review notes",
       () => { window.Learning?.jump?.(); window.SettingsView?.show?.(".mem-waiting:not([hidden])"); });
     const skills = n(rep, "skills", "new", "updated") + n(rep, "commands", "new", "updated");
-    if (skills) add(`${plural(skills, "skill")} ${skills === 1 ? "is" : "are"} waiting for your OK. ${skills === 1 ? "It stays" : "They stay"} off until you add ${skills === 1 ? "it" : "them"}.`, "Review skills",
+    if (skills) add(`${plural(skills, "skill")} ${skills === 1 ? "is" : "are"} pending review. ${skills === 1 ? "It stays" : "They stay"} disabled until you add ${skills === 1 ? "it" : "them"}.`, "Review skills",
       () => window.SettingsView?.show?.(".cx-waiting"));
     const servers = n(rep, "servers", "new", "updated");
-    if (servers) add(`${plural(servers, "MCP server")} ${servers === 1 ? "was" : "were"} added switched off. Check ${servers === 1 ? "it" : "each"}, add any keys, then switch on.`, "Open Connectors",
+    if (servers) add(`${plural(servers, "MCP server")} ${servers === 1 ? "was" : "were"} added disabled. Review ${servers === 1 ? "it" : "each"}, add any required keys, then enable.`, "Open Connectors",
       () => window.Connectors?.open());
     if (rep.profiles?.length) add(`New ${rep.profiles.length === 1 ? "profile" : "profiles"}: ${rep.profiles.join(", ")}. Pick one when you start a chat.`);
-    if (rep.stopped) add("You stopped the import part way. Import again to bring in the rest: what's already here is skipped.");
+    if (rep.stopped) add("Import stopped early. Run it again to import the rest—items already imported are skipped.");
     if (next.children.length) box.append(next);
     box.append(report(rep, true));
     const again = el("button", "btn-quiet", "Import something else"); again.type = "button"; again.onclick = discard;
@@ -360,8 +360,8 @@
 
   function problemView(j) {
     const box = el("div", "imp-step");
-    const msg = j.state === "stopped" ? "The import was stopped. What was already brought in is kept; importing again skips it."
-      : j.error || "The import didn't work.";
+    const msg = j.state === "stopped" ? "Import stopped. Items already imported are kept; running the import again skips them."
+      : j.error || "Import failed.";
     const p = el("p", "imp-err", msg); p.setAttribute("role", "alert"); p.tabIndex = -1; p.dataset.focus = "";
     box.append(p);
     const row = el("div", "btn-row");

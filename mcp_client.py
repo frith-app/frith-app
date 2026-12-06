@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 
+import hostos
 import tools
 
 PROTOCOL = "2025-06-18"
@@ -344,6 +345,8 @@ class StdioTransport:
             parts = shlex.split(command)
             command, args = parts[0], parts[1:]
         full_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "USER", "SHELL")}
+        path_parts = hostos.node_dirs() + hostos.tool_path().split(os.pathsep) + full_env.get("PATH", "").split(os.pathsep)
+        full_env["PATH"] = os.pathsep.join(dict.fromkeys(p for p in path_parts if p))
         full_env.update({str(k): str(v) for k, v in (env or {}).items()})
         try:
             self.proc = subprocess.Popen([command, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

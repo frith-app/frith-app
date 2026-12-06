@@ -88,6 +88,42 @@ class Parsers(unittest.TestCase):
             self.assertGreater(d["total"], 0)
             self.assertEqual(d["used"] + d["free"], d["total"])
 
+    def test_linux_mounts_container_fallback_and_excludes(self):
+        import io
+        # Container /proc/mounts: only overlay + /boot + nfs -> falls back to ("/", "System")
+        proc = "overlay / overlay rw 0 0\n/dev/sda1 /boot ext4 rw 0 0\nsrv:/share /mnt/nfs nfs4 rw 0 0\n"
+        with mock.patch.object(sysstats.hostos, "IS_MAC", False), \
+                mock.patch("builtins.open", return_value=io.StringIO(proc)):
+            self.assertEqual(sysstats.mounts(), [("/", "System")])
+        # Real Linux /proc/mounts: keeps / and /home, skips /boot and /snap/*
+        proc2 = "/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/nvme0n1p1 /boot ext4 rw 0 0\n/dev/nvme0n1p3 /home btrfs rw 0 0\n"
+        with mock.patch.object(sysstats.hostos, "IS_MAC", False), \
+                mock.patch("builtins.open", return_value=io.StringIO(proc2)):
+            self.assertEqual(sysstats.mounts(), [("/", "System"), ("/home", "home")])
+
+    def test_disks_dedupes_fsid_and_falls_back_to_parent_mount(self):
+        fake_vfs = lambda fsid: mock.Mock(f_blocks=100, f_frsize=4096, f_bavail=40, f_fsid=fsid)
+        with mock.patch.object(sysstats.hostos, "IS_MAC", False), \
+                mock.patch.object(sysstats.hostos, "IS_LINUX", True), \
+                mock.patch.object(sysstats, "mounts", return_value=[("/", "System"), ("/home", "home")]), \
+                mock.patch.object(sysstats.os, "statvfs", side_effect=[fake_vfs(42), fake_vfs(42)]), \
+                mock.patch.object(sysstats.os, "stat", side_effect=lambda p: mock.Mock(st_dev=999 if "data" in p else 1)):
+            ds = sysstats.disks({"data": "/home/me/data"})
+        self.assertEqual(len(ds), 1)
+        self.assertIn("data", ds[0]["holds"])
+
+    def test_drm_gpu_name(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "vendor"), "w") as f:
+                f.write("0x1002\n")
+            with open(os.path.join(d, "device"), "w") as f:
+                f.write("0x7550\n")
+            self.assertEqual(sysstats._drm_gpu_name(d), "AMD GPU (0x7550)")
+            with open(os.path.join(d, "product_name"), "w") as f:
+                f.write("AMD Radeon AI PRO R9700\n")
+            self.assertEqual(sysstats._drm_gpu_name(d), "AMD Radeon AI PRO R9700")
+
 
 class Sampler(unittest.TestCase):
     def fake(self, readings):

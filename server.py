@@ -65,6 +65,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import mimetypes
 import os
@@ -96,6 +97,7 @@ import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
+import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -121,12 +123,34 @@ ALLOWED_CHAT_FIELDS = {
 def load_config():
     cfg = {"listen": "127.0.0.1", "port": 8090, "upstream": "http://127.0.0.1:8080",
            "model_id": "qwen4-35b-a3b", "model_name": "Qwen4 35B",
+           "auth_mode": "", "trusted_proxies": ["127.0.0.1", "::1"],
            "cf_team_domain": "", "cf_aud": "", "require_access": False,
            "api_public_url": "", "api_key_viewers": []}
     if os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH) as f:
             cfg.update(json.load(f))
     return cfg
+
+
+def _is_loopback(host):
+    h = str(host or "").strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def check_listen_safety(cfg, auth_mode):
+    """Refuse to bind a non-loopback address without auth unless explicitly opted in."""
+    host = cfg.get("listen", "127.0.0.1")
+    if auth_mode not in ("local", "none", "", None) or _is_loopback(host) or cfg.get("allow_open_admin") is True:
+        return None
+    return (f"Refusing to listen on {host!r} without authentication: every visitor would have full admin "
+            f"access (including Code mode and local stdio MCP servers). Keep \"listen\": \"127.0.0.1\" and "
+            f"reach Frith via SSH tunnel, Tailscale, Cloudflare Access, or built-in auth — or set "
+            f"\"allow_open_admin\": true in {CONFIG_PATH} if you really want an open admin server.")
 
 
 CFG = load_config()
@@ -316,11 +340,19 @@ CONN = connectors.Connectors(STORE, DATA_DIR, CFG, lambda email: telemetry.is_ad
 
 IMPORTER = importer.Importer(STORE, CONN, DATA_DIR, lambda email: telemetry.is_admin(email, CFG), ingest=media.ingest)
 
+AUTH_MODE = auth.auth_mode(CFG)
 VERIFIER = None
-if CFG.get("cf_team_domain") and CFG.get("cf_aud"):
-    VERIFIER = AccessVerifier(CFG["cf_team_domain"], CFG["cf_aud"])
-elif CFG.get("require_access"):
-    sys.exit("require_access is set but cf_team_domain / cf_aud are missing in " + CONFIG_PATH)
+AUTH = None
+if AUTH_MODE == "cloudflare":
+    if CFG.get("cf_team_domain") and CFG.get("cf_aud"):
+        VERIFIER = AccessVerifier(CFG["cf_team_domain"], CFG["cf_aud"])
+    else:
+        sys.exit("Cloudflare Access auth is enabled but cf_team_domain / cf_aud are missing in " + CONFIG_PATH)
+elif AUTH_MODE == "builtin":
+    AUTH = auth.AuthController(DATA_DIR, CFG, tele=TELE, app_store=STORE, on_disable=API_KEYS.revoke)
+    telemetry.set_admin_check(AUTH.store.role_is_admin)
+    codemode.set_allowed_check(AUTH.store.role_can_code)
+    api_keys.set_allowed_check(AUTH.store.role_can_api)
 
 
 # ---------------------------------------------------------------- upstream
@@ -437,7 +469,7 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
     model server can reuse its cache of the conversation. The time goes on each user message.
     ctx is the chat's frozen memory and skills blocks (chat_context)."""
-    p = (f"You are Frith, a helpful multimodal assistant running on the user's own Mac. "
+    p = (f"You are Frith, a helpful multimodal assistant running on the user's own hardware. "
          f"The model behind you is {CFG['model_name']}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
          "documents. Format answers in Markdown. Write math in LaTeX between $...$ (inline) or $$...$$ "
@@ -1304,6 +1336,8 @@ def janitor():
                 pass
         PROXY.prune()
         TELE.prune()
+        if AUTH is not None:
+            AUTH.store.prune_expired()
 
 
 # ---------------------------------------------------------------- handler
@@ -1322,6 +1356,21 @@ SECURITY_HEADERS = {
 PAGE_HEADERS = {"Referrer-Policy": "strict-origin"}
 SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; "
                                               "style-src 'unsafe-inline'; plugin-types application/pdf"}
+
+
+PUBLIC_STATIC = {
+    "/frith.css", "/login.css", "/login.js", "/manifest.webmanifest",
+    "/favicon.ico", "/favicon-16-light.png", "/favicon-16-dark.png",
+    "/favicon-32-light.png", "/favicon-32-dark.png",
+    "/icon.svg", "/icon-180.png", "/icon-192.png", "/icon-512.png",
+    "/icon-maskable-512.png", "/apple-touch-icon.png", "/badge-96.png",
+    "/frith-mark.svg", "/frith-mark-light.svg", "/frith-mark-dark.svg",
+    "/frith-glyph-light.svg", "/frith-glyph-dark.svg",
+}
+
+
+def _is_public_static(path):
+    return path in PUBLIC_STATIC or path.startswith(("/vendor/inter-4.1/", "/vendor/uncut-sans/"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1366,8 +1415,16 @@ class Handler(BaseHTTPRequestHandler):
             TELE.activity(owner, kind, {"route": route}, sid)
 
     def _client(self):
-        ip = self.headers.get("Cf-Connecting-Ip") or self.client_address[0]
-        return ip, self.headers.get("Cf-Ipcountry") or "", self.headers.get("User-Agent") or ""
+        peer = self.client_address[0]
+        trusted = CFG.get("trusted_proxies")
+        trust_proxy = trusted == "*" or (isinstance(trusted, list) and peer in trusted)
+        if trust_proxy:
+            xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            ip = self.headers.get("Cf-Connecting-Ip") or xff or peer
+            country = self.headers.get("Cf-Ipcountry") or ""
+        else:
+            ip, country = peer, ""
+        return ip, country, self.headers.get("User-Agent") or ""
 
     # -- helpers
     def _send(self, status, body=b"", ctype="application/json", extra=None):
@@ -1385,6 +1442,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorize(self):
         """Returns (ok, user_email). Signed-in requests are counted on their session."""
+        self._auth_user = None
+        self._auth_session = None
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
+        q = urllib.parse.parse_qs(url.query)
+        if AUTH is not None:
+            user, sess = AUTH.authenticate_request(self)
+            self._auth_user, self._auth_session = user, sess
+            method = "GET" if self.command == "HEAD" else self.command
+            if AUTH.handle_public(self, method, path, q, user, sess):
+                return False, None
+            if method == "GET" and _is_public_static(path):
+                self._static(path, url)
+                return False, None
+            if not user:
+                self._tele = (None, None)
+                if path.startswith("/api/"):
+                    self._json(401, {"error": "Sign in required.", "needs_setup": AUTH.needs_setup()})
+                else:
+                    dest = "/auth/setup" if AUTH.needs_setup() else "/login?" + urllib.parse.urlencode({"next": self.path})
+                    AUTH._redirect(self, dest)
+                return False, None
+            email = user["email"]
+            owner = store.owner_key(email)
+            ip, country, ua = self._client()
+            sid = TELE.session_id(owner, None, ip, ua, explicit_id=sess["id"])
+            self._tele = (owner, sid)
+            if path.startswith("/api/") or path in ("/", "/index.html", "/admin"):
+                TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
+            return True, email
         claims = None
         if VERIFIER is not None:
             token = self.headers.get("Cf-Access-Jwt-Assertion", "")
@@ -1401,7 +1488,6 @@ class Handler(BaseHTTPRequestHandler):
         country = country or (claims or {}).get("country") or ""
         sid = TELE.session_id(owner, claims, ip, ua)
         self._tele = (owner, sid)
-        path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/api/") or path in ("/", "/index.html", "/admin"):
             TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
         return True, email
@@ -1455,6 +1541,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path = url.path
         q = urllib.parse.parse_qs(url.query)
+        if AUTH is not None and AUTH.handle_authenticated(self, "GET", path, q, self._auth_user, self._auth_session):
+            return
         if admin.handle(self, "GET", path, q, email, self._admin_ctx()):
             return
         if imageskill.handle(self, "GET", path, q, owner):
@@ -1529,6 +1617,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if AUTH is not None and AUTH.handle_authenticated(self, "POST", path, {}, self._auth_user, self._auth_session):
+            return
         if admin.handle(self, "POST", path, {}, email, self._admin_ctx()):
             return
         if imagegen.handle(self, "POST", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
@@ -1570,7 +1660,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             slot = job.approvals.get(str((body or {}).get("call") or "")) if job and isinstance(body, dict) else None
             if not slot:
-                return self._json(404, {"error": "Nothing is waiting for that answer any more."})
+                return self._json(404, {"error": "Nothing is waiting for that answer anymore."})
             slot["decision"] = body.get("decision") if body.get("decision") in ("once", "always", "deny") else "deny"
             slot["event"].set()
             return self._json(200, {"ok": True})
@@ -1594,6 +1684,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if AUTH is not None and AUTH.handle_authenticated(self, "PUT", path, {}, self._auth_user, self._auth_session):
+            return
         if codemode.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
         if CONN.handle(self, "PUT", path, {}, email, owner, self._json_body):
@@ -1638,6 +1730,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
+        if AUTH is not None and AUTH.handle_authenticated(self, "DELETE", path, {}, self._auth_user, self._auth_session):
+            return
         if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "DELETE", path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query),
@@ -1665,7 +1759,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"Not found\n", "text/plain")
 
     def _admin_ctx(self):
-        return {"tele": TELE, "cfg": CFG, "api_key": read_api_key, "jobs": JOBS, "jobs_lock": JOBS_LOCK,
+        return {"tele": TELE, "cfg": CFG, "auth": AUTH, "api_key": read_api_key, "jobs": JOBS, "jobs_lock": JOBS_LOCK,
                 "imagegen": imagegen, "codemode": codemode, "data_dir": DATA_DIR,
                 "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
 
@@ -1709,11 +1803,13 @@ class Handler(BaseHTTPRequestHandler):
                                 "chat": mark_proposal_step(owner, p, "approved")})
 
     # -- static files
-    def _static(self, path, url, admin_page=False):
+    def _static(self, path, url, admin_page=False, auth_page=False):
         if path == "/":
             path = "/index.html"
         if path == "/admin.html" and not admin_page:
             return self._send(404, b"Not found\n", "text/plain")   # only through /admin, for admins
+        if path == "/login.html" and not auth_page:
+            return self._send(404, b"Not found\n", "text/plain")   # only through /login and /auth/*
         file = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
         if not file.startswith(STATIC + os.sep) or not os.path.isfile(file):
             return self._send(404, b"Not found\n", "text/plain")
@@ -1722,20 +1818,20 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/manifest+json"
         with open(file, "rb") as f:
             data = f.read()
-        if file.endswith((os.sep + "index.html", os.sep + "admin.html")):
+        if file.endswith((os.sep + "index.html", os.sep + "admin.html", os.sep + "login.html")):
             # Stamp each asset link with a hash of its contents, so browsers and
             # Cloudflare's edge fetch new code after every change.
             def stamp(m):
                 try:
-                    with open(os.path.join(STATIC, m.group(2)), "rb") as af:
+                    with open(os.path.join(STATIC, m.group(2).lstrip("/")), "rb") as af:
                         v = hashlib.sha256(af.read()).hexdigest()[:10]
                 except OSError:
                     return m.group(0)
                 return f'{m.group(1)}{m.group(2)}?v={v}"'
             html = data.decode()
-            html = re.sub(r'<(?:script src|link rel="stylesheet" href)="([\w./-]+\.(?:js|css))"[^>]*>(?:</script>)?\n?',
-                          lambda m: m.group(0) if os.path.isfile(os.path.join(STATIC, m.group(1))) else "", html)
-            html = re.sub(r'((?:src|href)=")([\w./-]+\.(?:js|css))"', stamp, html)
+            html = re.sub(r'<(?:script src|link rel="stylesheet" href)="(\/?[\w./-]+\.(?:js|css))"[^>]*>(?:</script>)?\n?',
+                          lambda m: m.group(0) if os.path.isfile(os.path.join(STATIC, m.group(1).lstrip("/"))) else "", html)
+            html = re.sub(r'((?:src|href)=")(\/?[\w./-]+\.(?:js|css))"', stamp, html)
             return self._send(200, html.encode(), ctype, {"Cache-Control": "no-store", **PAGE_HEADERS})
         # vendor/ files carry their version in their path, so they can be cached for good
         versioned = "v=" in url.query or path.startswith("/vendor/")
@@ -1801,6 +1897,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- model
     def _config(self, email):
         info = {"model": CFG["model_name"], "model_id": MODEL_ID, "host": hostos.host_kind(),
+                "auth_mode": AUTH_MODE,
                 "lora_available": False, "user": email, "online": False,
                 "code": codemode.allowed(email, CFG), "admin": telemetry.is_admin(email, CFG),
                 "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email) or has_own_api_key(email)}
@@ -1974,6 +2071,9 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    err = check_listen_safety(CFG, AUTH_MODE)
+    if err:
+        sys.exit(err)
     recover_jobs()
     codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY)
     imagegen.ON_CHANGE = image_activity
@@ -1993,6 +2093,15 @@ if __name__ == "__main__":
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     # launchd/systemd stop the server with SIGTERM: exit normally, so Code mode's agent processes are stopped too
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"
+    if AUTH is not None:
+        mode = "built-in auth" + (" (setup required)" if AUTH.needs_setup() else "")
+    elif VERIFIER is not None:
+        mode = f"Cloudflare Access required ({VERIFIER.team})"
+    else:
+        mode = "no auth (local only)"
     print(f"frith on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
+    if AUTH is not None and AUTH.needs_setup():
+        tok = AUTH.setup_token()
+        print(f"initial admin setup: open http://{CFG['listen']}:{CFG['port']}/auth/setup "
+              f"(remote setup token: {tok})", flush=True)
     srv.serve_forever()

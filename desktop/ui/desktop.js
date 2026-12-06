@@ -81,7 +81,7 @@
 
   const syncBtn = el("button", {
     type: "button",
-    class: "btn primary small",
+    class: "btn primary desk-pop-primary",
     text: "Sync now",
     onclick: async () => {
       syncBtn.disabled = true;
@@ -99,7 +99,7 @@
   });
   const signInBtn = el("button", {
     type: "button",
-    class: "btn primary small",
+    class: "btn primary desk-pop-primary",
     text: "Sign in",
     hidden: true,
     onclick: async () => {
@@ -108,28 +108,28 @@
       catch (e) { window.appShell?.toast?.(e.message, { error: true }); }
     },
   });
-  const serverBtn = el("button", {
+  // Secondary actions read as a menu: label left, hint right, one row each.
+  function popRow(label, hint, onclick) {
+    return el("button", { type: "button", class: "desk-pop-row", onclick },
+      el("span", { class: "desk-pop-row-label", text: label }),
+      hint ? el("kbd", { class: "desk-pop-row-hint", text: hint }) : null,
+    );
+  }
+  const connectBtn = el("button", {
     type: "button",
-    class: "btn small",
-    text: "Server…",
+    class: "btn primary desk-pop-primary",
+    text: "Connect to a server",
+    hidden: true,
     onclick: () => { closePop(); openConnect(true, true); },
   });
-  const setupPopBtn = el("button", {
-    type: "button",
-    class: "btn small",
-    text: "Setup Wizard…",
-    onclick: () => { closePop(); openSetup(); },
-  });
-  const searchBtn = el("button", {
-    type: "button",
-    class: "btn small",
-    text: "Search (⌘K)",
-    onclick: () => { closePop(); openSearch(); },
-  });
+  const searchRow = popRow("Search history", "⌘K", () => { closePop(); openSearch(); });
+  const serverRow = popRow("Change server…", null, () => { closePop(); openConnect(true, true); });
+  const setupRow = popRow("Set up this computer…", null, () => { closePop(); openSetup(); });
   const clearBtn = el("button", {
     type: "button",
-    class: "btn small",
-    text: "Clear media cache",
+    class: "desk-stat-link",
+    text: "Clear",
+    title: "Remove downloaded images and files. Chats stay; media downloads again when needed.",
     onclick: async () => {
       try {
         await dapi("POST", "/_desktop/cache/clear");
@@ -140,19 +140,23 @@
       }
     },
   });
+  const popNote = el("p", { class: "desk-pop-note", hidden: true });
 
   const pop = el("section", { class: "desk-pop", role: "dialog", "aria-label": "Offline sync status", hidden: true },
     el("div", { class: "desk-pop-head" }, popTitle, popBadge),
     popMeta,
+    popNote,
     el("div", { class: "desk-stats" },
       el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Offline chats" }), statChats),
       el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Code sessions" }), statCode),
       el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Gallery items" }), statGallery),
-      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Media cache" }), statCache),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Media cache" }),
+        el("span", { class: "desk-stat-row" }, statCache, clearBtn)),
       el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Last synced" }), statSynced),
       el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Queued edits" }), statOutbox),
     ),
-    el("div", { class: "desk-pop-actions" }, signInBtn, syncBtn, searchBtn, setupPopBtn, serverBtn, clearBtn),
+    el("div", { class: "desk-pop-actions" }, signInBtn, syncBtn, connectBtn),
+    el("div", { class: "desk-pop-menu" }, searchRow, serverRow, setupRow),
   );
   document.body.append(pop);
 
@@ -200,8 +204,18 @@
     statCache.textContent = fmtBytes(st.blob_bytes || 0);
     statSynced.textContent = fmtAgo(s.last_sync_at);
     statOutbox.textContent = String(st.outbox_count || 0);
+    // The server refused this address outright (it skips Cloudflare Access): only a new URL helps.
+    const wrongAddress = !s.connected && /only accepts sign-ins through Cloudflare Access/.test(s.last_error || "");
     signInBtn.hidden = !s.auth_required;
-    syncBtn.hidden = !!s.auth_required || !s.server_url;
+    syncBtn.hidden = !!s.auth_required || !s.server_url || wrongAddress;
+    connectBtn.hidden = !!s.server_url && !wrongAddress;
+    connectBtn.textContent = wrongAddress ? "Change server…" : "Connect to a server";
+    serverRow.hidden = !s.server_url || wrongAddress;
+    clearBtn.hidden = !st.blob_bytes;
+    // Explain a failed connection in words, unless it just restates the badge.
+    const note = s.connected || s.syncing ? "" : (s.last_error || "");
+    popNote.textContent = note;
+    popNote.hidden = !note || /sign-?in required/i.test(note);
   }
 
   let promptedInitialConnect = false;

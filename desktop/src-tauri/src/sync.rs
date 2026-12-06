@@ -37,6 +37,30 @@ pub fn is_auth_redirect_or_block(status: reqwest::StatusCode, content_type: &str
     false
 }
 
+/// The Frith server itself answered "sign in through Cloudflare Access": it runs in Access mode
+/// and this address reached it without passing through Cloudflare (typically
+/// http://127.0.0.1:8090). No sign-in window can fix that, since Access never sees the request,
+/// so the user needs the server's public URL instead. (Through the public URL, Cloudflare's edge
+/// redirects to its login page and the server never sends this 403.)
+pub fn access_bypass_message(status: reqwest::StatusCode, body: &str) -> Option<String> {
+    if status != reqwest::StatusCode::FORBIDDEN
+        || !body.trim_start().starts_with("Forbidden: sign in through Cloudflare Access")
+    {
+        return None;
+    }
+    Some(format!(
+        "{ACCESS_BYPASS_PREFIX}, and this address skips Cloudflare. Connect with the server's \
+         public URL instead (for example https://chat.example.com)."
+    ))
+}
+
+const ACCESS_BYPASS_PREFIX: &str = "This Frith server only accepts sign-ins through Cloudflare Access";
+
+/// True when a probe error came from [`access_bypass_message`], so callers show it as is.
+pub fn is_access_bypass(err: &str) -> bool {
+    err.starts_with(ACCESS_BYPASS_PREFIX)
+}
+
 pub async fn probe_server(
     client: &reqwest::Client,
     server_url: &str,
@@ -61,6 +85,16 @@ pub async fn probe_server(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        if let Some(msg) = access_bypass_message(status, &body) {
+            return ProbeOutcome::Offline(msg);
+        }
+        if is_auth_redirect_or_block(status, &ctype) {
+            return ProbeOutcome::AuthRequired;
+        }
+        return ProbeOutcome::Offline(format!("Server returned {status}"));
+    }
     if is_auth_redirect_or_block(status, &ctype) {
         return ProbeOutcome::AuthRequired;
     }
@@ -582,4 +616,26 @@ fn extract_chat_file_ids(doc: &Value) -> Vec<String> {
 
 fn urlencoding_seg(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn access_bypass_detected_from_server_403() {
+        let msg = access_bypass_message(StatusCode::FORBIDDEN, "Forbidden: sign in through Cloudflare Access.\n")
+            .expect("should detect");
+        assert!(is_access_bypass(&msg));
+        assert!(msg.contains("public URL"));
+    }
+
+    #[test]
+    fn other_403s_are_not_access_bypass() {
+        assert!(access_bypass_message(StatusCode::FORBIDDEN, "Forbidden: this sign-in has no email address.\n").is_none());
+        assert!(access_bypass_message(StatusCode::FORBIDDEN, "<html>Access denied</html>").is_none());
+        assert!(access_bypass_message(StatusCode::UNAUTHORIZED, "Forbidden: sign in through Cloudflare Access.").is_none());
+        assert!(!is_access_bypass("Server returned 403 Forbidden"));
+    }
 }

@@ -229,7 +229,11 @@ async fn desktop_connect(
                     "ok": false,
                     "server_url": normalized,
                     "offline": true,
-                    "error": format!("Couldn't reach {normalized}. Saved for offline viewing — check the address or reconnect later."),
+                    "error": if sync::is_access_bypass(&err) {
+                        err.clone()
+                    } else {
+                        format!("Couldn't reach {normalized}. Saved for offline viewing — check the address or reconnect later.")
+                    },
                     "detail": err,
                 })),
             )

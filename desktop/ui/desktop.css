@@ -121,10 +121,88 @@ body.frith-desktop.platform-macos .topbar .brand {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.desk-pop-note {
+  margin: calc(var(--s1) * -1) 0 0;
+  font-size: var(--t-xs);
+  line-height: 1.45;
+  color: var(--signal);
+}
+.desk-pop-note[hidden] {
+  display: none;
+}
+.desk-stat-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+.desk-stat-link {
+  -webkit-app-region: no-drag;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--t-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.desk-stat-link:hover {
+  color: var(--ink);
+}
+.desk-stat-link[hidden] {
+  display: none;
+}
+
+/* One primary action for the current state (Sign in / Sync now / Connect), full width */
 .desk-pop-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
+  flex-direction: column;
+}
+.desk-pop-actions:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.desk-pop-primary {
+  width: 100%;
+  justify-content: center;
+}
+.desk-pop-primary[hidden] {
+  display: none;
+}
+
+/* Secondary actions as a quiet menu: label left, shortcut right */
+.desk-pop-menu {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(var(--s2) * -1) calc(var(--s2) * -1);
+}
+.desk-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 2.25rem;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: calc(var(--r-tile) - var(--s3));
+  background: none;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--t-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.desk-pop-row:hover,
+.desk-pop-row:focus-visible {
+  background: var(--fill-2);
+  outline: none;
+}
+.desk-pop-row[hidden] {
+  display: none;
+}
+.desk-pop-row-hint {
+  color: var(--muted);
+  font-size: var(--t-xs);
 }
 
 /* Dialogs (Server Connect + Cmd+K Universal Offline Search) */

@@ -610,7 +610,7 @@
   function renderApps() {
     const top = el("div", "cx-top");
     const results = el("div", "cx-results");
-    top.append(searchBox("Search apps and the MCP Registry", (q) => { appsQuery = q; fill(); }, appsQuery));
+    top.append(searchBox("Search apps and tools", (q) => { appsQuery = q; fill(); }, appsQuery));
     body.replaceChildren(top, results);
     async function fill() {
       results.replaceChildren(loadingLine());
@@ -626,14 +626,14 @@
         out.push(grid);
       }
       if (appsQuery) {
-        out.push(heading("From the MCP Registry"));
+        out.push(heading("More apps and tools"), el("p", "cx-hint cx-src", "From the official MCP Registry, a public list of app servers."));
         if (d.error) out.push(empty(null, d.error));
         else if (!d.results.length) out.push(empty(null, "Nothing found. Try other words, or add a server by its address under Add your own.",
           [button("btn", "Add your own", () => setTab("custom"))]));
         const list = el("div", "cx-list");
         for (const r of d.results) list.append(appCard(r, true));
         if (d.results.length) out.push(list);
-      } else out.push(el("p", "cx-foot", "Search to see the thousands of servers in the official MCP Registry."));
+      } else out.push(el("p", "cx-foot", "Search to find thousands more apps and tools (from the official MCP Registry)."));
       results.replaceChildren(...out);
     }
     fill();
@@ -829,7 +829,7 @@
         } catch (err) { formError(f, err.message || "That didn't work."); }
         finally { go.disabled = false; }
       };
-      out.push(customSection("An app by its address", "The address of a remote MCP server (Streamable HTTP or SSE). Servers that sign in with OAuth open a sign-in window.", f));
+      out.push(customSection("An app by its address", "The web address of an app's server. For technical users: a remote MCP server, Streamable HTTP or SSE. Servers that sign in with OAuth open a sign-in window.", f));
     }
     // a skill
     {

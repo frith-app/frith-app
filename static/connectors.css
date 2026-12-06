@@ -80,6 +80,7 @@
 .cx-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 .cx-hint { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
+.cx-src { margin-bottom: var(--s3); }   /* where a list comes from, under its heading */
 .cx-lead { margin: var(--s4) 0 var(--s2); }
 .cx-foot { margin: var(--s6) 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
 .cx-loading { margin: var(--s6) 0; color: var(--muted); font-size: var(--t-sm); }

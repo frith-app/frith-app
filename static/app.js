@@ -76,6 +76,8 @@
     // "serif" value was the implicit default, so it stays Inter)
     root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
     root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
+    // technical details (reply speed) stay hidden unless turned on in Settings; off for new accounts
+    root.dataset.details = d.techDetails === true ? "on" : "off";
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#000000" : "#0A0A0B";   // the ground
     if (was && was !== root.dataset.resolvedTheme && current) renderThread(); // diagrams follow the theme
   }
@@ -731,9 +733,15 @@
       s.append(el("span", null, "Save as skill"));
       a.append(s);
     }
-    if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
+    // the speed is a technical detail: shown only with Settings > Appearance > Show technical details
+    // (CSS hides it otherwise); last, so hiding it never moves the others
+    if (m.tps) {
+      const sp = el("span", "stat speed", `${m.tps.toFixed(0)} tok/s`);
+      sp.title = "How fast this reply was written, in tokens (word pieces) per second";
+      a.append(sp);
+    }
     return a;
   }
 

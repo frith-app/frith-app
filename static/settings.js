@@ -193,7 +193,7 @@
     openCx.addEventListener("click", () => window.Connectors?.open());
     const cxRow = el("div", "btn-row"); cxRow.append(openCx);
     const connectorsSec = section("Connectors",
-      el("p", "field-hint", "Apps (MCP servers), skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
+      el("p", "field-hint", "Apps and tools, skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
       cxRow);
     main.append(replies, connectorsSec, notes);
 
@@ -205,7 +205,8 @@
       // the implicit default, so it can't tell a real choice apart and now reads as Inter (app.js).
       labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
-      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })));
+      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
+      sw("Show technical details", "Shows how fast each reply was written (in tokens per second) under it.", d.techDetails === true, (v) => set("display", { techDetails: v })));
     main.append(appearance, agents);
 
     // data

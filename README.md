@@ -143,7 +143,44 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
 ## Quick start
 
-On Linux, follow [docs/linux.md](docs/linux.md). This gets chat running on one machine; Image, Code and the model API are add-ons you can turn on later.
+### Option A: Frith Desktop app (easiest — zero terminal)
+
+Download and open **Frith Desktop** (built with Tauri v2 in [`desktop/`](desktop/README.md)), then click
+**Set up this computer (1 click)**. Frith inspects your computer, picks a model that fits your memory,
+downloads everything automatically, and opens right into Chat.
+
+### Option B: One-command install (macOS, Linux, Windows)
+
+No `sudo`, no Homebrew, and no manual Python setup required. This installs a private Python environment and
+opens Frith's interactive **Setup Wizard** in your browser (with a **One-click Express Setup** button):
+
+**macOS & Linux:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.sh | bash
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.ps1 | iex
+```
+
+**Prefer double-clicking?** Download the repository ZIP, unzip it, and double-click **`Install Frith.command`**
+(macOS) or **`Install Frith.bat`** (Windows).
+
+Once installed, manage Frith anytime with the simple `frith` command:
+
+```bash
+frith          # open Frith in your browser (starts it if stopped)
+frith setup    # re-open the Setup Wizard to change models or add Images / Code mode
+frith status   # check whether Frith and the model server are running
+frith doctor   # print detected hardware, tools, and config paths
+frith stop     # stop background services
+```
+
+<details>
+<summary>Manual setup (advanced)</summary>
+
+This gets chat running by hand on one machine. Image, Code and the model API are add-ons you can turn on later.
 
 1. **Start llama-server** with an API key file and the model alias the UI expects:
 
@@ -179,6 +216,8 @@ On Linux, follow [docs/linux.md](docs/linux.md). This gets chat running on one m
 
    Open <http://127.0.0.1:8090>. With no config file, everything belongs to a single `local` account,
    which is also the admin.
+
+</details>
 
 > Without Cloudflare Access, anyone who can reach the port has full access, including the admin dashboard
 > and Code mode. Keep `listen` on `127.0.0.1` unless `require_access` is on.

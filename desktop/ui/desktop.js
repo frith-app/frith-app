@@ -1,0 +1,550 @@
+// Frith Desktop client integration: offline/sync status pill, server connection + Cloudflare Access
+// sign-in flow, Cmd+K unified offline FTS5 search (chats + Code sessions), and desktop shortcuts.
+(() => {
+  "use strict";
+
+  document.body.classList.add("frith-desktop");
+
+  const el = (tag, attrs, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k === "text") n.textContent = v;
+      else if (k === "html") n.innerHTML = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : String(c));
+    return n;
+  };
+
+  async function dapi(method, path, body) {
+    const init = { method, cache: "no-store", headers: {} };
+    if (body !== undefined) {
+      init.body = JSON.stringify(body);
+      init.headers["Content-Type"] = "application/json";
+    }
+    const r = await fetch(path, init);
+    let data = null;
+    try { data = await r.json(); } catch {}
+    if (!r.ok) throw Object.assign(new Error(data?.error || `Desktop gateway returned ${r.status}`), { status: r.status, data });
+    return data;
+  }
+
+  function fmtBytes(n) {
+    if (!n || n < 1024) return `${n || 0} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function fmtAgo(ms) {
+    if (!ms) return "Never";
+    const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (s < 15) return "Just now";
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
+
+  // ------------------------------------------------------------ Topbar Status Pill & Popover
+  let status = null;
+  const pillDot = el("span", { class: "desk-dot", "aria-hidden": "true" });
+  const pillLabel = el("span", { text: "Connecting…" });
+  const pill = el("button", {
+    type: "button",
+    class: "desk-pill",
+    title: "Connection & offline sync status",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    onclick: () => togglePop(),
+  }, pillDot, pillLabel);
+
+  const topbar = document.querySelector(".topbar");
+  const newBtn = document.getElementById("newChatTop");
+  if (topbar) {
+    if (newBtn) topbar.insertBefore(pill, newBtn);
+    else topbar.append(pill);
+  }
+
+  const popTitle = el("h3", { class: "desk-pop-title", text: "Frith Desktop" });
+  const popBadge = el("span", { class: "tag" });
+  const popMeta = el("div", { class: "desk-pop-meta" });
+  const statChats = el("span", { class: "desk-stat-v", text: "0" });
+  const statCode = el("span", { class: "desk-stat-v", text: "0" });
+  const statGallery = el("span", { class: "desk-stat-v", text: "0" });
+  const statCache = el("span", { class: "desk-stat-v", text: "0 B" });
+  const statSynced = el("span", { class: "desk-stat-v", text: "Never" });
+  const statOutbox = el("span", { class: "desk-stat-v", text: "0" });
+
+  const syncBtn = el("button", {
+    type: "button",
+    class: "btn primary small",
+    text: "Sync now",
+    onclick: async () => {
+      syncBtn.disabled = true;
+      try {
+        await dapi("POST", "/_desktop/sync");
+        window.appShell?.toast?.("Syncing chat and work history…");
+        setTimeout(pollStatus, 800);
+        setTimeout(pollStatus, 2500);
+      } catch (e) {
+        window.appShell?.toast?.(e.message, { error: true });
+      } finally {
+        syncBtn.disabled = false;
+      }
+    },
+  });
+  const signInBtn = el("button", {
+    type: "button",
+    class: "btn primary small",
+    text: "Sign in",
+    hidden: true,
+    onclick: async () => {
+      closePop();
+      try { await dapi("POST", "/_desktop/auth"); }
+      catch (e) { window.appShell?.toast?.(e.message, { error: true }); }
+    },
+  });
+  const serverBtn = el("button", {
+    type: "button",
+    class: "btn small",
+    text: "Server…",
+    onclick: () => { closePop(); openConnect(true, true); },
+  });
+  const setupPopBtn = el("button", {
+    type: "button",
+    class: "btn small",
+    text: "Setup Wizard…",
+    onclick: () => { closePop(); openSetup(); },
+  });
+  const searchBtn = el("button", {
+    type: "button",
+    class: "btn small",
+    text: "Search (⌘K)",
+    onclick: () => { closePop(); openSearch(); },
+  });
+  const clearBtn = el("button", {
+    type: "button",
+    class: "btn small",
+    text: "Clear media cache",
+    onclick: async () => {
+      try {
+        await dapi("POST", "/_desktop/cache/clear");
+        window.appShell?.toast?.("Media cache cleared.");
+        pollStatus();
+      } catch (e) {
+        window.appShell?.toast?.(e.message, { error: true });
+      }
+    },
+  });
+
+  const pop = el("section", { class: "desk-pop", role: "dialog", "aria-label": "Offline sync status", hidden: true },
+    el("div", { class: "desk-pop-head" }, popTitle, popBadge),
+    popMeta,
+    el("div", { class: "desk-stats" },
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Offline chats" }), statChats),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Code sessions" }), statCode),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Gallery items" }), statGallery),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Media cache" }), statCache),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Last synced" }), statSynced),
+      el("div", { class: "desk-stat" }, el("span", { class: "desk-stat-k", text: "Queued edits" }), statOutbox),
+    ),
+    el("div", { class: "desk-pop-actions" }, signInBtn, syncBtn, searchBtn, setupPopBtn, serverBtn, clearBtn),
+  );
+  document.body.append(pop);
+
+  function closePop() {
+    pop.hidden = true;
+    pill.setAttribute("aria-expanded", "false");
+  }
+  function togglePop() {
+    const open = pop.hidden;
+    pop.hidden = !open;
+    pill.setAttribute("aria-expanded", String(open));
+    if (open) pollStatus();
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!pop.hidden && !pop.contains(e.target) && !pill.contains(e.target)) closePop();
+  });
+
+  function paintStatus(s) {
+    status = s;
+    if (s.platform === "macos") document.body.classList.add("platform-macos");
+    const state = !s.server_url ? "offline"
+      : s.auth_required ? "auth"
+      : s.syncing ? "syncing"
+      : s.connected ? "online"
+      : "offline";
+    pill.dataset.state = state;
+    pillLabel.textContent = !s.server_url ? "Connect"
+      : s.auth_required ? "Sign in"
+      : s.syncing ? "Syncing"
+      : s.connected ? "Synced"
+      : "Offline";
+
+    popBadge.className = "tag " + (state === "online" ? "ok" : state === "syncing" ? "accent" : "signal");
+    popBadge.textContent = state === "online" ? "Online"
+      : state === "syncing" ? "Syncing"
+      : state === "auth" ? "Sign in needed"
+      : "Offline mode";
+    popMeta.textContent = s.server_url
+      ? `${s.server_url}${s.account_email ? " · " + s.account_email : ""}`
+      : "No Frith server configured yet.";
+    const st = s.stats || {};
+    statChats.textContent = String(st.chats || 0);
+    statCode.textContent = String(st.code_sessions || 0);
+    statGallery.textContent = String(st.gallery_items || 0);
+    statCache.textContent = fmtBytes(st.blob_bytes || 0);
+    statSynced.textContent = fmtAgo(s.last_sync_at);
+    statOutbox.textContent = String(st.outbox_count || 0);
+    signInBtn.hidden = !s.auth_required;
+    syncBtn.hidden = !!s.auth_required || !s.server_url;
+  }
+
+  let promptedInitialConnect = false;
+  async function pollStatus() {
+    try {
+      const s = await dapi("GET", "/_desktop/status");
+      paintStatus(s);
+      if (!s.server_url && !promptedInitialConnect) {
+        promptedInitialConnect = true;
+        openConnect(false);
+      }
+    } catch {}
+  }
+
+  // ------------------------------------------------------------ Welcome, One-Click Setup & Server Connection Dialog
+  const connErr = el("div", { class: "desk-connect-err", hidden: true });
+  const setupErr = el("div", { class: "desk-connect-err", hidden: true });
+  const setupStatusText = el("span", { text: "Preparing setup wizard…" });
+  const setupStatusRow = el("div", { class: "desk-setup-status", hidden: true },
+    el("span", { class: "door sm live", "aria-hidden": "true" }),
+    setupStatusText,
+  );
+  const setupStartBtn = el("button", {
+    type: "button",
+    class: "btn primary",
+    text: "Set up this computer (1 click)",
+    onclick: () => launchLocalSetup(),
+  });
+  const localQuickBtn = el("button", {
+    type: "button",
+    class: "btn",
+    text: "Connect to running local Frith",
+    hidden: true,
+    onclick: async () => {
+      connInput.value = "http://127.0.0.1:8090";
+      connForm.requestSubmit();
+    },
+  });
+  const setupCard = el("div", { class: "desk-setup-card" },
+    el("div", { class: "desk-setup-head" },
+      el("h3", { class: "desk-setup-title", text: "Set up on this computer" }),
+      el("span", { class: "tag accent", text: "Recommended" }),
+    ),
+    el("p", { text: "Automatically picks an AI model that fits your computer, downloads it, and runs Frith privately — no terminal needed." }),
+    setupStatusRow,
+    setupErr,
+    el("div", { class: "btn-row" }, setupStartBtn, localQuickBtn),
+  );
+
+  const connInput = el("input", {
+    class: "input",
+    type: "url",
+    placeholder: "https://chat.example.com or http://127.0.0.1:8090",
+    "aria-label": "Frith server URL",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const connSubmit = el("button", { type: "submit", class: "btn primary", text: "Connect" });
+  const connCancel = el("button", {
+    type: "button",
+    class: "btn",
+    text: "Continue offline",
+    onclick: () => connDlg.close(),
+  });
+  const connDetails = el("details", { class: "desk-connect-more" },
+    el("summary", { text: "Or connect to an existing Frith server" }),
+    el("div", { class: "desk-connect-more-body" },
+      el("div", { class: "field" },
+        el("label", { class: "field-label", text: "Server address" }),
+        connInput,
+        el("span", { class: "field-hint", text: "Remote servers behind Cloudflare Access will open a sign-in window automatically." }),
+      ),
+      el("div", { class: "desk-presets" },
+        el("button", { type: "button", class: "chip", text: "Local (127.0.0.1:8090)", onclick: () => { connInput.value = "http://127.0.0.1:8090"; connInput.focus(); } }),
+      ),
+      connErr,
+      el("div", { class: "btn-row" }, connSubmit, connCancel),
+    ),
+  );
+  const connForm = el("form", { class: "desk-connect" },
+    el("h2", { html: 'Welcome <span class="dim">to Frith</span>' }),
+    setupCard,
+    connDetails,
+  );
+  const connDlg = el("dialog", { class: "desk-dlg", "aria-label": "Set up or connect Frith" }, connForm);
+  document.body.append(connDlg);
+
+  let setupPollTimer = null;
+  async function launchLocalSetup() {
+    setupErr.hidden = true;
+    setupStatusRow.hidden = false;
+    setupStatusText.textContent = "Starting Frith Setup Wizard…";
+    setupStartBtn.disabled = true;
+    try {
+      const res = await dapi("POST", "/_desktop/setup/launch");
+      if (res.ready) {
+        location.href = "/setup?embedded=1";
+        return;
+      }
+      if (res.message) setupStatusText.textContent = res.message;
+      clearInterval(setupPollTimer);
+      setupPollTimer = setInterval(async () => {
+        try {
+          const st = await dapi("GET", "/_desktop/setup/status");
+          if (st.message) setupStatusText.textContent = st.message;
+          if (st.ready) {
+            clearInterval(setupPollTimer);
+            location.href = "/setup?embedded=1";
+          } else if (st.phase === "error") {
+            clearInterval(setupPollTimer);
+            setupStatusRow.hidden = true;
+            setupErr.textContent = st.error || "Could not start the Setup Wizard.";
+            setupErr.hidden = false;
+            setupStartBtn.disabled = false;
+          }
+        } catch (e) {
+          clearInterval(setupPollTimer);
+          setupStatusRow.hidden = true;
+          setupErr.textContent = e.message;
+          setupErr.hidden = false;
+          setupStartBtn.disabled = false;
+        }
+      }, 600);
+    } catch (err) {
+      setupStatusRow.hidden = true;
+      setupErr.textContent = err.message;
+      setupErr.hidden = false;
+      setupStartBtn.disabled = false;
+    }
+  }
+
+  function openSetup() {
+    openConnect(true, false);
+    launchLocalSetup();
+  }
+
+  connForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    connErr.hidden = true;
+    connSubmit.disabled = true;
+    connSubmit.textContent = "Connecting…";
+    try {
+      const r = await dapi("POST", "/_desktop/connect", { server_url: connInput.value });
+      if (r.requires_auth) {
+        connDlg.close();
+        window.appShell?.toast?.("Finish signing in with Cloudflare Access in the new window.");
+      } else {
+        connDlg.close();
+        window.appShell?.toast?.("Connected to Frith. Syncing history…");
+        await pollStatus();
+        window.ChatApp?.refresh?.();
+        setTimeout(() => location.reload(), 400);
+      }
+    } catch (err) {
+      connErr.textContent = err.message;
+      connErr.hidden = false;
+      pollStatus();
+    } finally {
+      connSubmit.disabled = false;
+      connSubmit.textContent = "Connect";
+    }
+  });
+
+  function openConnect(allowCancel, expandServer = false) {
+    connErr.hidden = true;
+    setupErr.hidden = true;
+    connInput.value = status?.server_url || "";
+    connDetails.open = Boolean(expandServer || status?.server_url);
+    connCancel.hidden = !allowCancel && !(status?.stats?.chats || status?.stats?.code_sessions);
+    if (!connDlg.open) connDlg.showModal();
+    dapi("GET", "/_desktop/setup/status").then((st) => {
+      localQuickBtn.hidden = !st.local_running;
+    }).catch(() => {});
+    if (connDetails.open) {
+      connInput.focus();
+      connInput.select();
+    } else {
+      setupStartBtn.focus();
+    }
+  }
+
+  // ------------------------------------------------------------ Cmd+K Universal Offline Search
+  const searchInput = el("input", {
+    type: "search",
+    placeholder: "Search all chats and Code sessions (works offline)…",
+    "aria-label": "Search chats and Code sessions",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const searchList = el("div", { class: "desk-search-list", role: "listbox" });
+  const searchFootLeft = el("span", { text: "Searches full message bodies, branches, and Code transcripts locally." });
+  const searchDlg = el("dialog", { class: "desk-dlg", "aria-label": "Search history" },
+    el("div", { class: "desk-search-wrap" },
+      el("div", { class: "desk-search-bar" },
+        el("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", html: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>' }),
+        searchInput,
+        el("kbd", { text: "Esc" }),
+      ),
+      searchList,
+      el("div", { class: "desk-search-foot" }, searchFootLeft, el("span", { text: "↑↓ · Enter" })),
+    ),
+  );
+  document.body.append(searchDlg);
+
+  let hits = [];
+  let activeIdx = 0;
+  let searchTimer = null;
+
+  function renderHits() {
+    searchList.replaceChildren();
+    if (!hits.length) {
+      searchList.append(el("div", {
+        class: "desk-search-empty",
+        text: searchInput.value.trim() ? "No matching chats or Code sessions." : "No synced history yet.",
+      }));
+      return;
+    }
+    hits.forEach((h, i) => {
+      const btn = el("button", {
+        type: "button",
+        class: "desk-hit",
+        role: "option",
+        "aria-selected": String(i === activeIdx),
+        onclick: () => openHit(h),
+        onmouseenter: () => { activeIdx = i; syncSelected(); },
+      },
+        el("div", { class: "desk-hit-top" },
+          el("span", { class: "desk-hit-title", text: h.title || (h.kind === "code" ? "Code session" : "Chat") }),
+          el("span", { class: "desk-hit-sub", text: h.subtitle || h.kind }),
+        ),
+        h.snippet ? el("span", { class: "desk-hit-snip", text: h.snippet }) : null,
+      );
+      searchList.append(btn);
+    });
+  }
+
+  function syncSelected() {
+    const items = searchList.querySelectorAll(".desk-hit");
+    items.forEach((n, i) => {
+      n.setAttribute("aria-selected", String(i === activeIdx));
+      if (i === activeIdx) n.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function openHit(h) {
+    if (!h) return;
+    searchDlg.close();
+    if (window.nav) window.nav(h.hash);
+    else location.hash = h.hash;
+  }
+
+  async function runSearch() {
+    try {
+      const q = searchInput.value.trim();
+      const res = await dapi("GET", `/_desktop/search?q=${encodeURIComponent(q)}&limit=25`);
+      hits = Array.isArray(res.hits) ? res.hits : [];
+      activeIdx = 0;
+      renderHits();
+    } catch {}
+  }
+
+  searchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 90);
+  });
+
+  searchDlg.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (hits.length) { activeIdx = (activeIdx + 1) % hits.length; syncSelected(); }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (hits.length) { activeIdx = (activeIdx - 1 + hits.length) % hits.length; syncSelected(); }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      openHit(hits[activeIdx]);
+    }
+  });
+
+  searchDlg.addEventListener("click", (e) => {
+    if (e.target === searchDlg) searchDlg.close();
+  });
+
+  function openSearch() {
+    if (!searchDlg.open) searchDlg.showModal();
+    searchInput.focus();
+    searchInput.select();
+    runSearch();
+  }
+
+  // ------------------------------------------------------------ Keyboard Shortcuts & External Links
+  addEventListener("keydown", (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) return;
+    const k = e.key.toLowerCase();
+    if (k === "k") {
+      e.preventDefault();
+      openSearch();
+    } else if (k === "n" && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById("newChatTop")?.click();
+    } else if (k === ",") {
+      e.preventDefault();
+      window.nav ? window.nav("settings") : (location.hash = "#settings");
+    } else if (k === "1") {
+      e.preventDefault();
+      document.querySelector('.modes [data-mode="chat"]')?.click();
+    } else if (k === "2") {
+      e.preventDefault();
+      document.querySelector('.modes [data-mode="image"]')?.click();
+    } else if (k === "3") {
+      const codeTab = document.querySelector('.modes [data-mode="code"]');
+      if (codeTab && !codeTab.hidden) { e.preventDefault(); codeTab.click(); }
+    } else if (k === "s" && e.shiftKey) {
+      e.preventDefault();
+      dapi("POST", "/_desktop/sync").then(() => window.appShell?.toast?.("Syncing…")).catch(() => {});
+    }
+  });
+
+  // Open external http/https links in the system browser instead of navigating the WebView away
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest?.("a[href]");
+    if (!a) return;
+    const href = a.getAttribute("href") || "";
+    if (/^https?:\/\//i.test(href) && !href.startsWith(location.origin)) {
+      e.preventDefault();
+      dapi("POST", "/_desktop/open-external", { url: href }).catch(() => {});
+    }
+  });
+
+  // ------------------------------------------------------------ Expose hook for Rust eval()
+  window.FrithDesktop = {
+    openSearch,
+    openConnect: () => openConnect(true, true),
+    openSetup,
+    pollStatus,
+    onSignedIn() {
+      window.appShell?.toast?.("Signed in to Frith. Syncing…");
+      pollStatus();
+      setTimeout(() => location.reload(), 500);
+    },
+  };
+
+  pollStatus();
+  setInterval(pollStatus, 15000);
+})();

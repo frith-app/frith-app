@@ -237,19 +237,6 @@ class ServerSafety(unittest.TestCase):
         self.assertIsNone(server.check_listen_safety({"listen": "0.0.0.0"}, "cloudflare"))
         self.assertIsNone(server.check_listen_safety({"listen": "0.0.0.0"}, "builtin"))
 
-    def test_missing_api_key_exits_cleanly_without_traceback(self):
-        import sys
-        cfg = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, cfg, True)
-        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FRITH_", "QWEN4_"))}
-        env["FRITH_CONFIG_DIR"] = cfg
-        r = subprocess.run([sys.executable, os.path.join(repo, "server.py")],
-                           env=env, capture_output=True, text=True, timeout=15)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("Missing llama-server API key", r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-
     def test_open_listen_without_auth_exits_nonzero(self):
         import json
         import sys

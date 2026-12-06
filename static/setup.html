@@ -14,9 +14,9 @@
 <link rel="stylesheet" href="setup.css">
 </head>
 <body>
-<!-- First-run setup wizard. PROTOTYPE: every number and action here is mocked in setup.js (MACHINES);
-     nothing is probed, downloaded or installed. See docs/superpowers/specs/2026-12-05-platform-agnostic-setup-design.md -->
-<div class="proto" role="region" aria-label="Prototype controls">
+<!-- First-run setup wizard. Connects to setup_server.py automatically when served live;
+     falls back to prototype preview mode when opened statically or with ?prototype=1. -->
+<div class="proto" id="protoBar" role="region" aria-label="Prototype controls" hidden>
   <span class="tag on-ground signal proto-tag">Prototype</span>
   <span class="proto-note">Mock data. Nothing is installed.</span>
   <label class="proto-pick"><span>Preview as</span>

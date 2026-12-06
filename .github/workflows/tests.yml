@@ -34,7 +34,7 @@ jobs:
           fi
       - run: python -m unittest discover tests -v
       - name: Shell scripts parse
-        run: bash -n deploy/frith-code.sh
+        run: bash -n deploy/frith-code.sh install.sh "Install Frith.command"
       - name: systemd units are valid
         run: |
           mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/frith" \

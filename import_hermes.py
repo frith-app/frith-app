@@ -485,8 +485,8 @@ def _read_skills(bundle, home, profile):
     if code_files:
         bundle["skipped"].append({"kind": "skill", "name": _n(len(code_files), "script or code file") + " in skills "
                                   f"({', '.join(code_files[:3])}{'…' if len(code_files) > 3 else ''})",
-                                  "reason": "Frith never brings code over from another app. The skills' instructions "
-                                            "came over; scripts they call won't run.", "count": len(code_files)})
+                                  "reason": "Frith never imports executable code from another app. The skills' instructions "
+                                            "were imported; scripts they call won't run.", "count": len(code_files)})
 
 
 def _yaml_scalar(v):
@@ -664,8 +664,8 @@ def _read_config(bundle, home, profile):
     qc = yaml_section(text, "quick_commands")
     if isinstance(qc, dict) and qc:
         bundle["skipped"].append({"kind": "command", "name": _n(len(qc), "quick command") + f" ({', '.join(list(qc)[:3])})",
-                                  "reason": "Quick commands run shell snippets on the computer. Frith never brings "
-                                            "code over from another app.", "count": len(qc)})
+                                  "reason": "Quick commands run shell snippets on the computer. Frith never imports "
+                                            "executable code from another app.", "count": len(qc)})
 
 
 def _read_other(bundle, home, profile):
@@ -682,13 +682,13 @@ def _read_other(bundle, home, profile):
         for j in jobs[:100]:
             bundle["skipped"].append({"kind": "scheduled", "name": clip(j.get("name") or j.get("prompt") or j.get("id")
                                                                        or "A scheduled job", 120) + where,
-                                      "reason": "Scheduled jobs don't come over: Frith doesn't run tasks on a "
+                                      "reason": "Scheduled jobs aren't imported: Frith doesn't run tasks on a "
                                                 "schedule. Its prompt is still in the chats it ran in."})
     pd = os.path.join(home, "plugins")
     plugs = sorted(x for x in os.listdir(pd) if not x.startswith(".")) if os.path.isdir(pd) else []
     if plugs:
         bundle["skipped"].append({"kind": "plugin", "name": _n(len(plugs), "plugin") + f" ({', '.join(plugs[:3])}){where}",
-                                  "reason": "Plugins are code. Frith never brings code over from another app; look "
+                                  "reason": "Plugins are executable code. Frith never imports code from another app; look "
                                             "for a matching app in Connectors.", "count": len(plugs)})
     soul = os.path.join(home, "SOUL.md")
     if os.path.isfile(soul) and os.path.getsize(soul) > 0:

@@ -81,13 +81,13 @@ FEATURED_SKILLS = [
     ("anthropics/skills", "docx", "Create and edit Word documents with tracked changes and comments."),
     ("anthropics/skills", "xlsx", "Spreadsheets: formulas, formatting, charts and data analysis."),
     ("anthropics/skills", "pptx", "Build and edit PowerPoint decks."),
-    ("anthropics/skills", "frontend-design", "Distinctive, production-grade web interfaces."),
+    ("anthropics/skills", "frontend-design", "Design and build polished web interfaces."),
     ("anthropics/skills", "skill-creator", "Write new skills and improve existing ones."),
     ("anthropics/skills", "mcp-builder", "Design and build MCP servers."),
     ("anthropics/skills", "doc-coauthoring", "Co-write documents in structured passes."),
     ("anthropics/skills", "internal-comms", "Status reports, newsletters and company updates."),
     ("anthropics/skills", "brand-guidelines", "Apply brand colors and type to anything you make."),
-    ("anthropics/skills", "canvas-design", "Posters and visual art with a design philosophy."),
+    ("anthropics/skills", "canvas-design", "Create posters and visual artwork."),
     ("anthropics/skills", "algorithmic-art", "Generative art with p5.js."),
     ("anthropics/skills", "theme-factory", "Ready-made themes for slides, docs and pages."),
     ("anthropics/skills", "webapp-testing", "Test local web apps with Playwright."),
@@ -127,7 +127,7 @@ def _get(url, accept="application/json", limit=4 * 1024 * 1024, headers=None):
             raise DirectoryError("GitHub's hourly limit for this server is used up. Try again later.")
         if e.code == 404:
             raise DirectoryError("not found")
-        raise DirectoryError(f"{urllib.parse.urlsplit(url).hostname} answered {e.code}")
+        raise DirectoryError(f"{urllib.parse.urlsplit(url).hostname} returned {e.code}")
     except (urllib.error.URLError, tools.ToolError, OSError) as e:
         raise DirectoryError(f"couldn't reach {urllib.parse.urlsplit(url).hostname} ({type(e).__name__})")
     if len(data) > limit:
@@ -139,7 +139,7 @@ def _json(url, **kw):
     try:
         return json.loads(_get(url, **kw))
     except ValueError:
-        raise DirectoryError(f"{urllib.parse.urlsplit(url).hostname} didn't answer with JSON")
+        raise DirectoryError(f"{urllib.parse.urlsplit(url).hostname} didn't return JSON")
 
 
 # ---------------------------------------------------------------- MCP servers

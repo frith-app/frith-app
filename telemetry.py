@@ -160,9 +160,11 @@ class Telemetry:
         with self.lock:
             pass
 
-    def session_id(self, owner, claims=None, ip="", ua=""):
-        """Access: one session per login (the token's subject and issue time) and browser.
-        Without Access: per address and browser, renewed after a long quiet spell."""
+    def session_id(self, owner, claims=None, ip="", ua="", explicit_id=None):
+        """Built-in auth: the session row's own id. Access: one session per login (the token's
+        subject and issue time) and browser. Without auth: per address and browser."""
+        if explicit_id:
+            return str(explicit_id)
         if claims and claims.get("iat"):
             raw = f"{claims.get('sub') or owner}|{claims.get('iat')}|{ua}"
         else:
@@ -372,7 +374,25 @@ def get(path=None):
         return _instance
 
 
+_admin_check = None
+
+
+def set_admin_check(fn):
+    """Optional role resolver(email) -> bool used in built-in auth mode."""
+    global _admin_check
+    _admin_check = fn
+
+
+def _restricted(cfg):
+    mode = (cfg.get("auth_mode") or "").strip().lower()
+    if mode:
+        return mode != "local"
+    return bool(cfg.get("require_access"))
+
+
 def is_admin(email, cfg):
     if email is None:
-        return not cfg.get("require_access")
+        return not _restricted(cfg)
+    if _admin_check is not None:
+        return bool(_admin_check(email))
     return email.strip().lower() in {a.strip().lower() for a in cfg.get("admins") or [] if isinstance(a, str)}

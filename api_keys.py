@@ -54,12 +54,23 @@ def _digest(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+_allowed_check = None
+
+
+def set_allowed_check(fn):
+    """Optional role resolver(email) -> bool used in built-in auth mode."""
+    global _allowed_check
+    _allowed_check = fn
+
+
 def allowed(email, cfg):
-    """Whether a signed-in account may have a key of its own: api_users is "*" (every account
-    Cloudflare Access lets in) or a list of emails. Admins with the shared key need none."""
+    """Whether a signed-in account may have a key of its own: api_users is "*" (every signed-in
+    account) or a list of emails, or granted via built-in auth. Admins with the shared key need none."""
     email = _norm(email)
     if not email:
         return False
+    if _allowed_check is not None:
+        return bool(_allowed_check(email))
     users = cfg.get("api_users")
     if users == "*":
         return True

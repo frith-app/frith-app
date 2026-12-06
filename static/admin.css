@@ -143,7 +143,7 @@ body {
 /* the view title: the same scale as Settings and Connectors */
 @media (min-width: 1100px) { .head .title { font-size: var(--t-2xl); line-height: 1.04; letter-spacing: var(--track-display); } }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
-body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-tab="system"] #range { display: none; }
+body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-tab="system"] #range, body[data-tab="users"] #range { display: none; }
 .filters .segmented { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .filters .segmented::-webkit-scrollbar { display: none; }
 
@@ -499,3 +499,32 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .people-rows .side { flex-basis: 100%; padding-left: 1.1rem; }
 }
 @media (forced-colors: active) { .key, .seg-fill, .chart .mark, .dot { forced-color-adjust: none; } }
+
+/* --------------------------------------------------------- Users & Access tab */
+.auth-stack { display: flex; flex-direction: column; gap: var(--s5); }
+.auth-sub { display: flex; flex-direction: column; gap: var(--s3); padding-top: var(--s4); border-top: 1px solid var(--c-line); }
+.auth-stack > .auth-sub:first-child { border-top: 0; padding-top: 0; }
+.auth-sub-title { margin: 0; font: 600 var(--t-base)/1.3 var(--font); color: var(--ink); }
+.auth-notice {
+  display: flex; flex-direction: column; gap: var(--s3);
+  margin-bottom: var(--s4); padding: var(--s3) var(--s4);
+  border-radius: var(--r-ctl); background: var(--accent-soft); color: var(--ink);
+  font-size: var(--t-sm);
+}
+.auth-notice.error { background: var(--danger-soft); color: var(--danger); }
+.auth-notice-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.auth-acct { display: flex; flex-direction: column; gap: 2px; }
+.auth-acct-email { font-weight: 500; color: var(--ink); }
+.auth-tags, .auth-actions { display: flex; flex-wrap: wrap; gap: var(--s1); align-items: center; }
+.auth-role { min-height: 1.75rem; padding: 0 .65rem; font-size: var(--t-xs); }
+.auth-inline-form { display: flex; flex-direction: column; gap: var(--s3); }
+.auth-form-row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.auth-form-row .input { flex: 1 1 12rem; min-width: 0; }
+.auth-form-row .auth-days { flex: 0 0 5rem; text-align: right; font-variant-numeric: tabular-nums; }
+.auth-checks { display: flex; flex-wrap: wrap; gap: var(--s4); }
+.auth-check { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--ink-2); cursor: pointer; }
+.auth-check input { accent-color: var(--accent); }
+.auth-list { margin-top: var(--s2); }
+.auth-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--c-line); }
+.auth-list-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.auth-sso-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }

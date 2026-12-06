@@ -369,7 +369,7 @@ class _Pass:
         elif n.get("tagged"):
             warn.append(f"{_n(n['tagged'], 'chat')} had tags. Frith has no tags yet: each chat keeps them on its import record.")
         if n.get("archived"):
-            warn.append(f"{_n(n['archived'], 'archived chat')} came over with the rest (Frith has no archive).")
+            warn.append(f"{_n(n['archived'], 'archived chat')} {'was' if n['archived'] == 1 else 'were'} imported with the rest (Frith has no archive).")
         b = self.src.bundle
         b["skipped"] = list(self.src.static_skipped) + out
         b["warnings"] = list(self.src.static_warnings) + warn
@@ -1140,7 +1140,7 @@ def _list_code_and_presets(src, con, have):
         names = [str(r[0]) for r in con.execute("SELECT name FROM tool")]
         if names:
             sk.append({"kind": "plugin", "name": _n(len(names), "tool") + f" ({', '.join(names[:3])}{'…' if len(names) > 3 else ''})",
-                       "reason": "Open WebUI tools are Python code. Frith never brings code over from another app; look "
+                       "reason": "Open WebUI tools are Python code. Frith never imports executable code from another app; look "
                                  "for a matching app in Connectors.", "count": len(names)})
     if "function" in have and "name" in columns(con, "function"):
         has_type = "type" in columns(con, "function")
@@ -1148,7 +1148,7 @@ def _list_code_and_presets(src, con, have):
         if rows:
             kinds = sorted({str(r[1]) for r in rows if has_type and r[1]})
             sk.append({"kind": "plugin", "name": _n(len(rows), "function") + (f" ({', '.join(kinds)})" if kinds else ""),
-                       "reason": "Functions (pipes, filters, actions) are Python code. Frith never brings code over "
+                       "reason": "Functions (pipes, filters, actions) are Python code. Frith never imports executable code "
                                  "from another app.", "count": len(rows)})
     if "model" in have and {"id", "params"} <= columns(con, "model"):
         cols = _cols(con, "model", ["id", "name", "base_model_id", "params", "meta"])
@@ -1164,11 +1164,11 @@ def _list_code_and_presets(src, con, have):
             presets.append((str(r.get("name") or r["id"]), bits))
         for name, bits in presets[:40]:
             sk.append({"kind": "profile", "name": f"Model “{clip(name, 80)}”" + (f" ({' and '.join(bits)})" if bits else ""),
-                       "reason": "Frith doesn't take instructions from imported files. To use it, make a profile in "
-                                 "Settings and copy its system prompt there yourself."})
+                       "reason": "Frith doesn't import instructions from external files. To use it, create a profile in "
+                                 "Settings and copy its system prompt there."})
         if len(presets) > 40:
             sk.append({"kind": "profile", "name": _n(len(presets) - 40, "more model"), "count": len(presets) - 40,
-                       "reason": "Frith doesn't take instructions from imported files."})
+                       "reason": "Frith doesn't import instructions from external files."})
     for t, what in (("note", "Open WebUI note"), ("channel", "channel")):
         if t in have:
             n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]

@@ -192,10 +192,11 @@ class Hub:
     def _cap(self, sid):
         return self.ceiling(sid) if self.ceiling else None
 
-    def open_new(self, project, prefs=None, ceiling=None, agent=None):
-        """A new session; ceiling is its creator's highest permission mode (it has no owner on record yet)."""
+    def open_new(self, project, prefs=None, ceiling=None, agent=None, owner=None):
+        """A new session; ceiling is its creator's highest permission mode (it has no owner on record yet),
+        owner its creator's account (agents that run per user need it)."""
         a = self.adapter(agent)
-        sid, cwd = a.open(project, prefs)
+        sid, cwd = a.open(project, prefs, owner=owner) if owner is not None else a.open(project, prefs)
         self.prefs.put(sid, clean_prefs(prefs, ceiling=ceiling))
         return self._start(a, sid, cwd, ceiling=ceiling)
 
@@ -247,6 +248,9 @@ class Hub:
         with self.lock:
             for s in self.sessions.values():
                 s.closed = True
+        for a in self.agents.values():
+            if getattr(a, "shutdown", None):
+                a.shutdown()       # agents with a process per session stop them all
 
     # -- settings
     def _apply(self, s):

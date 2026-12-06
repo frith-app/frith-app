@@ -9,12 +9,14 @@ Adapter interface
     name, label        "qwen", "Qwen Code"
     capabilities       {"resume", "list", "delete", "models", "images": bool,
                         "options": {key: (values...)}}  - the page hides what an agent lacks
-                        (no attach button without images, no thinking pill without options["effort"])
+                        (no attach button without images, no thinking pill without options["effort"]);
+                        resume False: a session can't be continued once its agent stopped
     service            how it is launched: a service name for hostos.restart_service, or None
     ping()             raises AgentDown when the agent can't be reached
     health()           (up, version); never raises
 
-    open(project, prefs) -> (sid, cwd)       a new session working in project
+    open(project, prefs, owner=None) -> (sid, cwd)    a new session working in project for owner
+                                             (the account that creates it; Frith passes it when known)
     load(sid, project) -> (history, cwd)     an existing session made live again; history is
                                              Frith frames (permission frames already answered
                                              carry "settled": True, so they are shown, not voted on)
@@ -49,13 +51,17 @@ Frith frames (what events() and load() yield; the Hub numbers and keeps them, th
     {"type": "resolved", "rid", "allowed": bool}   the agent took an answer (from anyone)
     {"type": "turn_start"}                          a queued prompt started
     {"type": "turn_end", "reason": complete|cancelled|error[, "stop_reason"][, "error"]}
-    {"type": "session_end"}
+    {"type": "session_end"[, "error": text][, "resumable": False]}   the session stopped; "error" says
+                                                    why when it wasn't asked to; resumable False: it can't
+                                                    be continued (the agent can't pick a session up again)
+    {"type": "notice", "text"}                      something Frith did on the user's behalf, in plain words
     {"type": "bad_frame"}                           something the adapter couldn't read
   The Hub adds its own: busy, prefs, auto_approved, answered, reset, history_trimmed.
 """
 import json
 import os
 import re
+import shlex
 import threading
 import time
 import urllib.error
@@ -134,33 +140,77 @@ QWEN_EDIT_TOOLS = {"write_file", "edit", "notebook_edit"}   # Qwen Code's own fi
 _FILE_KEYS = ("file_path", "path", "notebook_path")         # where its file tools name a file
 _LOOK_KEYS = ("path", "dir_path", "file_path")              # where its search/fetch tools name a place
 
+# How to read one agent's ACP tool calls: where it names its tool, which of its tools are its own
+# file editors, and the rawInput keys of paths, commands and addresses. Agent definitions
+# (code_agents.json, "normalize") override any of these; an unknown agent gets ACP's own fields.
+QWEN_SPEC = {"tool_name": ["_meta.toolName"], "edit_tools": sorted(QWEN_EDIT_TOOLS), "file_keys": list(_FILE_KEYS),
+             "look_keys": list(_LOOK_KEYS), "command_keys": ["command"], "url_keys": ["url"],
+             "description_keys": ["description"], "path_keys": ["file_path", "path"]}
+ACP_SPEC = {"tool_name": ["name", "_meta.toolName"], "edit_tools": [], "file_keys": list(_FILE_KEYS),
+            "look_keys": list(_LOOK_KEYS), "command_keys": ["command", "cmd"], "url_keys": ["url"],
+            "description_keys": ["description"], "path_keys": ["file_path", "path"]}
 
-def normalize_qwen(tc):
-    """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
+
+def make_spec(overrides=None, base=ACP_SPEC):
+    """A normalize spec: base with an agent definition's overrides (lists of strings only)."""
+    spec = {k: list(v) for k, v in base.items()}
+    for k, v in (overrides or {}).items():
+        if k in spec and isinstance(v, list) and all(isinstance(x, str) for x in v):
+            spec[k] = list(v)
+    return spec
+
+
+def _tool_name(tc, spec):
+    for key in spec["tool_name"]:
+        v = tc
+        for part in key.split("."):
+            v = v.get(part) if isinstance(v, dict) else None
+        if isinstance(v, str) and v:
+            return v
+    return None
+
+
+def _command(raw, spec):
+    """The shell command in rawInput: a string, or an argv list (joined as the shell would read it)."""
+    for k in spec["command_keys"]:
+        v = raw.get(k)
+        if isinstance(v, str):
+            return v
+        if isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+            return shlex.join(v)
+    return None
+
+
+def normalize_acp(tc, spec=QWEN_SPEC):
+    """An ACP ToolCall (with the agent's own tool name and rawInput keys, per spec) as an Intent."""
     tc = _dict(tc)
     kind = tc.get("kind") if tc.get("kind") in code_policy.KINDS else "other"
     raw = _dict(tc.get("rawInput"))
-    tool = _dict(tc.get("_meta")).get("toolName")
-    tool = tool if isinstance(tool, str) else None
+    tool = _tool_name(tc, spec)
     paths = []
     if kind in code_policy.FILE_KINDS:
         locs = tc.get("locations") or []
         for loc in locs if isinstance(locs, list) else [None]:
             paths.append(loc.get("path") if isinstance(loc, dict) else None)
-        paths += [raw[k] for k in _FILE_KEYS if k in raw]
+        paths += [raw[k] for k in spec["file_keys"] if k in raw]
         content = tc.get("content") or []
         for c in content if isinstance(content, list) else [{"path": None}]:
             if isinstance(c, dict) and "path" in c:
                 paths.append(c["path"])
     elif kind in ("fetch", "think", "search"):
-        paths = [raw[k] for k in _LOOK_KEYS if k in raw]
-    command = raw.get("command") if kind == "execute" and isinstance(raw.get("command"), str) else None
-    url = raw.get("url") if isinstance(raw.get("url"), str) else None
+        paths = [raw[k] for k in spec["look_keys"] if k in raw]
+    command = _command(raw, spec) if kind == "execute" else None
+    url = next((raw[k] for k in spec["url_keys"] if isinstance(raw.get(k), str)), None)
     return code_policy.Intent(kind=kind, paths=paths, command=command, url=url,
                               install=code_policy.install_target(command) if command else None,
                               trust=bool(command) and code_policy.grants_trust(command),
-                              builtin=kind == "edit" and tool in QWEN_EDIT_TOOLS,
+                              builtin=kind == "edit" and tool in spec["edit_tools"],
                               title=str(tc.get("title") or ""), tool=tool)
+
+
+def normalize_qwen(tc):
+    """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
+    return normalize_acp(tc, QWEN_SPEC)
 
 
 def _content(items):
@@ -178,19 +228,28 @@ def _content(items):
 
 def qwen_tool(tc, tid):
     """A Frith tool frame from a Qwen tool_call / tool_call_update / permission toolCall."""
+    return acp_tool(tc, tid, QWEN_SPEC)
+
+
+def acp_tool(tc, tid, spec):
+    """A Frith tool frame from an ACP tool_call / tool_call_update / permission toolCall."""
     tc = _dict(tc)
     f = {"type": "tool", "id": tid}
     for k in ("title", "kind", "status"):
         if tc.get(k) and isinstance(tc[k], str):
             f[k] = tc[k]
-    meta = _dict(tc.get("_meta"))
-    if isinstance(meta.get("toolName"), str):
-        f["name"] = meta["toolName"]
+    name = _tool_name(tc, spec)
+    if name:
+        f["name"] = name
     raw = _dict(tc.get("rawInput"))
-    for k, keys in (("command", ("command",)), ("path", ("file_path", "path")), ("description", ("description",))):
+    cmd = _command(raw, spec)
+    if cmd:
+        f["command"] = cmd
+    for k, keys in (("path", spec["path_keys"]), ("description", spec["description_keys"])):
         v = next((raw[x] for x in keys if raw.get(x)), None)
         if isinstance(v, str):
             f[k] = v
+    meta = _dict(tc.get("_meta"))
     if isinstance(tc.get("content"), list) and tc["content"]:
         f["content"] = _content(tc["content"])
     if isinstance(tc.get("locations"), list) and tc["locations"]:
@@ -269,7 +328,7 @@ class QwenAdapter:
             return False, None
 
     # -- sessions
-    def open(self, project, prefs=None):
+    def open(self, project, prefs=None, owner=None):
         st, r = self.http.call("POST", "/session", {"cwd": project, "sessionScope": "thread"})
         if st != 200 or not isinstance(r, dict) or not r.get("sessionId"):
             raise RuntimeError(_err(r, st))

@@ -1,6 +1,23 @@
-"""Code mode: the web UI's routes for coding agents. Today one agent, Qwen Code (`qwen serve`,
-service local.qwen4.code), through code_agents.QwenAdapter; each session records its agent
-(store.code_sessions.agent) and everything here goes through the adapter interface.
+"""Code mode: the web UI's routes for coding agents. The default agent is Qwen Code (`qwen serve`,
+service local.qwen4.code) through code_agents.QwenAdapter; agents that speak the Agent Client
+Protocol run one process per session through code_acp.AcpAdapter, described by data in
+code_agents.json. Each session records its agent (store.code_sessions.agent) and everything here
+goes through the adapter interface.
+
+Which agents are on (webui.json; without it only "qwen", as before):
+  "code_agents": {"enabled": ["qwen", "qwen-acp"],   ids: "qwen" or a definition's id
+                  "default": "qwen",                  preselected for new sessions
+                  "access": {"*": ["qwen"], "ana@example.com": ["qwen", "qwen-acp"]},
+                                                      optional: who may pick which (emails; "*" is
+                                                      everyone; "group:<name>" keys are reserved for
+                                                      groups later); admins may pick any enabled one
+                  "limits": {"per_user": 2, "total": 6, "idle_minutes": 15},   ACP processes
+                  "allow_unverified": false,          definitions not verified stay off unless true
+                  "definitions": [...]}               extra or overriding definitions (by id)
+  "code_agents_dir": where ACP agents keep Frith-owned homes and session journals
+                     (default ~/.config/qwen4/code-agents)
+  "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Frith's API proxy (default
+                     api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
 or to the local account when Cloudflare Access is off. A session belongs to the account that
@@ -20,6 +37,8 @@ import threading
 import time
 import urllib.parse
 
+import api_keys
+import code_acp
 import code_agents
 import code_bridge
 import code_policy
@@ -165,11 +184,74 @@ def code_models(cfg):
     return dict({"normal": mid, "unfiltered": mid + "-unfiltered"}, **(cfg.get("code_models") or {}))
 
 
+def _agents_cfg():
+    c = _cfg.get("code_agents")
+    return c if isinstance(c, dict) else {}
+
+
+def enabled_agents():
+    """(definitions, enabled ids with the default first). Only "qwen" when nothing is configured."""
+    c = _agents_cfg()
+    defs = code_acp.load_definitions(extra=c.get("definitions") if isinstance(c.get("definitions"), list) else None)
+    loose = c.get("allow_unverified") is True
+    want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["qwen"]
+    on = [a for a in dict.fromkeys(want) if a == "qwen" or (a in defs and (defs[a].get("verified") is True or loose))]
+    on = on or ["qwen"]
+    default = c.get("default") if c.get("default") in on else on[0]
+    return defs, [default] + [a for a in on if a != default]
+
+
+def model_api():
+    if _cfg.get("code_model_api"):
+        return str(_cfg["code_model_api"]).rstrip("/")
+    base = str(_cfg.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def _credentials(owner):
+    """What an ACP agent needs to reach the model as the session's owner: Frith's API proxy and the
+    owner's own API key (made for the account if it has none yet)."""
+    try:
+        key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
+    except (OSError, ValueError, KeyError):
+        key = None
+    return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+
+
 def agents():
     """The coding agents Code mode can use, by name; the first is the default for new sessions."""
-    qwen = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
-                                   service=_cfg.get("code_service", SERVICE))
-    return {qwen.name: qwen}
+    defs, on = enabled_agents()
+    pool = code_acp.Pool(_agents_cfg().get("limits") if isinstance(_agents_cfg().get("limits"), dict) else None)
+    state = os.path.expanduser(_cfg.get("code_agents_dir") or hostos.config_path("code-agents"))
+    out = {}
+    for name in on:
+        if name == "qwen":
+            out[name] = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
+                                                service=_cfg.get("code_service", SERVICE))
+        else:
+            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool)
+    return out
+
+
+def agents_for(email, admin):
+    """Names of the agents an account may start sessions with, the default first."""
+    names = list(hub().agents)
+    access = _agents_cfg().get("access")
+    if admin or not isinstance(access, dict):
+        return names
+    key = (email or "").strip().lower()
+    mine = set()
+    for k, v in access.items():
+        if isinstance(v, list) and (k == "*" or (key and str(k).strip().lower() == key)):
+            mine.update(x for x in v if isinstance(x, str))
+    return [n for n in names if n in mine]
+
+
+def _label(sid=None):
+    try:
+        return (hub().adapter_for(sid) if sid else hub().adapter()).label
+    except RuntimeError:
+        return "The coding agent"
 
 
 def hub():
@@ -598,7 +680,7 @@ def _attach(h, sid, admin=True):
     try:
         h._json(201, hub().attach(sid, data, ctype, name))
     except RuntimeError as e:
-        h._json(400, {"error": f"Qwen Code didn't take this file: {e}"})
+        h._json(400, {"error": f"{_label(sid)} didn't take this file: {e}"})
 
 
 # ---------------------------------------------------------------- routes
@@ -621,7 +703,7 @@ def handle(h, method, path, query, email, owner, read_json):
         return b
     try:
         if method == "GET" and sub == "status":
-            return _status(h, admin, ceiling_for(email)) or True
+            return _status(h, admin, ceiling_for(email), agents_for(email, admin)) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
             hub().adapter().ping()   # raises AgentDown -> 503 when it's down
             items = list_all(visible_projects(admin), _list_sessions)
@@ -638,10 +720,13 @@ def handle(h, method, path, query, email, owner, read_json):
             p = _project_arg(body.get("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
+            mine = agents_for(email, admin)
             agent = body.get("agent")
-            if agent is not None and (not isinstance(agent, str) or agent not in hub().agents):
-                return h._json(400, {"error": "That agent isn't set up here."}) or True
-            s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent)
+            if agent is None and mine:
+                agent = mine[0]
+            if not isinstance(agent, str) or agent not in mine:
+                return h._json(400, {"error": "That coding agent isn't available for your account."}) or True
+            s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent, owner=owner)
             _claim(s.id, owner, s.project, s.agent)
             return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs, "agent": s.agent}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
@@ -656,7 +741,7 @@ def handle(h, method, path, query, email, owner, read_json):
             if ok and _store:
                 _store.forget_code_session(m.group(1))
             return (h._json(200, {"ok": True}) if ok else
-                    h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
+                    h._json(409, {"error": f"{_label(m.group(1))} couldn't delete this session. Stop it first, then try again."})) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments|owner)", sub)
         if m:
             sid, action = m.groups()
@@ -747,8 +832,11 @@ def handle(h, method, path, query, email, owner, read_json):
         return h._json(404, {"error": "Not found."}) or True
     except code_bridge.DaemonDown:
         return h._json(503, {"error": "Code mode isn't running right now. It may still be starting; try again in a moment."}) or True
+    except code_acp.AgentBusy as e:
+        return h._json(429, {"error": str(e)}) or True
     except RuntimeError as e:
-        return h._json(502, {"error": f"Qwen Code refused: {e}"}) or True
+        m = re.match(r"sessions/([\w-]{8,80})", sub)
+        return h._json(502, {"error": f"{_label(m.group(1) if m else None)} refused: {e}"}) or True
 
 
 def _assign(h, sid, admin, body_obj):
@@ -766,10 +854,12 @@ def _assign(h, sid, admin, body_obj):
     return h._json(200, {"id": sid, "owner": who})
 
 
-def _status(h, admin=True, max_mode="full"):
-    up, version = hub().adapter().health()
-    h._json(200, {"up": up, "version": version, "agent": hub().default,
-                  "agents": [{"name": n, "label": a.label, "capabilities": a.capabilities} for n, a in hub().agents.items()],
+def _status(h, admin=True, max_mode="full", mine=None):
+    mine = list(hub().agents) if mine is None else mine
+    up, version = (hub().adapter(mine[0]) if mine else hub().adapter()).health()
+    h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
+                  "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
+                              "capabilities": a.capabilities} for n, a in hub().agents.items() if n in mine],
                   "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p,
                                      "container": is_container(p), "self": is_self(p)}, **repo_info(p))
                                for p in visible_projects(admin)],

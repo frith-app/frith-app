@@ -135,6 +135,10 @@
   const addMemory = (pid, text) => req("POST", `${P(pid)}/memories`, { text });
   const deleteMemory = (pid, id) => req("DELETE", `${P(pid)}/memories/${id}`);
   const clearMemories = (pid) => req("DELETE", `${P(pid)}/memories`);
+  // suggestions waiting for the user's OK (see learning.js)
+  const listProposals = () => req("GET", "/api/proposals");
+  const approveProposal = (id, text) => req("POST", `/api/proposals/${encodeURIComponent(id)}/approve`, text == null ? {} : { text });
+  const dismissProposal = (id) => req("POST", `/api/proposals/${encodeURIComponent(id)}/dismiss`, {});
   async function deleteProfile(pid) {
     clearTimeout(saveTimer);
     await flushSettings();  // an unsent edit must not bring the profile back
@@ -186,9 +190,13 @@
     }
   }
 
-  async function startJob(chat, assistantId, web, params) {
+  // refreshCtx: take the profile's memory and skills afresh for this chat (else they stay as they were
+  // on its first turn, so the model server can reuse its cache of the conversation)
+  async function startJob(chat, assistantId, web, params, { refreshCtx = false } = {}) {
     try {
-      const r = await req("POST", "/api/jobs", { chat: clean(chat), rev: chat.rev || 0, assistant_id: assistantId, web, params });
+      const body = { chat: clean(chat), rev: chat.rev || 0, assistant_id: assistantId, web, params };
+      if (refreshCtx) body.refresh_ctx = true;
+      const r = await req("POST", "/api/jobs", body);
       chat.rev = r.rev;
       return r;
     } catch (e) {
@@ -280,5 +288,6 @@
     listChats, getChat, putChat, deleteChat, deleteAllChats, startJob, clean,
     upload, fileRef, fileUrl, imgUrl, importLocalChats,
     listMemories, addMemory, deleteMemory, clearMemories, deleteProfile,
+    listProposals, approveProposal, dismissProposal,
   };
 })();

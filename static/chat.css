@@ -588,6 +588,39 @@
 .note.center, .error.center { justify-content: center; text-align: center; margin-top: var(--s12); }
 .column > .note.center { margin-top: 30vh; }
 
+/* ======================================================================== waiting for your OK */
+/* a note Frith asked to remember (or forget): under the reply that asked, and in Settings → Memory
+   (learning.js). One raised card; the signal dot says it's waiting on you. */
+.slot-learn { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s4); }
+.slot-learn:empty { display: none; }
+.learn-card {
+  display: flex; flex-direction: column; gap: var(--s2);
+  padding: var(--s4) var(--s4) var(--s4) var(--s5);
+  border-radius: var(--r-card); background: var(--raised); box-shadow: var(--shadow-raise);
+}
+.learn-q { display: flex; align-items: center; gap: .5rem; margin: 0; color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); }
+.learn-dot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--signal); }
+.learn-text { margin: 0; color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md); overflow-wrap: anywhere; }
+.learn-edit {
+  width: 100%; min-height: 3rem; resize: none; margin: 0; padding: .5rem .75rem;
+  border: 1px solid var(--line-2); border-radius: var(--r-ctl); background: var(--tile); color: var(--ink);
+  font: 400 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md);
+}
+.learn-edit:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.learn-caution { margin: 0; padding: .5rem .75rem; border-radius: var(--r-ctl); background: var(--signal-soft); color: var(--signal-text); font: 400 var(--t-sm)/1.45 var(--font); }
+.learn-src { margin: 0; color: var(--muted); font: 400 var(--t-sm)/1.4 var(--font); }
+.learn-src a { color: var(--accent-text); }
+.learn-acts { margin-top: var(--s1); }
+.learn-count { color: var(--muted); font-size: var(--t-xs); }
+.learn-err { margin: 0; color: var(--danger); font: 500 var(--t-sm)/1.45 var(--font); }
+.learn-err[hidden] { display: none; }
+.learn-done { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+.learn-done:focus { outline: none; }
+.learn-done:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--r-sm); }
+@media (pointer: coarse) {
+  .learn-acts .btn-primary.small, .learn-acts .btn-quiet.small, .learn-done .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }
+}
+
 /* ======================================================================== composer */
 .composer {
   position: relative; z-index: 2; flex: none;

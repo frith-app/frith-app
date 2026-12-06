@@ -175,6 +175,11 @@
 #view-settings .kn-files .icon-btn:hover, #view-settings .mem-list .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
 #view-settings .memory-box { display: flex; flex-direction: column; gap: var(--s3); }
 #view-settings .memory-box[hidden] { display: none; }
+/* notes waiting for your OK (learning.js cards), above what's already remembered */
+#view-settings .mem-waiting { display: flex; flex-direction: column; gap: var(--s3); }
+#view-settings .mem-waiting[hidden] { display: none; }
+#view-settings .mem-waiting-head { margin: 0; color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body); }
+#view-settings .mem-waiting-list { display: flex; flex-direction: column; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
 #view-settings .memory-box .btn-row:has(> [hidden]:only-child) { display: none; }
 /* a button row whose buttons are all hidden (e.g. notifications unsupported) takes no space */
 #view-settings .set-section > .btn-row:not(:has(> :not([hidden]))) { display: none; }

@@ -538,7 +538,8 @@
 
     function paintTabs() {
       const ps = profilesList();
-      if (!ps.some((p) => p.id === editing)) editing = ps[0]?.id || null;
+      // first open: the profile with notes waiting for your OK, if any (the Settings link's count leads here)
+      if (!ps.some((p) => p.id === editing)) editing = (ps.find((p) => window.Learning?.forProfile(p.id).length) || ps[0])?.id || null;
       const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
       g.setAttribute("aria-label", "Profile to edit");
       // an Unfiltered profile (one with the adapter on) carries the signal colour
@@ -547,7 +548,7 @@
       add.hidden = ps.length >= MAX_PROFILES;
       add.onclick = () => {
         const id = "p" + Math.random().toString(36).slice(2, 8);
-        window.Api.setSettings({ profiles: [...ps, { id, name: "New profile", lora: 0, about: "", instructions: "", notes: "", files: [], memory: true }] }, { now: true });
+        window.Api.setSettings({ profiles: [...ps, { id, name: "New profile", lora: 0, about: "", instructions: "", notes: "", files: [], memory: true, review: true }] }, { now: true });
         editing = id; paintTabs(); paintEditor();
         editor.querySelector("input")?.select();
       };
@@ -689,7 +690,37 @@
       };
       const addRow = el("div", "mem-add"); addRow.append(input, add);
       const tools = el("div", "btn-row"); tools.append(clear);
-      box.append(count, list, addRow, tools);
+
+      // "Ask me before remembering": what Frith wants to remember waits here (and under its reply)
+      const ask = sw("Ask me before remembering", "Frith suggests what to remember or forget, and nothing changes until you say OK. Notes that come up while Frith reads web pages or apps always wait for you.",
+        p.review === true, (v) => setProfile(id, { review: v }));
+      const waiting = el("div", "mem-waiting");
+      const waitHead = el("h4", "mem-waiting-head");
+      const waitList = el("ul", "mem-waiting-list");
+      waiting.append(waitHead, waitList);
+      function paintWaiting() {
+        const ps = window.Learning?.forProfile(id) || [];
+        const ids = new Set(ps.map((x) => String(x.id)));
+        // entries answered here stay as their one-line answer (and keep the keyboard) until the page changes
+        const kept = [...waitList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
+        const have = new Set(kept.map((li) => li.dataset.pid));
+        waiting.hidden = !ps.length && !kept.length;
+        waitHead.textContent = ps.length ? `Waiting for your OK (${ps.length})` : "Nothing else is waiting for your OK.";
+        waitList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
+          const li = el("li"); li.dataset.pid = String(x.id);
+          li.append(window.Learning.card(x, { source: true, onDone: (pp, status, result) => {
+            if (status !== "approved") return;
+            if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
+            if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
+            paint();
+          } }));
+          return li;
+        }));
+      }
+      const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paintWaiting(); });
+      paintWaiting();
+
+      box.append(ask, waiting, count, list, addRow, tools);
       box.hidden = p.memory === false;
       const toggle = sw("Remember across chats", "Frith saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
         p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
@@ -849,6 +880,11 @@
       // rebuild each time so values come from the latest settings (another device may have changed them)
       build();
       root.scrollTop = 0;
+      // came from the count of notes waiting for your OK: go to them
+      if (window.Learning?.takeJump()) {
+        const w = root.querySelector(".mem-waiting:not([hidden])");
+        if (w) requestAnimationFrame(() => w.scrollIntoView({ block: "center" }));
+      }
     },
   };
 })();

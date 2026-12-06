@@ -43,6 +43,7 @@
     pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
+    skill: '<svg viewBox="0 0 24 24"><path d="M5 4.5h9.5l4.5 4.5v10.5H5z"/><path d="M14.5 4.5V9H19M8.5 13l2 2 4-4.5"/></svg>',
   };
 
   // ---------------------------------------------------------------- profiles
@@ -135,8 +136,11 @@
     closeDrawer();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
+  // chats whose next message takes the profile's memory and skills afresh ("Use in this chat now")
+  const refreshNext = new Set();
   window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
-                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer() };
+                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(),
+                      useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); } };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -274,6 +278,12 @@
   // a tap anywhere else puts a row's tools away again
   addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".chat-item.tools-open")) closeRowTools(); }, true);
 
+  // true/false once the chat is loaded here: it has a reply that finished with words or steps
+  function hasReply(d) {
+    if (!d?.messages?.length) return undefined;
+    return d.messages.some((m) => m.role === "assistant" && !m.streaming && (m.content || m.steps?.length));
+  }
+
   function chatRow(c) {
     const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
     const a = el("a", null, c.title || "New chat");
@@ -284,6 +294,10 @@
     pin.classList.toggle("on", !!c.pinned);
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
+    // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
+    const skill = hasReply(docs.get(c.id)) ?? c.replied
+      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); })
+      : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
       const open = !row.classList.contains("tools-open");
@@ -293,7 +307,7 @@
     });
     more.className = "chat-more";
     more.setAttribute("aria-expanded", "false");
-    tools.append(pin, ren, del, more);
+    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
     if (m) row.append(actMark(m, "chat"));
@@ -588,10 +602,11 @@
     wrap._len = -1;
     const parts = {
       thinking: el("div", "slot-thinking"), steps: el("div", "slot-steps"), results: el("div", "slot-results"),
-      body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"), foot: el("div", "slot-foot"),
+      body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"),
+      learn: el("div", "slot-learn"), foot: el("div", "slot-foot"),
     };
     wrap._parts = parts;
-    wrap.append(parts.thinking, parts.steps, parts.results, parts.body, parts.status, parts.foot);
+    wrap.append(parts.thinking, parts.steps, parts.results, parts.body, parts.status, parts.learn, parts.foot);
     updateAssistant(wrap, m, isLast, true);
   }
 
@@ -653,6 +668,14 @@
       p.status.append(e);
     }
     if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Frith to continue."));
+
+    // what it asked to remember or forget, waiting for your OK (learning.js)
+    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => s.proposal?.id || "").join(",");
+    if (full || learnSig !== wrap._learnSig) {
+      wrap._learnSig = learnSig;
+      if (learnSig.replace(/,/g, "") && window.Learning) window.Learning.mount(p.learn, m, current);
+      else p.learn.replaceChildren();
+    }
 
     // footer: sources + actions
     if (full || !m.streaming) {
@@ -768,6 +791,8 @@
         ico = icon.memory;
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
         const what = st.summary || st.args?.text || "";
+        // queued for your OK (the card under the reply asks)
+        if (st.pending) verb[1] = st.name === "remember" ? "Asked you before remembering" : "Asked you before forgetting";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
       } else if (st.name === "search_chat") {
         ico = icon.search;
@@ -928,7 +953,7 @@
     renderThread(); renderList(); scrollToBottom(true); updateBusy();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat));
+        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
         if (r.conflict) {
           adopt(r.conflict);
           toast("This chat changed on another device; your message was added to the latest version.");
@@ -937,6 +962,7 @@
           continue;
         }
         m.jobId = r.id;
+        refreshNext.delete(chat.id);
         if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
         if (m.cancelRequested) { delete m.cancelRequested; stop(m); }

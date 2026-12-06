@@ -551,6 +551,14 @@ class JobTests(Base):
         with self.assertRaises(importer.ImportProblem):
             imp.from_upload(ME, ME, "nosuchapp", "x.zip", io.BytesIO(b"x"), 1)
 
+    def test_copy_tree_reports_permission_error(self):
+        from unittest import mock
+        dest = os.path.join(self.dir, "dst")
+        with mock.patch.object(importer.os, "lstat", side_effect=PermissionError("denied")):
+            with self.assertRaises(importer.ImportProblem) as ctx:
+                importer.copy_tree("/root/secret", dest)
+        self.assertIn("permission", str(ctx.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

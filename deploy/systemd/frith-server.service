@@ -1,8 +1,8 @@
 # llama-server for Frith, on 127.0.0.1:8080. Paths and sizes come from
 # ~/.config/frith/llama-server.env (copy llama-server.env.example from this folder).
+# Assumes config and api-key live in ~/.config/frith.
 [Unit]
 Description=llama-server (Frith's model)
-After=network-online.target
 
 [Service]
 EnvironmentFile=%h/.config/frith/llama-server.env

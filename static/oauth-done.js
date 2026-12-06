@@ -7,7 +7,7 @@
     const t = localStorage.getItem("frith.cache.v2") && JSON.parse(localStorage.getItem("frith.cache.v2"))?.settings?.display?.theme;
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch {}
-  document.getElementById("title").textContent = ok ? "You're connected." : "Not connected.";
+  document.getElementById("title").textContent = ok ? "Connected" : "Connection failed";
   document.getElementById("text").textContent = ok ? "You can close this window and go back to your chat." : error;
   const back = document.getElementById("back");
   let told = false;

@@ -101,6 +101,7 @@ import time
 import zipfile
 
 import profiles as profiles_mod
+import hostos
 import store as store_mod
 
 SOURCES = {   # key -> (module, label); module None = not available yet (shown disabled)
@@ -333,16 +334,28 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False, optio
     or copied; a database is copied with its -wal and -shm so the copy is consistent. Files optional()
     accepts are copied last, while they fit the limits; the rest are counted in "left_out"."""
     src = os.path.abspath(src)
-    if os.path.islink(src):
+    try:
+        src_st = os.lstat(src)
+    except PermissionError:
+        raise ImportProblem("Frith doesn't have permission to read that path on the server.")
+    except FileNotFoundError:
+        raise ImportProblem("Nothing was found at that path on the server.")
+    if stat.S_ISLNK(src_st.st_mode):
         raise ImportProblem("That path is a link. Give the folder itself.")
     os.makedirs(dest, mode=0o700, exist_ok=True)
     total, files, left_out = 0, 0, 0
     extra = []                      # optional files, copied after the needed ones while they fit
-    if os.path.isfile(src):
+    if stat.S_ISREG(src_st.st_mode):
         pairs = [(src, os.path.basename(src))]
-    elif os.path.isdir(src):
+    elif stat.S_ISDIR(src_st.st_mode):
         pairs = []
-        for d, dirs, names in os.walk(src, followlinks=False):
+        walk_perm_err = []
+
+        def _on_err(err):
+            if isinstance(err, PermissionError):
+                walk_perm_err.append(err)
+
+        for d, dirs, names in os.walk(src, followlinks=False, onerror=_on_err):
             reld = os.path.relpath(d, src).replace(os.sep, "/")
             reld = "" if reld == "." else reld
             dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))
@@ -358,6 +371,8 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False, optio
                         left_out += 1
             if len(pairs) > MAX_MEMBERS:
                 raise ImportProblem(f"That folder holds more than {MAX_MEMBERS} files to read.")
+        if walk_perm_err and not pairs and not extra:
+            raise ImportProblem("Frith doesn't have permission to read that folder on the server.")
     else:
         raise ImportProblem("Nothing was found at that path on the server.")
     for path, rel in pairs + extra:
@@ -894,7 +909,7 @@ class Writer:
                 self._count("notes", "known", label, "Frith already remembers this.")
                 continue
             if key[2] in waiting or key in self.memory_seen:
-                self._count("notes", "waiting", label, "It's already waiting for your OK.")
+                self._count("notes", "waiting", label, "Already pending review.")
                 continue
             self.memory_seen.add(key)
             if self.write:
@@ -1280,7 +1295,8 @@ class Importer:
             j = self.current(owner)
             return h._json(200, {"sources": [{"key": k, "label": lbl, "available": bool(mod)}
                                              for k, (mod, lbl) in SOURCES.items()],
-                                 "job": j.public() if j else None, "admin": bool(self.is_admin(email))})
+                                 "job": j.public() if j else None, "admin": bool(self.is_admin(email)),
+                                 "host": hostos.host_kind()})
         if method != "POST":
             return h._json(405, {"error": "Not allowed."})
         if path == "/api/import/upload":

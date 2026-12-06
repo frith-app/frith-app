@@ -28,6 +28,7 @@
   // What to list, from /api/config and the account's settings.
   function features(cfg, settings) {
     const list = [];
+    const hostLabel = cfg?.host === "server" ? "this server" : "this Mac";
     const ps = Array.isArray(settings.profiles) ? settings.profiles : [];
     const spicy = ps.find((p) => p.lora > 0);
     if (spicy) list.push({
@@ -41,22 +42,22 @@
     });
     list.push({
       icon: "image", title: "Image generation",
-      text: "Describe a picture in the Image tab, or just ask for one in a chat. Add LoRAs and adjust size and steps in its settings.",
+      text: "Describe an image in the Image tab, or ask for one in chat. Add LoRAs and adjust size and steps in its settings.",
       actions: [["Open Image", () => window.appShell?.setMode("image")]],
     });
     list.push({
       icon: "import", title: "Coming from another app?",
-      text: "Bring your chats, notes and skills over from Hermes Agent. Notes and skills wait for your OK before Frith uses them.",
-      actions: [["Import your data", () => window.Importer?.open()]],
+      text: "Import your chats, memories, and skills from Hermes Agent or Open WebUI. Imported memories and skills wait for your review before Frith uses them.",
+      actions: [["Import data", () => window.Importer?.open()]],
     });
     if (cfg.code || cfg.api_access) {
       const parts = [], actions = [];
       if (cfg.code) {
-        parts.push("The Code tab runs a coding agent in a project on the Mac: it reads, edits and runs code, and asks before it changes anything.");
+        parts.push(`The Code tab runs a coding agent in a project folder on ${hostLabel}: it reads, edits, and runs code, and asks for approval before making changes outside the project.`);
         actions.push(["Open Code", () => window.appShell?.setMode("code")]);
       }
       if (cfg.api_access) {
-        parts.push(`${cfg.code ? "You can also connect" : "Connect"} Claude Code, Cursor, Cline or Qwen Code to this model with your own API key.`);
+        parts.push(`${cfg.code ? "You can also connect" : "Connect"} Claude Code, Cursor, Cline, or Qwen Code to this model with your own API key.`);
         actions.push(["Get your API key", () => window.appShell?.openSettings()]);
       }
       list.push({ icon: "code", title: "Coding agents", text: parts.join(" "), actions });
@@ -73,17 +74,17 @@
     const items = features(cfg || {}, settings || {});
     dlg = h("dialog", { class: "welcome", "aria-labelledby": "welcomeTitle", "aria-describedby": "welcomeLead" },
       ...["light", "dark"].map((t) => h("img", { class: `welcome-mark brand-${t}`, src: `frith-mark-${t}.svg`, alt: "", width: "216", height: "216" })),
-      // two-tone: the greeting quiet, the name in ink ("Welcome to Frith." / "Welcome, Sam.")
+      // two-tone: the greeting quiet, the name in ink ("Welcome to Frith" / "Welcome, Sam")
       h("h2", { id: "welcomeTitle", class: "display" },
-        h("span", { class: "dim" }, name ? "Welcome," : "Welcome to"), " ", name ? `${name}.` : "Frith."),
+        h("span", { class: "dim" }, name ? "Welcome," : "Welcome to"), " ", name || "Frith"),
       h("div", { class: "frith-def welcome-def", "aria-label": "Definition of Frith" },
         h("div", { class: "frith-def-head" },
           h("span", { class: "frith-def-word" }, "frith"),
           h("span", { class: "frith-def-phon" }, "/frɪθ/"),
           h("span", { class: "frith-def-pos" }, "noun · Old English")),
-        h("p", { class: "frith-def-gloss" }, "Peace, protection, sanctuary — a sheltered place of your own.")),
+        h("p", { class: "frith-def-gloss" }, "Peace, protection, sanctuary.")),
       h("p", { class: "welcome-lead", id: "welcomeLead" },
-        `Running ${cfg?.model || "Qwen 4"} privately on ${cfg?.host === "server" ? "this server" : "a Mac"}. It can search the web and read what you attach. A few more things it does:`),
+        `Running ${cfg?.model || "Qwen 4"} privately on ${cfg?.host === "server" ? "this server" : "this Mac"}. It can search the web and read attachments. Here is what else it can do:`),
       h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
         h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
         h("div", { class: "welcome-text" },

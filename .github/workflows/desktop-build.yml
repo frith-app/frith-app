@@ -9,6 +9,8 @@ on:
       - "install.ps1"
       - "setup_*.py"
       - "hwprobe.py"
+      - "scripts/bench_*"
+      - "gguf_header.py"
       - "catalog.json"
       - "frithctl.py"
   pull_request:
@@ -20,6 +22,8 @@ on:
       - "install.ps1"
       - "setup_*.py"
       - "hwprobe.py"
+      - "scripts/bench_*"
+      - "gguf_header.py"
       - "catalog.json"
       - "frithctl.py"
   workflow_dispatch:
@@ -51,6 +55,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
@@ -99,6 +106,16 @@ jobs:
         working-directory: desktop
         run: npx tauri build --bundles msi,nsis
 
+      # Runtime/size regression check (scripts/bench_desktop.py): gateway boot, FTS5
+      # search, setup wizard start + proxy overhead, hwprobe latency, setup_server RSS,
+      # shipped binary size. Loose "ci" ceilings in scripts/bench_baseline.json.
+      # Informational on Windows until it has a measured baseline.
+      - name: Benchmark regression check
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        env:
+          FRITH_DESKTOP_NO_PREWARM: "1"
+        run: python scripts/bench_desktop.py --platform ci --json bench-report.json
+
       - name: Upload test build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -111,4 +128,5 @@ jobs:
             desktop/src-tauri/target/release/bundle/appimage/*.AppImage
             desktop/src-tauri/target/release/bundle/msi/*.msi
             desktop/src-tauri/target/release/bundle/nsis/*.exe
+            bench-report.json
           if-no-files-found: warn

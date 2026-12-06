@@ -19,8 +19,13 @@ tauri-plugin-opener = "2"
 tauri-plugin-global-shortcut = "2"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-axum = { version = "0.8", features = ["ws", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "gzip", "brotli"] }
+# No "ws"/"macros": no WebSocket routes or #[debug_handler]/derive macros in src/.
+axum = "0.8"
+# "gzip": reqwest advertises Accept-Encoding and hands the gateway decoded bytes
+# (it also drops Content-Encoding, which the gateway never forwards), so JSON
+# over the tunnel is compressed and the SQLite write-through sees plain text.
+# "brotli" dropped: gzip covers it at ~20 KB less binary.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "gzip"] }
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 
 serde = { version = "1", features = ["derive"] }
@@ -34,7 +39,7 @@ sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
 mime_guess = "2"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 dirs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -48,3 +53,13 @@ http-body-util = "0.1"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+# "z" is ~1.1 MB smaller than 3 (opt-level "s" came out *larger* than 3 here).
+# panic stays "unwind": "abort" saves another ~2.3 MB raw / ~0.8 MB in the dmg,
+# but a panic in any tokio task (gateway handler, sync loop) would then kill
+# the whole app instead of one request.
+opt-level = "z"
+
+# SQLite is the hot path for offline search; the C build follows the package's
+# opt-level (cc-rs), and -Oz SQLite makes FTS5 queries ~40% slower.
+[profile.release.package.libsqlite3-sys]
+opt-level = 3

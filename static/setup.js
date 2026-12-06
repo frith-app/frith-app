@@ -126,7 +126,7 @@
   };
 
   let CHAT_MODELS = [
-    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, moe: true, vision: true, lora: true, kvKB: 20,
+    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, sizeParams: 55.4, moe: true, vision: true, lora: true, kvKB: 20,
       kv: { kvBytesPerToken: 20480, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 256, used: 8, expertFrac: 0.555, moeLayers: 41, leadingDense: 0 } },
       desc: "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter." },
     { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
@@ -323,7 +323,7 @@
 
   function llmParts(q) {
     const m = chatModel(), Q = QUANTS.find((x) => x.q === q) || QUANTS[3], local = localFor(q);
-    let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : (m.params * Q.bpw / 8);
+    let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : ((m.sizeParams || m.params) * Q.bpw / 8);
     let w = file;
     if (S.vision && m.vision) w += 0.9;
     if (S.lora && m.lora) w += 0.35;

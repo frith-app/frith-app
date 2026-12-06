@@ -35,8 +35,7 @@ npx tauri build --bundles app "$@"
 
 # Cargo's `strip = "symbols"` needs a working strip; if it silently did not run
 # (e.g. a toolchain without rust-objcopy), fall back to Apple's strip. -x keeps
-# the global symbols the dynamic linker needs. Re-sign afterwards, since
-# modifying the binary invalidates the ad-hoc/linker signature.
+# the global symbols the dynamic linker needs.
 BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 if nm "$BIN" 2>/dev/null | grep -q ' t '; then
   echo "==> binary still has local symbols; running strip -x"
@@ -44,11 +43,20 @@ if nm "$BIN" 2>/dev/null | grep -q ' t '; then
   strip -x "$BIN"
   after=$(stat -f%z "$BIN")
   echo "    $before -> $after bytes"
+fi
+
+# Without a signing identity Tauri leaves only the linker's ad-hoc signature on
+# the executable, which `codesign -v` rejects for the bundle (and Gatekeeper
+# reports as "damaged" once quarantined). Give the bundle a proper ad-hoc
+# signature; a real identity (APPLE_SIGNING_IDENTITY) is applied by Tauri itself.
+if ! codesign -v "$APP" 2>/dev/null; then
   if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
   else
+    echo "==> ad-hoc signing $APP"
     codesign --force --sign - "$APP"
   fi
+  codesign -v "$APP"
 fi
 
 echo "==> creating $DMG"

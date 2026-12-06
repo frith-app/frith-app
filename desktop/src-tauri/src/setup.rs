@@ -822,6 +822,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("static")).unwrap();
         std::fs::write(dir.join("static").join("setup.html"), "<html>wizard</html>").unwrap();
         std::fs::copy(root.join("install.sh"), dir.join("install.sh")).unwrap();
+        std::fs::copy(root.join("install.ps1"), dir.join("install.ps1")).unwrap();
+    }
+
+    fn bootstrap_script_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "install.ps1"
+        } else {
+            "install.sh"
+        }
     }
 
     #[test]
@@ -898,7 +907,7 @@ mod tests {
         assert_eq!(plan.wizard_dir, res.path().join("wizard"));
         assert_eq!(plan.static_dir, Some(res.path().join("static")));
         assert!(plan.needs_bootstrap);
-        assert_eq!(mgr.resolve_bootstrap_script(), Some(res.path().join("install.sh")));
+        assert_eq!(mgr.resolve_bootstrap_script(), Some(res.path().join(bootstrap_script_name())));
 
         // No resources and no checkout -> nothing to run without a bootstrap first.
         let bare = SetupManager::with_app_dir(None, Some(app_dir));

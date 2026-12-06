@@ -1,6 +1,7 @@
 """Tests for code_sandbox.py: settings, profile generation, and REAL enforcement on this machine
 (Seatbelt on macOS, bubblewrap on Linux; those tests skip where there is no backend).
 Run:  venv/bin/python -m unittest discover tests"""
+import json
 import os
 import socket
 import subprocess
@@ -17,6 +18,11 @@ import code_sandbox as cs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, "fixtures", "fake_acp_agent.py")
+
+
+def _relay_at(argv):
+    """Index of the in-sandbox relay's script in a wrapped bwrap argv (its run, not its --ro-bind)."""
+    return next(i for i, x in enumerate(argv[:-1]) if x == "/run/frith/relay.py" and argv[i + 1] == "relay")
 
 
 class Settings(unittest.TestCase):
@@ -141,6 +147,21 @@ class Profile(unittest.TestCase):
         p.network = "all"
         self.assertNotIn("--unshare-net", cs.bwrap_args(p))
 
+    def test_bwrap_relay_port(self):
+        """The in-sandbox relay listens on sandbox_port(): a model on a port below 1024 is moved up
+        (the relay has no capabilities, so it can't bind a low port); others keep their port."""
+        p = self.plan(os.path.join(self.root, "proj"))
+        p.relay = os.path.join(self.root, "relay.sock")
+        for model, inside in ((8081, "8081"), (80, "10080"), (443, "10443"), (1023, "11023"), (1024, "1024")):
+            p.ports = [model]
+            a = cs.wrap(["/bin/agent"], p, have="bwrap", relay_script="/x/code_sandbox.py")
+            i = _relay_at(a)
+            self.assertEqual(a[i + 1:i + 5], ["relay", inside, "/run/frith/model.sock", "--"])
+            self.assertEqual(a[-1], "/bin/agent")
+            self.assertEqual(a[a.index("--cap-drop") + 1], "ALL")      # still no capabilities for anything
+            self.assertNotIn("--cap-add", a)
+            self.assertIn("--unshare-net", a)
+
     def test_classify(self):
         self.assertEqual(cs.classify("sh: /Users/x/a: Operation not permitted"), "Blocked: outside this project")
         self.assertIn("git can't reach", cs.classify("fatal: unable to access 'https://github.com/a/b/': Could not "
@@ -154,6 +175,112 @@ class Profile(unittest.TestCase):
         bad = cs.git_identity("ana@x.com\n[core]\n\thooksPath = /tmp")
         self.assertNotIn("hooksPath", bad)
         self.assertEqual(bad.count("["), 1)
+
+
+class LowModelPort(unittest.TestCase):
+    """bwrap "model": a model URL on a port below 1024 (http://127.0.0.1/v1, https on 443)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.r = os.path.realpath(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def box(self, url="http://127.0.0.1/v1", have="bwrap", **sandbox):
+        return cs.Box(cs.settings({"code_sandbox": sandbox}), model_url=url, have=have)
+
+    def test_sandbox_port(self):
+        self.assertEqual([cs.sandbox_port(p) for p in (1, 80, 443, 1023, 1024, 8081, 65535)],
+                         [10001, 10080, 10443, 11023, 1024, 8081, 65535])
+
+    def test_model_url_inside(self):
+        b = self.box()
+        self.assertEqual(b.model_url_inside("http://127.0.0.1/v1"), "http://127.0.0.1:10080/v1")
+        self.assertEqual(b.model_url_inside("http://127.0.0.1:80/v1?x=1"), "http://127.0.0.1:10080/v1?x=1")
+        self.assertEqual(b.model_url_inside("http://127.0.0.1:8081/v1"), "http://127.0.0.1:8081/v1")  # not the model's
+        self.assertEqual(b.model_url_inside("https://api.example.com/v1"), "https://api.example.com/v1")
+        self.assertEqual(b.model_url_inside(""), "")
+        self.assertEqual(self.box("https://localhost/v1").model_url_inside("https://localhost/v1"),
+                         "https://localhost:10443/v1")
+        self.assertEqual(self.box("http://[::1]/v1").model_url_inside("http://u:p@[::1]/v1"),
+                         "http://u:p@[::1]:10080/v1")
+        high = "http://127.0.0.1:8081/v1"
+        self.assertEqual(self.box(high).model_url_inside(high), high)
+
+    def test_model_url_unchanged_without_the_relay(self):
+        """macOS (Seatbelt allows the real port), no sandbox, sandbox off, or a network tier without the relay."""
+        url = "http://127.0.0.1/v1"
+        for b in (self.box(have="seatbelt"), self.box(have=None), self.box(mode="off"), self.box(network="all"),
+                  self.box(network="off")):
+            self.assertEqual(b.model_url_inside(url), url)
+
+    def test_launch_moves_only_the_sandbox_side(self):
+        """The agent's relay listens on 10080 inside; Frith's host end still connects to the model's real port."""
+        b = self.box()
+        argv, plan, relay = b.launch(["/bin/agent"], self.r, self.r, self.r, os.path.join(self.r, "agents"),
+                                     relay_dir=os.path.join(self.r, "relay"))
+        try:
+            self.assertIsNotNone(relay)
+            self.assertEqual((plan.ports, relay.port), ([80], 80))
+            self.assertEqual(argv[_relay_at(argv) + 2], "10080")
+            self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")
+        finally:
+            if relay:
+                relay.close()
+
+    def _busy_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        self.addCleanup(s.close)
+        return s.getsockname()[1]
+
+    def test_relay_that_cannot_listen_says_so_plainly(self):
+        """The agent doesn't run, and the last stderr line (what the user sees) is plain language."""
+        port = self._busy_port()
+        r = subprocess.run([sys.executable, "-I", cs.__file__, "relay", str(port), os.path.join(self.r, "none.sock"),
+                            "--", "/bin/echo", "agent-ran"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, cs.RELAY_FAILED, r.stderr)
+        self.assertNotIn("agent-ran", r.stdout)
+        self.assertEqual(r.stderr.strip().splitlines(), [r.stderr.strip()])
+        self.assertTrue(r.stderr.startswith("The sandbox couldn't open its connection to the model"), r.stderr)
+        self.assertIn(f"port {port}", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def _adapter(self, box):
+        d = {"id": "fake-acp", "label": "Fake", "command": sys.executable, "args": ["-I", FAKE], "mode": "default",
+             "env": {"FAKE_URL": "{base_url}"}, "files": {"settings.json": {"baseUrl": "{base_url}"}},
+             "capabilities": {"resume": True}}
+        creds = lambda o: {"base_url": "http://127.0.0.1/v1", "api_key": "k", "model": "m"}  # noqa: E731
+        agent = code_acp.AcpAdapter(d, os.path.join(self.r, "state"), pool=code_acp.Pool(), credentials=creds,
+                                    sandbox=box)
+        self.addCleanup(agent.shutdown)
+        return agent
+
+    def test_agent_is_given_the_url_inside_the_sandbox(self):
+        """The agent's config (and env, args) get the moved port, so it talks to the relay."""
+        class Unwrapped(cs.Box):          # bwrap's decisions, but run the fake agent directly (no bwrap here)
+            def launch(self, argv, *a, **kw):
+                return list(argv), None, None
+        agent = self._adapter(Unwrapped(cs.settings({}), model_url="http://127.0.0.1/v1", have="bwrap"))
+        agent.open(self.r, owner="ana@x.com")
+        with open(os.path.join(agent.home("ana@x.com"), "settings.json")) as f:
+            self.assertEqual(json.load(f)["baseUrl"], "http://127.0.0.1:10080/v1")
+
+    def test_relay_failure_reaches_the_user_in_plain_words(self):
+        """Through AcpAdapter: starting the session fails with the relay's reason, not a bare agent error."""
+        port, script = self._busy_port(), cs.__file__
+
+        class BrokenRelay(cs.Box):
+            def launch(self, argv, *a, **kw):
+                relay = [sys.executable, "-I", script, "relay", str(port), "/nonexistent.sock", "--"]
+                return relay + list(argv), None, None
+        agent = self._adapter(BrokenRelay(cs.settings({}), have=None))
+        with self.assertRaises(Exception) as e:
+            agent.open(self.r, owner="ana@x.com")
+        self.assertIn("The sandbox couldn't open its connection to the model", str(e.exception))
+        self.assertNotIn("Traceback", str(e.exception))
 
 
 # ---------------------------------------------------------------- real enforcement
@@ -208,11 +335,17 @@ class RealEnforcement(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def sh(self, script, box=None):
+    def sh(self, script, box=None, host_port=None, edit=None):
+        """Runs script in the sandbox. host_port: where Frith's end of the model relay connects instead
+        of the model URL's port; edit(argv): changes the wrapped argv before it runs."""
         argv, plan, relay = (box or self.box).launch(["/bin/sh", "-c", script], self.proj, self.t, self.agent,
                                                      os.path.join(self.r, "agents"),
                                                      relay_dir=os.path.join(self.r, "relay"))
         self.assertIsNotNone(plan)
+        if relay and host_port:
+            relay.port = host_port
+        if edit:
+            edit(argv)
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.join(self.agent, "home"), "TMPDIR": self.t}
         try:
             return subprocess.run(argv, cwd=self.proj, env=env, capture_output=True, text=True, timeout=60)
@@ -299,9 +432,38 @@ class RealEnforcement(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "end")
 
     def test_required_mode_with_backend_runs(self):
-        # an unprivileged port: bwrap's in-sandbox model relay listens on it with every capability dropped
         box = cs.Box(cs.settings({"code_sandbox": {"mode": "required"}}), model_url=f"http://127.0.0.1:{self.model.port}/v1")
         self.assertEqual(self.sh("echo ok", box).stdout.strip(), "ok")
+
+    def test_low_model_port_bwrap(self):
+        """A model at http://127.0.0.1/v1 (port 80). The relay inside the sandbox has no capabilities, so it
+        listens on sandbox_port(80) and the agent is given that URL. Nothing here needs root: port 80 is
+        only bound (as 10080) inside the sandbox's own network namespace, and Frith's end of the relay is
+        pointed at the fake model's high port, standing in for a model server on 80."""
+        if HAVE != "bwrap":
+            self.skipTest("the in-sandbox model relay is bwrap (Linux) only")
+        box = cs.Box(cs.settings({"code_sandbox": {"mode": "required"}}), model_url="http://127.0.0.1/v1")
+        url = box.model_url_inside("http://127.0.0.1/v1")
+        self.assertEqual(url, f"http://127.0.0.1:{cs.LOW_PORT_OFFSET + 80}/v1")
+        r = self.sh(f"echo agent-ran; /usr/bin/curl -s -m 5 -o /dev/null -w '%{{http_code}}\\n' {url}", box,
+                    host_port=self.model.port)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["agent-ran", "200"], r.stderr)
+
+    def test_relay_on_a_low_port_fails_plainly_bwrap(self):
+        """Why the port moves, checked on the real sandbox: told to listen on 80 itself, the cap-less relay
+        can't, and the agent never runs; the reason is one plain line."""
+        if HAVE != "bwrap":
+            self.skipTest("the in-sandbox model relay is bwrap (Linux) only")
+        box = cs.Box(cs.settings({}), model_url="http://127.0.0.1/v1")
+
+        def unmoved(argv):
+            argv[_relay_at(argv) + 2] = "80"
+        r = self.sh("echo agent-ran", box, host_port=self.model.port, edit=unmoved)
+        self.assertEqual(r.returncode, cs.RELAY_FAILED, r.stderr)
+        self.assertNotIn("agent-ran", r.stdout)
+        self.assertTrue(r.stderr.strip().splitlines()[-1].startswith("The sandbox couldn't open its connection"),
+                        r.stderr)
 
 
 if __name__ == "__main__":

@@ -28,10 +28,11 @@
     <a href="#sessions" data-tab="sessions">Sessions</a>
     <a href="#activity" data-tab="activity">Activity</a>
     <a href="#telemetry" data-tab="telemetry">Requests</a>
+    <a href="#system" data-tab="system">System</a>
   </nav>
   <div class="strip-status">
   <span class="updated" id="updated" aria-live="polite"></span>
-  <label class="live-toggle" title="Refresh every 15 seconds">
+  <label class="live-toggle" title="Refresh every 15 seconds (System: every 5)">
     <input type="checkbox" id="live" checked aria-label="Refresh every 15 s">
     <span class="door" aria-hidden="true"></span>
     <span class="on-text" aria-hidden="true">Live</span><span class="off-text" aria-hidden="true">Paused</span>
@@ -159,6 +160,44 @@
     </article>
     <p class="ground-note c12">The request log keeps 30 days; activity, tokens and sessions keep a year.
       <a id="exportRequests" href="#">Download as CSV</a></p>
+  </section>
+  <section class="tab" data-panel="system" hidden>
+    <div class="kpis c12" id="sysTiles" data-skel="kpi:6"></div>
+    <article class="tile stage panel c12">
+      <header class="panel-head">
+        <h2>Processor and graphics</h2>
+        <div class="segmented" role="radiogroup" aria-label="History shown" id="sysWindow">
+          <button type="button" role="radio" data-w="900">15 min</button>
+          <button type="button" role="radio" data-w="3600">1 hour</button>
+          <button type="button" role="radio" data-w="21600">6 hours</button>
+          <button type="button" role="radio" data-w="86400">24 hours</button>
+        </div>
+      </header>
+      <div class="chart tall" id="cpuChart" data-skel="chart"></div>
+    </article>
+    <article class="tile panel c6">
+      <header class="panel-head"><h2>Memory</h2><span class="hint" id="memHint"></span></header>
+      <div class="chart" id="memChart" data-skel="chart"></div>
+      <div class="sys-break" id="memBreak"></div>
+    </article>
+    <article class="tile panel c6">
+      <header class="panel-head"><h2>Network</h2><span class="hint" id="netHint"></span></header>
+      <div class="chart" id="netChart" data-skel="chart"></div>
+      <ul class="rows sys-rows" id="netIfs"></ul>
+    </article>
+    <article class="tile panel c6">
+      <header class="panel-head"><h2>Disks</h2></header>
+      <div id="disks" data-skel="bars:2"></div>
+      <div class="chart short" id="ioChart"></div>
+    </article>
+    <article class="tile panel c6">
+      <header class="panel-head"><h2>This computer</h2></header>
+      <dl class="facts" id="hostFacts" data-skel="rows:6"></dl>
+    </article>
+    <p class="ground-note c12">Read from this computer every 5 seconds while this tab is open and every 30 seconds otherwise.
+      History is kept in memory for 24 hours and starts again when the web UI restarts.
+      Memory “used” counts apps, wired and compressed memory, the way Activity Monitor does; files the system keeps
+      cached (model weights read from disk among them) are shown apart.</p>
   </section>
 </main>
 

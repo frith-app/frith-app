@@ -182,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 master = read_master_key(cfg["api_key_path"])
             except OSError:
-                return self._error(502, "The model server's key is missing on the Mac.", anthropic=anthropic)
+                return self._error(502, "The model server's key is missing on the host.", anthropic=anthropic)
         if self.command == "POST" and getattr(self.server, "tele", None) and path.startswith("/v1/"):
             self._meter = {"t0": time.time(), "model": None, "path": path, "tokens": None}
         if body and self.command == "POST":
@@ -320,6 +320,13 @@ def make_server(host, port, cfg):
 
 def main():
     cfg = load_config()
+    key_path = os.path.expanduser(cfg["api_key_path"])
+    try:
+        read_master_key(key_path)
+    except OSError:
+        d = os.path.dirname(key_path) or "~/.config/frith"
+        sys.exit(f"Missing llama-server API key at {key_path}. "
+                 f"Create one with: mkdir -p {d} && openssl rand -hex 32 > {key_path} && chmod 600 {key_path}")
     httpd = make_server(cfg["listen"], cfg["port"], cfg)
     httpd.tele = telemetry.get(cfg.get("telemetry_db"))
     httpd.keys = api_keys.KeyFile(os.path.expanduser(cfg["keys_path"]) if cfg.get("keys_path") else api_keys.PATH)

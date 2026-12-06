@@ -12,6 +12,8 @@ import os
 import re
 import shlex
 
+import hostos
+
 # Inside a project, writes here can run code later (git hooks), grant a coding agent new
 # permissions (workspace settings, MCP servers) or add skills with their own allowed tools and
 # hooks, so they always ask - at any depth and in any letter case (APFS ignores case). Every
@@ -252,8 +254,9 @@ def check_project(path, home):
     except ValueError:
         return "Projects must be inside your home folder."
     first = os.path.relpath(real, home).split(os.sep)[0]
-    if first.casefold() == "library" or first.startswith("."):
-        return "Folders in Library or hidden folders can't be projects."
+    if first.startswith(".") or (hostos.IS_MAC and first.casefold() == "library"):
+        return ("Folders in Library or hidden folders can't be projects."
+                if hostos.IS_MAC else "Hidden folders can't be projects.")
     if not os.path.isdir(real):
         return "That folder doesn't exist."
     return None
@@ -289,12 +292,13 @@ def max_mode(email, cfg, admin):
         m = cfg.get("code_max_mode", "full")
     return m if m in MODES else "manual"
 
-# commands auto mode never runs by itself: they reach other machines, change the Mac's
+# commands auto mode never runs by itself: they reach other machines, change the host's
 # settings, run code that can't be seen here, or need root
-_RISKY_CMDS = {"sudo", "su", "doas", "osascript", "launchctl", "defaults", "security", "ssh", "scp", "sftp",
-               "rsync", "crontab", "shutdown", "reboot", "halt", "diskutil", "dd", "mkfs", "chown", "killall",
-               "pkill", "kill", "open", "eval", "source", ".", "exec", "nohup", "xattr", "spctl", "csrutil",
-               "networksetup", "systemsetup", "pmset", "tccutil", "sqlite3", "nc", "ncat", "telnet", "ftp"}
+_RISKY_CMDS = {"sudo", "su", "doas", "pkexec", "osascript", "launchctl", "defaults", "security", "ssh", "scp", "sftp",
+               "rsync", "crontab", "at", "shutdown", "reboot", "halt", "diskutil", "dd", "mkfs", "chown", "killall",
+               "pkill", "kill", "open", "xdg-open", "gio", "gsettings", "dconf", "eval", "source", ".", "exec",
+               "nohup", "setsid", "xattr", "spctl", "csrutil", "networksetup", "systemsetup", "pmset", "tccutil",
+               "systemctl", "systemd-run", "loginctl", "busctl", "nmcli", "sqlite3", "nc", "ncat", "telnet", "ftp"}
 _SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
 _SAFE_ABS = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp", "/private/tmp")
 

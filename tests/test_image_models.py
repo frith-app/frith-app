@@ -130,6 +130,20 @@ class Models(unittest.TestCase):
         self.assertEqual(g["unet"]["inputs"]["unet_name"], "flux-2-klein-9b-fp8.safetensors")
         self.assertEqual(g["clip"]["inputs"]["type"], "flux2")
 
+    def test_warm_defaults_off_without_drawthings_on_comfy(self):
+        self.install_wai()
+        svc = imagegen.Service.__new__(imagegen.Service)
+        svc.jobs, svc.current, svc.loaded, svc.loaded_model, svc.last_activity = [], None, False, None, 0
+        svc.cond = imagegen.threading.Condition()
+        with mock.patch.object(imagegen, "dt_cli", return_value=None), \
+                mock.patch.object(imagegen.threading, "Thread") as th:
+            with mock.patch.dict(imagegen.CFG, {"warm": None}):
+                self.assertFalse(svc.warm("wai-illustrious-17"))
+                th.assert_not_called()
+            with mock.patch.dict(imagegen.CFG, {"warm": True}):
+                self.assertTrue(svc.warm("wai-illustrious-17"))
+                th.assert_called_once()
+
     def test_config_adds_and_overrides_models(self):
         self.install_wai()
         with mock.patch.dict(imagegen.CFG, {"models": {

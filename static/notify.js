@@ -93,7 +93,7 @@
     if (open && mode) setDot(open, summary(list, { except: viewing[list] }), list === "code" ? "Code session" : "chat");
   }
 
-  const LABEL = { waiting: "needs your OK", running: "is working", done: "has finished", error: "stopped with an error" };
+  const LABEL = { waiting: "needs approval", running: "is working", done: "has finished", error: "stopped with an error" };
   function setDot(host, m, what) {
     let dot = host.querySelector(":scope > .act-dot");
     if (!m) { dot?.remove(); return; }
@@ -176,7 +176,7 @@
     card.dataset.state = it.state;
     const kind = kindOf(it.key);
     const title = it.title || (kind === "chat" ? "A chat" : kind === "image" ? "Image" : "A Code session");
-    const ask = it.state === "waiting" ? String(it.body || "").replace(/^Needs your OK\.\s*/, "") : String(it.body || "");
+    const ask = it.state === "waiting" ? String(it.body || "").replace(/^(?:Needs your OK|Approval needed)\.\s*/, "") : String(it.body || "");
     // a small mark in the state's colour, then what it is and what happened, then Open and close
     const lead = document.createElement("span");
     lead.className = "notice-mark";
@@ -325,7 +325,7 @@
     strong.textContent = "Turn on notifications?";
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    sub.textContent = "Hear when Frith needs your OK or finishes, even with the app closed.";
+    sub.textContent = "Get notified when Frith needs approval or finishes a task, even when the app is closed.";
     text.append(strong, " ", sub);
     const later = document.createElement("button");
     later.type = "button"; later.className = "notice-btn"; later.textContent = "Not now";

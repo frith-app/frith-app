@@ -25,6 +25,7 @@
     <a href="#overview" data-tab="overview">Overview</a>
     <a href="#usage" data-tab="usage">Tokens</a>
     <a href="#people" data-tab="people">People</a>
+    <a href="#users" data-tab="users" id="usersTab" hidden>Users</a>
     <a href="#sessions" data-tab="sessions">Sessions</a>
     <a href="#activity" data-tab="activity">Activity</a>
     <a href="#telemetry" data-tab="telemetry">Requests</a>
@@ -101,8 +102,8 @@
     <article class="tile panel c6 span-rows"><header class="panel-head"><h2>By account</h2></header><div id="byOwner" data-skel="bars:4"></div></article>
     <article class="tile panel c6"><header class="panel-head"><h2>By source</h2></header><div id="bySource" data-skel="bars:3"></div></article>
     <article class="tile panel c6"><header class="panel-head"><h2>By model name</h2></header><div id="byModel" data-skel="bars:1"></div></article>
-    <p class="ground-note c12">Chat counts replies in the web app (each tool round is one model call). Code is Qwen Code on this Mac
-      and API is the public model API, both measured at the API proxy, so they have no account.
+    <p class="ground-note c12">Chat counts replies in the web app (each tool round is one model call). Code is Qwen Code on this server,
+      and API is the public model API—both measured at the API proxy, so they have no account.
       Helpers are chat titles and the image skill's prompt writer.
       <a id="exportUsage" href="#">Download as CSV</a></p>
   </section>
@@ -130,8 +131,35 @@
       </header>
       <div class="table-wrap" id="sessionsTable" data-skel="table:8"></div>
     </article>
-    <p class="ground-note c12">A session is one Cloudflare Access sign-in in one browser. “Connected” means seen in the last
+    <p class="ground-note c12">A session is one sign-in in one browser. “Connected” means seen in the last
       2½ minutes (the app checks in every minute while it's open). <a id="exportSessions" href="#">Download as CSV</a></p>
+  </section>
+
+  <section class="tab" data-panel="users" hidden>
+    <article class="tile panel c12">
+      <header class="panel-head">
+        <h2>Accounts</h2>
+        <span class="hint" id="usersSummary"></span>
+      </header>
+      <div class="auth-notice" id="authNotice" role="status" hidden></div>
+      <div class="table-wrap" id="authUsersTable" data-skel="table:4"></div>
+    </article>
+
+    <article class="tile panel c7">
+      <header class="panel-head">
+        <h2>Whitelist &amp; invites</h2>
+        <span class="hint">Pre-approve emails or generate one-time invite links.</span>
+      </header>
+      <div class="auth-stack" id="authOnboarding"></div>
+    </article>
+
+    <article class="tile panel c5">
+      <header class="panel-head">
+        <h2>Access &amp; SSO</h2>
+        <span class="hint">Changes take effect immediately.</span>
+      </header>
+      <div class="auth-stack" id="authConfigBox"></div>
+    </article>
   </section>
 
   <section class="tab" data-panel="activity" hidden>
@@ -158,7 +186,7 @@
       <header class="panel-head"><h2>Routes</h2><span class="hint">Time is how long the server took to answer; streams are left out.</span></header>
       <div class="table-wrap" id="routesTable" data-skel="table:8"></div>
     </article>
-    <p class="ground-note c12">The request log keeps 30 days; activity, tokens and sessions keep a year.
+    <p class="ground-note c12">The request log keeps 30 days; activity, tokens, and sessions keep a year.
       <a id="exportRequests" href="#">Download as CSV</a></p>
   </section>
   <section class="tab" data-panel="system" hidden>
@@ -196,8 +224,7 @@
     </article>
     <p class="ground-note c12">Read from this computer every 5 seconds while this tab is open and every 30 seconds otherwise.
       History is kept in memory for 24 hours and starts again when the web UI restarts.
-      Memory “used” counts apps, wired and compressed memory, the way Activity Monitor does; files the system keeps
-      cached (model weights read from disk among them) are shown apart.</p>
+      <span id="memNote">Memory “used” excludes files the system keeps cached (model weights read from disk among them), which are shown apart.</span></p>
   </section>
 </main>
 

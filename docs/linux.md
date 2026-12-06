@@ -18,19 +18,34 @@ Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included
 
 - **NVIDIA (CUDA):** install the proprietary NVIDIA driver and the CUDA toolkit (`nvidia-smi` should show your
   GPU). PyTorch and ComfyUI use standard CUDA wheels.
-- **AMD — Vulkan** needs only Mesa's RADV driver, which Ubuntu ships. Check with `vulkaninfo --summary` from the
-  `vulkan-tools` package.
-- **AMD — ROCm** is AMD's compute stack. It's also what PyTorch and ComfyUI need on AMD GPUs. Install it from AMD's docs
-  ([Radeon on ROCm](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/)), checking the
-  compatibility matrix for your Ubuntu release. Then add your user to the `render` and `video` groups and
-  log in again.
+- **AMD (Vulkan and ROCm):** add your user to the `render` and `video` groups, then log out and back in:
+  ```bash
+  sudo usermod -aG render,video $USER
+  ```
+  (This is required for **both** Vulkan and ROCm: when systemd starts `frith-server` at boot via
+  `enable-linger` before anyone logs in, `/dev/dri/renderD*` is only accessible to the `render` group.)
+  - **Vulkan** needs only Mesa's RADV driver, which Ubuntu ships. Check with `vulkaninfo --summary` from the
+    `vulkan-tools` package.
+  - **ROCm** is AMD's compute stack, and what PyTorch and ComfyUI need on AMD GPUs. Install it from AMD's docs
+    ([Radeon on ROCm](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/)), checking the
+    compatibility matrix for your Ubuntu release.
 
 On AMD, you'll need ROCm anyway if you want image generation.
 
 ## 2. llama-server
 
-Build llama.cpp for your GPU (CUDA, Vulkan, or ROCm/HIP; on AMD, compare Vulkan and ROCm with `llama-bench`
-on your model):
+Install the build tools and clone llama.cpp (Vulkan builds need `libvulkan-dev` and `glslc`; CUDA builds need
+the CUDA toolkit `nvcc`; ROCm/HIP builds need ROCm installed first):
+
+```bash
+sudo apt install build-essential cmake git libvulkan-dev glslc libcurl4-openssl-dev
+```
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp && cd ~/llama.cpp
+```
+
+Build llama.cpp for your GPU (on AMD, compare Vulkan and ROCm with `llama-bench` on your model):
 
 ```bash
 # NVIDIA (CUDA)
@@ -98,20 +113,28 @@ git clone https://github.com/TigerFeng37/frith-app.git ~/.local/share/frith-app 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open
 <http://127.0.0.1:8090>.
 
+**Reaching a headless box.** Keep `"listen": "127.0.0.1"` in `webui.json` and connect over an SSH tunnel
+(`ssh -L 8090:127.0.0.1:8090 your-host`), Tailscale, Cloudflare Access, or Frith's built-in auth. Frith
+refuses to bind a non-loopback address without authentication (every visitor would be an admin with Code mode
+and local stdio MCP access) unless you explicitly set `"allow_open_admin": true` in `webui.json`.
+
 ## 4. Services (systemd)
 
 User units replace the launchd agents. `deploy/systemd/` has one per service, written for the repo at
-`~/.local/share/frith-app`:
+`~/.local/share/frith-app` and config in `~/.config/frith`:
 
 | Unit | Runs | Needs |
 |---|---|---|
 | `frith-server.service` | llama-server on :8080 | `~/.config/frith/llama-server.env` (copy `llama-server.env.example`) |
 | `frith-app.service` | `server.py` on :8090 | the venv from step 3 |
-| `frith-apiproxy.service` | `api_proxy.py` on :8081 (optional) | `~/.config/frith/api-proxy.json` |
+| `frith-apiproxy.service` | `api_proxy.py` on :8081 (optional; needed for Code mode) | `~/.config/frith/api-proxy.json` (optional; has defaults) |
 | `frith-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
 | `comfyui.service` | ComfyUI on :8188 (optional) | ComfyUI in `~/ComfyUI` with its own venv ([section 6](#6-image-generation)) |
 
-Copy the units and the llama-server settings, then fill in the paths in `llama-server.env`:
+Stop the manual `llama-server` and `server.py` from sections 2–3 before enabling the units (otherwise the
+units will crash-loop with "address already in use"). Copy the units and the llama-server settings, then fill
+in the paths in `llama-server.env` (add `--mmproj /path/to/mmproj.gguf` to `EXTRA_ARGS` if you want image
+input):
 
 ```bash
 mkdir -p ~/.config/systemd/user && cp ~/.local/share/frith-app/deploy/systemd/*.service ~/.config/systemd/user/
@@ -157,19 +180,29 @@ the LLM plus one image model fitting together.
 **ComfyUI.** Clone ComfyUI into `~/ComfyUI`, create a venv at `~/ComfyUI/venv`, install PyTorch for your GPU
 (CUDA on NVIDIA, or follow AMD's guide for ROCm: [ComfyUI on Radeon RX 9000](https://rocm.blogs.amd.com/artificial-intelligence/comfyui-radeon-9000/README.html)
 or the [ROCm ComfyUI docs](https://rocm.docs.amd.com/projects/comfyui/en/latest/)), then install ComfyUI's
-`requirements.txt`. Run it on `127.0.0.1:8188`, and point its `extra_model_paths.yaml` at the shared models
-folder (`~/ComfyUI-Shared/models`, see the README).
+`requirements.txt`. Enable and start the ComfyUI user unit:
+
+```bash
+systemctl --user enable --now comfyui
+```
+
+`comfyui.service` starts ComfyUI on `127.0.0.1:8188` with `--base-directory ~/ComfyUI-Shared --preview-method taesd --preview-size 512`,
+so its models, temp, and output folders match Frith automatically without `extra_model_paths.yaml`. (If you
+run ComfyUI yourself without `--base-directory`, set every folder type in `extra_model_paths.yaml`:
+`checkpoints`, `vae`, `loras`, `diffusion_models`, `text_encoders`, and `vae_approx`.)
+
+For live step-by-step previews in Image mode, download the TAESD decoders (`taesdxl_decoder.pth` for SDXL,
+`taef2_decoder.pth` for FLUX.2) into `~/ComfyUI-Shared/models/vae_approx/`.
 
 **SDXL / SD 1.5** use the ComfyUI path that macOS uses too, so they need no changes. Drop any `.safetensors`
 checkpoint into `~/ComfyUI-Shared/models/checkpoints/` and it will appear automatically using its baked-in VAE
 (putting `sdxl-vae-fp16-fix.safetensors` in `~/ComfyUI-Shared/models/vae/` is optional, and recommended if a
 checkpoint produces NaN/black images in fp16). An SDXL checkpoint needs about 7–9 GB of VRAM while it renders.
 
-**FLUX.2 klein 9B.** Drop the ComfyUI `.safetensors` files into `~/ComfyUI-Shared/models/`:
+**FLUX.2 klein 9B.** Download the `.safetensors` files into `~/ComfyUI-Shared/models/`:
 
-- `diffusion_models/flux-2-klein-9b-fp8.safetensors`
-- `text_encoders/qwen_3_8b_fp8mixed.safetensors`
-- `vae/flux2-vae.safetensors`
+- `diffusion_models/flux-2-klein-9b-fp8.safetensors` from [black-forest-labs/FLUX.2-klein-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8) *(gated on Hugging Face — accept the license and sign in with a Hugging Face token)*
+- `text_encoders/qwen_3_8b_fp8mixed.safetensors` and `vae/flux2-vae.safetensors` from [Comfy-Org/Flux-2-Klein-9B](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B)
 
 Frith detects them and runs FLUX.2 klein through ComfyUI automatically (no `imagegen.json` needed). To use
 different filenames or quants (for example bf16), override `"files"` in `~/.config/frith/imagegen.json`:
@@ -192,8 +225,8 @@ Use an fp8 transformer if VRAM is tight; ComfyUI offloads the text encoder to sy
 full bf16 model needs ~26 GB, so it only fits next to a small LLM. FLUX.2 [klein] 9B is under a non-commercial
 license.
 
-**Krea 2 Turbo.** Drop the Comfy-Org Krea 2 `.safetensors` files
-([Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2)) into `~/ComfyUI-Shared/models/`:
+**Krea 2 Turbo.** Download the Comfy-Org Krea 2 `.safetensors` files from
+[Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2) into `~/ComfyUI-Shared/models/`:
 
 - `diffusion_models/krea2_turbo_fp8_scaled.safetensors`
 - `text_encoders/qwen3vl_4b_fp8_scaled.safetensors`
@@ -208,16 +241,18 @@ Krea 2 Turbo is under the Krea 2 Community License.
 
 ## 7. Code mode
 
-Qwen Code runs on Linux. Install Node.js 20+ (Ubuntu 24.04's apt `nodejs` is 18, which is too old; install via
-`nvm`, NodeSource, or similar — `deploy/frith-code.sh` automatically picks up `nvm`, `fnm`, `volta`, `mise`,
-and `asdf` on `PATH`), then install Qwen Code into its own folder:
+Qwen Code runs on Linux. Install Node.js 20+ via `nvm` or NodeSource (Ubuntu 24.04's apt `nodejs` is 18, which
+is too old, and **avoid the `snap` package** — snap binaries cannot run inside the `bubblewrap` sandbox).
+`deploy/frith-code.sh`, `qwen-acp`, and stdio MCP servers automatically pick up `nvm` (default alias or
+newest), `fnm`, `volta`, `mise`, `asdf`, and `~/.local/bin` on `PATH`. Then install Qwen Code into its own
+folder:
 
 ```bash
 npm install --prefix ~/.local/share/qwen-code @qwen-code/qwen-code
 ```
 
 Create the daemon's bearer token and point Qwen Code's `~/.config/qwen-code/settings.json` at Frith's model
-API (`127.0.0.1:8081/v1` if running `frith-apiproxy`, or `127.0.0.1:8080/v1` for `llama-server` directly;
+API (`127.0.0.1:8081/v1` via `frith-apiproxy`, or `127.0.0.1:8080/v1` for `llama-server` directly;
 `deploy/frith-code.sh` exports `FRITH_MODEL_KEY` from `~/.config/frith/api-key`):
 
 ```bash
@@ -236,11 +271,12 @@ mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/serve
 }
 ```
 
-Then start the unit. `deploy/frith-code.sh` (what `frith-code.service` runs) reads
-`~/.config/qwen-code/projects.json` and passes each project to `qwen serve` as a `--workspace`:
+Enable the API proxy (on `:8081`, used by both Qwen Code and `qwen-acp`) and the Qwen Code daemon.
+`deploy/frith-code.sh` (what `frith-code.service` runs) reads `~/.config/qwen-code/projects.json` and passes
+each project to `qwen serve` as a `--workspace`:
 
 ```bash
-systemctl --user enable --now frith-code
+systemctl --user enable --now frith-apiproxy frith-code
 ```
 
 On Linux the web UI:
@@ -259,7 +295,7 @@ sudo apt install bubblewrap
 
 Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor by default, which causes `bwrap` to fail
 with `setting up uid map: Permission denied` (leaving agents unprotected, or refusing to start under
-`code_sandbox.mode: "required"`). Grant `bwrap` an AppArmor profile:
+`code_sandbox.mode: "required"`). Grant `bwrap` an AppArmor profile and restart Frith:
 
 ```bash
 sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
@@ -272,6 +308,7 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 }
 EOF
 sudo systemctl reload apparmor
+systemctl --user restart frith-app
 ```
 
 Check that Frith sees the sandbox:

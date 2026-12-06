@@ -18,9 +18,47 @@ jobs:
       - name: Bubblewrap, so the Code sandbox tests really run
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if command -v apparmor_parser >/dev/null 2>&1 && [ -d /etc/apparmor.d ]; then
+            sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          EOF
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          else
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
       - run: python -m unittest discover tests -v
       - name: Shell scripts parse
         run: bash -n deploy/frith-code.sh
       - name: systemd units are valid
-        run: systemd-analyze --user verify deploy/systemd/*.service || true
+        run: |
+          mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/frith" \
+                   "$HOME/.local/share/frith-app/venv/bin" "$HOME/.local/share/frith-app/deploy" \
+                   "$HOME/ComfyUI/venv/bin"
+          cp deploy/systemd/*.service "$HOME/.config/systemd/user/"
+          cp deploy/systemd/llama-server.env.example "$HOME/.config/frith/llama-server.env"
+          ln -sf "$(which python)" "$HOME/.local/share/frith-app/venv/bin/python"
+          ln -sf "$(which python)" "$HOME/ComfyUI/venv/bin/python"
+          cp deploy/frith-code.sh "$HOME/.local/share/frith-app/deploy/frith-code.sh"
+          chmod +x "$HOME/.local/share/frith-app/deploy/frith-code.sh"
+          systemd-analyze verify --man=no "$HOME/.config/systemd/user"/*.service
+      - name: Smoke test server.py
+        run: |
+          TMP_CFG=$(mktemp -d)
+          openssl rand -hex 32 > "$TMP_CFG/api-key"
+          chmod 600 "$TMP_CFG/api-key"
+          FRITH_CONFIG_DIR="$TMP_CFG" python server.py &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true; rm -rf "$TMP_CFG"' EXIT
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8090/api/config >/dev/null && break
+            sleep 0.2
+          done
+          curl -sf http://127.0.0.1:8090/ >/dev/null
+          curl -sf http://127.0.0.1:8090/app.js >/dev/null
+          curl -sf http://127.0.0.1:8090/api/config >/dev/null

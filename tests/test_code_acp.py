@@ -168,7 +168,7 @@ class Permissions(Base):
         self.assertEqual(self.text(s).count("outcome:cancelled"), 2)    # never "aa", never "ra"
         notices = [f["text"] for f in s.frames if f["type"] == "notice"]
         self.assertEqual(len(notices), 2)
-        self.assertIn("only offered to allow it from now on", notices[0])
+        self.assertIn("only offered permanent approval", notices[0])
         self.assertNotIn("permission", self.types(s))
 
     def test_cancel_answers_waiting_requests(self):

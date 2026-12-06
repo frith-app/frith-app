@@ -47,7 +47,7 @@
     let b = link.querySelector(".learn-badge");
     const skills = list.filter((p) => p.kind === "skill").length;
     const what = skills === total ? (total === 1 ? "skill" : "skills") : skills ? "suggestions" : total === 1 ? "note" : "notes";
-    const label = total ? `${total} ${what} waiting for your OK` : "";
+    const label = total ? `${total} ${what} pending review` : "";
     if (!total) { b?.remove(); link.removeAttribute("aria-label"); link.removeAttribute("title"); }
     else {
       if (!b) { b = el("span", "learn-badge"); b.setAttribute("aria-hidden", "true"); link.append(b); }
@@ -116,7 +116,7 @@
     const acts = el("div", "btn-row learn-acts");
     box.append(acts, err);
     const button = (cls, label, fn) => { const b = el("button", cls + " small", label); b.type = "button"; b.onclick = fn; return b; };
-    const fail = (e) => { err.textContent = e.message || "That didn't work. Try again."; err.hidden = false; };
+    const fail = (e) => { err.textContent = e.message || "Request failed. Try again."; err.hidden = false; };
     const busy = (on) => { for (const b of acts.querySelectorAll("button")) b.disabled = on; box.setAttribute("aria-busy", String(on)); };
 
     async function yes(edited) {
@@ -197,7 +197,7 @@
     const acts = el("div", "btn-row learn-acts");
     box.append(acts, err);
     const busy = (on) => { for (const b of acts.querySelectorAll("button")) b.disabled = on; box.setAttribute("aria-busy", String(on)); };
-    const fail = (e) => { err.textContent = e.message || "That didn't work. Try again."; err.hidden = false; };
+    const fail = (e) => { err.textContent = e.message || "Request failed. Try again."; err.hidden = false; };
     const button = (cls, label, fn) => { const b = el("button", cls + " small", label); b.type = "button"; b.onclick = fn; return b; };
     acts.append(
       button("btn-primary", command ? "Add command" : "Add skill", async () => {
@@ -223,11 +223,11 @@
     const a = answered.get(p.id) || {};
     if (p.kind === "skill") {
       const name = p.payload?.name || "The skill";
-      line.append(el("span", null, status === "dismissed" ? `Okay, ${name} wasn't added.` : `Added ${name}. It's on in Connectors; type / to use it.`));
+      line.append(el("span", null, status === "dismissed" ? `${name} wasn't added.` : `Added ${name}. Enabled in Connectors; type / to use it.`));
       if (focus) queueMicrotask(() => { if (line.isConnected && document.activeElement === document.body) line.focus({ preventScroll: true }); });
       return line;
     }
-    const msg = el("span", null, status === "dismissed" ? (forget ? "Okay, kept it." : "Okay, not saved.")
+    const msg = el("span", null, status === "dismissed" ? (forget ? "Kept." : "Not saved.")
       : a.usedNow ? "Frith will use it from your next message in this chat."
       : forget ? "Forgotten. New chats won't see it." : "Saved. Frith will use it in new chats.");
     line.append(msg);

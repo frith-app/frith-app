@@ -37,7 +37,7 @@ FIELDS = ("t", "cpu", "gpu", "mem", "rx", "tx", "read", "write")
 # interfaces that carry no traffic of their own (loopback, VPN tunnels, bridges, AirDrop, containers)
 VIRTUAL_IF = re.compile(r"^(lo|utun|awdl|llw|bridge|gif|stf|anpi|ap\d|veth|docker|br-|virbr|vnet|tun|tap|wg|tailscale|zt|cni|flannel|cali|kube)")
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs", "vfat", "exfat", "ntfs",
-           "ntfs3", "fuseblk", "apfs", "hfs", "nfs", "nfs4", "cifs", "smb3", "bcachefs"}
+           "ntfs3", "fuseblk", "apfs", "hfs", "bcachefs"}
 
 
 def _run(args, timeout=3):
@@ -156,6 +156,28 @@ def parse_nvidia(text):
     return gpus
 
 
+def _drm_gpu_name(dev_dir):
+    """Best readable name for a Linux DRM GPU from sysfs (product_name, else vendor/device PCI ID)."""
+    try:
+        with open(os.path.join(dev_dir, "product_name")) as f:
+            name = f.read().strip()
+        if name:
+            return name
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(dev_dir, "vendor")) as f:
+            vendor = f.read().strip().lower()
+        with open(os.path.join(dev_dir, "device")) as f:
+            device = f.read().strip().lower()
+        if vendor and device:
+            brand = {"0x1002": "AMD GPU", "0x10de": "NVIDIA GPU", "0x8086": "Intel GPU"}.get(vendor)
+            return f"{brand} ({device})" if brand else f"GPU ({vendor}:{device})"
+    except OSError:
+        pass
+    return "GPU"
+
+
 def gpus():
     if hostos.IS_MAC:
         return parse_ioreg_gpu(_run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]))
@@ -177,7 +199,7 @@ def gpus():
                 util = int(f.read().strip())
         except (OSError, ValueError):
             continue
-        g = {"name": "GPU", "util": util, "cores": None, "mem_alloc": None, "mem_used": None, "mem_total": None}
+        g = {"name": _drm_gpu_name(d), "util": util, "cores": None, "mem_alloc": None, "mem_used": None, "mem_total": None}
         for k, fn in (("mem_used", "mem_info_vram_used"), ("mem_total", "mem_info_vram_total")):
             try:
                 with open(os.path.join(d, fn)) as f:
@@ -281,21 +303,29 @@ def mounts():
     try:
         with open("/proc/mounts") as f:
             for line in f:
-                dev, mp, fs = line.split()[:3]
-                if fs in REAL_FS and not mp.startswith(("/snap/", "/boot/efi", "/var/lib/docker")):
-                    out.append((mp.replace("\\040", " "), "System" if mp == "/" else os.path.basename(mp) or mp))
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                _, mp, fs = parts[:3]
+                mp = mp.replace("\\040", " ")
+                if fs in REAL_FS and mp != "/boot" and not mp.startswith(("/boot/", "/snap/", "/var/lib/docker")):
+                    out.append((mp, "System" if mp == "/" else os.path.basename(mp) or mp))
     except OSError:
-        out = [("/", "System")]
-    return out
+        pass
+    return out or [("/", "System")]
 
 
 def disks(paths=None):
     """Space on each volume; `paths` {role: path} marks which volume holds what (app data, images)."""
-    seen, out = set(), []
-    roles = {}
+    seen, out, devs = set(), [], []
+    roles_by_dev = {}
+    role_paths = {}
     for role, p in (paths or {}).items():
         try:
-            roles.setdefault(os.stat(p).st_dev, []).append(role)
+            real = os.path.realpath(p)
+            dev = os.stat(real).st_dev
+            roles_by_dev.setdefault(dev, []).append(role)
+            role_paths[role] = real
         except OSError:
             pass
     for mp, label in mounts():
@@ -305,12 +335,28 @@ def disks(paths=None):
         except OSError:
             continue
         total = st.f_blocks * st.f_frsize
-        if not total or dev in seen:
+        fsid = getattr(st, "f_fsid", 0) if hostos.IS_LINUX else 0
+        key = ("fsid", fsid) if fsid else ("dev", dev)
+        if not total or key in seen:
             continue
-        seen.add(dev)
+        seen.add(key)
         free = st.f_bavail * st.f_frsize
         out.append({"mount": mp, "label": label, "total": total, "free": free,
-                    "used": max(0, total - free), "holds": roles.get(dev, [])})
+                    "used": max(0, total - free), "holds": list(roles_by_dev.get(dev, []))})
+        devs.append((dev, os.path.realpath(mp)))
+    # If a data path's st_dev didn't match any listed mount (e.g. btrfs subvolume, overlay container),
+    # mark the closest parent mount so "holds" is never silently dropped.
+    assigned = {r for d in out for r in d["holds"]}
+    for role, real in role_paths.items():
+        if role in assigned or not out:
+            continue
+        best = None
+        for idx, (_, mp_real) in enumerate(devs):
+            if real == mp_real or mp_real == "/" or real.startswith(mp_real.rstrip("/") + "/"):
+                if best is None or len(mp_real) > len(devs[best][1]):
+                    best = idx
+        if best is not None:
+            out[best]["holds"].append(role)
     # on macOS every APFS volume of the boot container shares one pool: show it once
     return out
 

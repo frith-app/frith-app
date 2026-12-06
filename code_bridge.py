@@ -197,8 +197,8 @@ class Session:
         return self.since(n)
 
 
-def clean_prefs(raw, base=None):
-    """Valid session settings from a page's request, on top of base."""
+def clean_prefs(raw, base=None, ceiling=None):
+    """Valid session settings from a page's request, on top of base, the mode no higher than ceiling."""
     out = _renamed(dict(base or DEFAULT_PREFS))
     if isinstance(raw, dict):
         raw = _renamed(dict(raw))
@@ -208,6 +208,8 @@ def clean_prefs(raw, base=None):
             out["effort"] = raw["effort"]
         if isinstance(raw.get("unfiltered"), bool):
             out["unfiltered"] = raw["unfiltered"]
+    if ceiling:
+        out["mode"] = code_policy.clamp_mode(out.get("mode"), ceiling)
     return out
 
 
@@ -230,10 +232,12 @@ class MemoryPrefs:
 
 
 class Hub:
-    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None, on_activity=None):
+    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None, on_activity=None,
+                 ceiling=None):
         self.daemon = daemon
         self.on_install = on_install
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
+        self.ceiling = ceiling           # session id -> highest permission mode its owner may use (None: no cap)
         self.prefs = prefs or MemoryPrefs()
         self.models = dict({"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"}, **(models or {}))
         self.retry = retry
@@ -242,12 +246,16 @@ class Hub:
         self.opening = {}             # session id -> lock, so one open/load runs at a time
 
     # -- sessions
-    def open_new(self, project, prefs=None):
+    def _cap(self, sid):
+        return self.ceiling(sid) if self.ceiling else None
+
+    def open_new(self, project, prefs=None, ceiling=None):
+        """A new session; ceiling is its creator's highest permission mode (it has no owner on record yet)."""
         st, r = self.daemon.call("POST", "/session", {"cwd": project, "sessionScope": "thread"})
         if st != 200 or not isinstance(r, dict) or not r.get("sessionId"):
             raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-        self.prefs.put(r["sessionId"], clean_prefs(prefs))
-        return self._start(r["sessionId"], r.get("workspaceCwd") or project, r.get("clientId"))
+        self.prefs.put(r["sessionId"], clean_prefs(prefs, ceiling=ceiling))
+        return self._start(r["sessionId"], r.get("workspaceCwd") or project, r.get("clientId"), ceiling=ceiling)
 
     def open(self, sid, project):
         """The bridge's Session for sid, loading it in the daemon if it isn't live."""
@@ -268,9 +276,10 @@ class Hub:
         last = r.get("lastEventId") if isinstance(r.get("lastEventId"), int) else 0
         return self._start(sid, r.get("workspaceCwd") or project, r.get("clientId"), history, last)
 
-    def _start(self, sid, project, client_id, history=(), last_id=0):
+    def _start(self, sid, project, client_id, history=(), last_id=0, ceiling=None):
         s = Session(sid, project, client_id)
-        s.prefs = clean_prefs(self.prefs.get(sid))
+        # a mode saved before its owner's cap was lowered doesn't outlive the cap
+        s.prefs = clean_prefs(self.prefs.get(sid), ceiling=ceiling or self._cap(sid))
         with self.lock:
             old = self.sessions.get(sid)
         if old:
@@ -325,7 +334,7 @@ class Hub:
         """Changes a session's permission mode, effort or unfiltered switch. Requests already
         waiting that the new mode allows go ahead now."""
         s = self.get(sid)
-        prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS)
+        prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS, self._cap(sid))
         self.prefs.put(sid, prefs)
         if not s:
             return prefs

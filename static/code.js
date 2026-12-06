@@ -180,7 +180,7 @@
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
-  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [],
+  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full",
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
@@ -195,6 +195,7 @@
     try {
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
+      st.maxMode = s.max_mode || "full"; paintPrefs();
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
@@ -264,8 +265,13 @@
   }
 
   // ---------------------------------------------------------------- session settings
+  // modes above the account's highest one (set by an admin) aren't offered; the server holds to it too
+  const rank = (m) => Math.max(0, MODES.findIndex(([v]) => v === m));
   function paintPrefs() {
     const p = st.prefs;
+    if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
+    for (const o of els.mode.options) o.hidden = o.disabled = rank(o.value) > rank(st.maxMode);
+    els.mode.title = st.maxMode === "full" ? "" : `An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
     els.mode.value = p.mode; els.effort.value = p.effort;
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";

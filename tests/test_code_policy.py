@@ -225,6 +225,25 @@ class Modes(unittest.TestCase):
         self.assertFalse(cp.decide({"kind": "edit", "_meta": {"toolName": "write_file"}}, self.P, "full"))
 
 
+class ModeCeiling(unittest.TestCase):
+    def test_clamp_mode(self):
+        self.assertEqual(cp.clamp_mode("full", "auto"), "auto")
+        self.assertEqual(cp.clamp_mode("auto", "full"), "auto")
+        self.assertEqual(cp.clamp_mode("manual", "auto"), "manual")
+        self.assertEqual(cp.clamp_mode("bogus", "full"), "manual")
+        self.assertEqual(cp.clamp_mode("full", None), "full")
+
+    def test_max_mode(self):
+        self.assertEqual(cp.max_mode("u@x.com", {}, False), "full")                  # default: as before
+        cfg = {"code_max_mode": "auto", "code_user_max_mode": {"Lead@x.com": "full", "boss@x.com": "manual"}}
+        self.assertEqual(cp.max_mode("u@x.com", cfg, False), "auto")
+        self.assertEqual(cp.max_mode("lead@x.com", cfg, False), "full")
+        self.assertEqual(cp.max_mode("root@x.com", cfg, True), "full")               # admins aren't capped
+        self.assertEqual(cp.max_mode("boss@x.com", cfg, True), "manual")             # unless named
+        self.assertEqual(cp.max_mode("u@x.com", {"code_max_mode": "Auto"}, False), "manual")   # typo: safe side
+        self.assertEqual(cp.max_mode(None, cfg, False), "auto")
+
+
 class Repos(unittest.TestCase):
     def test_parse_repo(self):
         for s, want in (("octo/hello", "octo/hello"), ("https://github.com/octo/hello", "octo/hello"),

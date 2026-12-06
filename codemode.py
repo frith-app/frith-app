@@ -1,7 +1,10 @@
 """Code mode: the web UI's routes for Qwen Code (`qwen serve`, service local.qwen4.code).
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
-or to the local account when Cloudflare Access is off. See code_bridge.py for how sessions
+or to the local account when Cloudflare Access is off. A session belongs to the account that
+created it (store.code_sessions): only its owner sees and works in it; admins see every session,
+may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
+permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how sessions
 and approvals work, and docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
 import json
@@ -36,7 +39,7 @@ _cfg = {}
 _store = None
 _home = os.path.expanduser("~")
 _hub = None
-_owners = {}          # session id -> account that opened it (for the install log)
+_owners = {}          # session id -> account that created it, when there is no store (tests); else store.code_sessions
 _titles = {}          # session id -> title from the daemon's session list (for notifications)
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _lock = threading.Lock()
@@ -49,6 +52,11 @@ def configure(cfg, store, home=None, reopen=False, notifier=None):
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
+    _owners.clear()
+    if store and notifier and getattr(notifier, "code_owners", None):
+        # owners recorded before they were kept in the store; an owner already on record wins
+        for sid, who in list(notifier.code_owners.items()):
+            store.claim_code_session(sid, who)
     if reopen:
         # after a web UI restart, follow live sessions again so approvals don't stall
         threading.Thread(target=lambda: _safe(reopen_live, hub(), projects(), _list_sessions),
@@ -158,18 +166,58 @@ def hub():
             daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
             _hub = code_bridge.Hub(daemon, on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
-                                   models=code_models(_cfg))
+                                   models=code_models(_cfg), ceiling=_session_ceiling)
         return _hub
 
 
 def _owner_of(sid):
-    return _owners.get(sid) or (_notifier.code_owner(sid) if _notifier else None)
+    return _store.code_session_owner(sid) if _store else _owners.get(sid)
 
 
-def _claim(sid, owner):
-    _owners[sid] = owner
-    if _notifier:
-        _notifier.own_code(sid, owner)
+def _owners_of(sids):
+    return _store.code_session_owners(sids) if _store else {s: _owners[s] for s in sids if s in _owners}
+
+
+def _claim(sid, owner, project=None):
+    """Records owner as sid's owner unless it already has one (never takes it from anyone).
+    Returns the owner on record."""
+    if _store:
+        return _store.claim_code_session(sid, owner, project)
+    return _owners.setdefault(sid, owner)
+
+
+def _email(account):
+    """The email behind a storage key ("local" is the account without Cloudflare Access)."""
+    return None if account == "local" and not _cfg.get("require_access") else account
+
+
+def ceiling_for(email):
+    return code_policy.max_mode(email, _cfg, telemetry.is_admin(email, _cfg))
+
+
+def _session_ceiling(sid):
+    """The highest permission mode for a session: its owner's. A session with no owner gets
+    the non-admin cap until an admin adopts it."""
+    who = _owner_of(sid)
+    return ceiling_for(_email(who)) if who else code_policy.max_mode(None, _cfg, False)
+
+
+def _access(sid, owner, admin, write):
+    """None when this account may use session sid, else why not (for a 403). Owners may do
+    everything; admins may watch anyone's session, and adopt one with no owner on record by
+    working in it."""
+    who = _owner_of(sid)
+    if who == owner:
+        return None
+    if who is None:
+        if not admin:
+            return "This Code session has no owner on record. Ask an admin to assign it to you."
+        if write and _claim(sid, owner) != owner:
+            return "This Code session belongs to someone else."
+        return None
+    if admin and not write:
+        return None
+    return "This Code session belongs to someone else."
 
 
 def _activity(s, state, detail):
@@ -196,7 +244,7 @@ def _activity(s, state, detail):
 
 def _logged_install(sid, command, target, outcome):
     if _store:
-        _store.add_install(_owners.get(sid, "local"), sid, command, target, outcome)
+        _store.add_install(_owner_of(sid) or "local", sid, command, target, outcome)
     if outcome == "allowed" and command and re.search(r"\bqwen\s+mcp\s+(add|remove)\b", command):
         threading.Thread(target=_reload_after_tool, args=(sid,), daemon=True).start()
 
@@ -497,6 +545,15 @@ def _list_sessions(project):
     return out
 
 
+def visible_sessions(items, owner, admin):
+    """The sessions an account may see: its own. Admins see every one, tagged with its owner
+    (None: no owner on record yet)."""
+    owners = _owners_of([i["id"] for i in items])
+    if admin:
+        return [dict(i, owner=owners.get(i["id"])) for i in items]
+    return [i for i in items if owners.get(i["id"]) == owner]
+
+
 def _session(sid, project, admin=True):
     s = hub().get(sid)
     if s and s.alive:
@@ -588,15 +645,16 @@ def handle(h, method, path, query, email, owner, read_json):
         return b
     try:
         if method == "GET" and sub == "status":
-            return _status(h, admin) or True
+            return _status(h, admin, ceiling_for(email)) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
             hub().daemon.call("GET", "/health", timeout=3)   # raises DaemonDown -> 503 when it's down
-            return h._json(200, {"sessions": list_all(visible_projects(admin), _list_sessions)}) or True
+            items = list_all(visible_projects(admin), _list_sessions)
+            return h._json(200, {"sessions": visible_sessions(items, owner, admin)}) or True
         if method == "GET" and sub == "sessions":
             p = _project_arg(q1("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            return h._json(200, {"sessions": _list_sessions(p)}) or True
+            return h._json(200, {"sessions": visible_sessions(_list_sessions(p), owner, admin)}) or True
         if method == "POST" and sub == "sessions":
             body = body_obj()
             if body is None:
@@ -604,25 +662,34 @@ def handle(h, method, path, query, email, owner, read_json):
             p = _project_arg(body.get("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            s = hub().open_new(p, body.get("prefs"))
-            _claim(s.id, owner)
+            s = hub().open_new(p, body.get("prefs"), ceiling_for(email))
+            _claim(s.id, owner, s.project)
             return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
             p = _project_arg(q1("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
+            why = _access(m.group(1), owner, admin, write=True)
+            if why:
+                return h._json(403, {"error": why}) or True
             ok = hub().delete(m.group(1), p)
+            if ok and _store:
+                _store.forget_code_session(m.group(1))
             return (h._json(200, {"ok": True}) if ok else
                     h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments)", sub)
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments|owner)", sub)
         if m:
             sid, action = m.groups()
             if not admin:
                 open_s = hub().get(sid)
                 if open_s and is_self(open_s.project):
                     return h._json(404, {"error": "No such Code session."}) or True
-            _claim(sid, owner)
+            if method == "POST" and action == "owner":
+                return _assign(h, sid, admin, body_obj) or True
+            why = _access(sid, owner, admin, write=method != "GET")
+            if why:
+                return h._json(403, {"error": why}) or True
             if method == "POST" and action == "attachments":
                 return _attach(h, sid, admin) or True
             if method == "GET" and action == "events":
@@ -706,7 +773,22 @@ def handle(h, method, path, query, email, owner, read_json):
         return h._json(502, {"error": f"Qwen Code refused: {e}"}) or True
 
 
-def _status(h, admin=True):
+def _assign(h, sid, admin, body_obj):
+    """An admin gives a session with no owner on record to a Code user ({"owner": email})."""
+    if not admin:
+        return h._json(403, {"error": "Only admins can assign Code sessions."})
+    body = body_obj()
+    if body is None:
+        return None
+    who = str(body.get("owner") or "").strip().lower()
+    if not who or not allowed(_email(who), _cfg):
+        return h._json(400, {"error": "Assign it to someone who can use Code mode."})
+    if _claim(sid, who) != who:
+        return h._json(409, {"error": "This Code session already belongs to someone."})
+    return h._json(200, {"id": sid, "owner": who})
+
+
+def _status(h, admin=True, max_mode="full"):
     up, version = False, None
     try:
         st, r = hub().daemon.call("GET", "/health", timeout=3)
@@ -721,7 +803,7 @@ def _status(h, admin=True):
                                      "container": is_container(p), "self": is_self(p)}, **repo_info(p))
                                for p in visible_projects(admin)],
                   "cloning": [dict(j) for j in _clones.values()],
-                  "admin": admin, "self_dir": self_dir() if admin else None})
+                  "admin": admin, "self_dir": self_dir() if admin else None, "max_mode": max_mode})
 
 
 def _put_projects(h, paths):

@@ -71,6 +71,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS code_installs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, at REAL NOT NULL,
                 session TEXT, command TEXT, target TEXT, outcome TEXT);
+            CREATE TABLE IF NOT EXISTS code_sessions (
+                session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS code_sessions_owner ON code_sessions(owner);
         """)
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
@@ -259,6 +262,36 @@ class Store:
             rows = self.db.execute("SELECT at, session, command, target, outcome FROM code_installs WHERE owner=? "
                                    "ORDER BY id DESC LIMIT ?", (owner, int(limit))).fetchall()
         return [dict(zip(("at", "session", "command", "target", "outcome"), r)) for r in rows]
+
+    # ------------------------------------------------------------ Code mode session owners
+    # A Code session belongs to the account that created it. Kept here, not in memory, so it
+    # survives restarts; a later "share" feature can add a grants table keyed by session_id.
+    def code_session_owner(self, sid):
+        with self.lock:
+            r = self.db.execute("SELECT owner FROM code_sessions WHERE session_id=?", (sid,)).fetchone()
+        return r[0] if r else None
+
+    def code_session_owners(self, sids):
+        """{session id: owner} for those of sids that have one (one indexed lookup per batch)."""
+        sids = [s for s in dict.fromkeys(sids) if isinstance(s, str)]
+        out = {}
+        with self.lock:
+            for i in range(0, len(sids), 500):
+                part = sids[i:i + 500]
+                out.update(self.db.execute("SELECT session_id, owner FROM code_sessions WHERE session_id IN (%s)"
+                                           % ",".join("?" * len(part)), part).fetchall())
+        return out
+
+    def claim_code_session(self, sid, owner, project=None):
+        """Records owner for sid unless it already has one. Returns the owner now on record."""
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO code_sessions(session_id, owner, project, created) VALUES(?,?,?,?)",
+                            (sid, owner_key(owner), project, time.time()))
+            return self.code_session_owner(sid)
+
+    def forget_code_session(self, sid):
+        with self.lock:
+            self.db.execute("DELETE FROM code_sessions WHERE session_id=?", (sid,))
 
     # ------------------------------------------------------------ files
     def _owner_dir(self, owner):

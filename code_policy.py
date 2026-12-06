@@ -205,8 +205,30 @@ def check_project(path, home):
 #         installs, pushes, sudo, system tools and anything outside the project still ask.
 # full:   everything in the work scope goes ahead: every command, install, plugin tool and
 #         edit inside the project (its .git/ and .qwen/ too). Only files outside it ask.
-MODES = ("manual", "auto", "full")
+MODES = ("manual", "auto", "full")     # in order: each allows more than the one before
 FILE_KINDS = {"edit", "read", "delete", "move"}
+
+
+def clamp_mode(mode, ceiling):
+    """mode, lowered to ceiling when it allows more (an unknown mode counts as manual)."""
+    m = MODES.index(mode) if mode in MODES else 0
+    c = MODES.index(ceiling) if ceiling in MODES else len(MODES) - 1
+    return MODES[min(m, c)]
+
+
+def max_mode(email, cfg, admin):
+    """The highest permission mode an account may use. webui.json: code_max_mode caps non-admins
+    (default "full", today's behaviour); code_user_max_mode {"email": mode} overrides it per account,
+    admins included. A setting that isn't a known mode counts as "manual" (the safe side)."""
+    key = (email or "").strip().lower()
+    per = {str(k).strip().lower(): v for k, v in (cfg.get("code_user_max_mode") or {}).items()}
+    if key and key in per:
+        m = per[key]
+    elif admin:
+        return "full"
+    else:
+        m = cfg.get("code_max_mode", "full")
+    return m if m in MODES else "manual"
 
 # commands auto mode never runs by itself: they reach other machines, change the Mac's
 # settings, run code that can't be seen here, or need root

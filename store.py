@@ -180,7 +180,8 @@ class Store:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, at REAL NOT NULL,
                 session TEXT, command TEXT, target TEXT, outcome TEXT);
             CREATE TABLE IF NOT EXISTS code_sessions (
-                session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL);
+                session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL,
+                agent TEXT NOT NULL DEFAULT 'qwen');
             CREATE INDEX IF NOT EXISTS code_sessions_owner ON code_sessions(owner);
             CREATE TABLE IF NOT EXISTS chat_msgs (
                 rowid INTEGER PRIMARY KEY, owner TEXT NOT NULL, profile TEXT, chat_id TEXT NOT NULL,
@@ -201,6 +202,9 @@ class Store:
         self.fts = self._make_fts()
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
+        # Code sessions from before other agents: all Qwen Code's
+        if "agent" not in [r[1] for r in self.db.execute("PRAGMA table_info(code_sessions)")]:
+            self.db.execute("ALTER TABLE code_sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'qwen'")
         # chats from before profiles: file them under the profile they'll continue with
         for owner, cid, raw in self.db.execute("SELECT owner, id, doc FROM chats WHERE profile IS NULL").fetchall():
             try:
@@ -728,12 +732,19 @@ class Store:
                                            % ",".join("?" * len(part)), part).fetchall())
         return out
 
-    def claim_code_session(self, sid, owner, project=None):
-        """Records owner for sid unless it already has one. Returns the owner now on record."""
+    def claim_code_session(self, sid, owner, project=None, agent="qwen"):
+        """Records owner (and the coding agent it runs on) for sid unless it already has an owner.
+        Returns the owner now on record."""
         with self.lock:
-            self.db.execute("INSERT OR IGNORE INTO code_sessions(session_id, owner, project, created) VALUES(?,?,?,?)",
-                            (sid, owner_key(owner), project, time.time()))
+            self.db.execute("INSERT OR IGNORE INTO code_sessions(session_id, owner, project, created, agent) "
+                            "VALUES(?,?,?,?,?)", (sid, owner_key(owner), project, time.time(), agent or "qwen"))
             return self.code_session_owner(sid)
+
+    def code_session_agent(self, sid):
+        """The coding agent a session runs on ("qwen" for sessions from before agents were recorded), or None."""
+        with self.lock:
+            r = self.db.execute("SELECT agent FROM code_sessions WHERE session_id=?", (sid,)).fetchone()
+        return r[0] if r else None
 
     def forget_code_session(self, sid):
         with self.lock:

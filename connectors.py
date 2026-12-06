@@ -33,6 +33,8 @@ API (JSON, per account):
   POST   /api/connectors/skills/draft             {chat_id} -> a SKILL.md draft written from a chat (not saved);
                                                   202 {draft_id, pending} when the model is still writing
   GET    /api/connectors/skills/draft/<draft_id>  the same draft once it's done (202 while pending)
+  POST   /api/connectors/skills/draft/cancel      {chat_id?, draft_id?} stop waiting for a draft: the slot is freed
+                                                  and its result dropped (the model call itself runs out)
   POST   /api/connectors/plugins                  {marketplace, name}
   DELETE /api/connectors/plugins/<id>             removes its skills, commands and servers
   GET    /api/connectors/directory/mcp?q=         {featured, results}
@@ -951,16 +953,33 @@ class Connectors:
                 did = secrets.token_urlsafe(12)
                 self.drafts[did] = {"owner": owner, "src": src, "done": threading.Event(), "result": None,
                                     "error": None, "at": time.time()}
-                threading.Thread(target=self._run_draft, args=(did, owner, title, digest, used, src),
+                threading.Thread(target=self._run_draft, args=(self.drafts[did], owner, title, digest, used, src),
                                  daemon=True, name="skill-draft").start()
             d = self.drafts[did]
         d["done"].wait(wait)
         return self.draft_result(owner, did)
 
-    def _run_draft(self, did, owner, title, digest, used, src):
-        d = self.drafts[did]
+    def cancel_draft(self, owner, body):
+        """The page closed "Save as a skill" while Frith was writing: forgets the running draft for that
+        chat (frees the account's slot at once; a POST still waiting on it answers 404). The model call
+        itself can't be stopped (one blocking request), so it runs out and its result is dropped.
+        Returns how many drafts were cancelled."""
+        src = next(((k, body[k]) for k in self.draft_sources if isinstance(body.get(k), str) and body[k]), None)
+        with self.drafts_lock:
+            gone = [k for k, d in self.drafts.items()
+                    if d["owner"] == owner and not d["done"].is_set() and (src is None or d["src"] == src)
+                    and (not body.get("draft_id") or k == body["draft_id"])]
+            ds = [self.drafts.pop(k) for k in gone]
+        for d in ds:
+            d["cancelled"] = True
+            d["done"].set()
+        return len(ds)
+
+    def _run_draft(self, d, owner, title, digest, used, src):
         try:
             raw = self._complete(owner, draft_prompt(title, digest), DRAFT_TOKENS)
+            if d.get("cancelled"):
+                return
             if not str(raw or "").strip():
                 raise ConnectorError("the model wrote nothing")
             d["result"] = {**repair_skill(raw, title), "outside_sources": bool(used), "sources_used": sorted(used),
@@ -1469,6 +1488,12 @@ class Connectors:
             if not isinstance(body, dict):
                 return body is None or h._json(400, {"error": "Send an object."}) or True
             h._json(*self.draft_skill(owner, body))
+            return True
+        if method == "POST" and path == "/api/connectors/skills/draft/cancel":
+            body = json_body(4096)
+            if not isinstance(body, dict):
+                return body is None or h._json(400, {"error": "Send an object."}) or True
+            h._json(200, {"cancelled": self.cancel_draft(owner, body)})
             return True
         m = re.match(r"^/api/connectors/skills/draft/([A-Za-z0-9_-]{8,40})$", path)
         if m and method == "GET":

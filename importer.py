@@ -105,7 +105,7 @@ import store as store_mod
 
 SOURCES = {   # key -> (module, label); module None = not available yet (shown disabled)
     "hermes": ("import_hermes", "Hermes Agent"),
-    "openwebui": (None, "Open WebUI"),
+    "openwebui": ("import_openwebui", "Open WebUI"),
 }
 
 MAX_UPLOAD = 1024 ** 3              # one upload or one copied server folder

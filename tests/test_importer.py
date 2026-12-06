@@ -548,7 +548,7 @@ class JobTests(Base):
         self.assertEqual(j.state, "error")
         self.assertIn("Hermes", j.error)
         with self.assertRaises(importer.ImportProblem):
-            imp.from_upload(ME, ME, "openwebui", "x.zip", io.BytesIO(b"x"), 1)
+            imp.from_upload(ME, ME, "nosuchapp", "x.zip", io.BytesIO(b"x"), 1)
 
 
 if __name__ == "__main__":

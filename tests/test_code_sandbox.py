@@ -277,6 +277,19 @@ class RealEnforcement(unittest.TestCase):
         finally:
             hub.close_all()
 
+    def test_daemon_profile_confines_writes(self):
+        if HAVE != "seatbelt":
+            self.skipTest("the daemon profile is macOS only")
+        pre = cs.daemon_argv([self.proj], self.agent, "4170")
+        self.assertEqual(pre[0], cs.SANDBOX_EXEC)
+        self.assertIn("(allow network*)", pre[2])
+        r = subprocess.run(pre + ["/bin/sh", "-c", f'echo a > "{self.proj}/ok.txt"; echo b > "{self.other}/no.txt"; '
+                                                   f'cat "{self.other}/secret.txt"; echo end'],
+                           capture_output=True, text=True, cwd=self.proj, timeout=30)
+        self.assertTrue(os.path.exists(os.path.join(self.proj, "ok.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.other, "no.txt")))
+        self.assertEqual(r.stdout.strip(), "end")
+
     def test_required_mode_with_backend_runs(self):
         box = cs.Box(cs.settings({"code_sandbox": {"mode": "required"}}), model_url="http://127.0.0.1:9/v1")
         self.assertEqual(self.sh("echo ok", box).stdout.strip(), "ok")

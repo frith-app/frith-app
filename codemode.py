@@ -18,6 +18,10 @@ Which agents are on (webui.json; without it only "qwen", as before):
                      (default ~/.config/qwen4/code-agents)
   "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Frith's API proxy (default
                      api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
+  "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, MAINTENANCE.md)
+
+Projects belong to the account that added them and are private until shared (store.code_projects;
+projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
 or to the local account when Cloudflare Access is off. A session belongs to the account that

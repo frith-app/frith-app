@@ -6,7 +6,14 @@
 # Overrides (environment): QWEN_HOME (default ~/.config/qwen-code), QWEN4_CONFIG_DIR (~/.config/qwen4),
 # QWEN_BIN (the qwen executable; default: ~/.local/share/qwen-code/node_modules/.bin/qwen, else qwen on PATH),
 # QWEN_CODE_PORT (4170).
+#
+# Sandbox (macOS, off by default): with "code_sandbox": {"daemon": true} in webui.json the daemon runs
+# inside a Seatbelt profile from code_sandbox.py - writes only to the projects, QWEN_HOME and its temp
+# folder; the rest of the home folder hidden except toolchains; keys, browser profiles and Frith's own
+# config and data denied. Network stays open. It is one process for every user and project, so it
+# can't keep one project's session out of another project: per-session isolation needs the ACP agents.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 export QWEN_HOME=${QWEN_HOME:-$HOME/.config/qwen-code}
 cfg=${QWEN4_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/qwen4}
 QWEN4_API_KEY=$(head -n1 "$cfg/api-key"); export QWEN4_API_KEY
@@ -19,7 +26,8 @@ bin=${QWEN_BIN:-$HOME/.local/share/qwen-code/node_modules/.bin/qwen}
 [[ -x $bin ]] || bin=$(command -v qwen) || { echo "qwen not found: install Qwen Code or set QWEN_BIN" >&2; exit 1; }
 
 mkdir -p "$HOME/Qwen Code"
-mapfile -t projects < <(python3 -I -c '
+projects=()   # (a read loop, not mapfile: macOS ships bash 3.2)
+while IFS= read -r line; do [[ -n $line ]] && projects+=("$line"); done < <(python3 -I -c '
 import json, os
 home = os.environ["QWEN_HOME"]
 try:
@@ -31,5 +39,20 @@ print("\n".join(ps or [os.path.expanduser("~/Qwen Code")]))
 ')
 args=()
 for p in "${projects[@]}"; do args+=(--workspace "$p"); done
+sandbox=()
+want=$(python3 -I -c '
+import json, os, sys
+p = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(sys.argv[1], "webui.json")
+try:
+    s = json.load(open(p)).get("code_sandbox")
+except Exception:
+    s = None
+print("1" if isinstance(s, dict) and s.get("daemon") is True else "0")
+' "$cfg")
+if [[ $want == 1 ]]; then
+  while IFS= read -r -d '' a; do sandbox+=("$a"); done < <(python3 -I "$here/../code_sandbox.py" daemon "$QWEN_HOME" "${QWEN_CODE_PORT:-4170}" "${projects[@]}")
+  if (( ${#sandbox[@]} )); then export TMPDIR=$QWEN_HOME/tmp; else
+    echo "code_sandbox.daemon is on, but this computer has no sandbox: starting without one" >&2; fi
+fi
 cd "${projects[0]}"
-exec "$bin" serve --port "${QWEN_CODE_PORT:-4170}" --no-web --require-auth "${args[@]}"
+exec ${sandbox[@]+"${sandbox[@]}"} "$bin" serve --port "${QWEN_CODE_PORT:-4170}" --no-web --require-auth "${args[@]}"

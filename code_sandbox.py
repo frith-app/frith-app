@@ -195,6 +195,7 @@ class Plan:
     network: str = "model"
     ports: list = dataclasses.field(default_factory=list)
     relay: str = None              # bwrap "model": the unix socket the in-sandbox relay talks to
+    stat_all: bool = False         # file metadata readable everywhere (the daemon: its log files are inherited)
 
 
 def plan(project, tmp, agent_dir, s, *, home=None, exe=None, path_dirs=(), protect=(), others=(), agents_root=None,
@@ -286,6 +287,8 @@ def seatbelt(p):
     lines.append('(allow file-read-metadata (regex #"^/private/var/folders/[^/]+/[^/]+(/T)?/?$"))')
     # path lookups walk through the hidden folders: their names, never their listings
     rule("allow", "file-read-metadata", "M", _ancestors(mine + p.read + p.write), kind="literal")
+    if p.stat_all:
+        lines.append("(allow file-read-metadata)")
     rule("allow", "file-read*", "R", p.read)
     rule("allow", "file-read* file-write*", "W", p.write + [p.project, p.tmp, p.agent_dir])
     rule("deny", "file-read* file-write*", "D", p.deny)
@@ -531,8 +534,10 @@ def daemon_argv(projects, qwen_home, port, home=None):
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     s = dict(DEFAULTS, network="all")
     p = plan(projects[0], tmp, qwen_home, s, home=home, exe=None,
-             path_dirs=[d for d in os.environ.get("PATH", "").split(":") if d])
+             path_dirs=[d for d in os.environ.get("PATH", "").split(":") if d],
+             protect=[os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")])
     p.write = [x for x in _clean(projects) if x not in p.write]
+    p.stat_all = True    # node stats its stdout/stderr at start: launchd's log files live in hidden folders
     p.deny = [d for d in p.deny if not any(_inside(x, d) for x in [_real(qwen_home)] + p.write)]
     return wrap([], p)
 

@@ -261,6 +261,9 @@
   .cx-close { width: 2.5rem; height: 2.5rem; margin: 0 -.5rem 0 0; }
   .cx-tabs { margin-top: var(--s3); }
   .cx-tabs button { min-height: 2.375rem; padding: .55rem .9rem; }
+  /* names wrap instead of being cut off; the description gets two lines */
+  .cx-title { white-space: normal; overflow-wrap: anywhere; }
+  .cx-meta { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   .cx-body { padding-bottom: calc(var(--s8) + env(safe-area-inset-bottom)); }
   .cx-h { margin-top: var(--s8); }
 
@@ -280,6 +283,13 @@
   .cx-policy button { flex: 1; min-height: 2.25rem; }
   .cx-pair { grid-template-columns: minmax(0, 1fr); }
   .cx-form-acts > * { flex: 1; }
+}
+/* a phone: every tab fits on one line (about 375px wide), and on narrower screens the tabs wrap */
+@media (max-width: 420px) {
+  .cx-tabs button { padding-inline: .45rem; }
+}
+@media (max-width: 364px) {
+  .cx-tabs { flex-wrap: wrap; border-radius: var(--r-card); --fade-r: 0rem; }
 }
 @media (pointer: coarse) {
   .cx .btn.small, .cx .btn-primary.small, .cx .btn-quiet.small, .cx .btn-danger.small { min-height: 2.5rem; padding: 0 1rem; }

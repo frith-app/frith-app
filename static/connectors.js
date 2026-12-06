@@ -193,8 +193,10 @@
 
   function rowText(title, sub, warn = false) {
     const t = el("div", "cx-text");
-    t.append(el("span", "cx-title", title));
-    if (sub) t.append(el("span", "cx-meta" + (warn ? " warn " + (warn === true ? "signal" : warn) : ""), sub));
+    // the whole name and line on hover, where a wide screen cuts them short (a phone wraps them)
+    const name = el("span", "cx-title", title); name.title = title;
+    t.append(name);
+    if (sub) { const m = el("span", "cx-meta" + (warn ? " warn " + (warn === true ? "signal" : warn) : ""), sub); m.title = sub; t.append(m); }
     return t;
   }
   function heading(text, count) {

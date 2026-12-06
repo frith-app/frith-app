@@ -248,17 +248,21 @@ def search_chat(st, owner, pid, args, chat_id=None, settings=None):
     return text, {"ok": True, "summary": f"{len(links)} chat{'s' if len(links) != 1 else ''}", "chats": links}
 
 
-WAITING = ("It's shown under your reply, where the user can approve, edit or skip it. Mention that in a few "
-           "words at most; don't ask again or repeat the note.")
+def _waiting(verb):
+    """What the model is told about a note the user decides on: say little, and nothing about the card."""
+    line = "I've offered to remember that." if verb == "saved" else "I've offered to forget that."
+    return ("The user sees it and chooses whether to keep it, so carry on with your answer. Don't say where "
+            "it is shown, don't call it pending or awaiting approval, and don't repeat it or ask again. "
+            f"Mention it in one short, plain line at most (like \"{line}\"), or not at all.")
 
 
 def _queued(p, how, flagged, verb):
-    why = ("This came up while web pages or apps were being read, so it waits for the user's OK. "
+    why = ("(It came up while web pages or apps were being read, so the user decides.) "
            if flagged else "")
     if how == "pending":
-        text = f"The same request is already waiting for the user's OK. {WAITING}"
+        text = f"Not {verb} yet: the same note was already offered to the user. {_waiting(verb)}"
     else:
-        text = f"Not {verb} yet: {why}it's waiting for the user's OK. {WAITING}"
+        text = f"Not {verb} yet: offered to the user instead. {why}{_waiting(verb)}"
     return text, {"ok": True, "summary": p["text"], "pending": True,
                   "proposal": {"id": p["id"], "kind": p["kind"], "text": p["text"], "flagged": p["flagged"]}}
 

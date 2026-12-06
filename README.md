@@ -156,12 +156,12 @@ opens Frith's interactive **Setup Wizard** in your browser (with a **One-click E
 
 **macOS & Linux:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
 ```
 
 **Prefer double-clicking?** Download the repository ZIP, unzip it, and double-click **`Install Frith.command`**
@@ -201,7 +201,7 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/TigerFeng37/frith-app.git ~/.local/share/frith-app
+   git clone https://github.com/frith-app/frith-app.git ~/.local/share/frith-app
    ```
 
    ```bash
@@ -543,7 +543,7 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 
 Frith is meant to sit behind Cloudflare Access, which also supplies its accounts. Without it, anyone who
 can reach the port is the admin. If you find a vulnerability, please report it privately through
-[GitHub's security advisories](https://github.com/TigerFeng37/frith-app/security/advisories/new)
+[GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
 rather than in a public issue.
 
 ## License

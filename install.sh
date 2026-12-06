@@ -2,7 +2,7 @@
 # Frith one-click bootstrap installer for macOS and Linux.
 #
 # Usage (one-line install, no sudo, no Homebrew, no Xcode required):
-#   curl -fsSL https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh | bash
 #
 # Flags:
 #   --bootstrap-only   Install uv/Python/repo/venv and the `frith` command, then exit (used by Frith Desktop)
@@ -12,7 +12,7 @@
 #   --app-dir <path>   Install directory (default ~/.local/share/frith-app)
 set -euo pipefail
 
-REPO_OWNER="${FRITH_REPO_OWNER:-TigerFeng37}"
+REPO_OWNER="${FRITH_REPO_OWNER:-frith-app}"
 REPO_NAME="${FRITH_REPO_NAME:-frith-app}"
 REPO_BRANCH="${FRITH_REPO_BRANCH:-main}"
 APP_DIR="${FRITH_APP_DIR:-$HOME/.local/share/frith-app}"

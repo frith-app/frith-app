@@ -289,7 +289,65 @@
   const connDlg = el("dialog", { class: "desk-dlg", "aria-label": "Set up or connect Frith" }, connForm);
   document.body.append(connDlg);
 
+  // Setup progress arrives over SSE (/_desktop/setup/stream pushes the snapshot on every change);
+  // if the stream errors we fall back to a quick 150 ms status poll.
   let setupPollTimer = null;
+  let setupStream = null;
+  function stopSetupWatch() {
+    clearTimeout(setupPollTimer);
+    setupPollTimer = null;
+    if (setupStream) { setupStream.close(); setupStream = null; }
+  }
+  function setupFailed(msg) {
+    stopSetupWatch();
+    setupStatusRow.hidden = true;
+    setupErr.textContent = msg || "Could not start the Setup Wizard.";
+    setupErr.hidden = false;
+    setupStartBtn.disabled = false;
+  }
+  // Returns true once the watch is finished (navigated or failed).
+  function applySetupSnapshot(st) {
+    if (!st) return false;
+    if (st.message) setupStatusText.textContent = st.message;
+    if (st.ready) {
+      stopSetupWatch();
+      location.href = "/setup?embedded=1";
+      return true;
+    }
+    if (st.phase === "error") {
+      setupFailed(st.error);
+      return true;
+    }
+    return false;
+  }
+  function pollSetupStatus() {
+    setupPollTimer = setTimeout(async () => {
+      try {
+        const st = await dapi("GET", "/_desktop/setup/status");
+        if (!applySetupSnapshot(st)) pollSetupStatus();
+      } catch (e) {
+        setupFailed(e.message);
+      }
+    }, 150);
+  }
+  function watchSetup() {
+    stopSetupWatch();
+    if (typeof EventSource !== "function") { pollSetupStatus(); return; }
+    let done = false;
+    setupStream = new EventSource("/_desktop/setup/stream");
+    setupStream.onmessage = (ev) => {
+      let st = null;
+      try { st = JSON.parse(ev.data); } catch { return; }
+      done = applySetupSnapshot(st);
+    };
+    setupStream.onerror = () => {
+      if (done || !setupStream) return;
+      // Stream closed early or failed: switch to polling.
+      setupStream.close();
+      setupStream = null;
+      pollSetupStatus();
+    };
+  }
   async function launchLocalSetup() {
     setupErr.hidden = true;
     setupStatusRow.hidden = false;
@@ -297,39 +355,10 @@
     setupStartBtn.disabled = true;
     try {
       const res = await dapi("POST", "/_desktop/setup/launch");
-      if (res.ready) {
-        location.href = "/setup?embedded=1";
-        return;
-      }
-      if (res.message) setupStatusText.textContent = res.message;
-      clearInterval(setupPollTimer);
-      setupPollTimer = setInterval(async () => {
-        try {
-          const st = await dapi("GET", "/_desktop/setup/status");
-          if (st.message) setupStatusText.textContent = st.message;
-          if (st.ready) {
-            clearInterval(setupPollTimer);
-            location.href = "/setup?embedded=1";
-          } else if (st.phase === "error") {
-            clearInterval(setupPollTimer);
-            setupStatusRow.hidden = true;
-            setupErr.textContent = st.error || "Could not start the Setup Wizard.";
-            setupErr.hidden = false;
-            setupStartBtn.disabled = false;
-          }
-        } catch (e) {
-          clearInterval(setupPollTimer);
-          setupStatusRow.hidden = true;
-          setupErr.textContent = e.message;
-          setupErr.hidden = false;
-          setupStartBtn.disabled = false;
-        }
-      }, 600);
+      if (applySetupSnapshot(res)) return;
+      watchSetup();
     } catch (err) {
-      setupStatusRow.hidden = true;
-      setupErr.textContent = err.message;
-      setupErr.hidden = false;
-      setupStartBtn.disabled = false;
+      setupFailed(err.message);
     }
   }
 

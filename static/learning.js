@@ -45,13 +45,15 @@
     const link = document.querySelector(".drawer .account");
     if (!link) return;
     let b = link.querySelector(".learn-badge");
-    const label = total ? `${total} ${total === 1 ? "note" : "notes"} waiting for your OK` : "";
+    const skills = list.filter((p) => p.kind === "skill").length;
+    const what = skills === total ? (total === 1 ? "skill" : "skills") : skills ? "suggestions" : total === 1 ? "note" : "notes";
+    const label = total ? `${total} ${what} waiting for your OK` : "";
     if (!total) { b?.remove(); link.removeAttribute("aria-label"); link.removeAttribute("title"); }
     else {
       if (!b) { b = el("span", "learn-badge"); b.setAttribute("aria-hidden", "true"); link.append(b); }
       b.textContent = total > 99 ? "99+" : String(total);
       link.setAttribute("aria-label", `Settings, ${label}`);
-      link.title = `${label[0].toUpperCase()}${label.slice(1)}: see Settings, Memory`;
+      link.title = `${label[0].toUpperCase()}${label.slice(1)}: see Settings`;
     }
     // phones: the list button carries a dot, since the Settings link is inside the closed sidebar
     document.getElementById("openDrawer")?.classList.toggle("has-learn", total > 0);
@@ -79,6 +81,7 @@
   // p: a waiting proposal. opts.chatId: the chat it's shown in (offers "Use in this chat now" once
   // approved); opts.source: say which chat it came from, as a link; opts.onDone(p, status, result).
   function card(p, opts = {}) {
+    if (p.kind === "skill") return skillCard(p, opts);
     const forget = p.kind === "forget";
     const box = el("div", "learn-card" + (p.flagged ? " flagged" : ""));
     box.dataset.pid = p.id; box.dataset.state = "pending";
@@ -94,6 +97,12 @@
       box.append(el("p", "learn-caution", forget
         ? "This came up while Frith was reading web pages or apps, not from you. Only forget it if you meant to."
         : "This came up while Frith was reading web pages or apps, not from you. Only keep it if it's really about you."));
+    }
+    const origin = p.payload?.origin;
+    if (origin?.label) {   // brought in from another app (importer.py): not something said here
+      const part = Array.isArray(origin.part) ? `, part ${origin.part[0]} of ${origin.part[1]}` : "";
+      box.append(el("p", "learn-src", `Imported from ${origin.label}${origin.file ? ` (${origin.file}${part})` : part}`));
+      if (!p.flagged) box.append(el("p", "learn-caution", `This came from ${origin.label}, not from what you said here. Keep it only if it's still right about you.`));
     }
     if (opts.source && p.source_chat) {
       const src = el("p", "learn-src", "From ");
@@ -158,6 +167,52 @@
     return box;
   }
 
+  // An imported skill or command (importer.py): its name, where it came from, its instructions to read
+  // first, then Add / Not now. Nothing is installed or switched on before Add.
+  function skillCard(p, opts = {}) {
+    const pl = p.payload || {};
+    const command = pl.skill_kind === "command";
+    const box = el("div", "learn-card learn-skill");
+    box.dataset.pid = p.id; box.dataset.state = "pending";
+    const qid = "learn-q-" + p.id;
+    box.setAttribute("role", "group"); box.setAttribute("aria-labelledby", qid);
+    const head = el("p", "learn-q"); head.id = qid;
+    const dot = el("span", "learn-dot"); dot.setAttribute("aria-hidden", "true");
+    head.append(dot, command ? "Add this command?" : "Add this skill?");
+    box.append(head, el("p", "learn-text", (command ? "/" : "") + (pl.name || "skill")));
+    if (pl.description) box.append(el("p", "learn-desc", pl.description));
+    const o = pl.origin || {};
+    box.append(el("p", "learn-src", `Imported from ${o.label || "another app"}${o.hub?.identifier ? `, which got it from ${o.hub.identifier}` : ""}`));
+    box.append(el("p", "learn-caution", command
+      ? "A command's text goes to Frith as your message when you use it. Read it first."
+      : "Frith follows a skill's instructions when it uses it. Read them first, and only add skills you trust."));
+    const d = el("details", "learn-more");
+    d.append(el("summary", null, command ? "Show the text" : "Show the instructions"));
+    const pre = el("pre", "learn-body", (pl.body || "") + (pl.body_chars > (pl.body || "").length ? `\n… and ${(pl.body_chars - pl.body.length).toLocaleString()} more characters` : ""));
+    pre.tabIndex = 0;
+    d.append(pre);
+    if (pl.files?.length) d.append(el("p", "learn-src", `Also brings: ${pl.files.join(", ")}`));
+    box.append(d);
+    const err = el("p", "learn-err"); err.setAttribute("role", "alert"); err.hidden = true;
+    const acts = el("div", "btn-row learn-acts");
+    box.append(acts, err);
+    const busy = (on) => { for (const b of acts.querySelectorAll("button")) b.disabled = on; box.setAttribute("aria-busy", String(on)); };
+    const fail = (e) => { err.textContent = e.message || "That didn't work. Try again."; err.hidden = false; };
+    const button = (cls, label, fn) => { const b = el("button", cls + " small", label); b.type = "button"; b.onclick = fn; return b; };
+    acts.append(
+      button("btn-primary", command ? "Add command" : "Add skill", async () => {
+        err.hidden = true; busy(true);
+        try { const r = await approve(p); box.replaceWith(doneLine(p, "approved", opts, true)); opts.onDone?.(p, "approved", r.result); emit(); }
+        catch (e) { busy(false); fail(e); }
+      }),
+      button("btn-quiet", "Not now", async () => {
+        err.hidden = true; busy(true);
+        try { await dismiss(p); box.replaceWith(doneLine(p, "dismissed", opts, true)); opts.onDone?.(p, "dismissed"); emit(); }
+        catch (e) { busy(false); fail(e); }
+      }));
+    return box;
+  }
+
   // One plain line where a card was, after it was answered. Approved in a chat: offers to take the
   // memory into this chat now (its next message reads the profile's memory again).
   function doneLine(p, status, opts = {}, focus = false) {
@@ -166,6 +221,12 @@
     line.dataset.pid = p.id; line.dataset.state = status;
     line.setAttribute("role", "status"); line.tabIndex = -1;
     const a = answered.get(p.id) || {};
+    if (p.kind === "skill") {
+      const name = p.payload?.name || "The skill";
+      line.append(el("span", null, status === "dismissed" ? `Okay, ${name} wasn't added.` : `Added ${name}. It's on in Connectors; type / to use it.`));
+      if (focus) queueMicrotask(() => { if (line.isConnected && document.activeElement === document.body) line.focus({ preventScroll: true }); });
+      return line;
+    }
     const msg = el("span", null, status === "dismissed" ? (forget ? "Okay, kept it." : "Okay, not saved.")
       : a.usedNow ? "Frith will use it from your next message in this chat."
       : forget ? "Forgotten. New chats won't see it." : "Saved. Frith will use it in new chats.");
@@ -227,8 +288,10 @@
   window.Learning = {
     refresh, card, mount,
     takeJump() { const j = jump; jump = false; return j; },
+    jump() { jump = true; },
     get total() { return total; },
-    forProfile: (pid) => list.filter((p) => p.profile === pid),
+    forProfile: (pid) => list.filter((p) => p.profile === pid && p.kind !== "skill"),
+    forAccount: () => list.filter((p) => p.kind === "skill"),
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
   if (document.readyState === "loading") addEventListener("DOMContentLoaded", () => refresh(), { once: true });

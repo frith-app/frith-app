@@ -612,6 +612,11 @@
   function renderMessage(m, i) {
     const wrap = el("div", "msg " + m.role);
     wrap.dataset.id = m.id || "";
+    // a chat brought in from another app (importer.py) says so above its first message
+    if (i === 0 && current?.import?.label) {
+      const when = current.import.at ? new Date(current.import.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+      wrap.append(el("p", "import-note", `Imported from ${current.import.label}${when ? ` on ${when}` : ""}. Tool steps show what ran there; nothing runs again here.`));
+    }
     if (m.role === "user") {
       if (m.files?.length) wrap.append(window.Media.messageFiles(m.files));
       if (m.images?.length) {   // chats saved before files moved to the server

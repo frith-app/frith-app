@@ -195,6 +195,7 @@
     const connectorsSec = section("Connectors",
       el("p", "field-hint", "Apps and tools, skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
       cxRow);
+    connectorsSec.append(skillsWaiting());
     main.append(replies, connectorsSec, notes);
 
     // appearance
@@ -224,6 +225,8 @@
     const acct = el("p", "field-hint account-line");
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
+    const importSec = window.Importer ? window.Importer.section() : el("section");
+    main.append(importSec);
     const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
     const adminLink = el("a", "btn-quiet", "Open the admin dashboard");
     adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
@@ -232,7 +235,7 @@
     main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]],
+      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Import", importSec], ["Your data", data]],
     // the title names the section only once its own heading has gone under the header
     (label, sec) => {
       const h = sec.querySelector("h2");
@@ -261,6 +264,30 @@
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
+
+  // Imported skills and commands wait here (account-wide, not per profile) until the person adds them.
+  function skillsWaiting() {
+    const waiting = el("div", "mem-waiting cx-waiting");
+    const head = el("h3", "mem-waiting-head");
+    const ul = el("ul", "mem-waiting-list");
+    waiting.append(head, ul);
+    function paint() {
+      const ps = window.Learning?.forAccount() || [];
+      const ids = new Set(ps.map((x) => String(x.id)));
+      const kept = [...ul.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
+      const have = new Set(kept.map((li) => li.dataset.pid));
+      waiting.hidden = !ps.length && !kept.length;
+      head.textContent = ps.length ? `Skills waiting for your OK (${ps.length})` : "No more skills are waiting for your OK.";
+      ul.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
+        const li = el("li"); li.dataset.pid = String(x.id);
+        li.append(window.Learning.card(x));
+        return li;
+      }));
+    }
+    const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paint(); });
+    paint();
+    return waiting;
+  }
 
   // ------------------------------------------------------------ notifications
   // Per device: each browser or Home Screen app subscribes on its own (static/notify.js).
@@ -881,11 +908,23 @@
       // rebuild each time so values come from the latest settings (another device may have changed them)
       build();
       root.scrollTop = 0;
-      // came from the count of notes waiting for your OK: go to them
-      if (window.Learning?.takeJump()) {
-        const w = root.querySelector(".mem-waiting:not([hidden])");
-        if (w) requestAnimationFrame(() => w.scrollIntoView({ block: "center" }));
-      }
+      // came from the count of things waiting for your OK: go to them
+      if (window.Learning?.takeJump()) pending = pending || ".mem-waiting:not([hidden])";
+      if (pending) { const sel = pending; pending = null; requestAnimationFrame(() => goTo(sel)); }
+    },
+    // Opens Settings (or stays) and brings the first element matching selector into view.
+    show(selector) {
+      if (!root.hidden && root.querySelector(".settings")) { goTo(selector); return; }
+      pending = selector;
+      window.appShell?.openSettings();
     },
   };
+  let pending = null;
+  function goTo(sel) {
+    const w = root.querySelector(sel) || root.querySelector(".mem-waiting:not([hidden])");
+    if (!w) return;
+    w.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const h = w.matches("h2, h3, [tabindex]") ? w : w.querySelector("h2, h3, .mem-waiting-head");
+    if (h) { if (!h.hasAttribute("tabindex")) h.tabIndex = -1; h.focus({ preventScroll: true }); }
+  }
 })();

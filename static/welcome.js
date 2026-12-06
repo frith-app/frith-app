@@ -10,6 +10,7 @@
     unlock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.7-1.5"/>'),
     image: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-8 8"/>'),
     code: svg('<path d="M8.5 8L4.5 12l4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13"/>'),
+    import: svg('<path d="M12 4v10M8 10l4 4 4-4"/><path d="M4.5 14v3.5a2 2 0 002 2h11a2 2 0 002-2V14"/>'),
   };
 
   function h(tag, attrs, ...kids) {
@@ -42,6 +43,11 @@
       icon: "image", title: "Image generation",
       text: "Describe a picture in the Image tab, or just ask for one in a chat. Add LoRAs and adjust size and steps in its settings.",
       actions: [["Open Image", () => window.appShell?.setMode("image")]],
+    });
+    list.push({
+      icon: "import", title: "Coming from another app?",
+      text: "Bring your chats, notes and skills over from Hermes Agent. Notes and skills wait for your OK before Frith uses them.",
+      actions: [["Import your data", () => window.Importer?.open()]],
     });
     if (cfg.code || cfg.api_access) {
       const parts = [], actions = [];

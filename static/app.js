@@ -43,6 +43,7 @@
     pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
+    skill: '<svg viewBox="0 0 24 24"><path d="M5 4.5h9.5l4.5 4.5v10.5H5z"/><path d="M14.5 4.5V9H19M8.5 13l2 2 4-4.5"/></svg>',
   };
 
   // ---------------------------------------------------------------- profiles
@@ -75,6 +76,8 @@
     // "serif" value was the implicit default, so it stays Inter)
     root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
     root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
+    // technical details (reply speed) stay hidden unless turned on in Settings; off for new accounts
+    root.dataset.details = d.techDetails === true ? "on" : "off";
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#000000" : "#0A0A0B";   // the ground
     if (was && was !== root.dataset.resolvedTheme && current) renderThread(); // diagrams follow the theme
   }
@@ -135,8 +138,13 @@
     closeDrawer();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
+  // chats whose next message takes the profile's memory and skills afresh ("Use in this chat now")
+  const refreshNext = new Set();
   window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
-                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer() };
+                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(),
+                      useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
+                      proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
+                      chatTitle: (id) => list.find((c) => c.id === id)?.title };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -274,6 +282,12 @@
   // a tap anywhere else puts a row's tools away again
   addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".chat-item.tools-open")) closeRowTools(); }, true);
 
+  // true/false once the chat is loaded here: it has a reply that finished with words or steps
+  function hasReply(d) {
+    if (!d?.messages?.length) return undefined;
+    return d.messages.some((m) => m.role === "assistant" && !m.streaming && (m.content || m.steps?.length));
+  }
+
   function chatRow(c) {
     const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
     const a = el("a", null, c.title || "New chat");
@@ -284,6 +298,10 @@
     pin.classList.toggle("on", !!c.pinned);
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
+    // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
+    const skill = hasReply(docs.get(c.id)) ?? c.replied
+      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); })
+      : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
       const open = !row.classList.contains("tools-open");
@@ -293,7 +311,7 @@
     });
     more.className = "chat-more";
     more.setAttribute("aria-expanded", "false");
-    tools.append(pin, ren, del, more);
+    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
     if (m) row.append(actMark(m, "chat"));
@@ -333,6 +351,37 @@
     d._loaded = true;
     adopt(d);
     return docs.get(id);
+  }
+
+  // The remember/forget steps (in any version of a chat) that offered proposal pid.
+  function proposalSteps(o, pid, out = []) {
+    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pid, out);
+    else if (o && typeof o === "object") {
+      for (const st of Array.isArray(o.steps) ? o.steps : []) if (st?.proposal?.id === pid) out.push(st);
+      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pid, out);
+    }
+    return out;
+  }
+
+  // A note under a reply was answered (learning.js): the server wrote the answer into the step that offered
+  // it (doc: the saved chat). If ours is the copy just before, carry on from the server's revision; otherwise
+  // take the server's copy. Either way the change is made to our step objects too (a reply this page just
+  // streamed keeps its own message object through adopt).
+  function proposalAnswered(doc, pid) {
+    const local = doc && docs.get(doc.id);
+    const theirs = doc && proposalSteps(doc.messages, pid)[0];
+    if (!local?._loaded || !theirs) return;
+    const inPlace = local.rev === doc.rev - 1;
+    if (inPlace) local.rev = doc.rev;
+    else adopt(doc);
+    for (const st of proposalSteps(local.messages, pid)) { st.decided = theirs.decided; st.summary = theirs.summary; }
+    if (local !== current) return;
+    if (!inPlace) { renderThread(); followAll(current); updateBusy(); return; }
+    current.messages.forEach((m, i) => {
+      if (m.role !== "assistant" || !proposalSteps([m], pid).length) return;
+      const w = [...els.messages.children].find((x) => x.dataset.id === m.id);
+      if (w?._parts) updateAssistant(w, m, i === current.messages.length - 1);
+    });
   }
 
   // Replaces our copy of a chat with the server's, keeping the same object (others hold references).
@@ -405,6 +454,12 @@
           }
         }
         if (current && current.rev && !ids.has(current.id)) { toast("This chat was deleted on another device."); newChat(); }
+        // the server names a new chat after its first reply: show that name in the tab too
+        const named = current && server.find((c) => c.id === current.id);
+        if (named?.title && current.autoTitle && named.title !== current.title) {
+          current.title = named.title; delete current.autoTitle;
+        }
+        if (named && current.title && document.title !== current.title) document.title = current.title;
         renderList(); saveCache();
       } catch (e) { if (e.signedOut) noteSignedOut(); }
       finally { refreshing = null; }
@@ -427,10 +482,45 @@
       document.title = d.title || "Frith";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
+      applyJump();
     } catch (e) {
+      if (jump?.id === id) jump = null;
       if (e.status === 404) { toast("That chat doesn't exist anymore."); newChat(); }
       else if (!cached) { current._error = e.message; renderThread(); }
     }
+  }
+
+  // Opens a chat at one message (a link from "Looked through earlier chats"). path: the version
+  // switches that show it, [{id, n}], outermost first, when it is in an earlier version of an edited
+  // message or reply; those are switched to, as if picked with the arrows.
+  let jump = null;
+  function openChatAt(id, msg, path) {
+    jump = { id, msg, path: Array.isArray(path) ? path : [] };
+    if (current?.id === id && !current._loading) applyJump();
+    else nav("c=" + id);
+  }
+  function applyJump() {
+    const j = jump;
+    if (!j || current?.id !== j.id) return;
+    jump = null;
+    let switched = false, blocked = false;
+    for (const step of j.path) {
+      const m = current.messages.find((x) => x.id === step.id);
+      if (!m || (m.n || 1) === step.n) continue;
+      if (chatBusy(current)) { blocked = true; break; }
+      if (m.role === "user") switchUserVersion(m, step.n); else switchVersion(m, step.n);
+      switched = (m.n || 1) === step.n || switched;
+    }
+    const node = j.msg && [...els.messages.children].find((n) => n.dataset.id === j.msg);
+    if (node) {
+      node.scrollIntoView({ block: "center" });
+      node.classList.add("jump-hit");
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+      setTimeout(() => node.classList.remove("jump-hit"), 2400);
+    }
+    if (blocked) toast("That part is in an earlier version of this chat. Switch with the arrows once Frith finishes replying.");
+    else if (switched) toast("Showing the earlier version of this chat where that came up.");
   }
 
   // An open chat belongs to one profile: the sidebar switches to it, so the list shows its neighbours.
@@ -490,17 +580,26 @@
     if (!msgs.length) updateGreeting();
     if (current?._loading && !msgs.length) els.messages.append(el("p", "note center", "Opening chat…"));
     if (current?._error) els.messages.append(el("p", "error center", current._error));
-    msgs.forEach((m, i) => {
-      let node;
-      try { node = renderMessage(m, i); }
-      catch (e) {
-        console.error(e);
-        node = el("div", "msg " + (m.role || ""));
-        node.append(el("div", "body plain", m.text || m.content || ""));
-      }
-      els.messages.append(node);
-    });
+    msgs.forEach((m, i) => els.messages.append(safeRender(m, i)));
     paintControls();
+  }
+
+  function safeRender(m, i) {
+    try { return renderMessage(m, i); }
+    catch (e) {
+      console.error(e);
+      const node = el("div", "msg " + (m.role || ""));
+      node.append(el("div", "body plain", m.text || m.content || ""));
+      return node;
+    }
+  }
+
+  // Re-renders the open chat from message i on (a switch to another version of message i changes
+  // only it and what follows it), leaving the messages above, and anything open in them, alone.
+  function renderFrom(i) {
+    const msgs = current.messages, kids = els.messages.children;
+    while (kids.length > i) kids[kids.length - 1].remove();
+    for (let k = i; k < msgs.length; k++) els.messages.append(safeRender(msgs[k], k));
   }
 
   function updateGreeting() {
@@ -513,6 +612,11 @@
   function renderMessage(m, i) {
     const wrap = el("div", "msg " + m.role);
     wrap.dataset.id = m.id || "";
+    // a chat brought in from another app (importer.py) says so above its first message
+    if (i === 0 && current?.import?.label) {
+      const when = current.import.at ? new Date(current.import.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+      wrap.append(el("p", "import-note", `Imported from ${current.import.label}${when ? ` on ${when}` : ""}. Tool steps show what ran there; nothing runs again here.`));
+    }
     if (m.role === "user") {
       if (m.files?.length) wrap.append(window.Media.messageFiles(m.files));
       if (m.images?.length) {   // chats saved before files moved to the server
@@ -528,6 +632,8 @@
         wrap.append(bubble);
       }
       const a = el("div", "actions user-actions");
+      // an edited message: its earlier versions, each with the replies that followed it
+      if (hasVersions(m)) a.append(versionSwitcher(m, "Your message", (n, label) => switchUserVersion(m, n, label)));
       a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
       if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
       wrap.append(a);
@@ -542,10 +648,11 @@
     wrap._len = -1;
     const parts = {
       thinking: el("div", "slot-thinking"), steps: el("div", "slot-steps"), results: el("div", "slot-results"),
-      body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"), foot: el("div", "slot-foot"),
+      body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"),
+      learn: el("div", "slot-learn"), foot: el("div", "slot-foot"),
     };
     wrap._parts = parts;
-    wrap.append(parts.thinking, parts.steps, parts.results, parts.body, parts.status, parts.foot);
+    wrap.append(parts.thinking, parts.steps, parts.results, parts.body, parts.status, parts.learn, parts.foot);
     updateAssistant(wrap, m, isLast, true);
   }
 
@@ -575,7 +682,7 @@
     } else p.thinking.innerHTML = "";
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision]));
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary]));
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
       p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
@@ -607,6 +714,14 @@
       p.status.append(e);
     }
     if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Frith to continue."));
+
+    // what it asked to remember or forget, waiting for your OK (learning.js)
+    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => s.proposal?.id || "").join(",");
+    if (full || learnSig !== wrap._learnSig) {
+      wrap._learnSig = learnSig;
+      if (learnSig.replace(/,/g, "") && window.Learning) window.Learning.mount(p.learn, m, current);
+      else p.learn.replaceChildren();
+    }
 
     // footer: sources + actions
     if (full || !m.streaming) {
@@ -643,23 +758,60 @@
 
   function actionsFor(m, isLast) {
     const a = el("div", "actions");
-    const total = (m.alts?.length || 0) + 1;
-    if (total > 1) {
-      const n = m.n || 1, nums = [n, ...m.alts.map((x) => x.n)].sort((x, y) => x - y);
-      const pos = nums.indexOf(n);
-      const v = el("span", "versions");
-      const prev = btn(icon.left, "Previous version", () => switchVersion(m, nums[pos - 1]));
-      const next = btn(icon.chevron, "Next version", () => switchVersion(m, nums[pos + 1]));
-      prev.disabled = pos === 0; next.disabled = pos === nums.length - 1;
-      v.append(prev, el("span", "vnum", `${pos + 1} / ${total}`), next);
-      a.append(v);
-    }
+    if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
     if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
-    if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
+    // the finished chat's last reply: write down how this was done, for next time (connectors.js)
+    // (connectors.js loads after this file, so it's looked up on click: the first paint may come before it)
+    if (isLast && (m.content || m.steps?.length) && current?.messages.includes(m)) {
+      const chatId = current.id;
+      const s = btn(icon.skill, "", () => window.Connectors?.draftSkillFromChat(chatId));
+      s.classList.add("act-label");
+      s.removeAttribute("aria-label");   // named by its text
+      s.title = "Write down how this chat's task was done, so Frith can do it the same way next time";
+      s.append(el("span", null, "Save as skill"));
+      a.append(s);
+    }
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
+    // the speed is a technical detail: shown only with Settings > Appearance > Show technical details
+    // (CSS hides it otherwise); last, so hiding it never moves the others
+    if (m.tps) {
+      const sp = el("span", "stat speed", `${m.tps.toFixed(0)} tok/s`);
+      sp.title = "How fast this reply was written, in tokens (word pieces) per second";
+      a.append(sp);
+    }
     return a;
+  }
+
+  // Versions of a message (m.alts, m.n): regenerated replies, or edits of a user message.
+  function hasVersions(m) { return Array.isArray(m.alts) && m.alts.length > 0; }
+  // "‹ 2 / 3 ›". pick(n, label) shows version n; label is the button used, so focus can go back to it.
+  function versionSwitcher(m, what, pick) {
+    const n = m.n || 1, nums = [n, ...m.alts.map((x) => x.n)].sort((x, y) => x - y);
+    const pos = nums.indexOf(n), total = nums.length;
+    const v = el("span", "versions");
+    v.setAttribute("role", "group");
+    v.setAttribute("aria-label", `${what}, version ${pos + 1} of ${total}`);   // read out when focus lands in it
+    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"));
+    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"));
+    prev.disabled = pos === 0; next.disabled = pos === total - 1;
+    const num = el("span", "vnum", `${pos + 1} / ${total}`);
+    num.setAttribute("aria-hidden", "true");   // the group's label says it in words
+    v.append(prev, num, next);
+    // replies from different models (imported side-by-side answers): say whose this one is
+    if (m.model && m.alts.some((x) => x.model && x.model !== m.model)) {
+      v.append(el("span", "vmodel", m.model));
+      v.setAttribute("aria-label", `${what} from ${m.model}, version ${pos + 1} of ${total}`);
+    }
+    return v;
+  }
+  // After a switch re-renders a message, the keyboard stays on its switcher (the same arrow if it can
+  // still go that way, else the other one).
+  function refocusSwitcher(node, label) {
+    if (!label || !node) return;
+    const bs = [...node.querySelectorAll(".versions button")];
+    (bs.find((b) => b.getAttribute("aria-label") === label && !b.disabled) || bs.find((b) => !b.disabled))?.focus();
   }
 
   const host = (u) => window.Media.host(u) || u;
@@ -707,7 +859,17 @@
         ico = icon.memory;
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
         const what = st.summary || st.args?.text || "";
+        // queued for your OK (the card under the reply asks), then what you answered (the edited words, if changed)
+        if (st.pending) verb[1] = st.name === "remember"
+          ? { approved: "Remembered", dismissed: "Not saved" }[st.decided] || "Asked you before remembering"
+          : { approved: "Forgot", dismissed: "Kept" }[st.decided] || "Asked you before forgetting";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
+      } else if (st.name === "search_chat") {
+        ico = icon.search;
+        const reading = !!st.args?.chat_id;
+        label.textContent = st.running ? (reading ? "Reading an earlier chat…" : "Looking through earlier chats…")
+          : st.ok === false ? (reading ? "Couldn't open that earlier chat" : "Couldn't look through earlier chats")
+          : reading ? "Read an earlier chat" : "Looked through earlier chats";
       } else if (IMAGE_LABELS[st.name]) {
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
@@ -731,7 +893,19 @@
       d.append(sum);
       const extra = window.Connectors?.isStep(st.name) ? window.Connectors.stepBody(st, m) : null;
       if (extra) { d.append(extra); if (st.approval) { d.open = true; d._auto = true; } }   // opened for the question only
-      if (st.sources?.length) {
+      if (st.name === "search_chat" && st.chats?.length) {
+        // each chat it found or read, as a link that opens it (at the message, in the right version)
+        const ul = el("ul", "sources chat-hits");
+        for (const c of st.chats) {
+          const li = el("li");
+          const a = el("a", null, c.title || "Untitled chat");
+          a.href = "#c=" + encodeURIComponent(c.id);
+          a.onclick = (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); openChatAt(c.id, c.msg, c.path); };
+          li.append(a, el("span", null, c.path?.length ? `${c.date} · an earlier version` : c.date || ""));
+          ul.append(li);
+        }
+        d.append(ul);
+      } else if (st.sources?.length) {
         const ul = el("ul", "sources");
         for (const src of st.sources) {
           const li = el("li");
@@ -849,7 +1023,7 @@
     renderThread(); renderList(); scrollToBottom(true); updateBusy();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat));
+        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
         if (r.conflict) {
           adopt(r.conflict);
           toast("This chat changed on another device; your message was added to the latest version.");
@@ -858,6 +1032,7 @@
           continue;
         }
         m.jobId = r.id;
+        refreshNext.delete(chat.id);
         if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
         if (m.cancelRequested) { delete m.cancelRequested; stop(m); }
@@ -883,11 +1058,11 @@
       if (m?.role === "assistant") {
         if (m.content || m.steps?.length) {
           const snap = { n: m.n || 1 };
-          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"]) if (m[k] !== undefined) snap[k] = m[k];
+          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
           m.alts = [...(m.alts || []), snap];
           m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
         }
-        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen"]) delete m[k];
+        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
         Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 });
         return m;
       }
@@ -896,10 +1071,10 @@
     void last;
   }
 
-  function switchVersion(m, n) {
+  function switchVersion(m, n, label) {
     const i = (m.alts || []).findIndex((x) => x.n === n);
     if (i < 0 || m.streaming) return;
-    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"];
+    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"];
     const cur = { n: m.n || 1 };
     for (const k of keys) if (m[k] !== undefined) cur[k] = m[k];
     const next = m.alts[i];
@@ -907,7 +1082,42 @@
     Object.assign(m, next);
     m.alts = [...m.alts.slice(0, i), cur, ...m.alts.slice(i + 1)];
     paintMsg(current, m, true);
+    refocusSwitcher(els.messages.children[current.messages.indexOf(m)], label);
     const chat = current;
+    mutateLocal(chat);
+  }
+
+  // ---------------------------------------------------------------- edited messages
+  // Editing a user message keeps what it replaced. The message gets alts: [{n, text, files, at, edited,
+  // tail}], one per earlier version, where tail is the messages that followed that version (which may
+  // hold edited messages of their own). chat.messages is always the path on screen, so the server
+  // reads it as before; switching versions swaps the version and its tail in and out.
+  const USER_KEYS = ["text", "files", "images", "at", "edited"];
+  function userVersion(m, tail) {
+    const v = { n: m.n || 1 };
+    for (const k of USER_KEYS) if (m[k] !== undefined) v[k] = m[k];
+    v.tail = tail;
+    return v;
+  }
+  const BUSY_TEXT = "Frith is still writing a reply. Wait for it to finish, or stop it, then try again.";
+
+  function switchUserVersion(m, n, label) {
+    const chat = current;
+    if (!chat) return;
+    if (chatBusy(chat)) { toast(BUSY_TEXT); return; }
+    if (els.messages.querySelector(".edit-box")) { toast("Send or cancel the message you're editing first."); return; }
+    const i = chat.messages.indexOf(m), j = (m.alts || []).findIndex((x) => x.n === n);
+    if (i < 0 || j < 0) return;
+    const shown = userVersion(m, chat.messages.slice(i + 1));
+    const next = m.alts[j];
+    for (const k of USER_KEYS) delete m[k];
+    for (const k of USER_KEYS) if (next[k] !== undefined) m[k] = next[k];
+    m.n = next.n;
+    m.alts = [...m.alts.slice(0, j), shown, ...m.alts.slice(j + 1)];
+    chat.messages.splice(i + 1, chat.messages.length, ...(Array.isArray(next.tail) ? next.tail : []));
+    renderFrom(i);
+    refocusSwitcher(els.messages.children[i], label);
+    followAll(chat); updateBusy();   // a reply in that version may still have been in progress
     mutateLocal(chat);
   }
 
@@ -915,13 +1125,19 @@
   async function mutateLocal(chat) {
     try {
       const r = await window.Api.putChat(chat);
-      if (r.conflict) { adopt(r.conflict); if (chat === current) { renderThread(); followAll(chat); updateBusy(); } }
+      if (r.conflict) {
+        adopt(r.conflict);
+        if (chat === current) {
+          renderThread(); followAll(chat); updateBusy();
+          toast("This chat was just updated, so it now shows the latest copy. Try again if you need to.");
+        }
+      }
       upsertMeta(chat);
     } catch (e) { toast(e.message, { error: true }); }
   }
 
   function editMessage(wrap, m) {
-    if (chatBusy(current)) return;
+    if (chatBusy(current)) { toast(BUSY_TEXT); return; }
     const chat = current;
     const ed = el("div", "edit-box");
     const ta = el("textarea");
@@ -929,7 +1145,7 @@
     const row = el("div", "edit-actions");
     const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button";
     const save = el("button", "btn-primary", "Send"); save.type = "button";
-    row.append(el("span", "edit-hint", "Replies after this message will be replaced."), cancel, save);
+    row.append(el("span", "edit-hint", "Sends this as a new version. The earlier one and its replies are kept: switch back with the arrows under this message."), cancel, save);
     ed.append(ta, row);
     const bubble = wrap.querySelector(".bubble"), acts = wrap.querySelector(".user-actions");
     if (bubble) bubble.replaceWith(ed); else wrap.insertBefore(ed, acts);
@@ -945,13 +1161,17 @@
     save.onclick = () => {
       const text = ta.value.trim();
       if (!text && !m.files?.length) return;
+      if (chatBusy(chat)) { toast(BUSY_TEXT); return; }   // a reply started meanwhile (another device)
       const id = m.id;
       reply(chat, (c) => {
-        let i = c.messages.findIndex((x) => x.id === id);
+        const i = c.messages.findIndex((x) => x.id === id);
         if (i < 0) { c.messages.push({ id: uid(), role: "user", text, files: m.files || [] }); return newAssistant(c); }
-        c.messages[i] = { ...c.messages[i], text, edited: true };
-        delete c.messages[i].at;  // the server stamps the time it is sent again
-        c.messages.length = i + 1;
+        // the version on screen and the replies after it are kept as an earlier version
+        const old = c.messages[i];
+        const alts = [...(hasVersions(old) ? old.alts : []), userVersion(old, c.messages.slice(i + 1))];
+        const fresh = { ...old, text, edited: true, alts, n: Math.max(...alts.map((x) => x.n || 1)) + 1 };
+        delete fresh.at;  // the server stamps the time it is sent again
+        c.messages.splice(i, c.messages.length, fresh);
         return newAssistant(c);
       });
     };

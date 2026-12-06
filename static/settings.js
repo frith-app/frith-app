@@ -193,8 +193,9 @@
     openCx.addEventListener("click", () => window.Connectors?.open());
     const cxRow = el("div", "btn-row"); cxRow.append(openCx);
     const connectorsSec = section("Connectors",
-      el("p", "field-hint", "Apps (MCP servers), skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
+      el("p", "field-hint", "Apps and tools, skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
       cxRow);
+    connectorsSec.append(skillsWaiting());
     main.append(replies, connectorsSec, notes);
 
     // appearance
@@ -205,7 +206,8 @@
       // the implicit default, so it can't tell a real choice apart and now reads as Inter (app.js).
       labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
-      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })));
+      sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
+      sw("Show technical details", "Shows how fast each reply was written (in tokens per second) under it.", d.techDetails === true, (v) => set("display", { techDetails: v })));
     main.append(appearance, agents);
 
     // data
@@ -223,6 +225,8 @@
     const acct = el("p", "field-hint account-line");
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
+    const importSec = window.Importer ? window.Importer.section() : el("section");
+    main.append(importSec);
     const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
     const adminLink = el("a", "btn-quiet", "Open the admin dashboard");
     adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
@@ -231,7 +235,7 @@
     main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]],
+      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Import", importSec], ["Your data", data]],
     // the title names the section only once its own heading has gone under the header
     (label, sec) => {
       const h = sec.querySelector("h2");
@@ -260,6 +264,30 @@
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
+
+  // Imported skills and commands wait here (account-wide, not per profile) until the person adds them.
+  function skillsWaiting() {
+    const waiting = el("div", "mem-waiting cx-waiting");
+    const head = el("h3", "mem-waiting-head");
+    const ul = el("ul", "mem-waiting-list");
+    waiting.append(head, ul);
+    function paint() {
+      const ps = window.Learning?.forAccount() || [];
+      const ids = new Set(ps.map((x) => String(x.id)));
+      const kept = [...ul.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
+      const have = new Set(kept.map((li) => li.dataset.pid));
+      waiting.hidden = !ps.length && !kept.length;
+      head.textContent = ps.length ? `Skills waiting for your OK (${ps.length})` : "No more skills are waiting for your OK.";
+      ul.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
+        const li = el("li"); li.dataset.pid = String(x.id);
+        li.append(window.Learning.card(x));
+        return li;
+      }));
+    }
+    const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paint(); });
+    paint();
+    return waiting;
+  }
 
   // ------------------------------------------------------------ notifications
   // Per device: each browser or Home Screen app subscribes on its own (static/notify.js).
@@ -538,7 +566,8 @@
 
     function paintTabs() {
       const ps = profilesList();
-      if (!ps.some((p) => p.id === editing)) editing = ps[0]?.id || null;
+      // first open: the profile with notes waiting for your OK, if any (the Settings link's count leads here)
+      if (!ps.some((p) => p.id === editing)) editing = (ps.find((p) => window.Learning?.forProfile(p.id).length) || ps[0])?.id || null;
       const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
       g.setAttribute("aria-label", "Profile to edit");
       // an Unfiltered profile (one with the adapter on) carries the signal colour
@@ -547,7 +576,7 @@
       add.hidden = ps.length >= MAX_PROFILES;
       add.onclick = () => {
         const id = "p" + Math.random().toString(36).slice(2, 8);
-        window.Api.setSettings({ profiles: [...ps, { id, name: "New profile", lora: 0, about: "", instructions: "", notes: "", files: [], memory: true }] }, { now: true });
+        window.Api.setSettings({ profiles: [...ps, { id, name: "New profile", lora: 0, about: "", instructions: "", notes: "", files: [], memory: true, review: true }] }, { now: true });
         editing = id; paintTabs(); paintEditor();
         editor.querySelector("input")?.select();
       };
@@ -689,7 +718,37 @@
       };
       const addRow = el("div", "mem-add"); addRow.append(input, add);
       const tools = el("div", "btn-row"); tools.append(clear);
-      box.append(count, list, addRow, tools);
+
+      // "Ask me before remembering": what Frith wants to remember waits here (and under its reply)
+      const ask = sw("Ask me before remembering", "Frith suggests what to remember or forget, and nothing changes until you say OK. Notes that come up while Frith reads web pages or apps always wait for you.",
+        p.review === true, (v) => setProfile(id, { review: v }));
+      const waiting = el("div", "mem-waiting");
+      const waitHead = el("h4", "mem-waiting-head");
+      const waitList = el("ul", "mem-waiting-list");
+      waiting.append(waitHead, waitList);
+      function paintWaiting() {
+        const ps = window.Learning?.forProfile(id) || [];
+        const ids = new Set(ps.map((x) => String(x.id)));
+        // entries answered here stay as their one-line answer (and keep the keyboard) until the page changes
+        const kept = [...waitList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
+        const have = new Set(kept.map((li) => li.dataset.pid));
+        waiting.hidden = !ps.length && !kept.length;
+        waitHead.textContent = ps.length ? `Waiting for your OK (${ps.length})` : "Nothing else is waiting for your OK.";
+        waitList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
+          const li = el("li"); li.dataset.pid = String(x.id);
+          li.append(window.Learning.card(x, { source: true, onDone: (pp, status, result) => {
+            if (status !== "approved") return;
+            if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
+            if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
+            paint();
+          } }));
+          return li;
+        }));
+      }
+      const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paintWaiting(); });
+      paintWaiting();
+
+      box.append(ask, waiting, count, list, addRow, tools);
       box.hidden = p.memory === false;
       const toggle = sw("Remember across chats", "Frith saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
         p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
@@ -716,8 +775,11 @@
     const save = el("button", "btn-primary", "Save projects"); save.type = "button"; save.disabled = true;
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
+        const info = status.projects.find((x) => x.path === p);
         const li = el("li"); li.append(el("span", "code-set-path", p));
+        if (info?.who) li.append(el("span", "field-hint code-set-who", info.who));
         const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
+        if (info && !info.manage) { rm.disabled = true; rm.title = "Shared with you: only its owner or an admin can remove it."; }
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));
@@ -820,10 +882,17 @@
       li.title = i.command;
       log.append(li);
     }
+    // admins: whether coding agents run in the sandbox, and what it covers
+    const sb = status.sandbox;
+    const sbNote = sb ? el("p", "field-hint code-set-sandbox",
+      (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
+             : "Not sandboxed. ") + sb.detail +
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See MAINTENANCE.md, code_sandbox.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
+      ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
+      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. A folder you add is yours: only you can use it until you share it (the people button next to it in Code mode). What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
       projList, addRow, el("div", "btn-row", null),
       ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),
@@ -849,6 +918,23 @@
       // rebuild each time so values come from the latest settings (another device may have changed them)
       build();
       root.scrollTop = 0;
+      // came from the count of things waiting for your OK: go to them
+      if (window.Learning?.takeJump()) pending = pending || ".mem-waiting:not([hidden])";
+      if (pending) { const sel = pending; pending = null; requestAnimationFrame(() => goTo(sel)); }
+    },
+    // Opens Settings (or stays) and brings the first element matching selector into view.
+    show(selector) {
+      if (!root.hidden && root.querySelector(".settings")) { goTo(selector); return; }
+      pending = selector;
+      window.appShell?.openSettings();
     },
   };
+  let pending = null;
+  function goTo(sel) {
+    const w = root.querySelector(sel) || root.querySelector(".mem-waiting:not([hidden])");
+    if (!w) return;
+    w.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const h = w.matches("h2, h3, [tabindex]") ? w : w.querySelector("h2, h3, .mem-waiting-head");
+    if (h) { if (!h.hasAttribute("tabindex")) h.tabIndex = -1; h.focus({ preventScroll: true }); }
+  }
 })();

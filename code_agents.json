@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "about": "Coding agents Code mode can run over the Agent Client Protocol (code_acp.py documents every field). Admins choose which are on in webui.json: \"code_agents\": {\"enabled\": [...], \"default\": \"...\"}. \"qwen\" (the shared Qwen Code service) is built in and isn't listed here. Definitions with \"verified\": false are never turned on unless code_agents.allow_unverified is true.",
+  "agents": [
+    {
+      "id": "qwen-acp",
+      "label": "Qwen Code, private",
+      "description": "Runs just for this session and rests when you step away; picks up where it left off.",
+      "protocol": "acp",
+      "verified": true,
+      "command": "qwen",
+      "find": ["~/.local/share/qwen-code/node_modules/.bin/qwen"],
+      "path": ["~/.nvm/versions/node/*/bin"],
+      "args": ["--acp", "--approval-mode", "default"],
+      "version_args": ["--version"],
+      "env": {"QWEN_HOME": "{home}", "FRITH_MODEL_KEY": "{api_key}"},
+      "files": {
+        "settings.json": {
+          "security": {"auth": {"selectedType": "openai"}},
+          "modelProviders": {"openai": [{"id": "{model}", "name": "Frith", "baseUrl": "{base_url}", "envKey": "FRITH_MODEL_KEY"}]},
+          "model": {"name": "{model}"},
+          "tools": {"approvalMode": "default", "autoAccept": false},
+          "permissions": {"ask": ["read_file", "list_directory", "glob", "grep_search", "web_fetch", "web_search",
+                                  "read_mcp_resource", "run_shell_command", "exec", "edit", "write_file", "notebook_edit",
+                                  "zoom_image", "lsp", "skill", "save_memory", "manage_memory", "monitor", "cron_create",
+                                  "cron_delete", "send_message", "create_sub_session", "autofix_pr"]},
+          "mcpServers": {},
+          "privacy": {"usageStatisticsEnabled": false},
+          "telemetry": {"enabled": false}
+        }
+      },
+      "mode": "default",
+      "capabilities": {"images": true, "resume": true},
+      "normalize": {"tool_name": ["_meta.toolName"], "edit_tools": ["write_file", "edit", "notebook_edit"],
+                    "file_keys": ["file_path", "path", "notebook_path"], "look_keys": ["path", "dir_path", "file_path"],
+                    "command_keys": ["command"], "url_keys": ["url"], "description_keys": ["description"],
+                    "path_keys": ["file_path", "path"]},
+      "guarded": [".qwen"],
+      "notes": "Verified with Qwen Code 0.29.4: --acp, session/new, session/resume and session/load, one-time allow/reject options. Its default approval mode doesn't ask before reads, so permissions.ask lists every built-in tool; the home (QWEN_HOME) is Frith's own folder per account."
+    },
+    {
+      "id": "opencode",
+      "label": "OpenCode",
+      "description": "An open-source coding helper.",
+      "protocol": "acp",
+      "verified": false,
+      "command": "opencode",
+      "args": ["acp"],
+      "version_args": ["--version"],
+      "env": {"OPENCODE_CONFIG": "{home}/opencode.json", "XDG_CONFIG_HOME": "{home}/config",
+              "XDG_DATA_HOME": "{home}/data", "XDG_STATE_HOME": "{home}/state", "FRITH_MODEL_KEY": "{api_key}"},
+      "files": {
+        "opencode.json": {
+          "$schema": "https://opencode.ai/config.json",
+          "permissions": [{"action": "*", "resource": "*", "effect": "ask"}],
+          "provider": {"frith": {"npm": "@ai-sdk/openai-compatible", "name": "Frith",
+                                 "options": {"baseURL": "{base_url}", "apiKey": "{env:FRITH_MODEL_KEY}"},
+                                 "models": {"{model}": {"name": "{model}"}}}},
+          "model": "frith/{model}"
+        }
+      },
+      "capabilities": {"images": false, "resume": false},
+      "guarded": [".opencode"],
+      "notes": "Not installed on the machine this was written on, so not verified. Confirmed in its docs: `opencode acp` starts ACP mode, permission requests offer allow once / always allow / reject once. Unconfirmed: that OPENCODE_CONFIG selects this file, the local provider block (it may download @ai-sdk/openai-compatible on first use), and that the wildcard ask rule (permissions format V2) covers every tool."
+    }
+  ]
+}

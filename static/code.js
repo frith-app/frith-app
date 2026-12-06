@@ -1,8 +1,9 @@
-// Code mode: Qwen Code (qwen serve) working in a project folder on the Mac, or in a GitHub
+// Code mode: a coding agent (today Qwen Code) working in a project folder on the Mac, or in a GitHub
 // repo cloned into a throwaway container folder. Each session has a permission mode:
 // Manual (edits in the project go ahead), Auto (commands that stay in the project too) or
 // Full access (everything in the project); whatever the mode doesn't cover shows here as a
 // card to Allow or Reject. Also per session: thinking effort and the unfiltered adapter.
+// The page reads only Frith frames (code_agents.py documents them), never an agent's own events.
 (() => {
   "use strict";
   const root = document.getElementById("view-code");
@@ -52,6 +53,8 @@
     repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
     branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9.2 7.4"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
+    people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4c1.7.7 2.7 2.3 3 4.6"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
@@ -108,17 +111,27 @@
       h("span", { class: "door live", "aria-hidden": "true" }), h("span", { class: "live-text", text: "Working" }));
     els.headEnded = h("span", { class: "tag code-session-ended", text: "Ended", hidden: true });
     els.headMode = h("span", { class: "tag code-session-mode" });
+    els.headAgent = h("span", { class: "tag code-session-agent", hidden: true });
     els.headUnf = h("span", { class: "tag signal code-session-unf", text: "Unfiltered", hidden: true });
+    // the sandbox: "Protected" or "Not protected"; pressing it says what that means, in one line
+    els.headProt = h("button", { type: "button", class: "tag code-session-prot", hidden: true, "aria-expanded": "false" });
+    els.headProtWhy = h("p", { class: "code-session-why", hidden: true, id: "code-prot-why" });
+    els.headProt.setAttribute("aria-controls", "code-prot-why");
+    els.headProt.onclick = () => {
+      const open = els.headProtWhy.hidden; els.headProtWhy.hidden = !open; els.headProt.setAttribute("aria-expanded", String(open));
+    };
     els.head = h("header", { class: "code-session", hidden: true },
       h("div", { class: "code-session-in" },
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
-        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headMode, els.headUnf)));
+        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headMode, els.headUnf)),
+      els.headProtWhy);
     els.emptyWhere = h("span", { class: "dim" });
     els.emptyText = h("p");
+    els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
       h("img", { class: "empty-mark brand-light", src: "frith-mark-light.svg", alt: "", width: "216", height: "216" }),
       h("img", { class: "empty-mark brand-dark", src: "frith-mark-dark.svg", alt: "", width: "216", height: "216" }),
-      h("h1", {}, "Code", els.emptyWhere), els.emptyText);
+      h("h1", {}, "Code", els.emptyWhere), els.emptyText, els.emptyAgent);
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
@@ -131,6 +144,10 @@
       if (els.where.value === ADD_REPO) { els.where.value = st.project || ""; addRepo(); return; }
       st.project = els.where.value; localStorage.setItem("code.project", st.project); fitSelect(els.where);
     };
+    // which coding agent a new session runs on, when an admin turned on more than one; fixed once it exists
+    els.agent = h("select", { class: "code-where code-agent", "aria-label": "Coding agent for this session" });
+    els.agent.onchange = () => { st.agent = els.agent.value; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); };
+    els.agentPill = h("label", { class: "pill code-where-pill code-agent-pill", html: ICON.tool, hidden: true }, els.agent);
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
@@ -148,7 +165,7 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.agentPill, els.modePill, els.effortPill, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -180,7 +197,7 @@
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
-  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [],
+  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
@@ -195,6 +212,13 @@
     try {
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
+      st.people = s.people || []; st.me = s.me || null;
+      st.maxMode = s.max_mode || "full";
+      st.agents = s.agents || [];
+      const savedAgent = localStorage.getItem("code.agent");
+      if (!st.agents.some((a) => a.name === st.agent))
+        st.agent = st.agents.some((a) => a.name === savedAgent) ? savedAgent : (s.agent || st.agents[0]?.name || null);
+      paintAgent(); paintPrefs();
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
@@ -206,6 +230,22 @@
       else banner(e.message);
     }
   }
+
+  // the agent picker: only when there is a choice, and only before the session exists
+  const agentOf = (name) => st.agents.find((a) => a.name === name);
+  function paintAgent() {
+    const many = st.agents.length > 1;
+    els.agent.replaceChildren(...st.agents.map((a) => h("option", { value: a.name, text: a.label, title: a.description || "" })));
+    els.agent.value = st.agent || "";
+    els.agentPill.hidden = !many || !!st.sid;
+    els.agentPill.title = agentOf(st.agent)?.description || "";
+    const a = agentOf(st.agent);
+    els.emptyAgent.hidden = !many || !a?.description;
+    els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
+    fitSelect(els.agent); paintRowEnd();
+  }
+  // what the session (or the agent picked for a new one) can do
+  function capsNow() { return agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent)?.capabilities || null; }
 
   // kind: "warn" (signal: not ready yet) or the default, an error
   function banner(text, kind) {
@@ -261,15 +301,36 @@
     els.headUnf.hidden = !st.prefs.unfiltered;
     els.headBusy.hidden = !st.busy;
     els.headEnded.hidden = st.alive !== false || st.busy;
+    const a = agentOf(st.sessAgent);
+    els.headAgent.hidden = st.agents.length < 2 || !a;
+    els.headAgent.textContent = a?.label || "";
+    els.headAgent.title = a ? `This session runs on ${a.label}` : "";
+    const pr = st.protection;
+    els.headProt.hidden = !pr;
+    if (pr) {
+      els.headProt.textContent = pr.on ? "Protected" : "Not protected";
+      els.headProt.classList.toggle("ok", !!pr.on); els.headProt.classList.toggle("signal", !pr.on);
+      els.headProt.title = pr.label;
+      els.headProtWhy.textContent = pr.detail;
+    } else els.headProtWhy.hidden = true;
   }
 
   // ---------------------------------------------------------------- session settings
+  // modes above the account's highest one (set by an admin) aren't offered; the server holds to it too
+  const rank = (m) => Math.max(0, MODES.findIndex(([v]) => v === m));
   function paintPrefs() {
     const p = st.prefs;
+    if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
+    for (const o of els.mode.options) o.hidden = o.disabled = rank(o.value) > rank(st.maxMode);
+    els.mode.title = st.maxMode === "full" ? "" : `An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
     els.mode.value = p.mode; els.effort.value = p.effort;
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
-    els.unf.hidden = !st.lora && !p.unfiltered;
+    // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
+    const caps = capsNow();
+    els.attach.hidden = !!caps && !caps.images;
+    els.effortPill.hidden = !!caps && !caps.options?.effort;
+    els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
     els.unf.classList.toggle("spicy", !!p.unfiltered);
     fitSelect(els.mode); fitSelect(els.effort);
@@ -386,7 +447,9 @@
     const q = els.search.value.trim().toLowerCase();
     const shown = st.list.filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
-    if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match." : "No sessions yet. Start one with New session; it will appear here." }));
+    if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match."
+      : !st.projects.length ? "No projects yet. Add a folder in Settings, under Code, or a GitHub repo from the repository menu. Projects others share with you appear here too."
+      : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
   }
   function byRepo(shown, q) {
@@ -405,6 +468,10 @@
       const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
       if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
+      // who can use it: a lock when it's only yours, people when others can too
+      const shared = p.self || (p.shared || []).length > 0;
+      toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
+        h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
       if (p.container) toggle.title = `GitHub repo in a container on the Mac: ${p.path}`;
       toggle.onclick = () => {
@@ -414,12 +481,72 @@
       };
       const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, title: `New session in ${repoLabel(p)}` });
       add.onclick = () => newSession(p.path);
-      out.push(h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle, add));
+      const row = h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle);
+      if (p.manage) {
+        const open = st.sharing === p.path;
+        const share = h("button", { type: "button", class: "code-repo-add code-repo-share", html: ICON.people,
+          "aria-label": `Share ${repoLabel(p)} (now: ${p.who})`, title: `Share: ${p.who}`, "aria-expanded": String(open) });
+        share.onclick = () => { st.sharing = open ? null : p.path; paintSessions(); if (!open) els.list.querySelector(".code-share [aria-checked=\"true\"]")?.focus(); };
+        row.append(share);
+      }
+      row.append(add);
+      out.push(row);
+      if (st.sharing === p.path && p.manage) out.push(sharePanel(p));
       if (closed) continue;
       if (!items.length) out.push(h("p", { class: "chat-none code-repo-none", text: "No sessions yet." }));
       for (const s of items) out.push(sessionRow(s, false));
     }
     return out;
+  }
+  // who may use a project: only me, everyone, or people I pick (inline, under the project's row)
+  function sharePanel(p) {
+    const name = `share-${Math.abs([...p.path].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7))}`;
+    const cur = (p.shared || []).includes("*") ? "everyone" : (p.shared || []).length ? "people" : "private";
+    const people = st.people || [];
+    const picked = new Set((p.shared || []).filter((x) => x !== "*"));
+    const box = h("div", { class: "code-share", role: "group", "aria-label": `Who can use ${repoLabel(p)}` });
+    const choice = h("div", { class: "segmented code-share-choice", role: "radiogroup", "aria-label": "Who can use it" });
+    const list = h("div", { class: "code-share-people" });
+    let mode = cur;
+    const paint = () => {
+      for (const b of choice.children) { const on = b.dataset.v === mode; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      list.hidden = mode !== "people";
+    };
+    for (const [v, t] of [["private", p.owner && p.owner !== st.me ? "Owner only" : "Only me"], ["everyone", "Everyone"], ["people", "People…"]]) {
+      const b = h("button", { type: "button", role: "radio", "data-v": v, text: t });
+      b.onclick = () => { mode = v; paint(); };
+      choice.append(b);
+    }
+    choice.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+      e.preventDefault();
+      const vs = ["private", "everyone", "people"], i = vs.indexOf(mode);
+      mode = vs[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 2)) % 3]; paint();
+      choice.querySelector('[aria-checked="true"]')?.focus();
+    });
+    if (!people.length) list.append(h("p", { class: "field-hint", text: "No one else uses Code mode yet. An admin adds people in Settings." }));
+    for (const who of people) {
+      const cb = h("input", { type: "checkbox" }); cb.checked = picked.has(who);
+      cb.onchange = () => { if (cb.checked) picked.add(who); else picked.delete(who); };
+      list.append(h("label", { class: "code-share-person" }, cb, h("span", { text: who })));
+    }
+    const save = h("button", { type: "button", class: "btn btn-primary small", text: "Save" });
+    const cancel = h("button", { type: "button", class: "btn btn-quiet small", text: "Cancel" });
+    cancel.onclick = () => { st.sharing = null; paintSessions(); };
+    save.onclick = async () => {
+      save.disabled = true;
+      const shared = mode === "people" ? [...picked] : mode;
+      try {
+        const r = await api("PUT", "/api/code/projects/access", { path: p.path, shared });
+        toast(`${repoLabel(p)}: ${r.who}.`);
+        st.sharing = null; await refreshStatus();
+      } catch (e) { toast(e.message, { error: true }); save.disabled = false; }
+    };
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel.click(); } });
+    box.append(choice, list, h("p", { class: "field-hint", text: "People you share with start their own sessions here. They never see yours." }),
+      h("div", { class: "btn-row" }, save, cancel));
+    paint();
+    return box;
   }
   function byDate(shown) {
     const now = Date.now(), day = 864e5;
@@ -469,7 +596,8 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs(); paintPrefs();
+    st.sid = null; st.sessAgent = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
   }
 
@@ -489,10 +617,11 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
+    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
-    paintSessions(); paintWhere();
+    st.sessAgent = item?.agent || null;
+    paintSessions(); paintWhere(); paintAgent();
     window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("div", { class: "code-loading", role: "status" },
       h("span", { class: "sr-only", text: "Opening session…" }),
@@ -513,7 +642,10 @@
         // a different copy of the session on the server: redraw from the frames that follow
         if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
         st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
-        if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; paintPrefs(); }
+        if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; }
+        st.protection = s.protection || null; paintHead();
+        if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
+        paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
       } catch {}
       schedule();
@@ -539,85 +671,68 @@
   // ---------------------------------------------------------------- frames -> items
   function lastItem() { return st.items[st.items.length - 1]; }
   function apply(f) {
-    const d = f.data || {};
     switch (f.type) {
-      case "session_update": return applyUpdate(d.update || d);
-      case "permission_request": {
-        const tc = d.toolCall || {};
-        const t = tool(tc.toolCallId || d.requestId, tc);
-        t.perm = { rid: d.requestId, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending", toolCall: tc };
+      case "user_chunk": {
+        let last = lastItem();
+        if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
+        last.text += f.text || "";
+        if (f.file) { last.files = last.files || []; last.files.push({ name: f.file.name || "File", image: !!f.file.image }); }
         return;
       }
-      case "auto_approved": { const t = byRid(f.requestId); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
+      case "message_chunk": case "thought_chunk": {
+        closeUser();
+        let last = lastItem();
+        if (last?.type !== "assistant") { last = { type: "assistant", text: "", thought: "" }; st.items.push(last); }
+        if (f.type === "message_chunk") last.text += f.text || ""; else last.thought += f.text || "";
+        return;
+      }
+      case "tool": closeUser(); tool(f.id, f); return;
+      case "permission": {
+        const tc = f.tool || {};
+        const t = tool(tc.id || f.rid, tc);
+        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending" };
+        return;
+      }
+      case "auto_approved": { const t = byRid(f.rid); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
       case "prefs": if (f.prefs) { st.prefs = { ...DEFAULT_PREFS, ...f.prefs }; paintPrefs(); } return;
-      case "answered": { const t = byRid(f.requestId); if (t) { t.perm.by = f.by; } return; }
-      case "permission_resolved": {
-        const t = byRid(d.requestId);
-        if (t && t.perm.state !== "auto") t.perm.state = String(d.outcome?.optionId || "").startsWith("proceed") ? "allowed" : "rejected";
+      case "answered": { const t = byRid(f.rid); if (t) { t.perm.by = f.by; } return; }
+      case "resolved": {
+        const t = byRid(f.rid);
+        if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
         return;
       }
-      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; return;
-      case "busy": st.busy = true; return;
-      case "turn_complete": case "turn_cancelled": case "turn_error":
+      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; return;
+      case "notice": closeUser(); st.items.push({ type: "note", text: f.text || "" }); return;
+      case "busy": case "turn_start": st.busy = true; return;
+      case "turn_end":
         st.busy = false;
         clearTimeout(refreshList.t); refreshList.t = setTimeout(refreshList, 1500);
         for (const t of st.tools.values()) {
           if (t.perm?.state === "pending") t.perm.state = "ended";
           if (t.status === "pending" || t.status === "in_progress") t.status = "completed";
         }
-        if (d.stopReason && d.stopReason !== "end_turn" && d.stopReason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${d.stopReason.replace(/_/g, " ")}.` });
-        if (f.type === "turn_error") {
-          const err = d.error || d.message;
-          const why = typeof err === "string" ? err : err?.message || "";
-          st.items.push({ type: "error", text: why ? `Stopped with an error: ${why}` : "Stopped with an error." });
-        }
+        if (f.stop_reason && f.stop_reason !== "end_turn" && f.stop_reason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${f.stop_reason.replace(/_/g, " ")}.` });
+        if (f.reason === "error") st.items.push({ type: "error", text: f.error ? `Stopped with an error: ${f.error}` : "Stopped with an error." });
         return;
-      case "pending_prompt_started": st.busy = true; return;
       case "history_trimmed": st.trimmed = true; return;
-      case "session_died": case "session_closed": case "session_ended": st.alive = false; st.busy = false; return;
+      case "session_end":
+        st.alive = false; st.busy = false;
+        if (f.resumable === false) st.final = true;
+        if (f.error) st.items.push({ type: "error", text: f.error });
+        return;
     }
   }
   function byRid(rid) { for (const t of st.tools.values()) if (t.perm?.rid === rid) return t; return null; }
+  // a tool frame carries only what changed: merge it into what is known
   function tool(id, tc) {
     let t = st.tools.get(id);
-    if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", input: {}, content: [] }; st.tools.set(id, t); st.items.push(t); }
+    if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", content: [] }; st.tools.set(id, t); st.items.push(t); }
     if (tc) {
-      if (tc.title) t.title = tc.title;
-      if (tc.kind) t.kind = tc.kind;
-      if (tc._meta?.toolName) t.name = tc._meta.toolName;
-      if (tc.rawInput && Object.keys(tc.rawInput).length) t.input = tc.rawInput;
-      if (tc.status) t.status = tc.status;
+      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked"]) if (tc[k]) t[k] = tc[k];
       if (Array.isArray(tc.content) && tc.content.length) t.content = tc.content;
       if (Array.isArray(tc.locations) && tc.locations.length) t.locations = tc.locations;
-      const life = tc._meta?.toolLifecycle;
-      if (life?.phase === "ended") t.status = life.executionStatus === "success" || life.outcome === "success" ? "completed" : "failed";
     }
     return t;
-  }
-  function applyUpdate(u) {
-    const text = u.content?.type === "text" ? u.content.text || "" : "";
-    switch (u.sessionUpdate) {
-      case "user_message_chunk": {
-        let last = lastItem();
-        if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
-        last.text += text;
-        const c = u.content || {};
-        if (c.type && c.type !== "text") {
-          const name = c.name || c.attachmentId || base(c.uri || c.resource?.uri || "") || (c.type === "image" ? "Image" : "File");
-          last.files = last.files || [];
-          last.files.push({ name, image: c.type === "image" || String(c.mimeType || "").startsWith("image/") });
-        }
-        return;
-      }
-      case "agent_message_chunk": case "agent_thought_chunk": {
-        closeUser();
-        let last = lastItem();
-        if (last?.type !== "assistant") { last = { type: "assistant", text: "", thought: "" }; st.items.push(last); }
-        if (u.sessionUpdate === "agent_message_chunk") last.text += text; else last.thought += text;
-        return;
-      }
-      case "tool_call": case "tool_call_update": closeUser(); tool(u.toolCallId, u); return;
-    }
   }
   function closeUser() { const l = lastItem(); if (l?.type === "user") l.open = false; }
 
@@ -668,7 +783,9 @@
       }
     });
     if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
-    if (!st.alive) out.push(h("p", { class: "note", text: "This session has ended on the Mac. Send a message to pick it up again." }));
+    if (!st.alive) out.push(h("p", { class: "note", text: st.final
+      ? "This session has ended and can't be picked up again. Its history stays here; start a new session to keep going."
+      : "This session has ended on the Mac. Send a message to pick it up again." }));
     els.msgs.replaceChildren(...out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
@@ -678,8 +795,8 @@
     paintScrolled();
   }
 
-  function cmdOf(t) { return t.input?.command || ""; }
-  function pathOf(t) { return t.input?.file_path || t.input?.path || t.locations?.[0]?.path || ""; }
+  function cmdOf(t) { return t.command || ""; }
+  function pathOf(t) { return t.path || t.locations?.[0]?.path || ""; }
   function label(t) {
     const running = t.status === "in_progress" || t.status === "pending";
     if (t.perm?.state === "pending") return t.perm.install ? `Wants to install ${t.perm.install}` : t.kind === "execute" ? "Wants to run a command" : "Waiting for your OK";
@@ -701,16 +818,18 @@
       : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool;
     const sum = h("summary", { html: ico });
     sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
-    const meta = waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
+    const meta = t.blocked ? "blocked by the sandbox" : waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
       : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
     const detail = toolDetail(t);
-    if (detail) d.append(detail); else sum.classList.add("bare");
+    // the sandbox stopped this step: say so plainly above the raw output
+    if (t.blocked) d.append(h("p", { class: "code-blocked", text: t.blocked }));
+    if (detail) d.append(detail); else if (!t.blocked) sum.classList.add("bare");
     return d;
   }
   function textOf(content) {
-    return (content || []).map((c) => c.type === "content" ? (c.content?.text || "") : "").filter(Boolean).join("\n");
+    return (content || []).map((c) => c.type === "text" ? (c.text || "") : "").filter(Boolean).join("\n");
   }
 
   // ---------------------------------------------------------------- commands and output
@@ -785,7 +904,7 @@
     }
     return out;
   }
-  // one file from an ACP diff entry ({path, oldText, newText})
+  // one file from a diff entry of a tool frame ({path, oldText, newText})
   function snippetFile(diff) {
     const oldL = diff.oldText ? diff.oldText.split("\n") : [], newL = (diff.newText || "").split("\n");
     const rows = fold(lineDiff(oldL, newL));
@@ -895,7 +1014,7 @@
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
     else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
-    if (t.input?.description) body.append(h("p", { class: "code-why", text: t.input.description }));
+    if (t.description) body.append(h("p", { class: "code-why", text: t.description }));
     if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Frith to install it without --trust." })));
     const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
@@ -920,7 +1039,8 @@
     els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project));
+    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Frith";
   }
   async function send() {
     const text = els.input.value.trim();
@@ -929,8 +1049,8 @@
     st.sending = true; paintSend();
     try {
       if (!st.sid) {
-        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs });
-        st.list.unshift({ id: r.id, title: (text || st.files[0]?.name || "New session").slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project });
+        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}) });
+        st.list.unshift({ id: r.id, title: (text || st.files[0]?.name || "New session").slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);
       }

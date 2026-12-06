@@ -1,8 +1,35 @@
-"""Code mode: the web UI's routes for Qwen Code (`qwen serve`, service local.qwen4.code).
+"""Code mode: the web UI's routes for coding agents. The default agent is Qwen Code (`qwen serve`,
+service local.qwen4.code) through code_agents.QwenAdapter; agents that speak the Agent Client
+Protocol run one process per session through code_acp.AcpAdapter, described by data in
+code_agents.json. Each session records its agent (store.code_sessions.agent) and everything here
+goes through the adapter interface.
+
+Which agents are on (webui.json; without it only "qwen", as before):
+  "code_agents": {"enabled": ["qwen", "qwen-acp"],   ids: "qwen" or a definition's id
+                  "default": "qwen",                  preselected for new sessions
+                  "access": {"*": ["qwen"], "ana@example.com": ["qwen", "qwen-acp"]},
+                                                      optional: who may pick which (emails; "*" is
+                                                      everyone; "group:<name>" keys are reserved for
+                                                      groups later); admins may pick any enabled one
+                  "limits": {"per_user": 2, "total": 6, "idle_minutes": 15},   ACP processes
+                  "allow_unverified": false,          definitions not verified stay off unless true
+                  "definitions": [...]}               extra or overriding definitions (by id)
+  "code_agents_dir": where ACP agents keep Frith-owned homes and session journals
+                     (default ~/.config/qwen4/code-agents)
+  "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Frith's API proxy (default
+                     api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
+  "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, MAINTENANCE.md)
+
+Projects belong to the account that added them and are private until shared (store.code_projects;
+projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
-or to the local account when Cloudflare Access is off. See code_bridge.py for how sessions
-and approvals work, and docs/superpowers/specs/2026-12-04-code-mode-design.md.
+or to the local account when Cloudflare Access is off. A session belongs to the account that
+created it (store.code_sessions): only its owner sees and works in it; admins see every session,
+may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
+permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how sessions
+and approvals work, code_agents.py for the adapter interface, and
+docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
 import json
 import os
@@ -14,9 +41,14 @@ import threading
 import time
 import urllib.parse
 
+import api_keys
+import code_acp
+import code_agents
 import code_bridge
 import code_policy
+import code_sandbox
 import hostos
+import store as store_mod
 import telemetry
 
 DEFAULT_DAEMON = "http://127.0.0.1:4170"
@@ -36,7 +68,9 @@ _cfg = {}
 _store = None
 _home = os.path.expanduser("~")
 _hub = None
-_owners = {}          # session id -> account that opened it (for the install log)
+_owners = {}          # session id -> account that created it, when there is no store (tests); else store.code_sessions
+_agents = {}          # session id -> its agent, likewise
+_access_mem = {}      # project path -> {"owner", "shared"} when there is no store (tests); else store.code_projects
 _titles = {}          # session id -> title from the daemon's session list (for notifications)
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _lock = threading.Lock()
@@ -49,6 +83,13 @@ def configure(cfg, store, home=None, reopen=False, notifier=None):
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
+    _owners.clear()
+    _agents.clear()
+    _access_mem.clear()
+    if store and notifier and getattr(notifier, "code_owners", None):
+        # owners recorded before they were kept in the store; an owner already on record wins
+        for sid, who in list(notifier.code_owners.items()):
+            store.claim_code_session(sid, who)
     if reopen:
         # after a web UI restart, follow live sessions again so approvals don't stall
         threading.Thread(target=lambda: _safe(reopen_live, hub(), projects(), _list_sessions),
@@ -151,25 +192,168 @@ def code_models(cfg):
     return dict({"normal": mid, "unfiltered": mid + "-unfiltered"}, **(cfg.get("code_models") or {}))
 
 
+def _agents_cfg():
+    c = _cfg.get("code_agents")
+    return c if isinstance(c, dict) else {}
+
+
+def enabled_agents():
+    """(definitions, enabled ids with the default first). Only "qwen" when nothing is configured."""
+    c = _agents_cfg()
+    defs = code_acp.load_definitions(extra=c.get("definitions") if isinstance(c.get("definitions"), list) else None)
+    loose = c.get("allow_unverified") is True
+    want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["qwen"]
+    on = [a for a in dict.fromkeys(want) if a == "qwen" or (a in defs and (defs[a].get("verified") is True or loose))]
+    on = on or ["qwen"]
+    default = c.get("default") if c.get("default") in on else on[0]
+    return defs, [default] + [a for a in on if a != default]
+
+
+def model_api():
+    if _cfg.get("code_model_api"):
+        return str(_cfg["code_model_api"]).rstrip("/")
+    base = str(_cfg.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def _credentials(owner):
+    """What an ACP agent needs to reach the model as the session's owner: Frith's API proxy and the
+    owner's own API key (made for the account if it has none yet)."""
+    try:
+        key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
+    except (OSError, ValueError, KeyError):
+        key = None
+    return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+
+
+def agents():
+    """The coding agents Code mode can use, by name; the first is the default for new sessions."""
+    defs, on = enabled_agents()
+    pool = code_acp.Pool(_agents_cfg().get("limits") if isinstance(_agents_cfg().get("limits"), dict) else None)
+    state = os.path.expanduser(_cfg.get("code_agents_dir") or hostos.config_path("code-agents"))
+    box = sandbox_box()
+    out = {}
+    for name in on:
+        if name == "qwen":
+            out[name] = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
+                                                service=_cfg.get("code_service", SERVICE))
+        else:
+            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box)
+    return out
+
+
+def sandbox_box():
+    """The sandbox every ACP agent process runs in (code_sandbox): Frith's data and config folders
+    and the daemon's home are hidden, and so is every Code project but the session's own."""
+    protect = [hostos.config_dir(), code_home(), self_data_dir()]
+    if _store is not None and getattr(_store, "root", None):
+        protect.append(_store.root)
+    return code_sandbox.Box(code_sandbox.settings(_cfg), protect=[p for p in protect if p],
+                            others=lambda project: projects(), model_url=model_api())
+
+
+def self_data_dir():
+    return os.path.join(self_dir(), "data")
+
+
+def protection(s):
+    """What a session's page says about the sandbox (the shared daemon is never sandboxed per session)."""
+    try:
+        a = hub().adapter(s.agent)
+    except RuntimeError:
+        a = None
+    if a is not None and getattr(a, "protection", None):
+        return a.protection(s.id)
+    return {"on": False, "backend": None, "label": "Not protected",
+            "detail": "This session runs in the shared Qwen Code service, which serves every project at once, so "
+                      "Frith can't fence it into this project. Approvals still hold it."}
+
+
+def agents_for(email, admin):
+    """Names of the agents an account may start sessions with, the default first."""
+    names = list(hub().agents)
+    access = _agents_cfg().get("access")
+    if admin or not isinstance(access, dict):
+        return names
+    key = (email or "").strip().lower()
+    mine = set()
+    for k, v in access.items():
+        if isinstance(v, list) and (k == "*" or (key and str(k).strip().lower() == key)):
+            mine.update(x for x in v if isinstance(x, str))
+    return [n for n in names if n in mine]
+
+
+def _label(sid=None):
+    try:
+        return (hub().adapter_for(sid) if sid else hub().adapter()).label
+    except RuntimeError:
+        return "The coding agent"
+
+
 def hub():
     global _hub
     with _lock:
         if _hub is None:
-            daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
-            _hub = code_bridge.Hub(daemon, on_install=_logged_install, on_activity=_activity,
+            _hub = code_bridge.Hub(agents(), on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
-                                   models=code_models(_cfg))
+                                   models=code_models(_cfg), ceiling=_session_ceiling, agent_of=_agent_of)
         return _hub
 
 
 def _owner_of(sid):
-    return _owners.get(sid) or (_notifier.code_owner(sid) if _notifier else None)
+    return _store.code_session_owner(sid) if _store else _owners.get(sid)
 
 
-def _claim(sid, owner):
-    _owners[sid] = owner
-    if _notifier:
-        _notifier.own_code(sid, owner)
+def _owners_of(sids):
+    return _store.code_session_owners(sids) if _store else {s: _owners[s] for s in sids if s in _owners}
+
+
+def _agent_of(sid):
+    return _store.code_session_agent(sid) if _store else _agents.get(sid)
+
+
+def _claim(sid, owner, project=None, agent=None):
+    """Records owner as sid's owner unless it already has one (never takes it from anyone), with
+    the agent it runs on. Returns the owner on record."""
+    if _store:
+        return _store.claim_code_session(sid, owner, project, agent or "qwen")
+    if sid not in _owners and agent:
+        _agents[sid] = agent
+    return _owners.setdefault(sid, owner)
+
+
+def _email(account):
+    """The email behind a storage key ("local" is the account without Cloudflare Access)."""
+    return None if account == "local" and not _cfg.get("require_access") else account
+
+
+def ceiling_for(email):
+    return code_policy.max_mode(email, _cfg, telemetry.is_admin(email, _cfg))
+
+
+def _session_ceiling(sid):
+    """The highest permission mode for a session: its owner's. A session with no owner gets
+    the non-admin cap until an admin adopts it."""
+    who = _owner_of(sid)
+    return ceiling_for(_email(who)) if who else code_policy.max_mode(None, _cfg, False)
+
+
+def _access(sid, owner, admin, write):
+    """None when this account may use session sid, else why not (for a 403). Owners may do
+    everything; admins may watch anyone's session, and adopt one with no owner on record by
+    working in it."""
+    who = _owner_of(sid)
+    if who == owner:
+        return None
+    if who is None:
+        if not admin:
+            return "This Code session has no owner on record. Ask an admin to assign it to you."
+        if write and _claim(sid, owner) != owner:
+            return "This Code session belongs to someone else."
+        return None
+    if admin and not write:
+        return None
+    return "This Code session belongs to someone else."
 
 
 def _activity(s, state, detail):
@@ -196,13 +380,18 @@ def _activity(s, state, detail):
 
 def _logged_install(sid, command, target, outcome):
     if _store:
-        _store.add_install(_owners.get(sid, "local"), sid, command, target, outcome)
-    if outcome == "allowed" and command and re.search(r"\bqwen\s+mcp\s+(add|remove)\b", command):
-        threading.Thread(target=_reload_after_tool, args=(sid,), daemon=True).start()
+        _store.add_install(_owner_of(sid) or "local", sid, command, target, outcome)
+    if outcome == "allowed" and command:
+        try:
+            a = hub().adapter_for(sid)
+        except RuntimeError:
+            return
+        if getattr(a, "changes_plugins", None) and a.changes_plugins(command):
+            threading.Thread(target=_reload_after_tool, args=(sid, a), daemon=True).start()
 
 
-def _reload_after_tool(sid, timeout=120):
-    """After an approved `qwen mcp add/remove` finishes, make the daemon pick up the new plugin list."""
+def _reload_after_tool(sid, a, timeout=120):
+    """After an approved command that changes the agent's plugins finishes, make it pick up the new list."""
     s = hub().get(sid)
     if not s:
         return
@@ -211,17 +400,9 @@ def _reload_after_tool(sid, timeout=120):
     while time.time() < end:
         for f in s.wait(n0, 5):
             n0 = f["n"]
-            up = (f.get("data") or {}).get("update") or {}
-            if up.get("sessionUpdate") == "tool_call_update" and up.get("status") in ("completed", "failed"):
-                _reload_plugins(s.project)
+            if f.get("type") == "tool" and f.get("status") in ("completed", "failed"):
+                a.reload_plugins(s.project)
                 return
-
-
-def _reload_plugins(project=None):
-    try:
-        hub().daemon.call("POST", "/workspace/mcp/reload", {"cwd": project} if project else {}, timeout=30)
-    except code_bridge.DaemonDown:
-        pass
 
 
 # ---------------------------------------------------------------- projects
@@ -253,15 +434,88 @@ def _restart_service():
     hostos.restart_service(name)
 
 
-def _project_arg(p, admin=True):
-    """The registered project matching p, or None (the web UI's own folder only for admins)."""
+def _project_arg(p, admin=True, owner=None):
+    """The registered project matching p that this account may use, or None (the web UI's own folder
+    only for admins; another account's private project never)."""
     if not isinstance(p, str):
         return None
     real = os.path.realpath(os.path.expanduser(p))
-    for q in visible_projects(admin):
+    for q in visible_projects(admin, owner):
         if os.path.realpath(q) == real:
             return q
     return None
+
+
+# ---------------------------------------------------------------- who may use a project
+# A project belongs to the account that added it and is private to it until its owner or an admin
+# shares it with named Code users or everyone. Projects from before owners (no record) are shared
+# with everyone and have no owner until an admin assigns one, so nobody is locked out.
+EVERYONE = "*"
+
+
+def _records():
+    return _store.code_projects() if _store else dict(_access_mem)
+
+
+def project_access(path, records=None):
+    """{"owner": account or None, "shared": [emails] or ["*"], "legacy": no record yet}."""
+    rec = (records if records is not None else _records()).get(os.path.realpath(path))
+    if rec is None:
+        return {"owner": None, "shared": [EVERYONE], "legacy": True}
+    return dict(rec, legacy=False)
+
+
+def _set_access(path, owner, shared):
+    path = os.path.realpath(path)
+    shared = [EVERYONE] if EVERYONE in shared else sorted({str(x).strip().lower() for x in shared if str(x).strip()})
+    if _store:
+        _store.set_code_project(path, owner, shared)
+    else:
+        _access_mem[path] = {"owner": store_mod.owner_key(owner) if owner else None, "shared": shared}
+
+
+def _forget_access(path):
+    if _store:
+        _store.forget_code_project(os.path.realpath(path))
+    else:
+        _access_mem.pop(os.path.realpath(path), None)
+
+
+def can_see(path, owner, admin, records=None):
+    if is_self(path):
+        return admin
+    if admin or owner is None:
+        return True
+    a = project_access(path, records)
+    return a["owner"] == owner or EVERYONE in a["shared"] or owner in a["shared"]
+
+
+def can_manage(path, owner, admin, records=None):
+    """Owners and admins may share or remove a project (only admins one with no owner)."""
+    if admin:
+        return True
+    a = project_access(path, records)
+    if a["legacy"] and not _cfg.get("admins"):
+        return True        # no admin to ask: projects from before owners stay everyone's to manage
+    return a["owner"] is not None and a["owner"] == owner
+
+
+def access_label(a, owner):
+    if EVERYONE in a["shared"]:
+        return "Everyone"
+    if not a["shared"]:
+        return "Only you" if a["owner"] == owner else f"Only {a['owner'] or 'its owner'}"
+    names = [x for x in a["shared"] if x != owner]
+    if a["owner"] != owner and a["owner"]:
+        names = [a["owner"]] + names
+    return ("You and " if owner in (a["shared"] + [a["owner"]]) else "") + ", ".join(names)
+
+
+def _session_project(sid):
+    s = hub().get(sid)
+    if s:
+        return s.project
+    return _store.code_session_project(sid) if _store else None
 
 
 def self_dir():
@@ -272,8 +526,10 @@ def is_self(path):
     return os.path.realpath(path) == self_dir()
 
 
-def visible_projects(admin):
-    return [p for p in projects() if admin or not is_self(p)]
+def visible_projects(admin, owner=None):
+    """Projects an account may see and use (owner None: every one, for Frith itself)."""
+    recs = _records()
+    return [p for p in projects() if (admin or not is_self(p)) and can_see(p, owner, admin, recs)]
 
 
 def set_self(on):
@@ -296,10 +552,9 @@ def set_self(on):
         for s in h.sessions.values():
             if is_self(s.project):
                 s.closed = True
-    try:
-        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(me, safe=""), timeout=30)
-    except code_bridge.DaemonDown:
-        pass
+    for a in h.agents.values():
+        if getattr(a, "remove_project", None):
+            a.remove_project(me)
     return False
 
 
@@ -360,8 +615,8 @@ def _env():
                 GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
 
 
-def add_repo(repo, run=subprocess.run, register=None):
-    """Starts cloning a GitHub repo into its own container folder. Returns the job."""
+def add_repo(repo, run=subprocess.run, register=None, owner=None):
+    """Starts cloning a GitHub repo into its own container folder, private to owner. Returns the job."""
     with _lock:
         for p in projects():
             if is_container(p) and (repo_info(p).get("repo") or "").lower() == repo.lower():
@@ -370,7 +625,7 @@ def add_repo(repo, run=subprocess.run, register=None):
             return _clones[repo]
         os.makedirs(containers_root(), mode=0o700, exist_ok=True)
         dest = os.path.join(containers_root(), f"{repo.replace('/', '-')}-{secrets.token_hex(3)}")
-        job = _clones[repo] = {"repo": repo, "path": dest, "state": "cloning", "error": None}
+        job = _clones[repo] = {"repo": repo, "path": dest, "state": "cloning", "error": None, "owner": owner}
     threading.Thread(target=_clone, args=(job, run, register or _register), daemon=True, name="code-clone").start()
     return job
 
@@ -395,6 +650,8 @@ def _clone(job, run, register):
             capture_output=True, timeout=10)
     with _lock:
         cur = projects()
+        if job.get("owner"):
+            _set_access(dest, job["owner"], [])
         _save_projects(cur + [dest] if dest not in cur else cur)
     register(dest)
     with _lock:
@@ -402,14 +659,11 @@ def _clone(job, run, register):
 
 
 def _register(path):
-    """Tells the running daemon about a new project folder; restarts it if it can't add one live."""
-    try:
-        st, _ = hub().daemon.call("POST", "/workspaces", {"cwd": path}, timeout=30)
-        if st in (200, 201):
-            return
-    except code_bridge.DaemonDown:
-        return   # it reads projects.json when it starts
-    _restart_service()
+    """Tells running agents about a new project folder; restarts one that can't add it live
+    (one that is down reads projects.json when it starts)."""
+    for a in hub().agents.values():
+        if getattr(a, "add_project", None) and a.add_project(path) is False:
+            _restart_service()
 
 
 def remove_repo(path):
@@ -422,86 +676,66 @@ def remove_repo(path):
         if len(cur) == len(projects()):
             return False
         _save_projects(cur or [os.path.join(_home, "Qwen Code")])
+        _forget_access(real)
     h = hub()
     with h.lock:
         for s in h.sessions.values():
             if os.path.realpath(s.project) == real:
                 s.closed = True
-    try:
-        # A repo the daemon started with can't be dropped while it runs (409); it is left out at
-        # its next start. Restarting now would end live sessions in every other project.
-        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(real, safe=""), timeout=30)
-    except code_bridge.DaemonDown:
-        pass
+    # Restarting an agent now would end live sessions in every other project.
+    for a in h.agents.values():
+        if getattr(a, "remove_project", None):
+            a.remove_project(real)
     shutil.rmtree(real, ignore_errors=True)
     return True
 
 
 # ---------------------------------------------------------------- plugins
-def _settings_path():
-    return os.path.join(code_home(), "settings.json")
-
-
-def _read_settings():
-    try:
-        with open(_settings_path()) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
 def plugins():
-    out = []
-    for name, c in (_read_settings().get("mcpServers") or {}).items():
-        if isinstance(c, dict):
-            out.append({"name": name, "command": c.get("command") or c.get("url") or c.get("httpUrl") or "",
-                        "args": c.get("args") or [], "trust": c.get("trust") is True})
-    return out
+    a = hub().adapter()
+    return a.plugins() if getattr(a, "plugins", None) else []
 
 
 def _remove_plugin(name):
-    s = _read_settings()
-    servers = s.get("mcpServers") or {}
-    if name not in servers:
+    a = hub().adapter()
+    if not getattr(a, "remove_plugin", None) or not a.remove_plugin(name):
         return False
-    del servers[name]
-    s["mcpServers"] = servers
-    tmp = _settings_path() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(s, f, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, _settings_path())
+    a.reload_plugins()
     return True
 
 
 # ---------------------------------------------------------------- sessions
-def _session_item(it):
-    sid = it.get("sessionId") or it.get("id")
-    return {"id": sid, "title": it.get("displayName") or it.get("title") or "New session",
-            "updatedAt": it.get("updatedAt") or it.get("createdAt"),
-            "busy": bool(it.get("hasActivePrompt")), "live": bool(it.get("live") or it.get("clientCount"))}
-
-
 def _list_sessions(project):
-    st, r = hub().daemon.call("GET", "/workspace/" + urllib.parse.quote(project, safe="") + "/sessions?limit=50")
-    if st != 200:
-        raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-    if isinstance(r, dict):
-        items = r.get("sessions") or r.get("items") or r.get("data") or []
-    else:
-        items = r if isinstance(r, list) else []
-    out = [_session_item(i) for i in items if isinstance(i, dict) and (i.get("sessionId") or i.get("id"))]
+    """Every agent's sessions in a project, each tagged with its agent."""
+    out, down = [], None
+    for name, a in hub().agents.items():
+        if a.capabilities.get("list"):
+            try:
+                out.extend(dict(i, agent=name) for i in a.list(project))
+            except (RuntimeError, code_bridge.DaemonDown) as e:
+                down = e          # one agent being down doesn't hide the others' sessions
+    if down is not None and len(hub().agents) == 1:
+        raise down
     for it in out:
         if it["title"] and it["title"] != "New session":
             _titles[it["id"]] = it["title"]
     return out
 
 
-def _session(sid, project, admin=True):
+def visible_sessions(items, owner, admin):
+    """The sessions an account may see: its own. Admins see every one, tagged with its owner
+    (None: no owner on record yet)."""
+    owners = _owners_of([i["id"] for i in items])
+    if admin:
+        return [dict(i, owner=owners.get(i["id"])) for i in items]
+    return [i for i in items if owners.get(i["id"]) == owner]
+
+
+def _session(sid, project, admin=True, owner=None):
     s = hub().get(sid)
     if s and s.alive:
         return s
-    p = _project_arg(project, admin)
+    p = _project_arg(project, admin, owner)
     if not p:
         return None
     return hub().open(sid, p)
@@ -539,14 +773,14 @@ def _state(s):
     with s.cond:
         pending = [{"requestId": k, "install": v.get("install")} for k, v in s.pending.items()]
     return {"id": s.id, "epoch": s.epoch, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending,
-            "prefs": s.prefs}
+            "prefs": s.prefs, "agent": s.agent, "protection": protection(s)}
 
 
-def _attach(h, sid, admin=True):
+def _attach(h, sid, admin=True, owner=None):
     s = hub().get(sid)
     if not s or not s.alive:
         project = urllib.parse.unquote(h.headers.get("X-Code-Project") or "")
-        s = _session(sid, project, admin) if project else None
+        s = _session(sid, project, admin, owner) if project else None
     if not s or not s.alive:
         return h._json(404, {"error": "Open the session before attaching files."})
     try:
@@ -565,7 +799,7 @@ def _attach(h, sid, admin=True):
     try:
         h._json(201, hub().attach(sid, data, ctype, name))
     except RuntimeError as e:
-        h._json(400, {"error": f"Qwen Code didn't take this file: {e}"})
+        h._json(400, {"error": f"{_label(sid)} didn't take this file: {e}"})
 
 
 # ---------------------------------------------------------------- routes
@@ -588,45 +822,61 @@ def handle(h, method, path, query, email, owner, read_json):
         return b
     try:
         if method == "GET" and sub == "status":
-            return _status(h, admin) or True
+            return _status(h, admin, ceiling_for(email), agents_for(email, admin), owner) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
-            hub().daemon.call("GET", "/health", timeout=3)   # raises DaemonDown -> 503 when it's down
-            return h._json(200, {"sessions": list_all(visible_projects(admin), _list_sessions)}) or True
+            hub().adapter().ping()   # raises AgentDown -> 503 when it's down
+            items = list_all(visible_projects(admin, owner), _list_sessions)
+            return h._json(200, {"sessions": visible_sessions(items, owner, admin)}) or True
         if method == "GET" and sub == "sessions":
-            p = _project_arg(q1("project"), admin)
+            p = _project_arg(q1("project"), admin, owner)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            return h._json(200, {"sessions": _list_sessions(p)}) or True
+            return h._json(200, {"sessions": visible_sessions(_list_sessions(p), owner, admin)}) or True
         if method == "POST" and sub == "sessions":
             body = body_obj()
             if body is None:
                 return True
-            p = _project_arg(body.get("project"), admin)
+            p = _project_arg(body.get("project"), admin, owner)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            s = hub().open_new(p, body.get("prefs"))
-            _claim(s.id, owner)
-            return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
+            mine = agents_for(email, admin)
+            agent = body.get("agent")
+            if agent is None and mine:
+                agent = mine[0]
+            if not isinstance(agent, str) or agent not in mine:
+                return h._json(400, {"error": "That coding agent isn't available for your account."}) or True
+            s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent, owner=owner)
+            _claim(s.id, owner, s.project, s.agent)
+            return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs, "agent": s.agent}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
-            p = _project_arg(q1("project"), admin)
+            p = _project_arg(q1("project"), admin, owner)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
+            why = _access(m.group(1), owner, admin, write=True) or _project_gone(m.group(1), owner, admin)
+            if why:
+                return h._json(403, {"error": why}) or True
             ok = hub().delete(m.group(1), p)
+            if ok and _store:
+                _store.forget_code_session(m.group(1))
             return (h._json(200, {"ok": True}) if ok else
-                    h._json(409, {"error": "Qwen Code couldn't delete this session. Stop it first, then try again."})) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments)", sub)
+                    h._json(409, {"error": f"{_label(m.group(1))} couldn't delete this session. Stop it first, then try again."})) or True
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments|owner)", sub)
         if m:
             sid, action = m.groups()
             if not admin:
                 open_s = hub().get(sid)
                 if open_s and is_self(open_s.project):
                     return h._json(404, {"error": "No such Code session."}) or True
-            _claim(sid, owner)
+            if method == "POST" and action == "owner":
+                return _assign(h, sid, admin, body_obj) or True
+            why = _access(sid, owner, admin, write=method != "GET") or _project_gone(sid, owner, admin)
+            if why:
+                return h._json(403, {"error": why}) or True
             if method == "POST" and action == "attachments":
-                return _attach(h, sid, admin) or True
+                return _attach(h, sid, admin, owner) or True
             if method == "GET" and action == "events":
-                s = _session(sid, q1("project"), admin)
+                s = _session(sid, q1("project"), admin, owner)
                 if not s:
                     return h._json(404, {"error": "No such Code session."}) or True
                 try:
@@ -648,14 +898,14 @@ def handle(h, method, path, query, email, owner, read_json):
                         return h._json(400, {"error": "Attach up to 20 files."}) or True
                     if not text and not files:
                         return h._json(400, {"error": "Write a message first."}) or True
-                    if not _session(sid, body.get("project"), admin):
+                    if not _session(sid, body.get("project"), admin, owner):
                         return h._json(404, {"error": "No such Code session."}) or True
                     if body.get("prefs"):
                         hub().set_prefs(sid, body["prefs"])
                     return h._json(200, hub().prompt(sid, text[:100000], files)) or True
                 if action == "settings":
                     if body.get("project"):
-                        _session(sid, body["project"], admin)
+                        _session(sid, body["project"], admin, owner)
                     return h._json(200, {"prefs": hub().set_prefs(sid, body)}) or True
                 if action == "cancel":
                     return h._json(200, {"ok": hub().cancel(sid)}) or True
@@ -669,7 +919,6 @@ def handle(h, method, path, query, email, owner, read_json):
         if m and method == "DELETE":
             if not _remove_plugin(m.group(1)):
                 return h._json(404, {"error": "No such plugin."}) or True
-            _reload_plugins()
             return h._json(200, {"ok": True}) or True
         if method == "POST" and sub == "repos":
             body = body_obj()
@@ -679,12 +928,19 @@ def handle(h, method, path, query, email, owner, read_json):
             if not repo:
                 return h._json(400, {"error": "Enter a GitHub repository like owner/name, or its github.com link."}) or True
             try:
-                job = add_repo(repo)
+                job = add_repo(repo, owner=owner)
             except ValueError as e:
                 return h._json(409, {"error": str(e)}) or True
             return h._json(202, {"repo": job["repo"], "state": job["state"]}) or True
         if method == "DELETE" and sub == "repos":
-            if not remove_repo(q1("path") or ""):
+            path = q1("path") or ""
+            real = os.path.realpath(path) if path else ""
+            if not (real and is_container(real) and any(os.path.realpath(p) == real for p in projects())
+                    and can_see(real, owner, admin)):
+                return h._json(404, {"error": "That isn't a GitHub repo added to Code mode."}) or True
+            if not can_manage(real, owner, admin):
+                return h._json(403, {"error": "Only its owner or an admin can remove this repo."}) or True
+            if not remove_repo(path):
                 return h._json(404, {"error": "That isn't a GitHub repo added to Code mode."}) or True
             return h._json(200, {"ok": True}) or True
         if method == "PUT" and sub == "self":
@@ -698,38 +954,115 @@ def handle(h, method, path, query, email, owner, read_json):
             body = body_obj()
             if body is None:
                 return True
-            return _put_projects(h, body.get("projects")) or True
+            return _put_projects(h, body.get("projects"), owner, admin) or True
+        if method == "PUT" and sub == "projects/access":
+            body = body_obj()
+            if body is None:
+                return True
+            return _put_access(h, body, owner, admin) or True
         return h._json(404, {"error": "Not found."}) or True
     except code_bridge.DaemonDown:
         return h._json(503, {"error": "Code mode isn't running right now. It may still be starting; try again in a moment."}) or True
+    except code_acp.AgentBusy as e:
+        return h._json(429, {"error": str(e)}) or True
     except RuntimeError as e:
-        return h._json(502, {"error": f"Qwen Code refused: {e}"}) or True
+        m = re.match(r"sessions/([\w-]{8,80})", sub)
+        return h._json(502, {"error": f"{_label(m.group(1) if m else None)} refused: {e}"}) or True
 
 
-def _status(h, admin=True):
-    up, version = False, None
-    try:
-        st, r = hub().daemon.call("GET", "/health", timeout=3)
-        up = st == 200
-        if up:
-            st2, caps = hub().daemon.call("GET", "/capabilities", timeout=3)
-            version = (caps or {}).get("version") if isinstance(caps, dict) else None
-    except code_bridge.DaemonDown:
-        pass
-    h._json(200, {"up": up, "version": version,
-                  "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p,
-                                     "container": is_container(p), "self": is_self(p)}, **repo_info(p))
-                               for p in visible_projects(admin)],
-                  "cloning": [dict(j) for j in _clones.values()],
-                  "admin": admin, "self_dir": self_dir() if admin else None})
+def _assign(h, sid, admin, body_obj):
+    """An admin gives a session with no owner on record to a Code user ({"owner": email})."""
+    if not admin:
+        return h._json(403, {"error": "Only admins can assign Code sessions."})
+    body = body_obj()
+    if body is None:
+        return None
+    who = str(body.get("owner") or "").strip().lower()
+    if not who or not allowed(_email(who), _cfg):
+        return h._json(400, {"error": "Assign it to someone who can use Code mode."})
+    if _claim(sid, who) != who:
+        return h._json(409, {"error": "This Code session already belongs to someone."})
+    return h._json(200, {"id": sid, "owner": who})
 
 
-def _put_projects(h, paths):
+def _project_gone(sid, owner, admin):
+    """Why an account can't use a session because of its project (unshared since), else None."""
+    if admin:
+        return None
+    p = _session_project(sid)
+    if p and not can_see(p, owner, admin):
+        return "This session's project isn't shared with you."
+    return None
+
+
+def _status(h, admin=True, max_mode="full", mine=None, owner=None):
+    mine = list(hub().agents) if mine is None else mine
+    up, version = (hub().adapter(mine[0]) if mine else hub().adapter()).health()
+    recs = _records()
+    projs = []
+    for p in visible_projects(admin, owner):
+        a = project_access(p, recs)
+        projs.append(dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p, "container": is_container(p),
+                           "self": is_self(p), "owner": a["owner"], "shared": a["shared"], "legacy": a["legacy"],
+                           "who": "Admins" if is_self(p) else access_label(a, owner),
+                           "manage": not is_self(p) and can_manage(p, owner, admin, recs)}, **repo_info(p)))
+    people = sorted({u.strip().lower() for u in _cfg.get("code_users") or [] if isinstance(u, str)} - {owner})
+    box = sandbox_box()
+    acp = [n for n, a in hub().agents.items() if getattr(a, "protection", None)]
+    h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
+                  "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
+                              "capabilities": a.capabilities, "protected": n in acp and box.active}
+                             for n, a in hub().agents.items() if n in mine],
+                  "projects": projs, "people": people if any(x["manage"] for x in projs) or admin else [],
+                  "me": owner,
+                  "cloning": [{k: v for k, v in j.items() if k != "owner"} for j in _clones.values()
+                              if admin or j.get("owner") in (None, owner)],
+                  "sandbox": dict(box.describe(), agents=acp, daemon_covered=False) if admin else None,
+                  "admin": admin, "self_dir": self_dir() if admin else None, "max_mode": max_mode})
+
+
+def _put_access(h, body, owner, admin):
+    """Shares a project: {"path", "shared": "private" | "everyone" | [emails], "owner": email (admins)}."""
+    p = _project_arg(body.get("path"), admin, owner)
+    if not p or is_self(p):
+        return h._json(404, {"error": "That isn't a Code project you can see."})
+    if not can_manage(p, owner, admin):
+        return h._json(403, {"error": "Only the project's owner or an admin can share it."})
+    a = project_access(p)
+    who = a["owner"]
+    if body.get("owner") is not None:
+        if not admin:
+            return h._json(403, {"error": "Only admins can give a project to someone else."})
+        who = str(body.get("owner") or "").strip().lower()
+        if not who or not allowed(_email(who), _cfg):
+            return h._json(400, {"error": "Give it to someone who can use Code mode."})
+    sh = body.get("shared", a["shared"])
+    if sh == "private":
+        sh = []
+    elif sh == "everyone":
+        sh = [EVERYONE]
+    if not isinstance(sh, list) or len(sh) > 200 or not all(isinstance(x, str) for x in sh):
+        return h._json(400, {"error": "Share with everyone, nobody, or a list of people."})
+    sh = [x.strip().lower() for x in sh if x.strip()]
+    bad = [x for x in sh if x != EVERYONE and not allowed(x, _cfg)]
+    if bad:
+        return h._json(400, {"error": f"{bad[0]} can't use Code mode, so the project can't be shared with them."})
+    if who is None and EVERYONE not in sh:
+        who = owner          # an admin narrowing a project from before owners takes it on
+    _set_access(p, who, [x for x in sh if x != who])
+    a = project_access(p)
+    return h._json(200, {"path": p, "owner": a["owner"], "shared": a["shared"], "who": access_label(a, owner)})
+
+
+def _put_projects(h, paths, owner=None, admin=True):
+    """Saves the folder projects an account sees: new ones become its own (private), removed ones must
+    be its own (or it's an admin); projects it can't see, GitHub repos and Frith's folder stay."""
     if not isinstance(paths, list) or len(paths) > 20:
         return h._json(400, {"error": "Keep between 1 and 20 projects."})
+    special = lambda p: is_container(p) or is_self(p)  # noqa: E731
     clean = []
     for p in paths:
-        if isinstance(p, str) and (is_container(p) or is_self(p)):
+        if isinstance(p, str) and special(p):
             continue       # GitHub repos and the web UI's own folder are added and removed on their own
         err = code_policy.check_project(p, _home)
         if err:
@@ -737,13 +1070,29 @@ def _put_projects(h, paths):
         real = os.path.realpath(os.path.expanduser(p))
         if real not in clean:
             clean.append(real)
-    for a in clean:   # Qwen Code won't start with one project inside another
-        for b in clean:
+    cur = projects()
+    recs = _records()
+    real_cur = [os.path.realpath(p) for p in cur]
+    seen = [os.path.realpath(p) for p in cur if not special(p) and can_see(p, owner, admin, recs)]
+    removed = [p for p in seen if p not in clean]
+    added = [p for p in clean if p not in real_cur]
+    keep = [r for r, p in zip(real_cur, cur) if r not in removed and not special(p)]
+    final = list(dict.fromkeys(keep + added))
+    for a in final:   # Qwen Code won't start with one project inside another
+        for b in final:
             if a != b and os.path.commonpath([a, b]) == a:
                 return h._json(400, {"error": f"{b} is inside {a}. Projects can't be inside each other."})
-    clean += [os.path.realpath(p) for p in projects() if (is_container(p) or is_self(p)) and os.path.isdir(p)]
-    if not clean:
+    final += [r for r, p in zip(real_cur, cur) if special(p) and os.path.isdir(p)]
+    if not final:
         return h._json(400, {"error": "Keep between 1 and 20 projects."})
-    _save_projects(clean)
+    for p in removed:
+        if not can_manage(p, owner, admin, recs):
+            return h._json(403, {"error": f"{os.path.basename(p)} is shared with you; only its owner or an admin "
+                                          "can remove it."})
+    _save_projects(final)
+    for p in added:
+        _set_access(p, owner if owner is not None else None, [] if owner is not None else [EVERYONE])
+    for p in removed:
+        _forget_access(p)
     _restart_service()
-    h._json(200, {"projects": clean})
+    h._json(200, {"projects": [p for p in final if not special(p) and can_see(p, owner, admin)]})

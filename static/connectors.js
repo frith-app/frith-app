@@ -23,6 +23,7 @@
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
+    down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
   };
 
   // ------------------------------------------------------------ state
@@ -192,8 +193,10 @@
 
   function rowText(title, sub, warn = false) {
     const t = el("div", "cx-text");
-    t.append(el("span", "cx-title", title));
-    if (sub) t.append(el("span", "cx-meta" + (warn ? " warn " + (warn === true ? "signal" : warn) : ""), sub));
+    // the whole name and line on hover, where a wide screen cuts them short (a phone wraps them)
+    const name = el("span", "cx-title", title); name.title = title;
+    t.append(name);
+    if (sub) { const m = el("span", "cx-meta" + (warn ? " warn " + (warn === true ? "signal" : warn) : ""), sub); m.title = sub; t.append(m); }
     return t;
   }
   function heading(text, count) {
@@ -284,10 +287,23 @@
 
   function skillRow(k) {
     const row = el("div", "cx-row");
-    const src = k.source?.repo ? k.source.repo : k.source?.pasted ? "Pasted" : "";
-    row.append(glyph(k.kind === "command" ? ICON.cmd : ICON.book), rowText(`/${k.name}`, [k.description, src && `from ${src}`].filter(Boolean).join(" · ")));
+    const src = k.source?.repo ? `from ${k.source.repo}` : k.source?.distilled ? "saved from a chat" : k.source?.pasted ? "from Pasted" : "";
+    row.append(glyph(k.kind === "command" ? ICON.cmd : ICON.book), rowText(`/${k.name}`, [k.description, src].filter(Boolean).join(" · ")));
     if (!k.enabled) row.append(el("span", "cx-state", "Off"));
     row.append(sw(k.enabled, `Use ${k.name}`, async (v) => { await req("PUT", `/api/connectors/skills/${k.id}`, { enabled: v }); await load(); }, `swk-${k.id}`));
+    if (k.kind === "skill") {
+      // a .zip of the skill's folder, to unzip into ~/.claude/skills (or another app's skills folder)
+      const ex = el("button", "icon-btn cx-export"); ex.type = "button"; ex.innerHTML = ICON.down;
+      ex.setAttribute("aria-label", `Export ${k.name}`); ex.title = "Export as a .zip for Claude Code and other apps";
+      ex.dataset.fk = `exk-${k.id}`;
+      ex.onclick = async () => {
+        if (ex.disabled) return;
+        ex.disabled = true;
+        try { await exportSkill(k); } catch (e) { toast(e.message || "Couldn't export this skill.", { error: true, ms: 6000 }); }
+        finally { ex.disabled = false; }
+      };
+      row.append(ex);
+    }
     const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`);
     rm.dataset.fk = `rmk-${k.id}`;
     rm.onclick = async () => {
@@ -296,6 +312,22 @@
     };
     row.append(rm);
     return row;
+  }
+
+  async function exportSkill(k) {
+    let r;
+    try { r = await fetch(`/api/connectors/skills/${encodeURIComponent(k.id)}/export`, { cache: "no-store", redirect: "manual" }); }
+    catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+    if (!r.ok) {
+      let msg = null;
+      try { msg = (await r.json()).error; } catch {}
+      throw new Error(msg || (r.type === "opaqueredirect" ? "You've been signed out." : "Couldn't export this skill."));
+    }
+    const url = URL.createObjectURL(await r.blob());
+    const a = el("a"); a.href = url; a.download = `${k.name}.zip`; a.hidden = true;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Downloaded ${k.name}.zip. To use it in Claude Code, unzip it into ~/.claude/skills.`, { ms: 6000 });
   }
 
   // ------------------------------------------------------------ an app's details
@@ -580,7 +612,7 @@
   function renderApps() {
     const top = el("div", "cx-top");
     const results = el("div", "cx-results");
-    top.append(searchBox("Search apps and the MCP Registry", (q) => { appsQuery = q; fill(); }, appsQuery));
+    top.append(searchBox("Search apps and tools", (q) => { appsQuery = q; fill(); }, appsQuery));
     body.replaceChildren(top, results);
     async function fill() {
       results.replaceChildren(loadingLine());
@@ -596,14 +628,14 @@
         out.push(grid);
       }
       if (appsQuery) {
-        out.push(heading("From the MCP Registry"));
+        out.push(heading("More apps and tools"), el("p", "cx-hint cx-src", "From the official MCP Registry, a public list of app servers."));
         if (d.error) out.push(empty(null, d.error));
         else if (!d.results.length) out.push(empty(null, "Nothing found. Try other words, or add a server by its address under Add your own.",
           [button("btn", "Add your own", () => setTab("custom"))]));
         const list = el("div", "cx-list");
         for (const r of d.results) list.append(appCard(r, true));
         if (d.results.length) out.push(list);
-      } else out.push(el("p", "cx-foot", "Search to see the thousands of servers in the official MCP Registry."));
+      } else out.push(el("p", "cx-foot", "Search to find thousands more apps and tools (from the official MCP Registry)."));
       results.replaceChildren(...out);
     }
     fill();
@@ -799,7 +831,7 @@
         } catch (err) { formError(f, err.message || "That didn't work."); }
         finally { go.disabled = false; }
       };
-      out.push(customSection("An app by its address", "The address of a remote MCP server (Streamable HTTP or SSE). Servers that sign in with OAuth open a sign-in window.", f));
+      out.push(customSection("An app by its address", "The web address of an app's server. For technical users: a remote MCP server, Streamable HTTP or SSE. Servers that sign in with OAuth open a sign-in window.", f));
     }
     // a skill
     {
@@ -1085,6 +1117,153 @@
   }
   const pretty = (s) => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } };
 
+  // ------------------------------------------------------------ save a chat as a skill
+  // Frith writes down how a chat's task was done (a minute or two on a local model), you read and edit it,
+  // and nothing is kept until you press Save. Opened from a chat's menu: Connectors.draftSkillFromChat(id).
+  const sk = { dlg: null, body: null, run: 0, source: null, dirty: false, writing: false };
+  const POLL_MS = 2500, GIVE_UP_MS = 6 * 60 * 1000;
+  const toSkillName = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
+  // written inside double quotes in the file: one line, no quotes, backslashes or tags
+  const toDescription = (t) => String(t || "").replace(/"/g, "'").replace(/\\/g, "/").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 1024);
+
+  function buildDraft() {
+    const d = el("dialog", "cx-sk");
+    d.setAttribute("aria-labelledby", "cxSkTitle");
+    const head = el("header", "cx-head");
+    const h = el("div", "cx-heading");
+    const t = el("h2", "title", "Save as a skill"); t.id = "cxSkTitle";
+    h.append(t, el("p", "cx-sub", "Frith writes down how this chat's task was done, so it can do it the same way next time. Nothing is saved until you press Save."));
+    const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
+    close.setAttribute("aria-label", "Close"); close.onclick = () => closeDraft();
+    head.append(h, close);
+    sk.body = el("div", "cx-sk-body");
+    sk.body.setAttribute("aria-live", "polite");
+    d.append(head, sk.body);
+    d.addEventListener("cancel", (e) => { e.preventDefault(); closeDraft(); });          // Esc
+    d.addEventListener("click", (e) => { if (e.target === d) closeDraft(); });            // the backdrop
+    d.addEventListener("close", () => {                                                   // stop waiting for a draft
+      sk.run++; sk.dirty = false;
+      // still writing: the server drops it and frees this account's slot (the model call itself runs out)
+      if (sk.writing) { sk.writing = false; req("POST", "/api/connectors/skills/draft/cancel", sk.source).catch(() => {}); }
+    });
+    document.body.append(d);
+    sk.dlg = d;
+  }
+
+  function closeDraft() {
+    if (sk.dirty && !confirm("Discard this draft? It hasn't been saved.")) return;
+    sk.dirty = false;
+    sk.dlg.close();
+  }
+
+  function draftSkillFromChat(chatId) {
+    if (!chatId) return;
+    if (!sk.dlg) buildDraft();
+    sk.source = { chat_id: String(chatId) };
+    sk.dirty = false;
+    if (!sk.dlg.open) sk.dlg.showModal();
+    runDraft();
+  }
+
+  async function runDraft() {
+    const run = ++sk.run;
+    draftWaiting();
+    const started = Date.now();
+    sk.writing = true;
+    try {
+      let r = await req("POST", "/api/connectors/skills/draft", sk.source);
+      // still writing: ask again every few seconds (a long request would be cut off on the way)
+      while (r?.pending) {
+        if (Date.now() - started > GIVE_UP_MS) throw new Error("Frith is taking too long to write this draft.");
+        await new Promise((ok) => setTimeout(ok, POLL_MS));
+        if (run !== sk.run) return;
+        r = await req("GET", `/api/connectors/skills/draft/${encodeURIComponent(r.draft_id)}`);
+      }
+      if (run !== sk.run) return;
+      sk.writing = false;
+      draftReview(r);
+    } catch (e) {
+      if (run !== sk.run) return;
+      sk.writing = false;
+      draftFailed(e.message || "Frith couldn't write the draft.");
+    }
+  }
+
+  function draftWaiting() {
+    const wait = el("div", "cx-sk-wait");
+    const door = el("span", "door live"); door.setAttribute("aria-hidden", "true");
+    wait.append(door, el("p", "live-text", "Writing up the steps from this chat…"));
+    const ghost = el("div", "cx-sk-ghost"); ghost.setAttribute("aria-hidden", "true");
+    for (const cls of ["", "", "tall"]) ghost.append(el("span", "skeleton " + cls));
+    const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button"; cancel.onclick = () => closeDraft();
+    const row = el("div", "btn-row cx-form-acts"); row.append(cancel);
+    sk.body.replaceChildren(wait, el("p", "cx-hint cx-sk-hint", "This can take a minute or two."), ghost, row);
+    sk.body.setAttribute("aria-busy", "true");
+    cancel.focus();
+  }
+
+  function draftFailed(msg) {
+    sk.body.removeAttribute("aria-busy");
+    const again = el("button", "btn-primary", "Try again"); again.type = "button"; again.onclick = () => runDraft();
+    const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button"; cancel.onclick = () => closeDraft();
+    sk.body.replaceChildren(warnBlock(msg, true), actions(again, cancel));
+    again.focus();
+  }
+
+  function draftReview(d) {
+    sk.body.removeAttribute("aria-busy");
+    const out = [];
+    if (d.outside_sources) {
+      const used = d.sources_used || [];
+      const where = used.includes("web") && used.includes("apps") ? "the web and your apps" : used.includes("web") ? "the web" : "your apps";
+      out.push(warnBlock(`This chat used ${where}. Read the draft carefully before you save it: text from outside sources can slip in instructions you didn't mean to keep.`));
+    }
+    const f = el("form", "cx-form cx-sk-form"); f.noValidate = true;
+    const name = input("Name", "text", "", true, "");
+    const nameHint = el("span", "field-hint");
+    name.label.querySelector(".field-label").after(nameHint);
+    const showName = () => { const n = toSkillName(name.input.value); nameHint.textContent = n ? `Saved as /${n}. You can also type /${n} in a message to use it.` : "Letters and numbers; spaces become hyphens."; };
+    name.input.value = d.name || ""; name.input.maxLength = 64; name.input.spellcheck = false;
+    name.input.addEventListener("input", showName); showName();
+    const when = input("When should Frith use this?", "textarea", "For example: when I ask to tidy up a folder of invoices.", true,
+      "One or two sentences. Frith reads this to decide when the skill fits a request.");
+    when.input.value = d.description || ""; when.input.rows = 3; when.input.maxLength = 1024;
+    when.input.classList.add("cx-sk-text");
+    const steps = input("What should Frith do next time?", "textarea", "", true,
+      "The steps, what to watch out for, and how to check the result. Change anything that's wrong or too specific to this one chat.");
+    steps.input.value = d.body || ""; steps.input.rows = 14;
+    steps.input.classList.add("cx-sk-text", "cx-sk-steps");
+    const save = el("button", "btn-primary", "Save skill"); save.type = "submit";
+    const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button"; cancel.onclick = () => closeDraft();
+    f.append(name.label, when.label, steps.label, actions(save, cancel));
+    f.addEventListener("input", () => { sk.dirty = true; });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      formError(f, "");
+      const n = toSkillName(name.input.value), desc = toDescription(when.input.value), body = steps.input.value.trim();
+      if (!validate([[name, n ? null : "Give the skill a name."],
+        [when, desc ? null : "Say when Frith should use it."],
+        [steps, body ? null : "Write the steps Frith should follow."]])) return;
+      save.disabled = true; save.textContent = "Saving…";
+      try {
+        const content = `---\nname: ${n}\ndescription: "${desc}"\n---\n\n${body}\n`;
+        const k = await req("POST", "/api/connectors/skills", { content, distilled: sk.source });
+        sk.dirty = false;
+        sk.dlg.close();
+        await load();
+        toast(`Saved /${k.name}. Frith will use it when a request fits.`);
+      } catch (err) {
+        formError(f, err.message || "That didn't save. Try again.");
+      } finally {
+        if (save.isConnected) { save.disabled = false; save.textContent = "Save skill"; }
+      }
+    };
+    out.push(f);
+    sk.body.replaceChildren(...out);
+    sk.body.scrollTop = 0;
+    name.input.focus({ preventScroll: true });
+  }
+
   // ------------------------------------------------------------ composer button
   const btn = document.getElementById("connectorsBtn");
   if (btn) {
@@ -1099,5 +1278,5 @@
   load();
   addEventListener("focus", () => { if (dlg?.open) load(); });
 
-  window.Connectors = { open, load, isStep, stepLabel, stepBody, get data() { return data; } };
+  window.Connectors = { open, load, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
 })();

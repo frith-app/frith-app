@@ -80,6 +80,7 @@
 .cx-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 .cx-hint { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
+.cx-src { margin-bottom: var(--s3); }   /* where a list comes from, under its heading */
 .cx-lead { margin: var(--s4) 0 var(--s2); }
 .cx-foot { margin: var(--s6) 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
 .cx-loading { margin: var(--s6) 0; color: var(--muted); font-size: var(--t-sm); }
@@ -260,6 +261,9 @@
   .cx-close { width: 2.5rem; height: 2.5rem; margin: 0 -.5rem 0 0; }
   .cx-tabs { margin-top: var(--s3); }
   .cx-tabs button { min-height: 2.375rem; padding: .55rem .9rem; }
+  /* names wrap instead of being cut off; the description gets two lines */
+  .cx-title { white-space: normal; overflow-wrap: anywhere; }
+  .cx-meta { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   .cx-body { padding-bottom: calc(var(--s8) + env(safe-area-inset-bottom)); }
   .cx-h { margin-top: var(--s8); }
 
@@ -280,12 +284,61 @@
   .cx-pair { grid-template-columns: minmax(0, 1fr); }
   .cx-form-acts > * { flex: 1; }
 }
+/* a phone: every tab fits on one line (about 375px wide), and on narrower screens the tabs wrap */
+@media (max-width: 420px) {
+  .cx-tabs button { padding-inline: .45rem; }
+}
+@media (max-width: 364px) {
+  .cx-tabs { flex-wrap: wrap; border-radius: var(--r-card); --fade-r: 0rem; }
+}
 @media (pointer: coarse) {
   .cx .btn.small, .cx .btn-primary.small, .cx .btn-quiet.small, .cx .btn-danger.small { min-height: 2.5rem; padding: 0 1rem; }
   .cx .btn, .cx .btn-primary, .cx .btn-quiet, .cx .btn-danger { min-height: 2.5rem; }
   .cx-search { min-height: 2.75rem; }
   .cx-search input { font-size: 1rem; }
   .cx-field .cx-textarea { font-size: 1rem; }
+}
+
+/* ======================================================================== save as a skill */
+/* One tile over the scrim, centred: the wait (a lit doorway and the form's shape), then the draft as a
+   form to read and edit. A full-width tile inset by the gutter on a phone. */
+.cx-sk {
+  width: min(42rem, calc(100vw - 2rem)); max-width: none; max-height: calc(100dvh - 2rem);
+  margin: auto; padding: 0; border: 0; border-radius: var(--r-tile);
+  background: var(--tile); color: var(--ink);
+  display: none; flex-direction: column; overflow: hidden;
+}
+.cx-sk[open] { display: flex; animation: cx-in var(--dur-2) var(--ease); }
+.cx-sk::backdrop { background: var(--scrim); animation: cx-fade var(--dur-2) var(--ease); }
+.cx-sk .cx-head { padding: var(--s8) var(--s8) 0; }
+.cx-sk-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s6) var(--s8) var(--s8); }
+.cx-sk-body > .cx-warn { margin-bottom: var(--s5); }
+.cx-sk-body > .cx-form-acts { margin-top: var(--s6); }
+.cx-sk .cx-form { max-width: none; }
+/* the draft reads as prose, not code */
+.cx-field .cx-textarea.cx-sk-text { font-family: var(--font); font-size: var(--t-base); letter-spacing: var(--track-body); }
+.cx-field .cx-textarea.cx-sk-steps { min-height: 16rem; max-height: 55vh; }
+.cx-sk-wait { display: flex; align-items: center; gap: var(--s3); }
+.cx-sk-wait .door { width: .875rem; height: 1.09rem; }
+.cx-sk-wait .live-text { margin: 0; font-size: var(--t-md); letter-spacing: var(--track-md); }
+.cx-sk-hint { margin: var(--s2) 0 var(--s6); padding-left: calc(.875rem + var(--s3)); }
+.cx-sk-ghost { display: flex; flex-direction: column; gap: var(--s4); }
+.cx-sk-ghost .skeleton { height: 2.5rem; border-radius: var(--r-ctl); }
+.cx-sk-ghost .skeleton.tall { height: 12rem; }
+/* a skill row's export button */
+.cx-export svg { width: 1rem; height: 1rem; }
+@media (max-width: 860px) {
+  .cx-sk {
+    width: calc(100vw - 2 * var(--gap) - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-height: calc(100dvh - 2 * var(--gap) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .cx-sk .cx-head { padding: var(--s5) var(--s5) 0; }
+  .cx-sk .cx-sub { display: block; }        /* "nothing is saved until you press Save" matters here too */
+  .cx-sk-body { padding: var(--s5) var(--s5) calc(var(--s6) + env(safe-area-inset-bottom)); }
+}
+@media (pointer: coarse) {
+  .cx-sk .btn, .cx-sk .btn-primary, .cx-sk .btn-quiet { min-height: 2.5rem; }
+  .cx-field .cx-textarea.cx-sk-text { font-size: 1rem; }
 }
 
 /* ======================================================================== composer */

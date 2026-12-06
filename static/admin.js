@@ -6,7 +6,7 @@
   const SVGNS = "http://www.w3.org/2000/svg";
   const TZ = -new Date().getTimezoneOffset() * 60;
   const state = {
-    tab: "overview", days: 30, owner: "", measure: "total", live: true,
+    tab: "overview", days: 30, window: 3600, owner: "", measure: "total", live: true,
     feedBefore: null, kind: "", onlyOnline: false, sort: { people: ["last_seen", -1] }, accounts: new Set(),
   };
   // categorical series colours live in admin.css (--series-1..5), in this order
@@ -17,7 +17,7 @@
     { key: "helper", label: "Helpers", color: "var(--series-4)" },
   ];
   const sourceOf = (k) => (k === "title" ? "helper" : SOURCES.some((s) => s.key === k) ? k : "helper");
-  const TAB_NAMES = { overview: "Overview", usage: "Tokens", people: "People", sessions: "Sessions", activity: "Activity", telemetry: "Requests" };
+  const TAB_NAMES = { overview: "Overview", usage: "Tokens", people: "People", sessions: "Sessions", activity: "Activity", telemetry: "Requests", system: "System" };
   const ONE = "var(--c-one)";   // a single series: ink on a light tile, on-stage on the dark hero
 
   // ------------------------------------------------------------ small helpers
@@ -293,7 +293,7 @@
 
   /** "1.2M" -> ["1.2", "M"], "312 ms" -> ["312", "ms"], "12,345" -> ["12,345", ""] */
   function valueParts(text) {
-    const m = /^(.*\d)\s*([A-Za-z%]+)$/.exec(String(text));
+    const m = /^(.*\d)\s*([A-Za-z%/]+)$/.exec(String(text));
     return m ? [m[1], m[2]] : [String(text), ""];
   }
   function tile(label, value, sub, { live, title, delta } = {}) {
@@ -638,7 +638,255 @@
     ], d.routes);
   }
 
-  const LOADERS = { overview: loadOverview, usage: loadUsage, people: loadPeople, sessions: loadSessions, activity: loadActivity, telemetry: loadTelemetry };
+  // ------------------------------------------------------------ System: this computer
+  const GiB = 2 ** 30;
+  /** Memory in binary units (as Activity Monitor shows it). */
+  function memText(n) {
+    if (n == null) return "—";
+    if (n >= GiB) return `${(n / GiB).toFixed(n >= 100 * GiB ? 0 : 1)} GB`;
+    return `${Math.round(n / 2 ** 20)} MB`;
+  }
+  /** Disk sizes and traffic in decimal units (as Finder and network tools show them). */
+  function sizeText(n, digits = 1) {
+    if (n == null) return "—";
+    for (const [d, s] of [[1e12, "TB"], [1e9, "GB"], [1e6, "MB"], [1e3, "KB"]]) {
+      if (n >= d) { const v = n / d; return `${v >= 100 ? Math.round(v) : v.toFixed(digits).replace(/\.0$/, "")} ${s}`; }
+    }
+    return `${Math.round(n)} B`;
+  }
+  const rateText = (n) => (n == null ? "—" : `${sizeText(n)}/s`);
+  const pctText = (n) => (n == null ? "—" : `${Math.round(n)}%`);
+
+  /** A small line under a KPI figure: the last few minutes of one measure. */
+  function spark(values, max) {
+    const pts = values.filter((v) => v != null);
+    if (pts.length < 2) return null;
+    const W = 120, H = 28;
+    const top = max || Math.max(...pts) || 1;
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", class: "spark", "aria-hidden": "true" });
+    const x = (i) => (i / (values.length - 1)) * W;
+    const y = (v) => H - 1 - (Math.min(v, top) / top) * (H - 2);
+    let d = "";
+    values.forEach((v, i) => { if (v != null) d += `${d && values[i - 1] != null ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; });
+    s.append(svg("path", { d: d + "", class: "spark-line" }));
+    return s;
+  }
+
+  /** Lines over time. rows: [[t, ...]]; series: [{i, label, color}]; max: a fixed top (100 for %) or null. */
+  function lines(target, { rows, series, max = null, fmt, axisFmt = fmt, window, now, unit, area = false }) {
+    target.replaceChildren();
+    const vals = rows.flatMap((r) => series.map((s) => r[s.i])).filter((v) => v != null);
+    if (rows.length < 2 || !vals.length) return empty(target, "Collecting readings: the chart fills in over the next minute.");
+    if (series.length > 1) {
+      const lg = el("ul", "legend");
+      for (const s of series) { const li = el("li"); const k = el("span", "key"); k.style.background = s.color; li.append(k, document.createTextNode(s.label)); lg.append(li); }
+      target.append(lg);
+    }
+    const W = Math.max(280, target.clientWidth || 640);
+    const H = target.classList.contains("tall") ? (W < 520 ? 200 : 260) : target.classList.contains("short") ? 120 : (W < 520 ? 160 : 190);
+    const T = 10, B = 24;
+    let top = max;
+    if (top == null) { const m = Math.max(...vals) || 1; const st = niceStep(m); top = Math.ceil(m / st) * st || 1; }
+    const step = max != null ? max / 4 : niceStep(top);
+    let L = 0;
+    for (let v = 0; v <= top + 1e-9; v += step) L = Math.max(L, 9 + 6.6 * axisFmt(v).length);
+    const t0 = now - window;
+    const x = (t) => L + (W - L) * ((t - t0) / window);
+    const y = (v) => T + (H - T - B) * (1 - Math.min(v, top) / top);
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": `${unit} over the last ${windowName(window)}` });
+    for (let v = 0; v <= top + 1e-9; v += step) {
+      s.append(svg("line", { x1: L, x2: W, y1: y(v), y2: y(v), class: v === 0 ? "base" : "grid-line" }));
+      const tx = svg("text", { x: 0, y: y(v) + 4 }); tx.textContent = axisFmt(v); s.append(tx);
+    }
+    // time labels on round minutes / hours
+    const tickS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600].find((k) => window / k <= Math.max(2, Math.floor((W - L) / 80))) || 21600;
+    for (let t = Math.ceil((t0 + TZ) / tickS) * tickS - TZ; t <= now; t += tickS) {
+      if (x(t) < L + 16 || x(t) > W - 16) continue;
+      const tx = svg("text", { x: x(t), y: H - 6, "text-anchor": "middle" }); tx.textContent = clock(t); s.append(tx);
+    }
+    // a gap of more than 3 readings breaks the line (the server was off, or the sampler was slow)
+    const gap = Math.max(90, window / 120);
+    const marks = svg("g", { class: "marks" });
+    for (const sr of series) {
+      let d = "", lastT = null, seg = [];
+      const segs = [];
+      for (const r of rows) {
+        const v = r[sr.i];
+        if (v == null || (lastT != null && r[0] - lastT > gap)) { if (seg.length) segs.push(seg); seg = []; }
+        if (v != null) seg.push([x(r[0]), y(v)]);
+        lastT = r[0];
+      }
+      if (seg.length) segs.push(seg);
+      for (const sg of segs) {
+        d += "M" + sg.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join("L");
+        if (area && sg.length > 1) {
+          marks.append(svg("path", { d: `M${sg[0][0].toFixed(1)},${y(0)}L` + sg.map(([a, b]) => `${a.toFixed(1)},${b.toFixed(1)}`).join("L") + `L${sg[sg.length - 1][0].toFixed(1)},${y(0)}Z`,
+            class: "area", fill: sr.color }));
+        }
+      }
+      marks.append(svg("path", { d, class: "line", stroke: sr.color }));
+    }
+    s.append(marks);
+    // hover: the nearest reading, with a rule and dots
+    const rule = svg("line", { y1: T, y2: H - B, class: "rule", visibility: "hidden" });
+    const dots = series.map((sr) => svg("circle", { r: 3.5, class: "dot-mark", fill: sr.color, visibility: "hidden" }));
+    s.append(rule, ...dots);
+    const hit = svg("rect", { x: L, y: 0, width: W - L, height: H - B, class: "hit", tabindex: "0", "aria-label": `${unit}: hover or use arrow keys to read values` });
+    let at = rows.length - 1;
+    const pick = (i, ev) => {
+      at = Math.max(0, Math.min(rows.length - 1, i));
+      const r = rows[at];
+      rule.setAttribute("x1", x(r[0])); rule.setAttribute("x2", x(r[0])); rule.setAttribute("visibility", "visible");
+      series.forEach((sr, j) => {
+        const v = r[sr.i];
+        dots[j].setAttribute("visibility", v == null ? "hidden" : "visible");
+        if (v != null) { dots[j].setAttribute("cx", x(r[0])); dots[j].setAttribute("cy", y(v)); }
+      });
+      const box = s.getBoundingClientRect();
+      const px = box.left + (x(r[0]) / W) * box.width;
+      showTip(ev && ev.clientX != null ? ev : { right: px, top: box.top + 8 }, new Date(r[0] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        series.map((sr) => ({ color: sr.color, label: sr.label, value: fmt(r[sr.i]) })));
+    };
+    const nearest = (ev) => {
+      const box = s.getBoundingClientRect();
+      const t = t0 + (((ev.clientX - box.left) / box.width) * W - L) / (W - L) * window;
+      let best = 0;
+      rows.forEach((r, i) => { if (Math.abs(r[0] - t) < Math.abs(rows[best][0] - t)) best = i; });
+      return best;
+    };
+    const hide = () => { rule.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); hideTip(); };
+    hit.addEventListener("pointermove", (ev) => pick(nearest(ev), ev));
+    hit.addEventListener("pointerleave", hide);
+    hit.addEventListener("focus", () => pick(at));
+    hit.addEventListener("blur", hide);
+    hit.addEventListener("keydown", (ev) => {
+      const d = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+      if (d) { ev.preventDefault(); pick(at + d); }
+    });
+    s.append(hit);
+    const plot = el("div", "plot"); plot.append(s);
+    target.append(plot);
+  }
+  const windowName = (w) => ({ 900: "15 minutes", 3600: "hour", 21600: "6 hours", 86400: "24 hours" })[w] || `${Math.round(w / 60)} minutes`;
+
+  /** One bar split into parts of a whole: [{v, color, label}], the rest left empty. */
+  function meter(total, parts, cls = "") {
+    const track = el("div", "meter " + cls);
+    track.setAttribute("role", "img");
+    track.setAttribute("aria-label", parts.map((p) => `${p.label} ${Math.round((p.v / total) * 100)}%`).join(", "));
+    for (const p of parts) {
+      if (!(p.v > 0)) continue;
+      const f = el("span", "seg-fill"); f.style.width = `${Math.min(100, (p.v / total) * 100)}%`; f.style.background = p.color;
+      f.addEventListener("pointermove", (e) => showTip(e, p.label, [{ color: p.color, label: p.text || "", value: `${Math.round((p.v / total) * 100)}%` }]));
+      f.addEventListener("pointerleave", hideTip);
+      track.append(f);
+    }
+    return track;
+  }
+  function legendRows(items) {
+    const ul = el("ul", "legend sys-legend");
+    for (const it of items) {
+      const li = el("li"); const k = el("span", "key"); k.style.background = it.color;
+      li.append(k, document.createTextNode(`${it.label} `), el("b", null, it.value));
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  async function loadSystem() {
+    const d = await get("system", { window: state.window });
+    const c = d.current || {}, mem = c.memory || {}, host = d.host || {};
+    const F = Object.fromEntries(d.fields.map((f, i) => [f, i]));
+    const rows = d.history;
+    state.host = host.name || "";
+    if (state.tab === "system") $("headScope").textContent = state.host;
+    const recent = rows.filter((r) => r[0] >= d.now - 300);
+    const col = (k) => recent.map((r) => r[F[k]]);
+    const gpu = (c.gpus || [])[0];
+    const gpuMem = gpu ? (gpu.mem_total ? `${memText(gpu.mem_used)} of ${memText(gpu.mem_total)} memory`
+      : gpu.mem_alloc != null ? `${memText(gpu.mem_alloc)} memory allocated` : gpu.name) : "";
+    const busiest = (d.disks || []).slice().sort((a, b) => b.used / b.total - a.used / a.total)[0];
+    const withSpark = (t, values, max) => { const sp = spark(values, max); if (sp) t.append(sp); return t; };
+    const tiles = [
+      withSpark(tile("CPU", pctText(c.cpu), host.load ? `load ${host.load.map((v) => v.toFixed(1)).join(" · ")}` : `${host.cores} cores`), col("cpu"), 100),
+      gpu ? withSpark(tile("GPU", pctText(gpu.util), gpuMem), col("gpu"), 100) : tile("GPU", "—", "No GPU reading on this computer"),
+      withSpark(tile("Memory", mem.total ? pctText((mem.used / mem.total) * 100) : "—", mem.total ? `${memText(mem.used)} of ${memText(mem.total)} used` : ""), col("mem"), mem.total),
+      withSpark(tile("Download", rateText(c.rx), "received, all interfaces"), col("rx")),
+      withSpark(tile("Upload", rateText(c.tx), "sent, all interfaces"), col("tx")),
+      busiest ? tile("Disk free", sizeText(busiest.free, 0), `${busiest.label}: ${Math.round((busiest.used / busiest.total) * 100)}% full`) : tile("Disk free", "—", ""),
+    ];
+    $("sysTiles").replaceChildren(...tiles);
+    if (busiest && busiest.used / busiest.total > 0.9) tiles[5].classList.add("warn");
+
+    lines($("cpuChart"), { rows, window: d.window, now: d.now, unit: "CPU and GPU use", max: 100, fmt: pctText,
+      series: [{ i: F.cpu, label: "CPU", color: "var(--series-1)" }, ...(gpu ? [{ i: F.gpu, label: "GPU", color: "var(--series-3)" }] : [])] });
+
+    // memory
+    lines($("memChart"), { rows, window: d.window, now: d.now, unit: "Memory used", max: mem.total || null, area: true,
+      fmt: memText, axisFmt: (v) => (mem.total ? `${Math.round(v / GiB)} GB` : memText(v)), series: [{ i: F.mem, label: "Used", color: "var(--series-1)" }] });
+    $("memHint").textContent = mem.total ? `${memText(mem.total)} in all` : "";
+    const mb = $("memBreak"); mb.replaceChildren();
+    if (mem.total) {
+      const cached = Math.min(mem.cached || 0, Math.max(0, mem.total - mem.used));
+      const free = Math.max(0, mem.total - mem.used - cached);
+      mb.append(meter(mem.total, [
+        { v: mem.used, color: "var(--series-1)", label: "Used", text: memText(mem.used) },
+        { v: cached, color: "var(--series-4)", label: "Cached files", text: memText(cached) },
+      ]), legendRows([
+        { label: "Used", value: memText(mem.used), color: "var(--series-1)" },
+        { label: "Cached files", value: memText(cached), color: "var(--series-4)" },
+        { label: "Free", value: memText(free), color: "var(--c-fill)" },
+        ...(mem.wired != null ? [{ label: "Wired", value: memText(mem.wired), color: "transparent" }] : []),
+        ...(mem.compressed != null ? [{ label: "Compressed", value: memText(mem.compressed), color: "transparent" }] : []),
+        ...(mem.swap_total ? [{ label: "Swap", value: `${memText(mem.swap_used)} of ${memText(mem.swap_total)}`, color: "transparent" }] : []),
+      ]));
+    }
+
+    // network
+    const rateAxis = (v) => (v ? sizeText(v, 0) + "/s" : "0");
+    lines($("netChart"), { rows, window: d.window, now: d.now, unit: "Network traffic", fmt: rateText, axisFmt: rateAxis,
+      series: [{ i: F.rx, label: "Download", color: "var(--series-1)" }, { i: F.tx, label: "Upload", color: "var(--series-3)" }] });
+    $("netHint").textContent = `↓ ${rateText(c.rx)} · ↑ ${rateText(c.tx)}`;
+    const ifs = $("netIfs"); ifs.replaceChildren();
+    for (const i of (c.interfaces || []).filter((i) => i.rx_total || i.tx_total).slice(0, 4)) {
+      const li = el("li");
+      const main = el("span", "main"); main.append(el("span", null, i.name), el("span", "small-muted", ` · ${sizeText(i.rx_total)} in, ${sizeText(i.tx_total)} out since start-up`));
+      li.append(main, el("span", "side", `↓ ${rateText(i.rx)}  ↑ ${rateText(i.tx)}`));
+      ifs.append(li);
+    }
+
+    // disks
+    const dk = $("disks"); dk.replaceChildren();
+    const ROLE = { data: "app data", images: "image models" };
+    const ul = el("ul", "bars disk-list");
+    for (const x of d.disks || []) {
+      const frac = x.used / x.total;
+      const li = el("li");
+      const k = el("span", "k"); k.append(el("span", "k-text", x.label));
+      for (const r of x.holds || []) k.append(el("span", "tag", ROLE[r] || r));
+      const v = el("span", "v", `${sizeText(x.free, 0)} free`);
+      const bar = meter(x.total, [{ v: x.used, color: frac > 0.9 ? "var(--series-error)" : "var(--c-one)", label: x.label, text: `${sizeText(x.used)} used` }], "track");
+      li.append(k, v, bar, el("span", "sub", `${sizeText(x.used)} used of ${sizeText(x.total)} · ${Math.round(frac * 100)}% full · ${x.mount}`));
+      ul.append(li);
+    }
+    if (ul.children.length) dk.append(ul); else empty(dk, "No disks to show.");
+    lines($("ioChart"), { rows, window: d.window, now: d.now, unit: "Disk reads and writes", fmt: rateText, axisFmt: rateAxis,
+      series: [{ i: F.read, label: `Read ${rateText(c.read)}`, color: "var(--series-1)" }, { i: F.write, label: `Written ${rateText(c.write)}`, color: "var(--series-3)" }] });
+
+    // facts
+    const facts = [
+      ["Name", host.name], ["System", host.os],
+      ["Processor", [host.cpu, host.cores ? `${host.cores} cores` : ""].filter(Boolean).join(" · ")],
+      ...(c.gpus || []).map((g) => ["Graphics", [g.name, g.cores ? `${g.cores} cores` : ""].filter(Boolean).join(" · ")]),
+      ["Memory", mem.total ? memText(mem.total) : "—"],
+      ["Up for", host.boot ? duration(d.now - host.boot) : "—"],
+      ["Load average", host.load ? `${host.load.map((v) => v.toFixed(2)).join(" · ")} (1, 5, 15 min)` : "—"],
+    ];
+    const dl = $("hostFacts"); dl.replaceChildren();
+    for (const [k, v] of facts) dl.append(el("dt", null, k), el("dd", null, v || "—"));
+  }
+
+  const LOADERS = { overview: loadOverview, usage: loadUsage, people: loadPeople, sessions: loadSessions, activity: loadActivity, telemetry: loadTelemetry, system: loadSystem };
 
   // ------------------------------------------------------------ state & controls
   function addAccounts(list) {
@@ -661,6 +909,7 @@
     if (ranged) scope = `last ${tab === "telemetry" && state.days > 30 ? "30 days" : rangeName()}`;
     if ((tab === "usage" || tab === "sessions" || tab === "activity") && state.owner) scope = scope ? `${state.owner}, ${scope}` : state.owner;
     else if (tab === "sessions" || tab === "activity") scope = "all accounts";
+    if (tab === "system") scope = state.host || "";
     $("headTitle").firstChild.textContent = `${TAB_NAMES[tab]} `;
     $("headScope").textContent = scope;
     document.title = `${TAB_NAMES[tab]} · Admin · Frith`;
@@ -706,7 +955,7 @@
     document.querySelector("#tabs a[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     tabsEdge();
     for (const p of document.querySelectorAll(".tab")) p.hidden = p.dataset.panel !== state.tab;
-    $("account").parentElement.hidden = state.tab === "overview" || state.tab === "people" || state.tab === "telemetry";
+    $("account").parentElement.hidden = state.tab === "overview" || state.tab === "people" || state.tab === "telemetry" || state.tab === "system";
     $("loadError").hidden = true;
     state.feedBefore = null;
     refresh();
@@ -737,6 +986,7 @@
   }
 
   seg("range", "days", state.days, (v) => { state.days = Number(v); refresh(); });
+  seg("sysWindow", "w", state.window, (v) => { state.window = Number(v); refresh(); });
   seg("measure", "m", state.measure, (v) => { state.measure = v; refresh(); });
   $("account").addEventListener("change", (e) => { state.owner = e.target.value; state.feedBefore = null; refresh(); });
   $("kind").addEventListener("change", (e) => { state.kind = e.target.value; state.feedBefore = null; refresh(); });
@@ -759,10 +1009,14 @@
   window.addEventListener("hashchange", show);
   let lastW = innerWidth;
   window.addEventListener("resize", () => { if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; refresh(true); } });
+  let ticks = 0;
   setInterval(() => {
+    // System refreshes every 5 s, the other tabs every 15 s
+    ticks++;
+    if (state.tab !== "system" && ticks % 3) return;
     // the activity log only refreshes at its newest page, so "Show older" isn't undone
     if (state.live && document.visibilityState === "visible" && !(state.tab === "activity" && $("feed").children.length > 101)) refresh(true);
-  }, 15000);
+  }, 5000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.live) refresh(true); });
 
   // theme: the account's Theme setting, like the app

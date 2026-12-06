@@ -90,6 +90,7 @@ import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Dan
 import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
+import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
 import api_keys  # noqa: E402  (per-account model API keys)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
@@ -1978,6 +1979,8 @@ if __name__ == "__main__":
             print(f"api key revoked: {gone} is no longer in api_users", flush=True)
     except (OSError, RuntimeError) as e:
         print(f"api keys: {e}", flush=True)
+    # the admin System tab's history (CPU, GPU, memory, network, disk): a reading every 30 s, every 5 s while watched
+    sysstats.get({"data": DATA_DIR, "images": imagegen.SHARED}).start()
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
     # launchd/systemd stop the server with SIGTERM: exit normally, so Code mode's agent processes are stopped too
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

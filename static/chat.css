@@ -534,6 +534,8 @@
 .actions button svg { width: 1rem; height: 1rem; }
 .actions button:hover { background: var(--fill-1); color: var(--ink); }
 .actions button:active { transform: scale(.92); }
+/* a tool with its name beside the icon (Save as skill) */
+.actions button.act-label { display: inline-flex; gap: .375rem; width: auto; padding: 0 .625rem 0 .5rem; white-space: nowrap; }
 .actions button:disabled { opacity: .35; cursor: default; background: none; color: var(--muted); transform: none; }
 /* what the reply reports (speed, Stopped, Unfiltered) sits at the far end, so tools that hide leave no hole */
 .actions > :not(.stat, .tag) + :is(.stat, .tag) { margin-left: auto; }

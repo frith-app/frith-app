@@ -56,6 +56,7 @@ import weakref
 
 import code_agents
 import code_policy
+import code_sandbox
 import hostos
 from code_agents import AgentDown
 
@@ -67,7 +68,7 @@ DEFAULT_LIMITS = {"per_user": 2, "total": 6, "idle_minutes": 15}
 DEFS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "code_agents.json")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _SID = re.compile(r"[0-9a-f]{16,64}")
-_PASS_ENV = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "SHELL")
+_PASS_ENV = ("USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "SHELL")   # HOME and TMPDIR are the agent's own
 _LIVE = weakref.WeakSet()       # adapters, stopped at interpreter exit
 
 
@@ -538,6 +539,9 @@ class _Sess:
         self.files = {}            # attachmentId -> image block
         self.last = time.time()
         self.start_lock = threading.Lock()
+        self.tmp = None            # the per-session temp folder of the running process
+        self.relay = None          # code_sandbox.HostRelay (bwrap, network "model")
+        self.plan = None           # code_sandbox.Plan of the running process (None: not sandboxed)
 
 
 def _iso(t):
@@ -547,7 +551,7 @@ def _iso(t):
 class AcpAdapter:
     """An ACP agent from its definition: one process per session (see the module docstring)."""
 
-    def __init__(self, defn, state_dir, credentials=None, pool=None):
+    def __init__(self, defn, state_dir, credentials=None, pool=None, sandbox=None):
         self.defn = defn
         self.name = defn["id"]
         self.label = str(defn.get("label") or self.name)
@@ -562,6 +566,9 @@ class AcpAdapter:
         self.journal = Journal(os.path.join(self.state_dir, "journal"))
         self.credentials = credentials      # owner -> {"base_url", "api_key", "model"}
         self.pool = pool or Pool()
+        # code_sandbox.Box: every launch runs inside it (None: a Box with the defaults and no
+        # knowledge of Frith's folders - tests and callers that don't configure one)
+        self.sandbox = sandbox or code_sandbox.Box(code_sandbox.settings({}))
         self.sessions = {}
         self.lock = threading.Lock()
         self.agent_caps = None              # agentCapabilities from the last initialize
@@ -644,6 +651,7 @@ class AcpAdapter:
         creds = self.credentials(owner) if self.credentials else {}
         if not creds.get("api_key"):
             raise RuntimeError("Frith couldn't get a model key for your account. Ask an admin to check Settings, Coding agents.")
+        self.sandbox.check()
         key = (self.name, s.sid)
         self.pool.reserve(key, owner)
         try:
@@ -661,10 +669,22 @@ class AcpAdapter:
                     f.write(body if isinstance(body, str) else json.dumps(body, indent=1))
                 os.chmod(path + ".tmp", 0o600)
                 os.replace(path + ".tmp", path)
+            # the agent's own HOME (never the real one: no ~/.ssh, ~/.gitconfig or ~/.<agent> to find)
+            # with a git identity for the account, and a temp folder for this session only
+            own = os.path.join(home, "home")
+            os.makedirs(own, mode=0o700, exist_ok=True)
+            with open(os.path.join(own, ".gitconfig"), "w") as f:
+                f.write(code_sandbox.git_identity(owner))
+            s.tmp = code_sandbox.tmp_dir(os.path.join(self.state_dir, "tmp"), s.sid)
+            path = _path_for(self.defn, cmd)
             env = {k: os.environ[k] for k in _PASS_ENV if k in os.environ}
-            env.update(PATH=_path_for(self.defn, cmd), PWD=project)
+            env.update(PATH=path, PWD=project, HOME=own, TMPDIR=s.tmp, GIT_TERMINAL_PROMPT="0")
             env.update({str(k): str(v) for k, v in _fill(self.defn.get("env") or {}, ctx).items()})
+            env.update(code_sandbox.push_access(owner, project)["env"])
             argv = [cmd] + [str(a) for a in _fill(self.defn.get("args") or [], ctx)]
+            argv, s.plan, s.relay = self.sandbox.launch(argv, project, s.tmp, home, os.path.join(self.state_dir, "users"),
+                                                         exe=cmd, path_dirs=path.split(os.pathsep),
+                                                         relay_dir=os.path.join(self.state_dir, "relay"))
             rpc = Rpc(argv, env, project, on_notify=lambda m, p: self._notify(s, rpc, m, p),
                       on_request=lambda m, i, p: self._request(s, rpc, m, i, p),
                       on_exit=lambda code: self._exited(s, rpc, key, code))
@@ -683,8 +703,25 @@ class AcpAdapter:
             if s.rpc:
                 s.rpc.stop("failed")
             s.rpc = None
+            self._cleanup(s)
             self.pool.release(key)
             raise
+
+    def _cleanup(self, s):
+        if s.relay:
+            s.relay.close()
+        s.relay = None
+        if s.tmp:
+            shutil.rmtree(s.tmp, ignore_errors=True)
+        s.tmp = None
+
+    def protection(self, sid=None):
+        """What the session page says: protected by the sandbox or not, in plain words."""
+        s = self._sess(sid) if sid else None
+        d = self.sandbox.describe()
+        if s and s.rpc and s.rpc.alive and s.plan is None:
+            d = dict(d, on=False, label="Not protected", detail="This session's agent started without the sandbox.")
+        return d
 
     def _hold_mode(self, s, rpc, modes):
         """Keeps the agent in its ask-for-everything mode; ends the session when it can't."""
@@ -917,12 +954,24 @@ class AcpAdapter:
             known.update({k: v for k, v in u.items() if v is not None})
             if len(s.tools) < 500 or tid in s.tools:
                 s.tools[tid] = known
-            self._emit(s, code_agents.acp_tool(u, tid, self.spec))
+            self._emit(s, self._tool_frame(s, u, known, tid))
         elif su == "current_mode_update":
             want, cur = self.defn.get("mode"), u.get("currentModeId")
             if want and isinstance(cur, str) and cur != want:
                 rpc.call("session/set_mode", {"sessionId": s.agent_sid, "modeId": want},
                          lambda r, e: e and threading.Thread(target=self._mode_lost, args=(s, rpc), daemon=True).start())
+
+    def _tool_frame(self, s, u, known, tid):
+        """A tool frame from an update; when the sandbox stopped the step (judged on everything the
+        agent said about it), a plain reason next to the raw EPERM."""
+        f = code_agents.acp_tool(u, tid, self.spec)
+        whole = code_agents.acp_tool(known, tid, self.spec)
+        if s.plan is not None and whole.get("content") and whole.get("status") in ("completed", "failed"):
+            text = "\n".join(str(c.get("text") or "") for c in whole["content"] if isinstance(c, dict))
+            why = code_sandbox.classify(text, whole.get("command"), s.plan.network)
+            if why:
+                f["blocked"] = why
+        return f
 
     def _mode_lost(self, s, rpc):
         self._emit(s, {"type": "notice", "text": f"{self.label} switched itself to a mode that doesn't ask first, "
@@ -962,6 +1011,7 @@ class AcpAdapter:
         if s.rpc is not rpc:
             return
         s.rpc = None
+        self._cleanup(s)
         why = rpc.why
         lost = list(s.perms)
         s.perms.clear()

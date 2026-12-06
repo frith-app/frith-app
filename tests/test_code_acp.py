@@ -12,6 +12,7 @@ import code_acp  # noqa: E402
 import code_agents  # noqa: E402
 import code_bridge as cb  # noqa: E402
 import code_policy  # noqa: E402
+import code_sandbox  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fake_acp_agent.py")
 KEY = "qk-test-key-not-on-disk"
@@ -54,7 +55,8 @@ class Base(unittest.TestCase):
     def make(self, **env):
         d = defn(FAKE_ACP_LOG=self.log, **dict(self.ENV, **env))
         creds = lambda owner: {"base_url": "http://127.0.0.1:9/v1", "api_key": KEY, "model": "m1"}  # noqa: E731
-        return code_acp.AcpAdapter(d, self.state, credentials=creds, pool=self.pool)
+        box = code_sandbox.Box(code_sandbox.settings({}), have=None)     # not sandboxed (test_code_sandbox is)
+        return code_acp.AcpAdapter(d, self.state, credentials=creds, pool=self.pool, sandbox=box)
 
     def tearDown(self):
         self.hub.close_all()

@@ -419,6 +419,12 @@
           }
         }
         if (current && current.rev && !ids.has(current.id)) { toast("This chat was deleted on another device."); newChat(); }
+        // the server names a new chat after its first reply: show that name in the tab too
+        const named = current && server.find((c) => c.id === current.id);
+        if (named?.title && current.autoTitle && named.title !== current.title) {
+          current.title = named.title; delete current.autoTitle;
+        }
+        if (named && current.title && document.title !== current.title) document.title = current.title;
         renderList(); saveCache();
       } catch (e) { if (e.signedOut) noteSignedOut(); }
       finally { refreshing = null; }

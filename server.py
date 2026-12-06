@@ -45,7 +45,9 @@ API (all JSON):
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
   POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev", "profile"}
                                        saves the chat, builds the model input on the server, and writes
-                                       the finished reply back into the stored chat
+                                       the finished reply back into the stored chat. A chat's memory
+                                       and skills are frozen on its first turn (chat "ctx", kept by the
+                                       server); "refresh_ctx": true takes them afresh
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
@@ -351,9 +353,28 @@ def _clean(s, limit):
     return re.sub(r"\s+\n", "\n", str(s or "")).strip()[:limit]
 
 
-def system_prompt(web, settings, has_docs=False, profile=None, memories=None, knowledge="", owner=None):
+def chat_context(owner, chat, prof, refresh=False):
+    """The chat's frozen memory and skills blocks for its system prompt: taken on its first turn and
+    kept in chat["ctx"], so a remember/forget or a skill switched on or off doesn't change the prompt
+    of chats already under way (which would make the model server read each of them again from the
+    start). New chats, a different profile, memory switched on/off, or refresh take a new one."""
+    ctx = chat.get("ctx")
+    memory_on = bool(prof.get("memory"))
+    if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] \
+            or not isinstance(ctx.get("skills"), str) or not isinstance(ctx.get("memory"), (str, type(None))) \
+            or (ctx.get("memory") is not None) != memory_on:
+        mems = STORE.list_memories(owner, prof["id"]) if memory_on else None
+        ctx = {"profile": prof["id"], "at": round(time.time() * 1000),
+               "memory": profiles.memory_prompt(prof, mems) if memory_on else None,
+               "skills": CONN.system_prompt(owner) if owner and CONN else ""}
+        chat["ctx"] = ctx
+    return ctx
+
+
+def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowledge="", owner=None):
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
-    model server can reuse its cache of the conversation. The time goes on each user message."""
+    model server can reuse its cache of the conversation. The time goes on each user message.
+    ctx is the chat's frozen memory and skills blocks (chat_context)."""
     p = (f"You are Frith, a helpful multimodal assistant running on the user's own Mac. "
          f"The model behind you is {CFG['model_name']}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
@@ -382,10 +403,8 @@ def system_prompt(web, settings, has_docs=False, profile=None, memories=None, kn
         p += f"\n\nThe user's name is {name}."
     p += profiles.profile_prompt(profile or profiles.active(settings))
     p += knowledge
-    if memories is not None:
-        p += profiles.memory_prompt(profile, memories)
-    if owner and CONN:
-        p += CONN.system_prompt(owner)
+    if ctx:
+        p += (ctx.get("memory") or "") + (ctx.get("skills") or "")
     return p + profiles.date_line()
 
 
@@ -437,8 +456,9 @@ def _fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
-def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
-    """Turns a stored chat (messages before index `upto`) into the model's message list."""
+def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=False):
+    """Turns a stored chat (messages before index `upto`) into the model's message list.
+    Takes the chat's context snapshot (chat["ctx"]) if it has none yet, or refresh_ctx asks."""
     msgs = chat["messages"][:upto]
     # newest images first get a place in the budget
     image_budget = MAX_HISTORY_IMAGES
@@ -516,7 +536,8 @@ def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
     prof = prof or profiles.for_chat(settings, chat, upto)
     knowledge = knowledge_prompt(owner, prof)
     has_docs = has_docs or bool(knowledge)
-    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, memories, knowledge, owner)})
+    ctx = chat_context(owner, chat, prof, refresh_ctx)
+    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner)})
     return out, has_docs
 
 
@@ -545,6 +566,10 @@ def protect_replies(owner, doc, keep_streaming=None):
     doc["messages"] = out
     if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
         doc["profile"] = cur["profile"]
+    # the context snapshot is the server's: a client can neither drop nor forge it
+    doc.pop("ctx", None)
+    if cur and isinstance(cur.get("ctx"), dict):
+        doc["ctx"] = cur["ctx"]
     return doc
 
 
@@ -1632,7 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list) or not msg_id \
                 or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in chat["messages"]):
             return self._json(400, {"error": "This page is out of date. Reload it to get the latest version."})
-        chat = protect_replies(owner, chat, keep_streaming=msg_id)  # keeps the server's send times and profile
+        chat = protect_replies(owner, chat, keep_streaming=msg_id)  # keeps the server's send times, profile, ctx
         msgs = chat["messages"]
         idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg_id), -1)
         if idx < 1 or msgs[idx].get("role") != "assistant" or idx != len(msgs) - 1:
@@ -1659,11 +1684,10 @@ class Handler(BaseHTTPRequestHandler):
             msgs[idx]["lora"] = prof["lora"] > 0
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)
-        memories = STORE.list_memories(owner, prof["id"]) if prof["memory"] else None
         if msgs[idx - 1].get("role") == "user":
             CONN.expand(owner, email, msgs[idx - 1])   # a /command: expanded once, kept for later turns
-        try:
-            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, memories)
+        try:   # refresh_ctx: take the chat's memory and skills afresh (else kept from its first turn)
+            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, req.get("refresh_ctx") is True)
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})

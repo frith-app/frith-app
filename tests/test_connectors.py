@@ -247,6 +247,15 @@ class Skills(Base):
         self.assertEqual(self.c.expansion("a@x", msg), first)                 # later turns: same text
         self.assertIsNone(self.c.expansion("a@x", {"id": "m1", "text": "/haiku-helper snow"}))  # edited message
 
+    def test_both_versions_of_an_edited_command_keep_their_expansion(self):
+        # an edited message keeps its id (earlier versions go to alts[].tail): each text keeps its own row,
+        # so switching back to an earlier version still sends what that version expanded to
+        self.c.install_skill("a@x", {"content": self.SKILL})
+        v1, v2 = {"id": "m1", "text": "/haiku-helper rain"}, {"id": "m1", "text": "/haiku-helper snow"}
+        e1, e2 = self.c.expand("a@x", None, v1), self.c.expand("a@x", None, v2)
+        self.c.remove_skill("a@x", "haiku-helper")
+        self.assertEqual((self.c.expansion("a@x", v1), self.c.expansion("a@x", v2)), (e1, e2))
+
 
 class FakeH:
     """The bits of the server's request handler that connectors.handle uses."""

@@ -13,9 +13,10 @@
 - Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
-FLUX.2 klein and Krea 2 run on the MLX engine (mlx_engine.py, :8190). Models with a Draw Things copy
-(files["drawthings"]: WAI-Illustrious, Krea 2) render through draw-things-cli instead, one process per image, when
-the CLI is installed and the sampler maps; LoRA jobs and anything the CLI can't load go to the model's own engine.
+On macOS, Draw Things is the default: models with a Draw Things copy (files["drawthings"]: all three built-ins)
+render through draw-things-cli, one process per image, when the CLI is installed and the sampler maps. LoRA jobs
+and anything the CLI can't load go to the model's own engine: ComfyUI for SDXL, the MLX engine (mlx_engine.py,
+:8190) for FLUX.2 klein and Krea 2. A model with only its Draw Things copy installed is listed without LoRAs.
 After a while with nothing to render, the models are freed so Qwen keeps its memory.
 
 Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
@@ -63,7 +64,11 @@ DEFAULT_CFG = {
     "max_lora_gb": 2.5,
     "tile_vae_above_mp": 2.0,                 # tiled VAE decode above this many megapixels (less memory)
     "drawthings": True,                       # render models that have a Draw Things copy with draw-things-cli
-    "drawthings_cli": "",                     # its path; empty: PATH, then Homebrew's bin folders
+    "drawthings_cli": "",
+    # LoRAs: each one is converted to Draw Things' format (LoRAConverter, built from draw-things-community) so
+    # LoRA jobs render there too. "" finds the build in ~/ComfyUI-Installs/draw-things-community.
+    "drawthings_loras": True,
+    "drawthings_lora_converter": "",                     # its path; empty: PATH, then Homebrew's bin folders
     "drawthings_models": os.path.join(HOME, "Library/Containers/com.liuliu.draw-things/Data/Documents/Models"),
 }
 
@@ -129,10 +134,15 @@ BUILTIN_MODELS = {
         "about": "Anime and illustration. Prompt with Danbooru tags.",
     },
     "flux2-klein-9b": {
-        # MLX, not ComfyUI: see mlx_engine.py for the measurements behind that (memory beside Qwen decides it)
+        # Draw Things first: its 6-bit build (flux_2_klein_9b_q6p + the qwen_3_8b_q8p text encoder) renders 1024²
+        # in 42 s (8.9 s/step) with a 9.6–9.9 GB footprint and nothing held between images, against MLX 4-bit's
+        # 56 s (13.5 s/step), 10 GB cold peak and ~5 GB kept loaded (measured 2026-12-06 beside an idle Qwen).
+        # MLX stays as the engine for LoRA jobs where its folder is installed; see mlx_engine.py.
         "kind": "flux2", "engine": "mlx", "name": "FLUX.2 klein", "version": "9B", "base": "FLUX.2",
-        "family": "FLUX.2 [klein] 9B, step-distilled · MLX 4-bit",
-        "files": {"mlx": "flux2-klein-9b-8bit"},
+        "family": "FLUX.2 [klein] 9B, step-distilled",
+        "files": {"mlx": "flux2-klein-9b-8bit", "drawthings": "flux_2_klein_9b_q6p.ckpt"},
+        # the MLX engine ignores the sampler for klein; Draw Things uses its recommended one for any choice
+        "dt_samplers": {"*": "default"}, "dt_step_s": 13.9, "dt_overhead_s": 9.0,   # step_s is at 1280²
         "defaults": {"width": 1024, "height": 1024, "steps": 4, "cfg": 1.0, "sampler": "euler",
                      "scheduler": "flux2", "negative": "", "quality_tags": False},
         "prompt": "natural", "loras": "flux2-klein-9b", "sizes": FLUX2_SIZES, "step_s": 21.5, "overhead_s": 9.0,
@@ -144,7 +154,7 @@ BUILTIN_MODELS = {
         # MLX too: the mflux-community 4-bit save (transformer ~7 GB) with the text encoder loaded only to encode
         # a prompt; see mlx_engine.py and ~/ComfyUI-Installs/README-qwen-image.md for the measurements.
         "kind": "krea2", "engine": "mlx", "name": "Krea 2", "version": "Turbo", "base": "Krea 2",
-        "family": "Krea 2 Turbo 12B, step-distilled · MLX 4-bit",
+        "family": "Krea 2 Turbo 12B, step-distilled",
         "files": {"mlx": "krea2-turbo-q4",
                   # Draw Things' 4-bit build: 14.8 s/step at 1024² and 1.6 GB footprint (weights mapped from disk)
                   # against MLX's 17.7 s and 10 GB (measured 2026-12-06 beside an idle Qwen). Needs draw-things-cli
@@ -299,7 +309,7 @@ def dt_sampler_for(m, p):
     there's no faithful match. A model's own "dt_samplers" table replaces the SDXL one."""
     table = (m or {}).get("dt_samplers")
     if table is not None:
-        return table.get(p.get("sampler"))
+        return table.get(p.get("sampler"), table.get("*"))   # "*": any sampler the table doesn't name
     return dt_sampler(p.get("sampler"), p.get("scheduler"))
 
 
@@ -326,7 +336,8 @@ def use_drawthings(p):
     """Whether this job renders in Draw Things: the model has a copy there, no LoRAs (those are ComfyUI / MLX
     files), and the sampler has a faithful match."""
     m = get_model(p.get("model"))
-    return bool(dt_ckpt(m)) and not p.get("loras") and dt_sampler_for(m, p) is not None
+    return (bool(dt_ckpt(m)) and all(dt_lora_file(l["name"]) for l in p.get("loras") or [])
+            and dt_sampler_for(m, p) is not None)
 
 
 def model_online(m):
@@ -346,6 +357,164 @@ def _dt_stop():
 
 class _DTLoadFailed(Exception):
     """draw-things-cli failed before sampling began (model missing, bad config): ComfyUI can still render it."""
+
+
+# Draw Things LoRAs. draw-things-cli can't read a Civitai .safetensors LoRA: Draw Things' own LoRAImporter turns it
+# into <name>_lora_f16.ckpt in its models folder, listed in custom_lora.json. The CLI ships without it, so it's built
+# from draw-things-community (Apps/LoRAConverter, see README). Each LoRA's sidecar keeps its copy's file name under
+# "drawthings"; LoRAs without a copy are converted one at a time on a background thread, at start and after each
+# download.
+DT_LORA_VERSION = {"sdxl": "sdxl_base_v0.9", "sd1": "v1", "flux2-klein-9b": "flux2_9b", "krea2": "krea_2"}
+_dtl = {"lock": threading.Lock(), "wake": threading.Event(), "thread": None, "busy": None, "failed": {}}
+
+
+def dt_lora_converter():
+    c = CFG.get("drawthings_lora_converter") or os.path.join(
+        HOME, "ComfyUI-Installs", "draw-things-community", ".build", "release", "LoRAConverter")
+    return c if os.path.isfile(c) and os.access(c, os.X_OK) else None
+
+
+def dt_loras_on():
+    """True when new LoRAs get Draw Things copies: Draw Things is the runtime and the converter is built."""
+    return bool(CFG.get("drawthings") and CFG.get("drawthings_loras") and dt_cli() and dt_lora_converter())
+
+
+def _read_lora_meta(name):
+    try:
+        with open(_lora_meta_path(name)) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def dt_lora_file(name):
+    """The LoRA's Draw Things copy (a file name in the models folder) when it's there and Draw Things is on."""
+    if not (CFG.get("drawthings") and LORA_NAME.match(name or "")):
+        return None
+    f = _read_lora_meta(name).get("drawthings")
+    ok = isinstance(f, str) and "/" not in f and os.path.isfile(os.path.join(CFG.get("drawthings_models") or "", f))
+    return f if ok else None
+
+
+def dt_lora_state(name):
+    """For the LoRA list: "ready", "converting", "queued", "failed", "unsupported", or None when Draw Things LoRAs
+    are off."""
+    if dt_lora_file(name):
+        return "ready"
+    if not dt_loras_on():
+        return None
+    if DT_LORA_VERSION.get(lora_family(_read_lora_meta(name).get("base_model"))) is None:
+        return "unsupported"
+    if _dtl["busy"] == name:
+        return "converting"
+    return "failed" if name in _dtl["failed"] else "queued"
+
+
+def _custom_loras(update):
+    """Read-modify-write of Draw Things' custom_lora.json (the app writes it too, so keep its other entries)."""
+    path = os.path.join(CFG["drawthings_models"], "custom_lora.json")
+    try:
+        with open(path) as f:
+            items = json.load(f)
+        if not isinstance(items, list):
+            items = []
+    except FileNotFoundError:
+        items = []
+    items = update(items)
+    tmp = path + ".qwen4.tmp"
+    with open(tmp, "w") as f:
+        json.dump(items, f, indent=2)
+    os.replace(tmp, path)
+
+
+def convert_lora_dt(name):
+    """Makes the Draw Things copy of one LoRA; returns its file name. Raises ImageError when it can't."""
+    conv, models_dir = dt_lora_converter(), CFG.get("drawthings_models")
+    if not (conv and models_dir and os.path.isdir(models_dir)):
+        raise ImageError("Draw Things' LoRA converter isn't installed.")
+    meta = _read_lora_meta(name)
+    version = DT_LORA_VERSION.get(lora_family(meta.get("base_model")))
+    if not version:
+        raise ImageError("Draw Things has no LoRA format for this model family here.")
+    title = "qwen4 " + name[:-len(".safetensors")]
+    try:
+        r = subprocess.run([conv, "-f", os.path.join(LORA_DIR, name), "-n", title, "--version", version,
+                            "-o", models_dir], capture_output=True, text=True, timeout=1800, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise ImageError("The LoRA conversion took too long.")
+    out = r.stdout or ""
+    try:
+        spec = json.loads(out[out.index("{"):out.rindex("}") + 1])
+        fn = spec["file"]
+    except (ValueError, KeyError, TypeError):
+        tail = " ".join((r.stderr or out).strip().splitlines()[-2:])[:300]
+        raise ImageError(f"The LoRA conversion failed: {tail or 'exit code ' + str(r.returncode)}")
+    if r.returncode or "/" in fn or not os.path.isfile(os.path.join(models_dir, fn)):
+        raise ImageError(f"The LoRA conversion failed (exit code {r.returncode}).")
+    entry = {"file": fn, "name": spec.get("name") or title, "version": spec.get("version") or version,
+             "prefix": "", "is_lo_ha": bool(spec.get("is_lo_ha"))}
+    _custom_loras(lambda items: [x for x in items if not (isinstance(x, dict) and x.get("file") == fn)] + [entry])
+    meta = _read_lora_meta(name)   # read again: it may have changed meanwhile
+    meta["drawthings"] = fn
+    tmp = _lora_meta_path(name) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(meta, f)
+    os.replace(tmp, _lora_meta_path(name))
+    return fn
+
+
+def remove_lora_dt(name):
+    """Deletes a LoRA's Draw Things copy and its custom_lora.json entry (the LoRA itself is going)."""
+    fn = _read_lora_meta(name).get("drawthings")
+    if not (isinstance(fn, str) and fn.endswith("_lora_f16.ckpt") and "/" not in fn and CFG.get("drawthings_models")):
+        return
+    try:
+        os.remove(os.path.join(CFG["drawthings_models"], fn))
+    except FileNotFoundError:
+        pass
+    try:
+        _custom_loras(lambda items: [x for x in items if not (isinstance(x, dict) and x.get("file") == fn)])
+    except OSError:
+        pass
+
+
+def dt_convert_pending():
+    """One pass: converts every LoRA that has no Draw Things copy yet. Returns how many were converted."""
+    n = 0
+    if not dt_loras_on():
+        return n
+    for l in list_loras():
+        name = l["name"]
+        if name in _dtl["failed"] or dt_lora_file(name) or DT_LORA_VERSION.get(l["family"]) is None:
+            continue
+        _dtl["busy"] = name
+        try:
+            fn = convert_lora_dt(name)
+            n += 1
+            print(f"imagegen: converted LoRA {name} for Draw Things: {fn}", flush=True)
+        except Exception as e:   # one bad file mustn't stop the rest; it's retried after a restart
+            _dtl["failed"][name] = str(e)
+            print(f"imagegen: couldn't convert LoRA {name} for Draw Things: {e}", flush=True)
+        finally:
+            _dtl["busy"] = None
+    return n
+
+
+def _dt_lora_worker():
+    while True:
+        _dtl["wake"].wait(600)
+        _dtl["wake"].clear()
+        dt_convert_pending()
+
+
+def dt_lora_kick():
+    """Converts any LoRA without a Draw Things copy, in the background."""
+    with _dtl["lock"]:
+        if _dtl["thread"] is None:
+            _dtl["thread"] = threading.Thread(target=_dt_lora_worker, daemon=True, name="drawthings-loras")
+            _dtl["thread"].start()
+    _dtl["wake"].set()
 
 
 # ---------------------------------------------------------------- models
@@ -392,6 +561,13 @@ def _merge(base, over):
 
 
 def _has_files(m):
+    """True when the model can render here: a Draw Things copy, or the files its own engine needs."""
+    return bool(dt_ckpt(m)) or _own_files(m)
+
+
+def _own_files(m):
+    """True when the model's own engine (ComfyUI or MLX) has its files. LoRA jobs need these: Draw Things
+    renders only without LoRAs."""
     f = m.get("files") or {}
     if m.get("engine") == "mlx":   # an mflux save: transformer/ (FLUX.2) or shards + index at the top (Krea 2)
         d = os.path.join(MLX_DIR, f.get("mlx") or "")
@@ -441,6 +617,8 @@ def models():
     for k, d in defs.items():
         if _has_files(d):
             out[k] = dict(d, id=k)
+            if not _own_files(d) and not dt_loras_on():   # Draw Things only, and no LoRA converter
+                out[k]["loras"] = None
     _models_cache.update(at=time.time(), models=out)
     return out
 
@@ -647,6 +825,7 @@ def list_loras(owner=None):
             "url": meta.get("url"), "family": lora_family(meta.get("base_model")),
             "weight": meta.get("default_weight", 1.0),
             "preview": os.path.exists(_lora_preview_path(fn)),
+            "drawthings": dt_lora_state(fn),
         })
     return out
 
@@ -669,6 +848,7 @@ def delete_lora(owner, name):
         if d[name]:
             _save_owners(d)
             return
+        remove_lora_dt(name)
         for p in (os.path.join(LORA_DIR, name), _lora_meta_path(name), _lora_preview_path(name)):
             try:
                 os.remove(p)
@@ -935,6 +1115,8 @@ class Service:
         self.step_s = {}               # model id -> running estimate of seconds per step at 1280² (for ETAs)
         threading.Thread(target=self._worker, daemon=True, name="image-worker").start()
         threading.Thread(target=self._idle, daemon=True, name="image-idle").start()
+        if dt_loras_on():
+            dt_lora_kick()   # LoRAs from before, or put in the folder by hand
 
     @property
     def avg_step_s(self):   # older callers: the WAI estimate
@@ -1127,6 +1309,8 @@ class Service:
                       f"{'MLX' if mlx_model else 'ComfyUI'}", flush=True)
                 j.step, j.phase, j.prompt_id, j.engine = 0, "loading", None, None
                 self._changed()
+        elif j.params.get("loras") and dt_ckpt(get_model(mid)) and not _own_files(get_model(mid)):
+            raise ImageError("A LoRA in this job isn't converted for Draw Things yet. Try again in a minute.")
         if mlx_model:
             return self._render_mlx(j, mid)
         return self._render_comfy(j, mid)
@@ -1216,6 +1400,8 @@ class Service:
         sampler = dt_sampler_for(m, p)
         if sampler != "default":
             conf["sampler"] = sampler
+        if p.get("loras"):
+            conf["loras"] = [{"file": dt_lora_file(l["name"]), "weight": l["weight"]} for l in p["loras"]]
         j.prompt_id, j.engine = DT_JOB, "drawthings"
         if j.cancelled:
             return
@@ -1870,6 +2056,7 @@ def _download(dl, info, sha):
             json.dump(meta, fh)
         _save_lora_preview(dl["name"], info["images"])
         dl["status"] = "done"
+        dt_lora_kick()
     except Exception as e:
         dl["status"] = "error"
         dl["error"] = str(e) if isinstance(e, ImageError) else f"Download failed: {e}"

@@ -46,7 +46,8 @@ class Models(unittest.TestCase):
                    mock.patch.object(imagegen, "LORA_DIR", self.dirs["loras"]),
                    mock.patch.object(imagegen, "GALLERY", self.dirs["gallery"]),
                    mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.dirs["gallery"], "o.json")),
-                   mock.patch.dict(imagegen.CFG, {"models": {}, "default_model": "wai-illustrious-17"}),
+                   mock.patch.dict(imagegen.CFG, {"models": {}, "default_model": "wai-illustrious-17",
+                                                    "drawthings": False}),   # not this Mac's Draw Things models
                    mock.patch.object(imagegen, "sampler_options",
                                      return_value=(imagegen.FALLBACK_SAMPLERS, imagegen.FALLBACK_SCHEDULERS))]
         for p in patches:
@@ -254,7 +255,8 @@ class MlxRender(unittest.TestCase):
         import base64
         self.png = base64.b64encode(buf.getvalue()).decode()
         model = dict(imagegen.BUILTIN_MODELS["flux2-klein-9b"], id="flux2-klein-9b")
-        patches = [mock.patch.dict(imagegen.CFG, {"mlx": f"http://127.0.0.1:{self.srv.server_port}"}),
+        patches = [mock.patch.dict(imagegen.CFG, {"mlx": f"http://127.0.0.1:{self.srv.server_port}",
+                                                  "drawthings": False}),   # not this Mac's Draw Things models
                    mock.patch.object(imagegen, "GALLERY", self.tmp.name),
                    mock.patch.object(imagegen, "get_model", side_effect=lambda mid: model if mid == model["id"] else None)]
         for p in patches:

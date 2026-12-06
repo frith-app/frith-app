@@ -7,6 +7,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import code_agents  # noqa: E402
 import code_bridge  # noqa: E402
 import codemode  # noqa: E402
 import store  # noqa: E402
@@ -363,7 +364,7 @@ class Ownership(Base):
                                  "code_containers": os.path.join(self.root, "containers")}, **cfg),
                            self.store, home=self.home)
         self.fake = FakeDaemon()
-        codemode._hub = code_bridge.Hub(self.fake, ceiling=codemode._session_ceiling)
+        codemode._hub = code_bridge.Hub(code_agents.QwenAdapter(http=self.fake), ceiling=codemode._session_ceiling)
 
     def new(self, email, prefs=None):
         _, h = run("POST", "/api/code/sessions", body={"project": self.proj, "prefs": prefs}, email=email)
@@ -385,7 +386,8 @@ class Ownership(Base):
 
     def test_other_user_cannot_open_prompt_answer_or_change(self):
         sid = self.new(A)["id"]
-        codemode.hub().get(sid).pending["r1"] = {"options": OPTS, "toolCall": {}}
+        codemode.hub().adapter()._st(sid).options["r1"] = OPTS
+        codemode.hub().get(sid).pending["r1"] = {"intent": code_agents.normalize_qwen({})}
         base = f"/api/code/sessions/{sid}"
         for method, path, body in [("GET", base + "/events", None), ("GET", base + "/state", None),
                                    ("POST", base + "/prompt", {"text": "hi", "project": self.proj}),

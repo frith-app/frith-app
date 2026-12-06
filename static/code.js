@@ -1,8 +1,9 @@
-// Code mode: Qwen Code (qwen serve) working in a project folder on the Mac, or in a GitHub
+// Code mode: a coding agent (today Qwen Code) working in a project folder on the Mac, or in a GitHub
 // repo cloned into a throwaway container folder. Each session has a permission mode:
 // Manual (edits in the project go ahead), Auto (commands that stay in the project too) or
 // Full access (everything in the project); whatever the mode doesn't cover shows here as a
 // card to Allow or Reject. Also per session: thinking effort and the unfiltered adapter.
+// The page reads only Frith frames (code_agents.py documents them), never an agent's own events.
 (() => {
   "use strict";
   const root = document.getElementById("view-code");
@@ -195,7 +196,8 @@
     try {
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
-      st.maxMode = s.max_mode || "full"; paintPrefs();
+      st.maxMode = s.max_mode || "full";
+      st.caps = (s.agents || []).find((a) => a.name === s.agent)?.capabilities || null; paintPrefs();
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
@@ -275,7 +277,11 @@
     els.mode.value = p.mode; els.effort.value = p.effort;
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
-    els.unf.hidden = !st.lora && !p.unfiltered;
+    // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
+    const caps = st.caps;
+    els.attach.hidden = !!caps && !caps.images;
+    els.effortPill.hidden = !!caps && !caps.options?.effort;
+    els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
     els.unf.classList.toggle("spicy", !!p.unfiltered);
     fitSelect(els.mode); fitSelect(els.effort);
@@ -545,85 +551,63 @@
   // ---------------------------------------------------------------- frames -> items
   function lastItem() { return st.items[st.items.length - 1]; }
   function apply(f) {
-    const d = f.data || {};
     switch (f.type) {
-      case "session_update": return applyUpdate(d.update || d);
-      case "permission_request": {
-        const tc = d.toolCall || {};
-        const t = tool(tc.toolCallId || d.requestId, tc);
-        t.perm = { rid: d.requestId, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending", toolCall: tc };
+      case "user_chunk": {
+        let last = lastItem();
+        if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
+        last.text += f.text || "";
+        if (f.file) { last.files = last.files || []; last.files.push({ name: f.file.name || "File", image: !!f.file.image }); }
         return;
       }
-      case "auto_approved": { const t = byRid(f.requestId); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
+      case "message_chunk": case "thought_chunk": {
+        closeUser();
+        let last = lastItem();
+        if (last?.type !== "assistant") { last = { type: "assistant", text: "", thought: "" }; st.items.push(last); }
+        if (f.type === "message_chunk") last.text += f.text || ""; else last.thought += f.text || "";
+        return;
+      }
+      case "tool": closeUser(); tool(f.id, f); return;
+      case "permission": {
+        const tc = f.tool || {};
+        const t = tool(tc.id || f.rid, tc);
+        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending" };
+        return;
+      }
+      case "auto_approved": { const t = byRid(f.rid); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
       case "prefs": if (f.prefs) { st.prefs = { ...DEFAULT_PREFS, ...f.prefs }; paintPrefs(); } return;
-      case "answered": { const t = byRid(f.requestId); if (t) { t.perm.by = f.by; } return; }
-      case "permission_resolved": {
-        const t = byRid(d.requestId);
-        if (t && t.perm.state !== "auto") t.perm.state = String(d.outcome?.optionId || "").startsWith("proceed") ? "allowed" : "rejected";
+      case "answered": { const t = byRid(f.rid); if (t) { t.perm.by = f.by; } return; }
+      case "resolved": {
+        const t = byRid(f.rid);
+        if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
         return;
       }
       case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; return;
-      case "busy": st.busy = true; return;
-      case "turn_complete": case "turn_cancelled": case "turn_error":
+      case "busy": case "turn_start": st.busy = true; return;
+      case "turn_end":
         st.busy = false;
         clearTimeout(refreshList.t); refreshList.t = setTimeout(refreshList, 1500);
         for (const t of st.tools.values()) {
           if (t.perm?.state === "pending") t.perm.state = "ended";
           if (t.status === "pending" || t.status === "in_progress") t.status = "completed";
         }
-        if (d.stopReason && d.stopReason !== "end_turn" && d.stopReason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${d.stopReason.replace(/_/g, " ")}.` });
-        if (f.type === "turn_error") {
-          const err = d.error || d.message;
-          const why = typeof err === "string" ? err : err?.message || "";
-          st.items.push({ type: "error", text: why ? `Stopped with an error: ${why}` : "Stopped with an error." });
-        }
+        if (f.stop_reason && f.stop_reason !== "end_turn" && f.stop_reason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${f.stop_reason.replace(/_/g, " ")}.` });
+        if (f.reason === "error") st.items.push({ type: "error", text: f.error ? `Stopped with an error: ${f.error}` : "Stopped with an error." });
         return;
-      case "pending_prompt_started": st.busy = true; return;
       case "history_trimmed": st.trimmed = true; return;
-      case "session_died": case "session_closed": case "session_ended": st.alive = false; st.busy = false; return;
+      case "session_end": st.alive = false; st.busy = false; return;
     }
   }
   function byRid(rid) { for (const t of st.tools.values()) if (t.perm?.rid === rid) return t; return null; }
+  // a tool frame carries only what changed: merge it into what is known
   function tool(id, tc) {
     let t = st.tools.get(id);
-    if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", input: {}, content: [] }; st.tools.set(id, t); st.items.push(t); }
+    if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", content: [] }; st.tools.set(id, t); st.items.push(t); }
     if (tc) {
-      if (tc.title) t.title = tc.title;
-      if (tc.kind) t.kind = tc.kind;
-      if (tc._meta?.toolName) t.name = tc._meta.toolName;
-      if (tc.rawInput && Object.keys(tc.rawInput).length) t.input = tc.rawInput;
-      if (tc.status) t.status = tc.status;
+      for (const k of ["title", "kind", "name", "status", "command", "path", "description"]) if (tc[k]) t[k] = tc[k];
       if (Array.isArray(tc.content) && tc.content.length) t.content = tc.content;
       if (Array.isArray(tc.locations) && tc.locations.length) t.locations = tc.locations;
-      const life = tc._meta?.toolLifecycle;
-      if (life?.phase === "ended") t.status = life.executionStatus === "success" || life.outcome === "success" ? "completed" : "failed";
     }
     return t;
-  }
-  function applyUpdate(u) {
-    const text = u.content?.type === "text" ? u.content.text || "" : "";
-    switch (u.sessionUpdate) {
-      case "user_message_chunk": {
-        let last = lastItem();
-        if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
-        last.text += text;
-        const c = u.content || {};
-        if (c.type && c.type !== "text") {
-          const name = c.name || c.attachmentId || base(c.uri || c.resource?.uri || "") || (c.type === "image" ? "Image" : "File");
-          last.files = last.files || [];
-          last.files.push({ name, image: c.type === "image" || String(c.mimeType || "").startsWith("image/") });
-        }
-        return;
-      }
-      case "agent_message_chunk": case "agent_thought_chunk": {
-        closeUser();
-        let last = lastItem();
-        if (last?.type !== "assistant") { last = { type: "assistant", text: "", thought: "" }; st.items.push(last); }
-        if (u.sessionUpdate === "agent_message_chunk") last.text += text; else last.thought += text;
-        return;
-      }
-      case "tool_call": case "tool_call_update": closeUser(); tool(u.toolCallId, u); return;
-    }
   }
   function closeUser() { const l = lastItem(); if (l?.type === "user") l.open = false; }
 
@@ -684,8 +668,8 @@
     paintScrolled();
   }
 
-  function cmdOf(t) { return t.input?.command || ""; }
-  function pathOf(t) { return t.input?.file_path || t.input?.path || t.locations?.[0]?.path || ""; }
+  function cmdOf(t) { return t.command || ""; }
+  function pathOf(t) { return t.path || t.locations?.[0]?.path || ""; }
   function label(t) {
     const running = t.status === "in_progress" || t.status === "pending";
     if (t.perm?.state === "pending") return t.perm.install ? `Wants to install ${t.perm.install}` : t.kind === "execute" ? "Wants to run a command" : "Waiting for your OK";
@@ -716,7 +700,7 @@
     return d;
   }
   function textOf(content) {
-    return (content || []).map((c) => c.type === "content" ? (c.content?.text || "") : "").filter(Boolean).join("\n");
+    return (content || []).map((c) => c.type === "text" ? (c.text || "") : "").filter(Boolean).join("\n");
   }
 
   // ---------------------------------------------------------------- commands and output
@@ -791,7 +775,7 @@
     }
     return out;
   }
-  // one file from an ACP diff entry ({path, oldText, newText})
+  // one file from a diff entry of a tool frame ({path, oldText, newText})
   function snippetFile(diff) {
     const oldL = diff.oldText ? diff.oldText.split("\n") : [], newL = (diff.newText || "").split("\n");
     const rows = fold(lineDiff(oldL, newL));
@@ -901,7 +885,7 @@
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
     else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
-    if (t.input?.description) body.append(h("p", { class: "code-why", text: t.input.description }));
+    if (t.description) body.append(h("p", { class: "code-why", text: t.description }));
     if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Frith to install it without --trust." })));
     const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });

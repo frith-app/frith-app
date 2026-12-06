@@ -1,11 +1,14 @@
-"""Code mode: the web UI's routes for Qwen Code (`qwen serve`, service local.qwen4.code).
+"""Code mode: the web UI's routes for coding agents. Today one agent, Qwen Code (`qwen serve`,
+service local.qwen4.code), through code_agents.QwenAdapter; everything here goes through the
+adapter interface.
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
 or to the local account when Cloudflare Access is off. A session belongs to the account that
 created it (store.code_sessions): only its owner sees and works in it; admins see every session,
 may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
 permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how sessions
-and approvals work, and docs/superpowers/specs/2026-12-04-code-mode-design.md.
+and approvals work, code_agents.py for the adapter interface, and
+docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
 import json
 import os
@@ -17,6 +20,7 @@ import threading
 import time
 import urllib.parse
 
+import code_agents
 import code_bridge
 import code_policy
 import hostos
@@ -159,12 +163,18 @@ def code_models(cfg):
     return dict({"normal": mid, "unfiltered": mid + "-unfiltered"}, **(cfg.get("code_models") or {}))
 
 
+def agents():
+    """The coding agents Code mode can use, by name; the first is the default for new sessions."""
+    qwen = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
+                                   service=_cfg.get("code_service", SERVICE))
+    return {qwen.name: qwen}
+
+
 def hub():
     global _hub
     with _lock:
         if _hub is None:
-            daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
-            _hub = code_bridge.Hub(daemon, on_install=_logged_install, on_activity=_activity,
+            _hub = code_bridge.Hub(agents(), on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
                                    models=code_models(_cfg), ceiling=_session_ceiling)
         return _hub
@@ -245,12 +255,17 @@ def _activity(s, state, detail):
 def _logged_install(sid, command, target, outcome):
     if _store:
         _store.add_install(_owner_of(sid) or "local", sid, command, target, outcome)
-    if outcome == "allowed" and command and re.search(r"\bqwen\s+mcp\s+(add|remove)\b", command):
-        threading.Thread(target=_reload_after_tool, args=(sid,), daemon=True).start()
+    if outcome == "allowed" and command:
+        try:
+            a = hub().adapter_for(sid)
+        except RuntimeError:
+            return
+        if getattr(a, "changes_plugins", None) and a.changes_plugins(command):
+            threading.Thread(target=_reload_after_tool, args=(sid, a), daemon=True).start()
 
 
-def _reload_after_tool(sid, timeout=120):
-    """After an approved `qwen mcp add/remove` finishes, make the daemon pick up the new plugin list."""
+def _reload_after_tool(sid, a, timeout=120):
+    """After an approved command that changes the agent's plugins finishes, make it pick up the new list."""
     s = hub().get(sid)
     if not s:
         return
@@ -259,17 +274,9 @@ def _reload_after_tool(sid, timeout=120):
     while time.time() < end:
         for f in s.wait(n0, 5):
             n0 = f["n"]
-            up = (f.get("data") or {}).get("update") or {}
-            if up.get("sessionUpdate") == "tool_call_update" and up.get("status") in ("completed", "failed"):
-                _reload_plugins(s.project)
+            if f.get("type") == "tool" and f.get("status") in ("completed", "failed"):
+                a.reload_plugins(s.project)
                 return
-
-
-def _reload_plugins(project=None):
-    try:
-        hub().daemon.call("POST", "/workspace/mcp/reload", {"cwd": project} if project else {}, timeout=30)
-    except code_bridge.DaemonDown:
-        pass
 
 
 # ---------------------------------------------------------------- projects
@@ -344,10 +351,9 @@ def set_self(on):
         for s in h.sessions.values():
             if is_self(s.project):
                 s.closed = True
-    try:
-        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(me, safe=""), timeout=30)
-    except code_bridge.DaemonDown:
-        pass
+    for a in h.agents.values():
+        if getattr(a, "remove_project", None):
+            a.remove_project(me)
     return False
 
 
@@ -450,14 +456,11 @@ def _clone(job, run, register):
 
 
 def _register(path):
-    """Tells the running daemon about a new project folder; restarts it if it can't add one live."""
-    try:
-        st, _ = hub().daemon.call("POST", "/workspaces", {"cwd": path}, timeout=30)
-        if st in (200, 201):
-            return
-    except code_bridge.DaemonDown:
-        return   # it reads projects.json when it starts
-    _restart_service()
+    """Tells running agents about a new project folder; restarts one that can't add it live
+    (one that is down reads projects.json when it starts)."""
+    for a in hub().agents.values():
+        if getattr(a, "add_project", None) and a.add_project(path) is False:
+            _restart_service()
 
 
 def remove_repo(path):
@@ -475,70 +478,35 @@ def remove_repo(path):
         for s in h.sessions.values():
             if os.path.realpath(s.project) == real:
                 s.closed = True
-    try:
-        # A repo the daemon started with can't be dropped while it runs (409); it is left out at
-        # its next start. Restarting now would end live sessions in every other project.
-        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(real, safe=""), timeout=30)
-    except code_bridge.DaemonDown:
-        pass
+    # Restarting an agent now would end live sessions in every other project.
+    for a in h.agents.values():
+        if getattr(a, "remove_project", None):
+            a.remove_project(real)
     shutil.rmtree(real, ignore_errors=True)
     return True
 
 
 # ---------------------------------------------------------------- plugins
-def _settings_path():
-    return os.path.join(code_home(), "settings.json")
-
-
-def _read_settings():
-    try:
-        with open(_settings_path()) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
 def plugins():
-    out = []
-    for name, c in (_read_settings().get("mcpServers") or {}).items():
-        if isinstance(c, dict):
-            out.append({"name": name, "command": c.get("command") or c.get("url") or c.get("httpUrl") or "",
-                        "args": c.get("args") or [], "trust": c.get("trust") is True})
-    return out
+    a = hub().adapter()
+    return a.plugins() if getattr(a, "plugins", None) else []
 
 
 def _remove_plugin(name):
-    s = _read_settings()
-    servers = s.get("mcpServers") or {}
-    if name not in servers:
+    a = hub().adapter()
+    if not getattr(a, "remove_plugin", None) or not a.remove_plugin(name):
         return False
-    del servers[name]
-    s["mcpServers"] = servers
-    tmp = _settings_path() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(s, f, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, _settings_path())
+    a.reload_plugins()
     return True
 
 
 # ---------------------------------------------------------------- sessions
-def _session_item(it):
-    sid = it.get("sessionId") or it.get("id")
-    return {"id": sid, "title": it.get("displayName") or it.get("title") or "New session",
-            "updatedAt": it.get("updatedAt") or it.get("createdAt"),
-            "busy": bool(it.get("hasActivePrompt")), "live": bool(it.get("live") or it.get("clientCount"))}
-
-
 def _list_sessions(project):
-    st, r = hub().daemon.call("GET", "/workspace/" + urllib.parse.quote(project, safe="") + "/sessions?limit=50")
-    if st != 200:
-        raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-    if isinstance(r, dict):
-        items = r.get("sessions") or r.get("items") or r.get("data") or []
-    else:
-        items = r if isinstance(r, list) else []
-    out = [_session_item(i) for i in items if isinstance(i, dict) and (i.get("sessionId") or i.get("id"))]
+    """Every agent's sessions in a project, each tagged with its agent."""
+    out = []
+    for name, a in hub().agents.items():
+        if a.capabilities.get("list"):
+            out.extend(dict(i, agent=name) for i in a.list(project))
     for it in out:
         if it["title"] and it["title"] != "New session":
             _titles[it["id"]] = it["title"]
@@ -596,7 +564,7 @@ def _state(s):
     with s.cond:
         pending = [{"requestId": k, "install": v.get("install")} for k, v in s.pending.items()]
     return {"id": s.id, "epoch": s.epoch, "project": s.project, "alive": s.alive, "busy": s.busy, "pending": pending,
-            "prefs": s.prefs}
+            "prefs": s.prefs, "agent": s.agent}
 
 
 def _attach(h, sid, admin=True):
@@ -647,7 +615,7 @@ def handle(h, method, path, query, email, owner, read_json):
         if method == "GET" and sub == "status":
             return _status(h, admin, ceiling_for(email)) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
-            hub().daemon.call("GET", "/health", timeout=3)   # raises DaemonDown -> 503 when it's down
+            hub().adapter().ping()   # raises AgentDown -> 503 when it's down
             items = list_all(visible_projects(admin), _list_sessions)
             return h._json(200, {"sessions": visible_sessions(items, owner, admin)}) or True
         if method == "GET" and sub == "sessions":
@@ -664,7 +632,7 @@ def handle(h, method, path, query, email, owner, read_json):
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             s = hub().open_new(p, body.get("prefs"), ceiling_for(email))
             _claim(s.id, owner, s.project)
-            return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
+            return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs, "agent": s.agent}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
             p = _project_arg(q1("project"), admin)
@@ -736,7 +704,6 @@ def handle(h, method, path, query, email, owner, read_json):
         if m and method == "DELETE":
             if not _remove_plugin(m.group(1)):
                 return h._json(404, {"error": "No such plugin."}) or True
-            _reload_plugins()
             return h._json(200, {"ok": True}) or True
         if method == "POST" and sub == "repos":
             body = body_obj()
@@ -789,16 +756,9 @@ def _assign(h, sid, admin, body_obj):
 
 
 def _status(h, admin=True, max_mode="full"):
-    up, version = False, None
-    try:
-        st, r = hub().daemon.call("GET", "/health", timeout=3)
-        up = st == 200
-        if up:
-            st2, caps = hub().daemon.call("GET", "/capabilities", timeout=3)
-            version = (caps or {}).get("version") if isinstance(caps, dict) else None
-    except code_bridge.DaemonDown:
-        pass
-    h._json(200, {"up": up, "version": version,
+    up, version = hub().adapter().health()
+    h._json(200, {"up": up, "version": version, "agent": hub().default,
+                  "agents": [{"name": n, "label": a.label, "capabilities": a.capabilities} for n, a in hub().agents.items()],
                   "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p,
                                      "container": is_container(p), "self": is_self(p)}, **repo_info(p))
                                for p in visible_projects(admin)],

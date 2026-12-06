@@ -22,13 +22,17 @@ on:
       - "frithctl.py"
   workflow_dispatch:
 
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             platform: macos-arm64
           - os: ubuntu-24.04
             platform: linux-x64

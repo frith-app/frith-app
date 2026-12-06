@@ -109,17 +109,19 @@
       h("span", { class: "door live", "aria-hidden": "true" }), h("span", { class: "live-text", text: "Working" }));
     els.headEnded = h("span", { class: "tag code-session-ended", text: "Ended", hidden: true });
     els.headMode = h("span", { class: "tag code-session-mode" });
+    els.headAgent = h("span", { class: "tag code-session-agent", hidden: true });
     els.headUnf = h("span", { class: "tag signal code-session-unf", text: "Unfiltered", hidden: true });
     els.head = h("header", { class: "code-session", hidden: true },
       h("div", { class: "code-session-in" },
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
-        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headMode, els.headUnf)));
+        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headAgent, els.headMode, els.headUnf)));
     els.emptyWhere = h("span", { class: "dim" });
     els.emptyText = h("p");
+    els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
       h("img", { class: "empty-mark brand-light", src: "frith-mark-light.svg", alt: "", width: "216", height: "216" }),
       h("img", { class: "empty-mark brand-dark", src: "frith-mark-dark.svg", alt: "", width: "216", height: "216" }),
-      h("h1", {}, "Code", els.emptyWhere), els.emptyText);
+      h("h1", {}, "Code", els.emptyWhere), els.emptyText, els.emptyAgent);
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
@@ -132,6 +134,10 @@
       if (els.where.value === ADD_REPO) { els.where.value = st.project || ""; addRepo(); return; }
       st.project = els.where.value; localStorage.setItem("code.project", st.project); fitSelect(els.where);
     };
+    // which coding agent a new session runs on, when an admin turned on more than one; fixed once it exists
+    els.agent = h("select", { class: "code-where code-agent", "aria-label": "Coding agent for this session" });
+    els.agent.onchange = () => { st.agent = els.agent.value; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); };
+    els.agentPill = h("label", { class: "pill code-where-pill code-agent-pill", html: ICON.tool, hidden: true }, els.agent);
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
@@ -149,7 +155,7 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.agentPill, els.modePill, els.effortPill, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -181,7 +187,7 @@
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
-  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full",
+  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
@@ -197,7 +203,11 @@
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
       st.maxMode = s.max_mode || "full";
-      st.caps = (s.agents || []).find((a) => a.name === s.agent)?.capabilities || null; paintPrefs();
+      st.agents = s.agents || [];
+      const savedAgent = localStorage.getItem("code.agent");
+      if (!st.agents.some((a) => a.name === st.agent))
+        st.agent = st.agents.some((a) => a.name === savedAgent) ? savedAgent : (s.agent || st.agents[0]?.name || null);
+      paintAgent(); paintPrefs();
       const saved = localStorage.getItem("code.project");
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
@@ -209,6 +219,22 @@
       else banner(e.message);
     }
   }
+
+  // the agent picker: only when there is a choice, and only before the session exists
+  const agentOf = (name) => st.agents.find((a) => a.name === name);
+  function paintAgent() {
+    const many = st.agents.length > 1;
+    els.agent.replaceChildren(...st.agents.map((a) => h("option", { value: a.name, text: a.label, title: a.description || "" })));
+    els.agent.value = st.agent || "";
+    els.agentPill.hidden = !many || !!st.sid;
+    els.agentPill.title = agentOf(st.agent)?.description || "";
+    const a = agentOf(st.agent);
+    els.emptyAgent.hidden = !many || !a?.description;
+    els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
+    fitSelect(els.agent); paintRowEnd();
+  }
+  // what the session (or the agent picked for a new one) can do
+  function capsNow() { return agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent)?.capabilities || null; }
 
   // kind: "warn" (signal: not ready yet) or the default, an error
   function banner(text, kind) {
@@ -264,6 +290,10 @@
     els.headUnf.hidden = !st.prefs.unfiltered;
     els.headBusy.hidden = !st.busy;
     els.headEnded.hidden = st.alive !== false || st.busy;
+    const a = agentOf(st.sessAgent);
+    els.headAgent.hidden = st.agents.length < 2 || !a;
+    els.headAgent.textContent = a?.label || "";
+    els.headAgent.title = a ? `This session runs on ${a.label}` : "";
   }
 
   // ---------------------------------------------------------------- session settings
@@ -278,7 +308,7 @@
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
     // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
-    const caps = st.caps;
+    const caps = capsNow();
     els.attach.hidden = !!caps && !caps.images;
     els.effortPill.hidden = !!caps && !caps.options?.effort;
     els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
@@ -481,7 +511,8 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs(); paintPrefs();
+    st.sid = null; st.sessAgent = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
   }
 
@@ -501,10 +532,11 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false });
+    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
-    paintSessions(); paintWhere();
+    st.sessAgent = item?.agent || null;
+    paintSessions(); paintWhere(); paintAgent();
     window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("div", { class: "code-loading", role: "status" },
       h("span", { class: "sr-only", text: "Opening session…" }),
@@ -525,7 +557,9 @@
         // a different copy of the session on the server: redraw from the frames that follow
         if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
         st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
-        if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; paintPrefs(); }
+        if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; paintHead(); }
+        if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
+        paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
       } catch {}
       schedule();
@@ -581,7 +615,8 @@
         if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
         return;
       }
-      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; return;
+      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; return;
+      case "notice": closeUser(); st.items.push({ type: "note", text: f.text || "" }); return;
       case "busy": case "turn_start": st.busy = true; return;
       case "turn_end":
         st.busy = false;
@@ -594,7 +629,11 @@
         if (f.reason === "error") st.items.push({ type: "error", text: f.error ? `Stopped with an error: ${f.error}` : "Stopped with an error." });
         return;
       case "history_trimmed": st.trimmed = true; return;
-      case "session_end": st.alive = false; st.busy = false; return;
+      case "session_end":
+        st.alive = false; st.busy = false;
+        if (f.resumable === false) st.final = true;
+        if (f.error) st.items.push({ type: "error", text: f.error });
+        return;
     }
   }
   function byRid(rid) { for (const t of st.tools.values()) if (t.perm?.rid === rid) return t; return null; }
@@ -658,7 +697,9 @@
       }
     });
     if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
-    if (!st.alive) out.push(h("p", { class: "note", text: "This session has ended on the Mac. Send a message to pick it up again." }));
+    if (!st.alive) out.push(h("p", { class: "note", text: st.final
+      ? "This session has ended and can't be picked up again. Its history stays here; start a new session to keep going."
+      : "This session has ended on the Mac. Send a message to pick it up again." }));
     els.msgs.replaceChildren(...out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
@@ -910,7 +951,8 @@
     els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project));
+    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Frith";
   }
   async function send() {
     const text = els.input.value.trim();
@@ -919,8 +961,8 @@
     st.sending = true; paintSend();
     try {
       if (!st.sid) {
-        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs });
-        st.list.unshift({ id: r.id, title: (text || st.files[0]?.name || "New session").slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project });
+        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}) });
+        st.list.unshift({ id: r.id, title: (text || st.files[0]?.name || "New session").slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);
       }

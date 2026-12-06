@@ -60,11 +60,12 @@
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
     shield: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/></svg>',
     bulb: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>',
+    chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
   const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
                  ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes and anything outside it ask"],
                  ["full", "Full access", "Runs every command, install and edit inside the project without asking; only files outside it ask"]];
-  const EFFORTS = [["none", "Off"], ["low", "Low"], ["medium", "Medium"], ["xhigh", "High"]];
+  const EFFORTS = [["none", "Off", "Fastest, no reasoning"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced reasoning"], ["xhigh", "High", "Deepest thinking"]];
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
   const ADD_REPO = "__add_repo__";
   const MAX_FILE = 8 * 1024 * 1024;
@@ -72,17 +73,6 @@
   // a folder on the Mac, shortened the way a terminal would show it
   const tidyPath = (p) => String(p || "").replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
   const svg = (s) => { const t = document.createElement("template"); t.innerHTML = s; return t.content.firstChild; };
-  // a select as wide as its current choice, so the pills around it stay small on a phone
-  const measure = document.createElement("canvas").getContext("2d");
-  function fitSelect(sel) {
-    if (!sel.isConnected) return;
-    const cs = getComputedStyle(sel);
-    measure.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-    sel.style.width = Math.ceil(measure.measureText(sel.selectedOptions[0]?.textContent || "").width + pad + 1) + "px";
-  }
-  const fitAll = () => { for (const s of [els.where, els.mode, els.effort]) if (s) fitSelect(s); };
-  document.fonts?.ready.then(fitAll);
 
   // ---------------------------------------------------------------- layout
   const els = {};
@@ -139,33 +129,55 @@
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
-    els.where = h("select", { class: "code-where", "aria-label": "Repository for this session" });
-    els.where.onchange = () => {
-      if (els.where.value === ADD_REPO) { els.where.value = st.project || ""; addRepo(); return; }
-      st.project = els.where.value; localStorage.setItem("code.project", st.project); fitSelect(els.where);
-    };
+    els.wherePill = h("button", { type: "button", class: "pill menu-pill code-where-pill", "aria-label": "Repository for this session", "aria-haspopup": "listbox", "aria-expanded": "false" },
+      svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
+    els.whereMenu = window.appShell.pillMenu(els.wherePill, {
+      heading: "Repository",
+      options: [],
+      value: "",
+      onSelect: (v) => {
+        if (v === ADD_REPO) { addRepo(); return; }
+        st.project = v; localStorage.setItem("code.project", st.project); paintWhere();
+      },
+    });
     // which coding agent a new session runs on, when an admin turned on more than one; fixed once it exists
-    els.agent = h("select", { class: "code-where code-agent", "aria-label": "Coding agent for this session" });
-    els.agent.onchange = () => { st.agent = els.agent.value; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); };
-    els.agentPill = h("label", { class: "pill code-where-pill code-agent-pill", html: ICON.tool, hidden: true }, els.agent);
+    els.agentPill = h("button", { type: "button", class: "pill menu-pill code-where-pill code-agent-pill", "aria-label": "Coding agent for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      svg(ICON.tool), h("span", { class: "menu-val", text: "Agent" }), svg(ICON.chev));
+    els.agentMenu = window.appShell.pillMenu(els.agentPill, {
+      heading: "Coding agent",
+      options: [],
+      value: "",
+      onSelect: (v) => { st.agent = v; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); },
+    });
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
     els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", title: "Attach photos or files (up to 8 MB each)", html: ICON.clip }, els.file);
     els.files = h("div", { class: "attachments", hidden: true });
-    els.mode = h("select", { "aria-label": "Permission mode" }, ...MODES.map(([v, t, d]) => h("option", { value: v, text: t, title: d })));
-    els.modePill = h("label", { class: "pill code-mode-pill", html: ICON.shield }, els.mode);
-    els.mode.onchange = () => setPrefs({ mode: els.mode.value });
-    els.effort = h("select", { "aria-label": "Thinking level" }, ...EFFORTS.map(([v, t]) => h("option", { value: v, text: t })));
-    els.effortPill = h("label", { class: "pill", title: "How much Frith thinks before acting", html: ICON.bulb }, h("span", { class: "lbl", text: "Thinking" }), els.effort);
-    els.effort.onchange = () => setPrefs({ effort: els.effort.value });
+    els.modePill = h("button", { type: "button", class: "pill menu-pill code-mode-pill", "aria-label": "Permission mode", "aria-haspopup": "listbox", "aria-expanded": "false" },
+      svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
+    els.modeMenu = window.appShell.pillMenu(els.modePill, {
+      heading: "Permission mode",
+      options: MODES.map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })),
+      value: DEFAULT_PREFS.mode,
+      onSelect: (v) => setPrefs({ mode: v }),
+    });
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
+      title: "How much Frith thinks before acting" },
+      svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "High" }), svg(ICON.chev));
+    els.effortMenu = window.appShell.pillMenu(els.effortPill, {
+      heading: "Thinking",
+      options: EFFORTS.map(([v, t, d]) => ({ value: v, label: t, desc: d })),
+      value: DEFAULT_PREFS.effort,
+      onSelect: (v) => setPrefs({ effort: v }),
+    });
     els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true,
       title: "Use the unfiltered adapter for this session" }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
     els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.agentPill, els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, els.wherePill, els.agentPill, els.modePill, els.effortPill, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -235,14 +247,14 @@
   const agentOf = (name) => st.agents.find((a) => a.name === name);
   function paintAgent() {
     const many = st.agents.length > 1;
-    els.agent.replaceChildren(...st.agents.map((a) => h("option", { value: a.name, text: a.label, title: a.description || "" })));
-    els.agent.value = st.agent || "";
+    els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: a.description || "" })));
+    els.agentMenu.setValue(st.agent || "");
     els.agentPill.hidden = !many || !!st.sid;
     els.agentPill.title = agentOf(st.agent)?.description || "";
     const a = agentOf(st.agent);
     els.emptyAgent.hidden = !many || !a?.description;
     els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
-    fitSelect(els.agent); paintRowEnd();
+    paintRowEnd();
   }
   // what the session (or the agent picked for a new one) can do
   function capsNow() { return agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent)?.capabilities || null; }
@@ -271,13 +283,15 @@
     paintGroup(); paintSessions();
   }
   function paintWhere() {
-    els.where.replaceChildren(...(st.projects.length ? [] : [h("option", { value: "", text: "No repository", disabled: true })]),
-      ...st.projects.map((p) => h("option", { value: p.path, text: repoLabel(p), title: p.path })),
-      ...(st.sid ? [] : [h("option", { value: ADD_REPO, text: "Add GitHub repo…" })]));
-    els.where.value = st.project || "";
-    els.where.disabled = !!st.sid;   // a session stays in the repo it started in
-    els.where.title = st.sid ? "This session's repository" : "Repository for the new session";
-    fitSelect(els.where); paintRowEnd();
+    const opts = st.projects.length
+      ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), desc: tidyPath(p.path), title: p.path }))
+      : [{ value: "", label: "No repository", disabled: true }];
+    if (!st.sid) opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
+    els.whereMenu.setOptions(opts);
+    els.whereMenu.setValue(st.project || "");
+    els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
+    els.wherePill.title = st.sid ? "This session's repository" : "Repository for the new session";
+    paintRowEnd();
     const p = projectOf(st.project);
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
     els.emptyText.textContent = st.up && !st.projects.length
@@ -321,11 +335,12 @@
   function paintPrefs() {
     const p = st.prefs;
     if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
-    for (const o of els.mode.options) o.hidden = o.disabled = rank(o.value) > rank(st.maxMode);
-    els.mode.title = st.maxMode === "full" ? "" : `An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
-    els.mode.value = p.mode; els.effort.value = p.effort;
+    els.modeMenu.setOptions(MODES.filter(([v]) => rank(v) <= rank(st.maxMode))
+      .map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })));
+    els.modeMenu.setValue(p.mode); els.effortMenu.setValue(p.effort);
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
+    if (st.maxMode !== "full") els.modePill.title += `${els.modePill.title ? "\n" : ""}An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
     // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
     const caps = capsNow();
     els.attach.hidden = !!caps && !caps.images;
@@ -333,7 +348,6 @@
     els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
     els.unf.classList.toggle("spicy", !!p.unfiltered);
-    fitSelect(els.mode); fitSelect(els.effort);
     paintHead(); paintRowEnd();
   }
   async function setPrefs(patch) {

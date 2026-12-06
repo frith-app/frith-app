@@ -374,24 +374,15 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 .code-row-repo { margin-top: .1rem; color: var(--muted); font-size: var(--t-xs); font-weight: 400; }
 
 /* ======================================================================== composer pills */
-/* the shared .pill look; the repo pill keeps its icon, the others show theirs on phones (chat.css) */
+/* the shared .pill / .menu-pill look; the repo pill keeps its icon, the others show theirs on phones (chat.css) */
 .code-where-pill { max-width: min(60%, 16rem); }
-.code-where-pill > svg { width: 1rem; height: 1rem; color: var(--muted); }
+.code-where-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
 .code-agent-pill { max-width: min(50%, 14rem); }
-.code-where {
-  min-width: 0; max-width: 100%; padding: 0; border: 0; background: none;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: inherit; color: inherit; cursor: pointer; appearance: none; -webkit-appearance: none;
-}
-/* a session stays in the repo it started in: the pill only says which */
-.code-where-pill:has(.code-where:disabled) { cursor: default; }
-.code-where-pill:has(.code-where:disabled):hover { background: var(--fill-1); }
-.composer .code-where-pill:has(.code-where:disabled)::after { display: none; }
-#view-code .composer .code-where:disabled { cursor: default; opacity: 1; color: var(--ink-2); }
 /* Full access and Unfiltered speak in the signal colour */
 #view-code .code-mode-pill.spicy, #view-code .code-unf.spicy { background: var(--signal-soft); color: var(--signal-text); }
-#view-code .code-mode-pill.spicy select, #view-code .code-mode-pill.spicy .ico { color: var(--signal-text); }
-#view-code .code-mode-pill.spicy:hover, #view-code .code-unf.spicy:hover { background: color-mix(in srgb, var(--signal) 18%, transparent); }
+#view-code .code-mode-pill.spicy .ico, #view-code .code-mode-pill.spicy .menu-chev { color: var(--signal-text); }
+#view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"],
+#view-code .code-unf.spicy:hover { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
 
 /* ======================================================================== phones */
 @media (max-width: 860px) {

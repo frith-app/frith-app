@@ -52,18 +52,23 @@
   margin: 0 0 calc(var(--s6) - 5.75rem * 27 / 216) calc(5.75rem * -42 / 216);
 }
 .empty-mark + .empty-mark { margin-top: 0; }
+.empty .frith-def {
+  margin: 0 0 var(--s6);
+  padding-left: var(--s4);
+  border-left: 2px solid var(--line-2);
+}
+.empty .frith-def-gloss { margin: 0; font-size: var(--t-sm); line-height: 1.5; letter-spacing: var(--track-body); color: var(--ink-2); }
 .empty h1 {
   margin: 0;
-  font-size: clamp(var(--t-2xl), 6vw, var(--t-3xl)); font-weight: 600; line-height: 1;
+  font-size: clamp(var(--t-2xl), 6vw, var(--t-3xl)); font-weight: 600; line-height: 1.04;
   letter-spacing: var(--track-display);
   color: var(--ink);
 }
-.empty p {
+.empty > p {
   max-width: 34rem; margin: var(--s4) 0 0;
   font-size: var(--t-md); line-height: 1.5; letter-spacing: var(--track-md);
   color: var(--ink-2);
 }
-#modelBlurb, #hostBlurb { color: var(--ink); font-weight: 500; }
 /* touch screens: the greeting steps aside while you write (it comes back if the box is left empty) */
 @media (hover: none) and (pointer: coarse) {
   .view:has(.composer textarea:focus) .empty,
@@ -655,13 +660,6 @@
 /* labels carry the meaning on wide screens; icons stand in for them on phones */
 .pill .ico { display: none; width: 1rem; height: 1rem; }
 #webToggle .ico, .profile-pill .ico { display: block; }
-/* a pill that opens a menu says so with a small caret */
-.composer .pill:has(select)::after {
-  content: ""; flex: none; width: .875rem; height: .875rem; margin-left: -.15rem;
-  background: var(--chevron) center / contain no-repeat;
-}
-.composer .pill select { color: var(--ink-2); }
-.composer .pill:hover select { color: var(--ink); }
 .by-pointer .composer .pill:focus-within { outline: none; }
 /* Search on/off */
 .pill.toggle[aria-pressed="false"] { color: var(--muted); }
@@ -671,11 +669,11 @@
 /* profile: Unfiltered is the signal colour; a chat's profile is fixed once it has messages */
 .profile-pill .ico { color: var(--muted); }
 .profile-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
-.profile-pill.spicy select, .profile-pill.spicy .ico { color: var(--signal-text); }
+.profile-pill.spicy:hover, .profile-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
+.profile-pill.spicy .ico, .profile-pill.spicy .menu-chev { color: var(--signal-text); }
 .profile-pill.locked { cursor: default; }
-.profile-pill.locked:not(.spicy):hover { background: var(--fill-1); }
-.profile-pill.locked select { cursor: default; opacity: 1; }
-.composer .profile-pill.locked::after { display: none; }
+.profile-pill.locked:not(.spicy):hover { background: var(--fill-1); color: var(--ink-2); }
+.profile-pill.locked.spicy:hover { background: var(--signal-soft); }
 
 /* send: the primary action, the inverse of the tile; stop while a reply is being written */
 .send {
@@ -845,7 +843,8 @@
   .column { padding-top: var(--s6); padding-bottom: var(--s6); }
   .empty { padding-bottom: 10vh; }
   .empty-mark { width: 4.75rem; height: 4.75rem; margin: 0 0 calc(var(--s5) - 4.75rem * 27 / 216) calc(4.75rem * -42 / 216); }
-  .empty p { font-size: var(--t-base); }
+  .empty .frith-def { margin-bottom: var(--s5); padding-left: var(--s3); }
+  .empty > p { font-size: var(--t-base); }
 
   :is(#view-chat, #view-code) > .composer {
     padding: .5rem;                                   /* the shell keeps it above the safe area (.shell padding, .kb-open) */
@@ -870,13 +869,12 @@
   .tools > * { flex: none; }
   .tools .icon-btn { width: 2.5rem; height: 2.5rem; }
   .tools .pill { min-height: 2.5rem; padding: 0 .7rem; gap: .35rem; }
-  .composer .pill:has(select)::after { display: none; }     /* no room for carets; the pill still opens its menu */
+  .composer .menu-pill .menu-chev { display: none; }     /* no room for carets; the pill still opens its menu */
   .tools .pill .lbl { display: none; }
   .tools .pill .ico { display: block; }
   #webToggle { width: 2.5rem; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .send { width: 2.5rem; height: 2.5rem; }
-  .tools .code-where-pill { max-width: 7.5rem; }
-  .tools .code-where-pill select { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tools .code-where-pill { max-width: 8.5rem; }
 
   .msg.assistant .body { font-size: calc(var(--reply-size) * .97); }
   .msg.assistant + .msg.user { margin-top: var(--s8); }

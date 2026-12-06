@@ -7,9 +7,11 @@
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
-    form: $("#composer"), input: $("#input"), send: $("#send"), effort: $("#effort"),
-    profile: $("#profileSel"), profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
-    dot: $("#statusDot"), model: $("#modelName"), toast: $("#toast"), drop: $("#dropHint"),
+    form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
+    profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
+    dot: $("#statusDot"), model: $("#modelName"),
+    drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
+    toast: $("#toast"), drop: $("#dropHint"),
   };
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -136,12 +138,157 @@
     $("#newChatTop").setAttribute("aria-label", m === "code" ? "New session" : "New chat");
     $("#newChatTop").title = m === "code" ? "New session" : "New chat";
     closeDrawer();
+    openPillMenu?.close();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
+  // ---------------------------------------------------------------- custom pill menus
+  // Floating listbox popovers anchored to composer/control pills (replaces native <select>).
+  // Mounted on document.body so horizontally scrolling mobile tool rows never clip them.
+  let openPillMenu = null;
+  function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {} } = {}) {
+    let opts = options;
+    let cur = value;
+    let disabled = false;
+    let pop = null;
+    const valEl = btn.querySelector(".menu-val");
+    const checkSvg = '<svg class="pill-opt-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    const plusSvg = '<svg class="pill-opt-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
+    function syncLabel() {
+      const hit = opts.find((o) => !o.separator && !o.action && o.value === cur);
+      if (valEl) valEl.textContent = hit ? (hit.shortLabel ?? hit.label) : (opts.find((o) => !o.separator && !o.action)?.label || "");
+    }
+
+    function place() {
+      if (!pop) return;
+      const r = btn.getBoundingClientRect();
+      const pad = 8, gap = 6;
+      const w = pop.offsetWidth, h = pop.offsetHeight;
+      const spaceAbove = r.top - pad - gap;
+      const spaceBelow = innerHeight - r.bottom - pad - gap;
+      const up = spaceAbove >= h || spaceAbove >= spaceBelow;
+      pop.dataset.dir = up ? "up" : "down";
+      const top = up ? Math.max(pad, r.top - h - gap) : Math.min(innerHeight - h - pad, r.bottom + gap);
+      const left = Math.max(pad, Math.min(r.left, innerWidth - w - pad));
+      pop.style.top = Math.round(top) + "px";
+      pop.style.left = Math.round(left) + "px";
+    }
+
+    function close({ restoreFocus = false } = {}) {
+      if (!pop) return;
+      pop.remove();
+      pop = null;
+      btn.setAttribute("aria-expanded", "false");
+      if (openPillMenu === api) openPillMenu = null;
+      removeEventListener("pointerdown", onOutside, true);
+      removeEventListener("keydown", onKey, true);
+      removeEventListener("resize", onEnv);
+      removeEventListener("scroll", onScroll, true);
+      if (restoreFocus) btn.focus({ preventScroll: true });
+    }
+
+    function onOutside(e) {
+      if (!pop) return;
+      if (pop.contains(e.target) || btn.contains(e.target)) return;
+      close();
+    }
+    function onScroll(e) { if (pop && !pop.contains(e.target)) close(); }
+    function onEnv() { close(); }
+    function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"])')] : []; }
+    function onKey(e) {
+      if (!pop) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close({ restoreFocus: true }); return; }
+      if (e.key === "Tab") { close(); return; }
+      const list = focusables();
+      if (!list.length) return;
+      const i = list.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1 + list.length) % list.length].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
+      else if (e.key === "Home") { e.preventDefault(); list[0].focus(); }
+      else if (e.key === "End") { e.preventDefault(); list[list.length - 1].focus(); }
+    }
+
+    function open({ fromKey = false } = {}) {
+      if (disabled || btn.disabled) return;
+      if (openPillMenu && openPillMenu !== api) openPillMenu.close();
+      if (pop) { close({ restoreFocus: fromKey }); return; }
+      pop = el("div", "pop pill-menu");
+      pop.setAttribute("role", "listbox");
+      if (heading) {
+        pop.setAttribute("aria-label", heading);
+        pop.append(el("div", "pill-menu-head", heading));
+      }
+      for (const item of opts) {
+        if (item.separator) {
+          const sep = el("div", "pill-sep");
+          sep.setAttribute("role", "separator");
+          pop.append(sep);
+          continue;
+        }
+        const b = el("button", "pill-opt" + (item.spicy ? " spicy" : "") + (item.action ? " action" : ""));
+        b.type = "button";
+        b.setAttribute("role", "option");
+        const selected = !item.action && item.value === cur;
+        b.setAttribute("aria-selected", String(selected));
+        if (item.disabled) b.setAttribute("aria-disabled", "true");
+        if (item.title) b.title = item.title;
+        if (item.action) b.insertAdjacentHTML("beforeend", plusSvg);
+        const body = el("span", "pill-opt-body");
+        const lbl = el("span", "pill-opt-label");
+        if (item.spicy) lbl.append(el("span", "pill-opt-dot"));
+        lbl.append(item.label);
+        body.append(lbl);
+        if (item.desc) body.append(el("span", "pill-opt-desc", item.desc));
+        b.append(body);
+        if (!item.action) b.insertAdjacentHTML("beforeend", checkSvg);
+        b.addEventListener("click", () => {
+          if (item.disabled) return;
+          close({ restoreFocus: true });
+          if (!item.action) { cur = item.value; syncLabel(); }
+          onSelect(item.value, item);
+        });
+        pop.append(b);
+      }
+      document.body.append(pop);
+      btn.setAttribute("aria-expanded", "true");
+      openPillMenu = api;
+      place();
+      addEventListener("pointerdown", onOutside, true);
+      addEventListener("keydown", onKey, true);
+      addEventListener("resize", onEnv);
+      addEventListener("scroll", onScroll, true);
+      if (fromKey) {
+        const active = pop.querySelector('.pill-opt[aria-selected="true"]:not([aria-disabled="true"])') || focusables()[0];
+        active?.focus({ preventScroll: true });
+      }
+    }
+
+    btn.addEventListener("click", (e) => { e.preventDefault(); open(); });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!pop) open({ fromKey: true }); }
+    });
+
+    const api = {
+      setValue(v) { cur = v; syncLabel(); },
+      setOptions(next) { opts = next; syncLabel(); },
+      setDisabled(flag) {
+        disabled = !!flag;
+        btn.classList.toggle("locked", disabled);
+        btn.setAttribute("aria-disabled", String(disabled));
+        if (disabled) close();
+      },
+      close,
+      get value() { return cur; },
+    };
+    syncLabel();
+    return api;
+  }
+
+
   // chats whose next message takes the profile's memory and skills afresh ("Use in this chat now")
   const refreshNext = new Set();
   window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
-                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(),
+                      openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(), pillMenu: createPillMenu,
                       useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
                       chatTitle: (id) => list.find((c) => c.id === id)?.title };
@@ -192,26 +339,31 @@
   }
 
   // ================================================================ server status
-  // The strip's lit doorway: lit while the model answers, dawn-animated while a reply is being
-  // written here, an outline (and "Offline") when the model server isn't responding.
+  // The strip's lit doorway (and the drawer's foot on phones): lit while the model answers,
+  // dawn-animated while a reply is being written here, an outline (and "Offline") when down.
   let modelOnline = null;   // null: not known yet
   function paintStatus() {
     const off = modelOnline === false;
-    els.dot.className = "door" + (modelOnline == null ? " unknown" : off ? " off" : chatBusy(current) ? " live" : "");
+    const state = modelOnline == null ? " unknown" : off ? " off" : chatBusy(current) ? " live" : "";
+    els.dot.className = "door" + state;
     els.dot.closest(".model")?.classList.toggle("off", off);
     const label = $("#modelOff");
     if (label) label.hidden = !off;
+    if (els.drawerDot) els.drawerDot.className = "door sm" + state;
+    if (els.drawerStatus) els.drawerStatus.classList.toggle("off", off);
+    if (els.drawerOff) els.drawerOff.hidden = !off;
   }
   async function refreshConfig() {
     try {
       const c = await window.Api.req("GET", "/api/config");
       modelOnline = !!c.online;
       paintStatus();
-      els.dot.title = c.online ? "Model is running" : "Model server is not responding";
-      els.model.textContent = c.model || "Qwen";
-      const blurb = $("#modelBlurb"), host = $("#hostBlurb");
-      if (blurb && c.model) blurb.textContent = c.model;
-      if (host && c.host) host.textContent = c.host === "mac" ? "your Mac" : "this server";
+      const tip = c.online ? "Model is running" : "Model server is not responding";
+      const name = c.model || "Qwen";
+      els.dot.title = tip;
+      els.model.textContent = name;
+      if (els.drawerDot) els.drawerDot.title = tip;
+      if (els.drawerModel) els.drawerModel.textContent = name;
       loraAvailable = !!c.lora_available;
       paintControls();
       els.userLine.textContent = c.user || (c.host === "server" ? "This server" : "This Mac");
@@ -566,6 +718,7 @@
 
   function newChat({ keepHash = false } = {}) {
     current = null;
+    greetingSeed = Math.random();
     document.title = "Frith";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
@@ -602,11 +755,31 @@
     for (let k = i; k < msgs.length; k++) els.messages.append(safeRender(msgs[k], k));
   }
 
+  let greetingSeed = Math.random();
+  const WARM_GREETINGS = [
+    (n) => n ? `Welcome back, ${n}.` : "Welcome in.",
+    (n) => n ? `Good to see you, ${n}.` : "Good to see you.",
+    (n) => n ? `Make yourself at home, ${n}.` : "Make yourself at home.",
+    (n) => n ? `Pull up a chair, ${n}.` : "Pull up a chair.",
+    (n) => n ? `What’s on your mind, ${n}?` : "What’s on your mind?",
+    (n) => n ? `Ready when you are, ${n}.` : "Ready when you are.",
+    (n) => n ? `Where shall we begin, ${n}?` : "Where shall we begin?",
+    (n) => n ? `The door’s open, ${n}.` : "The door’s open.",
+    (n) => n ? `What are we working on, ${n}?` : "What are we working on?",
+  ];
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
-    const part = h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-    els.greeting.textContent = name ? `${part}, ${name}.` : "Ask anything.";
+    const timed = h < 5 || h >= 23
+      ? [(n) => n ? `Quiet hours, ${n}.` : "Quiet hours.", (n) => n ? `Still up, ${n}?` : "Burning the midnight oil?"]
+      : h < 12
+        ? [(n) => n ? `Good morning, ${n}.` : "Good morning.", (n) => n ? `A fresh start, ${n}.` : "A fresh start today."]
+        : h < 18
+          ? [(n) => n ? `Good afternoon, ${n}.` : "Good afternoon."]
+          : [(n) => n ? `Good evening, ${n}.` : "Good evening."];
+    const pool = [...WARM_GREETINGS, ...timed];
+    const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
+    els.greeting.textContent = pick(name);
   }
 
   function renderMessage(m, i) {
@@ -1455,28 +1628,50 @@
   });
   els.form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 
+  const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
+  const EFFORT_OPTIONS = [
+    { value: "off", label: "Off", desc: "Fastest, no reasoning" },
+    { value: "low", label: "Low", desc: "Brief thinking" },
+    { value: "high", label: "High", desc: "Thorough reasoning" },
+    { value: "xhigh", label: "Max", desc: "Deepest thinking" },
+  ];
+  const effortMenu = createPillMenu(els.effortBtn, {
+    heading: "Thinking",
+    options: EFFORT_OPTIONS,
+    value: "high",
+    onSelect: (v) => setDefault({ effort: v }),
+  });
+  const profileMenu = createPillMenu(els.profilePill, {
+    heading: "Profile",
+    options: [],
+    value: "normal",
+    onSelect: (v) => setDefault({ profile: v }),
+  });
+
   function paintControls() {
     const d = S().defaults || {};
-    els.effort.value = d.effort || "high";
+    effortMenu.setValue(d.effort || "high");
     els.web.setAttribute("aria-pressed", String(d.web !== false));
     paintModes();
     // profile: chosen for a new chat; an open chat shows its own, fixed
     const ps = profilesList();
     els.profilePill.hidden = ps.length < 2;
-    const sig = ps.map((p) => p.id + ":" + p.name).join("|");
-    if (els.profile.dataset.sig !== sig) {
-      els.profile.replaceChildren(...ps.map((p) => { const o = el("option", null, p.name); o.value = p.id; return o; }));
-      els.profile.dataset.sig = sig;
+    const sig = ps.map((p) => `${p.id}:${p.name}:${p.lora > 0 && loraAvailable}`).join("|");
+    if (els.profilePill.dataset.sig !== sig) {
+      profileMenu.setOptions(ps.map((p) => ({
+        value: p.id,
+        label: p.name,
+        spicy: p.lora > 0 && loraAvailable,
+      })));
+      els.profilePill.dataset.sig = sig;
     }
     const locked = !!current?.messages?.length;
     const prof = chatProfile(current);
-    els.profile.value = prof.id;
-    els.profile.disabled = locked;
-    els.profilePill.classList.toggle("locked", locked);
+    profileMenu.setValue(prof.id);
+    profileMenu.setDisabled(locked);
     els.profilePill.classList.toggle("spicy", prof.lora > 0 && loraAvailable);
     els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
       : "Profile for this chat: its instructions, knowledge and memory";
-    fitSelect(els.effort); fitSelect(els.profile);
     rowEnds();
   }
   // On phones a composer's pill row scrolls sideways and fades at the right while it continues;
@@ -1493,21 +1688,7 @@
   addEventListener("scroll", (e) => { if (e.target.matches?.(".composer .tools")) rowEnds(); }, true);
   addEventListener("modechange", () => requestAnimationFrame(rowEnds));
   document.fonts?.ready.then(rowEnds);
-  // A native <select> is as wide as its longest option; size it to the option shown instead,
-  // so the pill around it grows and shrinks with the text ("Normal" vs "Unfiltered").
-  const measureCtx = document.createElement("canvas").getContext("2d");
-  function fitSelect(sel) {
-    const text = sel.selectedOptions[0]?.textContent || "";
-    const cs = getComputedStyle(sel);
-    measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-    sel.style.width = Math.ceil(measureCtx.measureText(text).width + pad + 1) + "px";
-  }
-  document.fonts?.ready.then(() => { fitSelect(els.effort); fitSelect(els.profile); });
-  const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
-  els.effort.addEventListener("change", () => { fitSelect(els.effort); setDefault({ effort: els.effort.value }); });
   els.web.addEventListener("click", () => setDefault({ web: S().defaults?.web === false }));
-  els.profile.addEventListener("change", () => { fitSelect(els.profile); setDefault({ profile: els.profile.value }); });
 
   // ---------------------------------------------------------------- attachments
   els.file.addEventListener("change", () => { addFiles([...els.file.files]); els.file.value = ""; });

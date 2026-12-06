@@ -341,14 +341,15 @@
   .cx-field .cx-textarea.cx-sk-text { font-size: 1rem; }
 }
 
-/* ======================================================================== composer */
-/* the connectors button: a signal mark when an app you turned on needs you */
+/* ======================================================================== sidebar button */
+/* the connectors row in the sidebar: a signal mark when an app you turned on needs you */
 .connectors-btn { position: relative; }
-.connectors-btn.attn::after {
-  content: ""; position: absolute; top: .3rem; right: .3rem;
-  width: .4375rem; height: .4375rem; border-radius: 50%;
-  background: var(--signal); box-shadow: 0 0 0 2px var(--raised);
+.connectors-dot {
+  display: none; flex: none;
+  width: .5rem; height: .5rem; border-radius: 50%;
+  background: var(--signal);
 }
+.connectors-btn.attn .connectors-dot { display: block; }
 
 /* ---------------------------------------------------------------- slash menu */
 /* a popover over the message box, grouped by kind; keyboard and pointer share one active row */

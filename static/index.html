@@ -71,10 +71,22 @@
     <div class="profile-modes chat-part" id="profileModes" role="radiogroup" aria-label="Profile" hidden></div>
     <nav class="chat-list chat-part" id="chatList" aria-label="Chats"></nav>
     <div class="drawer-code" id="drawerCode"></div>
-    <a class="account" href="#settings">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
-      <span class="account-text"><span>Settings</span><span class="account-user" id="userLine"></span></span>
-    </a>
+    <div class="drawer-foot">
+      <button type="button" class="drawer-item connectors-btn" id="connectorsBtn" aria-label="Connectors: apps, skills and plugins" title="Apps, skills and plugins (or type /)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>
+        <span class="drawer-item-label">Connectors</span>
+        <span class="connectors-dot" aria-hidden="true"></span>
+      </button>
+      <a class="account" href="#settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
+        <span class="account-text"><span>Settings</span><span class="account-user" id="userLine"></span></span>
+      </a>
+      <div class="drawer-status" id="drawerStatus">
+        <span class="door sm unknown" id="drawerStatusDot" aria-hidden="true"></span>
+        <span class="drawer-model-name" id="drawerModelName">Status</span>
+        <span class="drawer-model-off" id="drawerModelOff" hidden>Offline</span>
+      </div>
+    </div>
   </aside>
   <div class="scrim" id="scrim" hidden></div>
 
@@ -85,8 +97,15 @@
         <div class="empty" id="empty">
           <img class="empty-mark brand-light" src="frith-mark-light.svg" alt="" width="216" height="216">
           <img class="empty-mark brand-dark" src="frith-mark-dark.svg" alt="" width="216" height="216">
-          <h1 id="greeting">Ask anything.</h1>
-          <p>Frith, running <span id="modelBlurb">Qwen4 35B</span> on <span id="hostBlurb">your Mac</span>. It can search the web, show you photos and videos, and read the images, videos and documents you attach. Your chats are saved to your account.</p>
+          <div class="frith-def" aria-label="Definition of Frith">
+            <div class="frith-def-head">
+              <span class="frith-def-word">frith</span>
+              <span class="frith-def-phon">/frɪθ/</span>
+              <span class="frith-def-pos">noun · Old English</span>
+            </div>
+            <p class="frith-def-gloss">Peace, protection, sanctuary — a sheltered place of your own.</p>
+          </div>
+          <h1 id="greeting">Welcome in.</h1>
         </div>
       </section>
 
@@ -100,27 +119,21 @@
               <input type="file" id="fileInput" multiple hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
             </label>
-            <button type="button" class="icon-btn connectors-btn" id="connectorsBtn" aria-label="Connectors: apps, skills and plugins" title="Connectors: apps, skills and plugins (or type /)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>
-            </button>
-            <label class="pill" title="How much the model thinks before answering">
+            <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false" title="How much the model thinks before answering">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
               <span class="lbl">Thinking</span>
-              <select id="effort" aria-label="Thinking level">
-                <option value="off">Off</option>
-                <option value="low">Low</option>
-                <option value="high">High</option>
-                <option value="xhigh">Max</option>
-              </select>
-            </label>
+              <span class="menu-val">High</span>
+              <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
             <button type="button" class="pill toggle" id="webToggle" aria-pressed="true"
                     title="Let Frith search the web, read pages and show photos and videos" aria-label="Web search">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>Search
             </button>
-            <label class="pill profile-pill" id="profilePill" hidden>
+            <button type="button" class="pill menu-pill profile-pill" id="profilePill" aria-label="Profile" aria-haspopup="listbox" aria-expanded="false" hidden>
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0114 0"/></svg>
-              <select id="profileSel" aria-label="Profile"></select>
-            </label>
+              <span class="menu-val">Normal</span>
+              <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
             </div>
             <button type="submit" class="send" id="send" aria-label="Send" disabled>
               <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>

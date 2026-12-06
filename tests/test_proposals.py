@@ -41,7 +41,12 @@ class Queue(Base):
 
     def test_review_on_queues_instead_of_writing(self):
         text, ui = self.remember("Has a dog named Mochi")
-        self.assertIn("waiting for the user's OK", text)
+        self.assertIn("Not saved yet", text)
+        # the model says one neutral line at most, nothing about where the card is or approval
+        for told in ("Don't say where", "don't call it pending", "one short, plain line", "I've offered to remember"):
+            self.assertIn(told, text)
+        for leak in ("under your reply", "above", "below", "waiting for the user's OK"):
+            self.assertNotIn(leak, text)
         self.assertEqual(self.st.list_memories(ME, "normal"), [])
         [p] = self.st.list_proposals(ME, "normal")
         self.assertEqual((p["kind"], p["text"], p["source_chat"], p["source_msg"], p["flagged"]),
@@ -60,6 +65,8 @@ class Queue(Base):
     def test_forget_is_queued(self):
         m = self.st.add_memory(ME, "normal", "Lives in Toronto")
         text, ui = self.forget(m["id"])
+        self.assertIn("Not forgotten yet", text)
+        self.assertIn("I've offered to forget", text)
         self.assertIsNotNone(self.st.get_memory(ME, "normal", m["id"]))
         [p] = self.st.list_proposals(ME)
         self.assertEqual((p["kind"], p["target_id"], p["text"]), ("forget", str(m["id"]), "Lives in Toronto"))
@@ -73,7 +80,7 @@ class Queue(Base):
         self.assertEqual(self.st.list_proposals(ME), [])
         self.remember("Plays the cello")
         text, ui = self.remember("plays the CELLO", flagged=True)
-        self.assertIn("already waiting", text)
+        self.assertIn("already offered", text)
         [p] = self.st.list_proposals(ME)
         self.assertTrue(p["flagged"])   # flagged if either request was
         m = self.st.add_memory(ME, "normal", "Old job")

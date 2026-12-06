@@ -869,46 +869,78 @@
       h("span", { class: live ? "live-text" : null, text }));
   }
 
+  // Each frame of an agent's work changes the tail of the thread and nothing above it. So the DOM of
+  // every item is kept between renders and rebuilt only when what it shows has changed; the list is
+  // patched in place. (Replacing the whole thread every frame reset scroll position, momentum
+  // scrolling, open output boxes' own scroll, hover and text selection.)
+  const nodeCache = new Map();   // item (or a fixed string) -> { sig, node }
+  function sigOf(...parts) {
+    try { return JSON.stringify(parts); } catch { return String(Math.random()); }   // unserializable: never reuse
+  }
+  // put `nodes` into `parent` in order, touching only what is out of place
+  function patch(parent, nodes) {
+    let cur = parent.firstChild;
+    for (const n of nodes) {
+      if (cur === n) cur = cur.nextSibling;
+      else parent.insertBefore(n, cur);
+    }
+    while (cur) { const nx = cur.nextSibling; cur.remove(); cur = nx; }
+  }
+
   function render() {
     const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
-    const out = [];
-    if (st.trimmed) out.push(h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
-    let steps = null;
+    const out = [], seen = new Set();
+    // the node for `key`, built by `make` only when `sig` differs from the last render
+    const keep = (key, sig, make) => {
+      seen.add(key);
+      let c = nodeCache.get(key);
+      if (!c || c.sig !== sig) { c = { sig, node: make() }; nodeCache.set(key, c); }
+      out.push(c.node);
+    };
+    if (st.trimmed) keep("trimmed", "", () => h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
     const visible = st.items.filter((it) => !(it.type === "assistant" && !it.text.trim() && !it.thought.trim()));
-    visible.forEach((it, i) => {
+    for (let i = 0; i < visible.length; i++) {
+      const it = visible[i];
       if (it.type === "tool") {
-        if (!steps) { steps = h("div", { class: "steps code-steps" }); out.push(h("div", { class: "msg assistant" }, steps)); }
-        steps.append(renderTool(it));
-        return;
+        // a run of tool steps is one message; it is keyed by its first step
+        const run = [it];
+        while (visible[i + 1]?.type === "tool") run.push(visible[++i]);
+        keep(it, sigOf(run, run.map((t) => st.openOut.has(t.id))), () => {
+          const steps = h("div", { class: "steps code-steps" });
+          steps.append(...window.StepGroup.build(run.map(stepRow), { key: it.id, cats: STEP_CATS, open: st.openSteps }));
+          return h("div", { class: "msg assistant" }, steps);
+        });
       }
-      steps = null;
-      if (it.type === "user") {
+      else if (it.type === "user") keep(it, sigOf(it), () => {
         const m = h("div", { class: "msg user" });
         if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
         if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
-        out.push(m);
-      }
-      else if (it.type === "note") out.push(h("p", { class: "note", text: it.text }));
-      else if (it.type === "error") out.push(h("div", { class: "msg assistant" }, h("p", { class: "error", role: "alert" }, svg(ICON.warn), h("span", { class: "error-text", text: it.text }))));
+        return m;
+      });
+      else if (it.type === "note") keep(it, sigOf(it), () => h("p", { class: "note", text: it.text }));
+      else if (it.type === "error") keep(it, sigOf(it), () => h("div", { class: "msg assistant" }, h("p", { class: "error", role: "alert" }, svg(ICON.warn), h("span", { class: "error-text", text: it.text }))));
       else if (it.type === "assistant") {
         const last = st.busy && i === visible.length - 1;
-        const body = h("div", { class: "body" + (last ? " pending" : "") });
-        if (it.text.trim()) {
-          body.innerHTML = window.renderMarkdown ? window.renderMarkdown(it.text) : "";
-          if (!window.renderMarkdown) body.textContent = it.text;
-        }
-        const msg = h("div", { class: "msg assistant" });
-        if (it.thought.trim() && !it.text.trim()) msg.append(liveNote(last ? "Thinking…" : "Thought", last));
-        msg.append(body);
-        out.push(msg);
-        try { window.enhanceMarkdown?.(body); } catch {}
+        keep(it, sigOf(it, last), () => {
+          const body = h("div", { class: "body" + (last ? " pending" : "") });
+          if (it.text.trim()) {
+            body.innerHTML = window.renderMarkdown ? window.renderMarkdown(it.text) : "";
+            if (!window.renderMarkdown) body.textContent = it.text;
+          }
+          const msg = h("div", { class: "msg assistant" });
+          if (it.thought.trim() && !it.text.trim()) msg.append(liveNote(last ? "Thinking…" : "Thought", last));
+          msg.append(body);
+          try { window.enhanceMarkdown?.(body); } catch {}
+          return msg;
+        });
       }
-    });
-    if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
-    if (!st.alive) out.push(h("p", { class: "note", text: st.final
+    }
+    if (st.busy && !visible.length) keep("starting", "", () => liveNote("Starting…", true));
+    if (!st.alive) keep("ended", String(st.final), () => h("p", { class: "note", text: st.final
       ? "This session has ended and can't be resumed. Its history is preserved; start a new session to continue."
       : "This session has ended. Send a message to resume it." }));
-    els.msgs.replaceChildren(...out);
+    for (const k of nodeCache.keys()) if (!seen.has(k)) nodeCache.delete(k);
+    patch(els.msgs, out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
     paintSend();
@@ -926,6 +958,27 @@
     if (t.kind === "edit") return `${t.perm?.state === "rejected" ? "Didn't edit" : running ? "Editing" : "Edited"} ${base(pathOf(t)) || t.title}`;
     if (t.kind === "read") return `${running ? "Reading" : "Read"} ${base(pathOf(t)) || t.title}`;
     return t.title || (t.name || "tool").replace(/_/g, " ");
+  }
+  // A run of steps folds into one row ("Ran 3 commands, edited 2 files"); a chevron opens the steps.
+  const filesOf = (rs) => new Set(rs.map((r) => r.path || r.id)).size;   // edits to one file count once
+  const STEP_CATS = {
+    execute: (rs, a) => `${a ? "Running" : "Ran"} ${plural(rs.length, "command")}`,
+    edit: (rs, a) => `${a ? "Editing" : "Edited"} ${plural(filesOf(rs), "file")}`,
+    read: (rs, a) => `${a ? "Reading" : "Read"} ${plural(filesOf(rs), "file")}`,
+    search: (rs, a) => `${a ? "Searching" : "Searched"} ${plural(rs.length, "time")}`,
+    fetch: (rs, a) => `${a ? "Fetching" : "Fetched"} ${plural(rs.length, "page")}`,
+    delete: (rs, a) => `${a ? "Deleting" : "Deleted"} ${plural(filesOf(rs), "file")}`,
+    move: (rs, a) => `${a ? "Moving" : "Moved"} ${plural(filesOf(rs), "file")}`,
+    other: (rs, a, alone) => `${a ? "Using" : "Used"} ${plural(rs.length, alone ? "tool" : "other tool")}`,
+  };
+  const plural = (n, one, many) => window.StepGroup.plural(n, one, many);
+  function stepRow(t) {
+    const waiting = t.perm?.state === "pending";
+    const running = t.status === "in_progress" && !waiting;
+    return { node: renderTool(t), cat: t.kind, id: t.id, path: pathOf(t), running, waiting, failed: t.status === "failed",
+             what: cmdOf(t) || base(pathOf(t)) || t.title || "",
+             icon: t.status === "failed" ? ICON.warn : waiting ? '<span class="code-wait-dot" aria-hidden="true"></span>'
+               : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool };
   }
   const KIND_ICON = { execute: "term", edit: "edit", read: "read", search: "search", think: "think", fetch: "fetch", delete: "trash", move: "move" };
   function renderTool(t) {

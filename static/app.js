@@ -1012,11 +1012,36 @@
   };
 
   const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
+  // Runs of ordinary steps fold into one row ("Searched the web 3 times, read 2 pages"); a chevron opens
+  // them. Image cards stand on their own and end a run.
+  const pl = (n, one, many) => window.StepGroup.plural(n, one, many);
+  const STEP_CATS = {
+    search: (rs, a) => `${a ? "Searching" : "Searched"} the web${rs.length > 1 ? ` ${rs.length} times` : ""}`,
+    page: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "page")}`,
+    doc: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "document")}`,
+    memory: (rs, a) => `${a ? "Updating" : "Updated"} memory`,
+    chats: (rs, a) => `${a ? "Looking through" : "Looked through"} earlier chats`,
+    imgtool: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "image tool")}`,
+    connector: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "connector tool")}`,
+    other: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "tool")}`,
+  };
+  function stepCat(st) {
+    if (st.name === "web_search") return "search";
+    if (st.name === "fetch_url") return "page";
+    if (st.name === "read_file") return "doc";
+    if (st.name === "remember" || st.name === "forget") return "memory";
+    if (st.name === "search_chat") return "chats";
+    if (IMAGE_LABELS[st.name]) return "imgtool";
+    if (window.Connectors?.isStep(st.name)) return "connector";
+    return "other";
+  }
   function renderSteps(steps, m) {
     const box = el("div", "steps");
+    let run = [];
+    const flush = () => { if (run.length) box.append(...window.StepGroup.build(run, { key: run[0].id, cats: STEP_CATS, open: openSteps })); run = []; };
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
-        try { const node = window.renderImageStep(st); if (node) { box.append(node); continue; } } catch (e) { console.error(e); }
+        try { const node = window.renderImageStep(st); if (node) { flush(); box.append(node); continue; } } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;
@@ -1096,8 +1121,11 @@
         }
         d.append(ul);
       } else if (!extra) sum.classList.add("bare");
-      box.append(d);
+      run.push({ node: d, id: st.id, cat: stepCat(st), running: !!st.running, failed: st.ok === false, waiting: !!st.approval,
+                 what: st.args?.query || (st.args?.url ? host(st.args.url) : "") || st.summary || "",
+                 icon: st.ok === false ? icon.warn : ico });
     }
+    flush();
     return box;
   }
 

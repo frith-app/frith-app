@@ -1,19 +1,70 @@
-"""Code mode approval rules: which Qwen Code permission requests the web UI answers itself.
+"""Code mode approval rules: which of a coding agent's permission requests Frith answers itself.
 
 The user's rule: edits inside the project folder go ahead; commands, installs and anything
-outside the folder wait for a tap. Qwen Code's own "auto-edit" mode also approves edits
-outside the project, so the daemon runs in "ask for everything" mode and the bridge votes
-on in-project edits using auto_allow().
+outside the folder wait for a tap. Agents' own "auto-edit" modes also approve edits outside the
+project, so agents run in "ask for everything" mode and the bridge votes using decide().
+
+Rules here never read an agent's own tool names or argument keys: each agent adapter
+(code_agents.py) turns its tool call into an Intent first (adapter.normalize).
 """
+import dataclasses
 import os
 import re
 import shlex
 
-EDIT_TOOLS = {"write_file", "edit", "notebook_edit"}
-# Inside a project, writes here can run code later (git hooks), grant Qwen Code new
-# permissions (workspace settings) or add skills with their own allowed tools and hooks,
-# so they always ask - at any depth and in any letter case (APFS ignores case).
-GUARDED_DIRS = {".git", ".qwen", ".agents", ".claude"}
+# Inside a project, writes here can run code later (git hooks), grant a coding agent new
+# permissions (workspace settings, MCP servers) or add skills with their own allowed tools and
+# hooks, so they always ask - at any depth and in any letter case (APFS ignores case). Every
+# agent's config is guarded, so no agent can rewrite another's (or its own) settings.
+GUARDED_DIRS = {".git", ".qwen", ".agents", ".claude", ".codex", ".opencode", ".gemini"}
+# Config files that do the same outside a folder: OpenCode's permissions, Claude Code's MCP servers.
+GUARDED_FILES = {"opencode.json", "opencode.jsonc", ".mcp.json"}
+# Instruction files (QWEN.md, AGENTS.md, CLAUDE.md, GEMINI.md) at the project's top level are
+# not guarded, as QWEN.md never was: they steer an agent but grant it nothing. Copies inside a
+# guarded folder (.qwen/QWEN.md, .claude/CLAUDE.md, .gemini/GEMINI.md) are guarded with it.
+_GUARDED = GUARDED_DIRS | GUARDED_FILES
+
+
+def guard(names):
+    """Adds an agent definition's config folders or files (single names, like ".qwen") to the guarded set."""
+    global _GUARDED
+    extra = {n.casefold() for n in names or () if isinstance(n, str) and n.strip(".") and "/" not in n}
+    _GUARDED = _GUARDED | extra
+
+# What an agent wants to do. read/edit/delete/move touch files, execute runs a shell command,
+# fetch reads the web, search/think look around; anything else (plugin tools, mode switches) is other.
+KINDS = ("read", "edit", "delete", "move", "execute", "fetch", "search", "think", "other")
+FILE_KINDS = {"edit", "read", "delete", "move"}
+
+
+@dataclasses.dataclass
+class Intent:
+    """An agent's tool call, normalized by its adapter; the only thing these rules look at.
+
+    kind     one of KINDS ("other" when unknown)
+    paths    every path the call names; for file kinds, all of them (any entry that isn't an
+             absolute path makes the request ask); for fetch/search/think, its path arguments
+    command  the shell command (execute only)        url      the address (fetch)
+    install  the package or plugin the command installs (install_target), or None
+    trust    the command adds an MCP server whose tools would run without asking (grants_trust)
+    builtin  the agent's own file editor: manual mode's in-project edit allowance covers only
+             these, never a plugin tool that calls itself an edit
+    guarded  set by the bridge, not the adapter: it writes into a guarded folder or file
+    title    a human line for display          tool     the agent's raw tool name, for display
+    """
+    kind: str = "other"
+    paths: list = dataclasses.field(default_factory=list)
+    command: str = None
+    url: str = None
+    install: str = None
+    trust: bool = False
+    builtin: bool = False
+    guarded: bool = False
+    title: str = ""
+    tool: str = None
+
+    def as_dict(self):
+        return dataclasses.asdict(self)
 
 
 def _resolve(path):
@@ -30,19 +81,9 @@ def _resolve(path):
     return os.path.join(os.path.realpath(head), *reversed(tail))
 
 
-def _paths(tool_call):
-    """Every path a permission request names, or None if any entry is unusable."""
-    out = []
-    for loc in tool_call.get("locations") or []:
-        out.append(loc.get("path") if isinstance(loc, dict) else None)
-    raw = tool_call.get("rawInput")
-    if isinstance(raw, dict):
-        for k in ("file_path", "path", "notebook_path"):
-            if k in raw:
-                out.append(raw[k])
-    for c in tool_call.get("content") or []:
-        if isinstance(c, dict) and "path" in c:
-            out.append(c["path"])
+def _file_paths(intent):
+    """Every path a file request names, or None if there is none or any entry is unusable."""
+    out = list(intent.paths or [])
     if not out or not all(isinstance(p, str) and os.path.isabs(p) for p in out):
         return None
     return out
@@ -67,21 +108,27 @@ def inside(path, project):
     for prefix in {project.rstrip("/") + "/", root.rstrip("/") + "/"}:
         if path.startswith(prefix):
             raw_rel = path[len(prefix):].split("/")
-    return not any(p.casefold() in GUARDED_DIRS for p in rel.split(os.sep) + raw_rel)
+    return not any(p.casefold() in _GUARDED for p in rel.split(os.sep) + raw_rel)
 
 
-def auto_allow(tool_call, project):
-    """True when a permission request is a file edit that touches only the project folder."""
-    if not isinstance(tool_call, dict) or tool_call.get("kind") != "edit":
+def auto_allow(intent, project):
+    """True when a request is an edit by the agent's own editor that touches only the project folder."""
+    if not isinstance(intent, Intent) or intent.kind != "edit" or not intent.builtin:
         return False
-    if (tool_call.get("_meta") or {}).get("toolName") not in EDIT_TOOLS:
-        return False
-    paths = _paths(tool_call)
+    paths = _file_paths(intent)
     return bool(paths) and all(inside(p, project) for p in paths)
 
 
+def guarded_write(intent, project):
+    """True when a file change lands in the project but under a guarded folder or file."""
+    if not isinstance(intent, Intent) or intent.kind not in ("edit", "delete", "move"):
+        return False
+    return any(isinstance(p, str) and _in_scope(p, project) and not inside(p, project) for p in intent.paths or [])
+
+
 def pick_option(options, allow):
-    """The optionId for a one-time Allow or Reject. "Always allow" options are never used."""
+    """The optionId for a one-time Allow or Reject among ACP-style permission options
+    ({"kind": allow_once|allow_always|reject_once|reject_always, "optionId"}). "Always" options are never used."""
     want = "allow_once" if allow else "reject_once"
     for o in options or []:
         if isinstance(o, dict) and o.get("kind") == want and o.get("optionId"):
@@ -108,6 +155,19 @@ _MCP_VALUE_FLAGS = {"--scope", "-s", "--transport", "-t", "-e", "--env", "-H", "
                     "--oauth-token-url", "--oauth-scopes"}
 
 
+# coding agents' CLIs: "<cli> mcp add NAME ..." installs a plugin (MCP server) for that agent
+AGENT_CLIS = {"qwen", "claude", "gemini", "codex", "opencode"}
+
+
+def _mcp_add(words):
+    """The arguments after "<agent cli> mcp add" (sudo allowed), or None for another command."""
+    if words[:1] == ["sudo"]:
+        words = words[1:]
+    if words and os.path.basename(words[0]) in AGENT_CLIS and words[1:3] == ["mcp", "add"]:
+        return words[3:]
+    return None
+
+
 def grants_trust(command):
     """True if a command adds an MCP server with --trust (its tools would then run without asking)."""
     if not isinstance(command, str):
@@ -117,8 +177,8 @@ def grants_trust(command):
             words = shlex.split(seg)
         except ValueError:
             return "--trust" in seg
-        if words[:3] == ["qwen", "mcp", "add"] or (words[:1] == ["sudo"] and words[1:4] == ["qwen", "mcp", "add"]):
-            args = words[3:]
+        args = _mcp_add(words)
+        if args is not None:
             if "--trust" in (args[:args.index("--")] if "--" in args else args):
                 return True
     return False
@@ -130,7 +190,7 @@ def _segment_target(words):
     cmd, rest = os.path.basename(words[0]), words[1:]
     if cmd == "sudo":
         return _segment_target(rest)
-    if cmd == "qwen" and rest[:2] == ["mcp", "add"]:
+    if cmd in AGENT_CLIS and rest[:2] == ["mcp", "add"]:
         args = rest[2:]
         if "--" in args:
             args = args[:args.index("--")]
@@ -204,9 +264,30 @@ def check_project(path, home):
 # auto:   also commands that stay inside the project, reads inside it and web reading;
 #         installs, pushes, sudo, system tools and anything outside the project still ask.
 # full:   everything in the work scope goes ahead: every command, install, plugin tool and
-#         edit inside the project (its .git/ and .qwen/ too). Only files outside it ask.
-MODES = ("manual", "auto", "full")
-FILE_KINDS = {"edit", "read", "delete", "move"}
+#         edit inside the project (its guarded folders too). Only files outside it ask.
+MODES = ("manual", "auto", "full")     # in order: each allows more than the one before
+
+
+def clamp_mode(mode, ceiling):
+    """mode, lowered to ceiling when it allows more (an unknown mode counts as manual)."""
+    m = MODES.index(mode) if mode in MODES else 0
+    c = MODES.index(ceiling) if ceiling in MODES else len(MODES) - 1
+    return MODES[min(m, c)]
+
+
+def max_mode(email, cfg, admin):
+    """The highest permission mode an account may use. webui.json: code_max_mode caps non-admins
+    (default "full", today's behaviour); code_user_max_mode {"email": mode} overrides it per account,
+    admins included. A setting that isn't a known mode counts as "manual" (the safe side)."""
+    key = (email or "").strip().lower()
+    per = {str(k).strip().lower(): v for k, v in (cfg.get("code_user_max_mode") or {}).items()}
+    if key and key in per:
+        m = per[key]
+    elif admin:
+        return "full"
+    else:
+        m = cfg.get("code_max_mode", "full")
+    return m if m in MODES else "manual"
 
 # commands auto mode never runs by itself: they reach other machines, change the Mac's
 # settings, run code that can't be seen here, or need root
@@ -277,28 +358,27 @@ def safe_command(command, project):
     return True
 
 
-def decide(tool_call, project, mode):
-    """True when the bridge approves a permission request by itself in this permission mode."""
-    if not isinstance(tool_call, dict):
+def decide(intent, project, mode):
+    """True when the bridge approves a request (an Intent) by itself in this permission mode."""
+    if not isinstance(intent, Intent):
         return False
     if mode not in ("auto", "full"):
-        return auto_allow(tool_call, project)
-    kind = tool_call.get("kind")
-    raw = tool_call.get("rawInput") if isinstance(tool_call.get("rawInput"), dict) else {}
+        return auto_allow(intent, project)
+    kind = intent.kind
     if kind in FILE_KINDS:
-        paths = _paths(tool_call)
+        paths = _file_paths(intent)
         if not paths:
             return False
         if mode == "full":
             return all(_in_scope(p, project) for p in paths)
         if kind == "edit":
-            return auto_allow(tool_call, project)
+            return auto_allow(intent, project)
         return kind == "read" and all(_in_scope(p, project) for p in paths)
     if kind == "execute":
-        return mode == "full" or safe_command(raw.get("command"), project)
+        return mode == "full" or safe_command(intent.command, project)
     if kind in ("fetch", "think", "search"):
-        return mode == "full" or not any(isinstance(raw.get(k), str) and raw[k].startswith("/") and not _in_scope(raw[k], project)
-                                         for k in ("path", "dir_path", "file_path"))
+        return mode == "full" or not any(isinstance(p, str) and p.startswith("/") and not _in_scope(p, project)
+                                         for p in intent.paths or [])
     return mode == "full"
 
 

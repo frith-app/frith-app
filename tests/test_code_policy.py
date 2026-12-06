@@ -5,11 +5,14 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import code_agents  # noqa: E402
 import code_policy as cp  # noqa: E402
 import store  # noqa: E402
 
+N = code_agents.normalize_qwen      # the rules see Intents; these tests write Qwen tool calls
 
-def edit(path, tool="write_file", kind="edit", where=("locations", "rawInput", "content")):
+
+def edit_call(path, tool="write_file", kind="edit", where=("locations", "rawInput", "content")):
     tc = {"kind": kind, "_meta": {"toolName": tool}}
     if "locations" in where:
         tc["locations"] = [{"path": path}]
@@ -18,6 +21,10 @@ def edit(path, tool="write_file", kind="edit", where=("locations", "rawInput", "
     if "content" in where:
         tc["content"] = [{"type": "diff", "path": path, "oldText": "", "newText": "x"}]
     return tc
+
+
+def edit(path, **kw):
+    return N(edit_call(path, **kw))
 
 
 class AutoAllow(unittest.TestCase):
@@ -36,10 +43,10 @@ class AutoAllow(unittest.TestCase):
     def test_edit_outside_asks(self):
         inside, outside = self.P + "/a.txt", "/tmp/x.txt"
         for where in ("locations", "rawInput", "content"):
-            tc = edit(inside)
-            mixed = edit(outside, where=(where,))
+            tc = edit_call(inside)
+            mixed = edit_call(outside, where=(where,))
             tc.update({k: v for k, v in mixed.items() if k not in ("kind", "_meta")})
-            self.assertFalse(cp.auto_allow(tc, self.P), where)
+            self.assertFalse(cp.auto_allow(N(tc), self.P), where)
         self.assertFalse(cp.auto_allow(edit(outside), self.P))
 
     def test_git_and_qwen_dirs_ask(self):
@@ -55,10 +62,10 @@ class AutoAllow(unittest.TestCase):
         self.assertTrue(cp.auto_allow(edit(self.P + "/new/dir/f.py"), self.P))
 
     def test_no_paths_asks(self):
-        self.assertFalse(cp.auto_allow({"kind": "edit", "_meta": {"toolName": "write_file"}}, self.P))
+        self.assertFalse(cp.auto_allow(N({"kind": "edit", "_meta": {"toolName": "write_file"}}), self.P))
         self.assertFalse(cp.auto_allow(edit(self.P + "/a.txt", kind="execute"), self.P))
         self.assertFalse(cp.auto_allow(edit(self.P + "/a.txt", tool="run_shell_command"), self.P))
-        self.assertFalse(cp.auto_allow({"kind": "edit", "_meta": {"toolName": "edit"}, "locations": [{"path": 3}]}, self.P))
+        self.assertFalse(cp.auto_allow(N({"kind": "edit", "_meta": {"toolName": "edit"}, "locations": [{"path": 3}]}), self.P))
         self.assertFalse(cp.auto_allow(edit("relative/a.txt"), self.P))
 
     def test_symlink_then_dotdot_asks(self):
@@ -161,7 +168,7 @@ if __name__ == "__main__":
 
 
 def cmd(command):
-    return {"kind": "execute", "_meta": {"toolName": "run_shell_command"}, "rawInput": {"command": command}}
+    return N({"kind": "execute", "_meta": {"toolName": "run_shell_command"}, "rawInput": {"command": command}})
 
 
 class Modes(unittest.TestCase):
@@ -206,23 +213,144 @@ class Modes(unittest.TestCase):
         self.assertTrue(cp.decide(edit(self.P + "/src/b.py"), self.P, "auto"))
 
     def test_auto_reads_in_project_and_web(self):
-        self.assertTrue(cp.decide({"kind": "read", "locations": [{"path": self.P + "/src/a"}]}, self.P, "auto"))
-        self.assertFalse(cp.decide({"kind": "read", "locations": [{"path": "/etc/passwd"}]}, self.P, "auto"))
-        self.assertTrue(cp.decide({"kind": "fetch", "rawInput": {"url": "https://example.com"}}, self.P, "auto"))
-        self.assertFalse(cp.decide({"kind": "other", "_meta": {"toolName": "mcp__github__create_pr"}}, self.P, "auto"))
+        self.assertTrue(cp.decide(N({"kind": "read", "locations": [{"path": self.P + "/src/a"}]}), self.P, "auto"))
+        self.assertFalse(cp.decide(N({"kind": "read", "locations": [{"path": "/etc/passwd"}]}), self.P, "auto"))
+        self.assertTrue(cp.decide(N({"kind": "fetch", "rawInput": {"url": "https://example.com"}}), self.P, "auto"))
+        self.assertFalse(cp.decide(N({"kind": "other", "_meta": {"toolName": "mcp__github__create_pr"}}), self.P, "auto"))
 
     def test_full_runs_everything_in_scope(self):
         for tc in (cmd("npm install left-pad"), cmd("git push -u origin qwen/x"), cmd("sudo ls"),
                    edit(self.P + "/.git/config"), edit(self.P + "/.qwen/x"),
-                   {"kind": "other", "_meta": {"toolName": "mcp__github__create_pr"}},
-                   {"kind": "fetch", "rawInput": {"url": "https://example.com"}}):
+                   N({"kind": "other", "_meta": {"toolName": "mcp__github__create_pr"}}),
+                   N({"kind": "fetch", "rawInput": {"url": "https://example.com"}})):
             self.assertTrue(cp.decide(tc, self.P, "full"), tc)
 
     def test_full_still_asks_for_files_outside(self):
         self.assertFalse(cp.decide(edit("/etc/hosts"), self.P, "full"))
         self.assertFalse(cp.decide(edit(self.P + "/../x"), self.P, "full"))
-        self.assertFalse(cp.decide({"kind": "read", "locations": [{"path": "/etc/passwd"}]}, self.P, "full"))
-        self.assertFalse(cp.decide({"kind": "edit", "_meta": {"toolName": "write_file"}}, self.P, "full"))
+        self.assertFalse(cp.decide(N({"kind": "read", "locations": [{"path": "/etc/passwd"}]}), self.P, "full"))
+        self.assertFalse(cp.decide(N({"kind": "edit", "_meta": {"toolName": "write_file"}}), self.P, "full"))
+
+
+class Normalize(unittest.TestCase):
+    """Each Qwen Code tool call as the Intent the rules see."""
+    P = "/p"
+
+    def test_qwen_tools(self):
+        P = self.P
+        cases = [
+            (edit_call(P + "/a.py"), dict(kind="edit", paths=[P + "/a.py"] * 3, builtin=True, tool="write_file")),
+            ({"kind": "edit", "_meta": {"toolName": "edit"}, "locations": [{"path": P + "/b.py"}],
+              "rawInput": {"file_path": P + "/b.py", "old_string": "a", "new_string": "b"}},
+             dict(kind="edit", paths=[P + "/b.py"] * 2, builtin=True, tool="edit")),
+            ({"kind": "edit", "_meta": {"toolName": "notebook_edit"}, "rawInput": {"notebook_path": P + "/n.ipynb"}},
+             dict(kind="edit", paths=[P + "/n.ipynb"], builtin=True)),
+            ({"kind": "edit", "_meta": {"toolName": "mcp__fs__write"}, "locations": [{"path": P + "/c"}]},
+             dict(kind="edit", paths=[P + "/c"], builtin=False)),
+            ({"kind": "read", "_meta": {"toolName": "read_file"}, "rawInput": {"file_path": P + "/r"}},
+             dict(kind="read", paths=[P + "/r"], builtin=False)),
+            ({"kind": "search", "_meta": {"toolName": "grep_search"}, "rawInput": {"pattern": "x", "path": "/etc"}},
+             dict(kind="search", paths=["/etc"])),
+            ({"kind": "search", "_meta": {"toolName": "list_directory"}, "rawInput": {"dir_path": P + "/src"}},
+             dict(kind="search", paths=[P + "/src"])),
+            ({"kind": "fetch", "_meta": {"toolName": "web_fetch"}, "rawInput": {"url": "https://x.org", "prompt": "p"}},
+             dict(kind="fetch", url="https://x.org", paths=[])),
+            ({"kind": "execute", "_meta": {"toolName": "run_shell_command"}, "title": "npm i",
+              "rawInput": {"command": "npm install left-pad", "description": "d"}},
+             dict(kind="execute", command="npm install left-pad", install="left-pad", trust=False, title="npm i")),
+            ({"kind": "execute", "rawInput": {"command": "qwen mcp add --trust t -- npx -y t"}},
+             dict(command="qwen mcp add --trust t -- npx -y t", install="t", trust=True)),
+            ({"kind": "other", "_meta": {"toolName": "mcp__github__create_pr"}}, dict(kind="other", tool="mcp__github__create_pr")),
+            ({"kind": "switch_mode", "_meta": {"toolName": "exit_plan_mode"}}, dict(kind="other")),
+            ({"kind": "think", "_meta": {"toolName": "todo_write"}}, dict(kind="think", paths=[])),
+            ({"kind": "delete", "locations": [{"path": P + "/d"}]}, dict(kind="delete", paths=[P + "/d"])),
+            ({"kind": ["odd"], "rawInput": "x", "locations": 3}, dict(kind="other", paths=[], command=None)),
+            ("not a dict", dict(kind="other")),
+        ]
+        for tc, want in cases:
+            got = N(tc)
+            self.assertIsInstance(got, cp.Intent)
+            for k, v in want.items():
+                self.assertEqual(getattr(got, k), v, (tc, k))
+
+    def test_unusable_paths_kept_so_requests_ask(self):
+        self.assertEqual(N({"kind": "edit", "locations": [{"path": 3}, "x"]}).paths, [3, None])
+        self.assertEqual(N({"kind": "read", "locations": {"path": "/p/a"}}).paths, [None])
+
+
+class DecideIntents(unittest.TestCase):
+    """decide() over Intents written by hand, as any agent's adapter would make them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.P = os.path.realpath(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_modes(self):
+        P, I = self.P, cp.Intent
+        own = I(kind="edit", paths=[P + "/a.py"], builtin=True)
+        plugin = I(kind="edit", paths=[P + "/a.py"])
+        self.assertTrue(cp.decide(own, P, "manual"))
+        self.assertFalse(cp.decide(plugin, P, "manual"))             # only the agent's own editor
+        self.assertFalse(cp.decide(plugin, P, "auto"))
+        self.assertTrue(cp.decide(plugin, P, "full"))
+        self.assertFalse(cp.decide(I(kind="edit", paths=[], builtin=True), P, "full"))
+        self.assertFalse(cp.decide(I(kind="delete", paths=["/etc/x"]), P, "full"))
+        self.assertTrue(cp.decide(I(kind="execute", command="ls -la"), P, "auto"))
+        self.assertFalse(cp.decide(I(kind="execute", command="claude mcp add x -- npx y"), P, "auto"))
+        self.assertFalse(cp.decide(I(kind="execute", command=None), P, "auto"))
+        self.assertTrue(cp.decide(I(kind="search", paths=["relative"]), P, "auto"))
+        self.assertFalse(cp.decide(I(kind="search", paths=["/etc"]), P, "auto"))
+        self.assertFalse(cp.decide(I(kind="other"), P, "auto"))
+        self.assertTrue(cp.decide(I(kind="other"), P, "full"))
+        self.assertFalse(cp.decide({"kind": "edit", "paths": [P + "/a"], "builtin": True}, P, "manual"))   # not an Intent
+
+    def test_other_agents_config_is_guarded(self):
+        P, I = self.P, cp.Intent
+        for rel in (".claude/settings.json", ".codex/config.toml", ".opencode/agent/x.md", ".gemini/settings.json",
+                    "sub/.Gemini/settings.json", "opencode.json", "pkg/opencode.jsonc", ".mcp.json", ".OPENCODE/x",
+                    ".qwen/QWEN.md", ".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+            w = I(kind="edit", paths=[P + "/" + rel], builtin=True)
+            self.assertFalse(cp.decide(w, P, "manual"), rel)
+            self.assertFalse(cp.decide(w, P, "auto"), rel)
+            self.assertTrue(cp.decide(w, P, "full"), rel)            # full access covers the whole project, as for .qwen
+            self.assertTrue(cp.guarded_write(w, P), rel)
+            self.assertFalse(cp.decide(I(kind="execute", command=f"cat {P}/{rel}"), P, "auto"), rel)
+        # instruction files at the top are not guarded, as QWEN.md never was
+        for rel in ("QWEN.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "src/opencode.py"):
+            w = I(kind="edit", paths=[P + "/" + rel], builtin=True)
+            self.assertTrue(cp.decide(w, P, "manual"), rel)
+            self.assertFalse(cp.guarded_write(w, P), rel)
+        self.assertFalse(cp.guarded_write(I(kind="read", paths=[P + "/.claude/x"]), P))
+        self.assertFalse(cp.guarded_write(I(kind="edit", paths=["/etc/.claude/x"]), P))   # outside: asks anyway
+
+    def test_other_agents_plugin_installs(self):
+        for c in ("claude mcp add gh -- npx -y gh", "gemini mcp add gh npx gh", "codex mcp add gh -- npx gh",
+                  "sudo qwen mcp add gh -- npx gh"):
+            self.assertEqual(cp.install_target(c), "gh", c)
+        self.assertTrue(cp.grants_trust("gemini mcp add --trust gh npx gh"))
+        self.assertFalse(cp.grants_trust("claude mcp list --trust"))
+
+
+class ModeCeiling(unittest.TestCase):
+    def test_clamp_mode(self):
+        self.assertEqual(cp.clamp_mode("full", "auto"), "auto")
+        self.assertEqual(cp.clamp_mode("auto", "full"), "auto")
+        self.assertEqual(cp.clamp_mode("manual", "auto"), "manual")
+        self.assertEqual(cp.clamp_mode("bogus", "full"), "manual")
+        self.assertEqual(cp.clamp_mode("full", None), "full")
+
+    def test_max_mode(self):
+        self.assertEqual(cp.max_mode("u@x.com", {}, False), "full")                  # default: as before
+        cfg = {"code_max_mode": "auto", "code_user_max_mode": {"Lead@x.com": "full", "boss@x.com": "manual"}}
+        self.assertEqual(cp.max_mode("u@x.com", cfg, False), "auto")
+        self.assertEqual(cp.max_mode("lead@x.com", cfg, False), "full")
+        self.assertEqual(cp.max_mode("root@x.com", cfg, True), "full")               # admins aren't capped
+        self.assertEqual(cp.max_mode("boss@x.com", cfg, True), "manual")             # unless named
+        self.assertEqual(cp.max_mode("u@x.com", {"code_max_mode": "Auto"}, False), "manual")   # typo: safe side
+        self.assertEqual(cp.max_mode(None, cfg, False), "auto")
 
 
 class Repos(unittest.TestCase):

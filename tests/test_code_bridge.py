@@ -10,7 +10,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import code_agents  # noqa: E402
 import code_bridge as cb  # noqa: E402
+import code_policy  # noqa: E402
 
 TOKEN = "t0ken"
 OPTS = [{"kind": "allow_always", "name": "Allow All Edits", "optionId": "proceed_always"},
@@ -145,6 +147,10 @@ class Fake:
         self.srv.shutdown()
 
 
+def qwen(fake):
+    return code_agents.QwenAdapter(fake.base, TOKEN, retry=(0.05, 0.2))
+
+
 def wait_for(pred, timeout=3.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -170,8 +176,7 @@ class Bridge(unittest.TestCase):
         self.P = os.path.realpath(self.tmp.name)
         self.fake = Fake(self.P)
         self.installs = []
-        self.hub = cb.Hub(cb.Daemon(self.fake.base, TOKEN), on_install=lambda *a: self.installs.append(a),
-                          retry=(0.05, 0.2))
+        self.hub = cb.Hub(qwen(self.fake), on_install=lambda *a: self.installs.append(a))
         self.s = self.hub.open_new(self.P)
 
     def tearDown(self):
@@ -184,7 +189,8 @@ class Bridge(unittest.TestCase):
 
     def test_new_session_is_separate_thread(self):
         self.assertEqual(self.s.id, "s1")
-        self.assertEqual(self.s.client_id, "c1")
+        self.assertEqual(self.hub.adapter()._st("s1").client_id, "c1")
+        self.assertEqual(self.s.agent, "qwen")
         self.assertEqual(self.s.project, self.P)
 
     def test_votes_without_browser(self):
@@ -219,7 +225,7 @@ class Bridge(unittest.TestCase):
         self.fake.perm("r5", shell_call("ls"))
         self.assertTrue(wait_for(lambda: "r5" in self.s.pending))
         frames = self.s.since(0)
-        self.assertIn("permission_request", [f["type"] for f in frames])
+        self.assertIn("permission", [f["type"] for f in frames])
         self.fake.push("permission_resolved", {"requestId": "r5", "outcome": {"outcome": "selected", "optionId": "cancel"}})
         self.assertTrue(wait_for(lambda: "r5" not in self.s.pending))
 
@@ -230,14 +236,14 @@ class Bridge(unittest.TestCase):
                                                                              "toolCallId": f"t{i}"}})
         self.assertTrue(wait_for(lambda: len(self.s.frames) >= 6))
         time.sleep(0.2)
-        ids = [f["id"] for f in self.s.frames if "id" in f]
-        self.assertEqual(ids, [1, 2, 3, 4, 5, 6])
+        ids = [f["id"] for f in self.s.frames if f["type"] == "tool"]
+        self.assertEqual(ids, ["t0", "t1", "t2", "t3", "t4", "t5"])      # none lost, none twice
         self.assertEqual(self.fake.connects[:2], [0, 3])
 
     def test_install_logged(self):
         self.fake.perm("r6", shell_call("npm install foo"))
         self.assertTrue(wait_for(lambda: "r6" in self.s.pending))
-        req = [f for f in self.s.frames if f["type"] == "permission_request"][0]
+        req = [f for f in self.s.frames if f["type"] == "permission"][0]
         self.assertEqual(req["install"], "foo")
         self.hub.answer("s1", "r6", True, "me@x")
         self.fake.push("permission_resolved", {"requestId": "r6", "outcome": {"outcome": "selected",
@@ -274,9 +280,9 @@ class Bridge(unittest.TestCase):
         self.assertGreater(s2.frames[0]["n"], old_n)
 
     def test_gone_session_ends(self):
-        s = self.hub._start("nope-session", self.P, None)
+        s = self.hub._start(self.hub.adapter(), "nope-session", self.P)
         self.assertTrue(wait_for(lambda: not s.alive))
-        self.assertIn("session_ended", [f["type"] for f in s.frames])
+        self.assertIn("session_end", [f["type"] for f in s.frames])
 
     def test_concurrent_open_loads_once(self):
         self.s.alive = False
@@ -304,7 +310,7 @@ class Bridge(unittest.TestCase):
               "content": [{"type": "diff", "path": "/tmp/x.txt", "oldText": old, "newText": new}]}
         self.fake.perm("r8", tc)
         self.assertTrue(wait_for(lambda: "r8" in self.s.pending))
-        req = [f for f in self.s.frames if f["type"] == "permission_request"][-1]
+        req = [f for f in self.s.frames if f["type"] == "permission"][-1]
         self.assertIn("+line 250 CHANGED", req["diff"])
         self.assertIn("-line 250", req["diff"])
         self.assertNotIn("line 10\n", req["diff"])
@@ -396,6 +402,23 @@ class Settings(Bridge):
             self.hub.prompt("s1", "x", ["never-uploaded.pdf"])
         self.hub.prompt("s1", "", ["notes.txt"])     # a file alone is a message too
 
+    def test_ceiling_clamps_every_way_in(self):
+        self.hub.ceiling = lambda sid: "auto"
+        self.assertEqual(self.hub.set_prefs("s1", {"mode": "full"})["mode"], "auto")
+        self.hub.prefs.put("s1", {"mode": "full"})          # saved before the cap
+        self.assertEqual(self.hub._load("s1", self.P).prefs["mode"], "auto")
+        self.hub.close_all()
+        self.assertEqual(self.hub.open_new(self.P, {"mode": "full"}, ceiling="manual").prefs["mode"], "manual")
+        self.assertEqual(cb.clean_prefs({"mode": "full"}, ceiling="auto")["mode"], "auto")
+        self.assertEqual(cb.clean_prefs({"mode": "manual"}, ceiling="auto")["mode"], "manual")
+
+    def test_clamped_session_does_not_run_commands_by_itself(self):
+        self.hub.ceiling = lambda sid: "manual"
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.fake.perm("r1", shell_call("npm install left-pad"))
+        self.assertTrue(wait_for(lambda: "r1" in self.s.pending))
+        self.assertEqual(self.fake.votes, [])
+
 
 class Reopen(unittest.TestCase):
     def test_open_seeds_history(self):
@@ -414,13 +437,13 @@ class Reopen(unittest.TestCase):
             ], "liveJournal": [
                 env(49, "permission_request", {"requestId": "r10", "toolCall": shell_call("make"), "options": OPTS}),
             ]}
-            hub = cb.Hub(cb.Daemon(fake.base, TOKEN), retry=(0.05, 0.2))
+            hub = cb.Hub(qwen(fake))
             try:
                 s = hub.open("s1", P)
-                self.assertEqual(s.client_id, "c2")
-                self.assertIn("user_message_chunk", json.dumps([f.get("data") for f in s.frames]))
+                self.assertEqual(hub.adapter()._st("s1").client_id, "c2")
+                self.assertIn({"type": "user_chunk", "text": "hi"}, [{k: f[k] for k in ("type", "text") if k in f} for f in s.frames])
                 self.assertEqual(list(s.pending), ["r10"])
-                autos = [f.get("requestId") for f in s.frames if f["type"] == "auto_approved"]
+                autos = [f.get("rid") for f in s.frames if f["type"] == "auto_approved"]
                 self.assertEqual(autos, ["r11"])
                 self.assertTrue(wait_for(lambda: fake.connects))
                 self.assertEqual(fake.connects[0], 50)
@@ -439,8 +462,7 @@ class ActivityReports(unittest.TestCase):
         self.P = os.path.realpath(self.tmp.name)
         self.fake = Fake(self.P)
         self.reports = []
-        self.hub = cb.Hub(cb.Daemon(self.fake.base, TOKEN), retry=(0.05, 0.2),
-                          on_activity=lambda s, st, d: self.reports.append((st, (d or {}).get("text"))))
+        self.hub = cb.Hub(qwen(self.fake), on_activity=lambda s, st, d: self.reports.append((st, (d or {}).get("text"))))
         self.s = self.hub.open_new(self.P)
 
     def tearDown(self):
@@ -501,7 +523,7 @@ class ActivityReports(unittest.TestCase):
                 env(5, "permission_request", {"requestId": "r7", "toolCall": shell_call("make"), "options": OPTS}),
             ]}
             got = []
-            hub = cb.Hub(cb.Daemon(fake.base, TOKEN), retry=(0.05, 0.2), on_activity=lambda s, st, d: got.append(st))
+            hub = cb.Hub(qwen(fake), on_activity=lambda s, st, d: got.append(st))
             try:
                 hub.open("s1", P)
                 self.assertEqual(got, ["waiting"])      # still waiting after a restart; the old turn isn't news
@@ -514,33 +536,184 @@ class ActivityReports(unittest.TestCase):
 
 class Compaction(unittest.TestCase):
     def test_chunks_merge_without_losing_text(self):
-        s = cb.Session("s", "/p", None, cap=100)
+        s = cb.Session("s", "/p", "qwen", cap=100)
         for i in range(300):
-            s.add({"type": "session_update", "data": {"update": {"sessionUpdate": "agent_message_chunk",
-                                                                 "content": {"type": "text", "text": str(i % 10)}}}})
+            s.add({"type": "message_chunk", "text": str(i % 10)})
         self.assertLessEqual(len(s.frames), 100)
-        text = "".join(f["data"]["update"]["content"]["text"] for f in s.since(0))
+        text = "".join(f["text"] for f in s.since(0))
         self.assertEqual(text, "".join(str(i % 10) for i in range(300)))
         ns = [f["n"] for f in s.frames]
         self.assertEqual(ns, sorted(ns))
         self.assertEqual(s.frames[-1]["n"], 300)
 
     def test_other_frames_trimmed_with_marker(self):
-        s = cb.Session("s", "/p", None, cap=100)
+        s = cb.Session("s", "/p", "qwen", cap=100)
         for i in range(300):
-            s.add({"type": "session_update", "data": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": str(i)}}})
+            s.add({"type": "tool", "id": str(i), "status": "in_progress"})
         self.assertLessEqual(len(s.frames), 100)
         self.assertEqual(s.frames[0]["type"], "history_trimmed")
-        self.assertEqual(s.frames[-1]["data"]["update"]["toolCallId"], "299")
+        self.assertEqual(s.frames[-1]["id"], "299")
 
 
 class DaemonDown(unittest.TestCase):
     def test_closed_port_raises_quickly(self):
-        d = cb.Daemon("http://127.0.0.1:9", TOKEN)
+        d = code_agents.QwenHTTP("http://127.0.0.1:9", TOKEN)
         t = time.time()
         with self.assertRaises(cb.DaemonDown):
             d.call("GET", "/health")
         self.assertLess(time.time() - t, 5)
+
+
+class FakeAgent:
+    """Not Qwen: an in-memory adapter speaking only the interface in code_agents.py."""
+    name, label = "fake", "Fake agent"
+    capabilities = {"resume": False, "list": False, "delete": True, "models": False, "images": False, "options": {}}
+
+    def __init__(self):
+        self.q, self.cond = [], threading.Condition()
+        self.prompts, self.answers, self.cancels = [], [], []
+
+    def push(self, *frames):
+        with self.cond:
+            self.q.extend(frames)
+            self.cond.notify_all()
+
+    def open(self, project, prefs=None):
+        return "fake-0001", project
+
+    def load(self, sid, project):
+        return [], project
+
+    def prompt(self, sid, blocks):
+        self.prompts.append((sid, blocks))
+        return {}
+
+    def cancel(self, sid):
+        self.cancels.append(sid)
+        return True
+
+    def delete(self, sid, project):
+        return True
+
+    def answer(self, sid, rid, allow):
+        self.answers.append((sid, rid, allow))
+        return True
+
+    def normalize(self, raw):
+        return code_policy.Intent(kind="execute", command=raw.get("cmd"), title=raw.get("cmd"),
+                                  install=code_policy.install_target(raw.get("cmd")))
+
+    def events(self, sid, stopped):
+        while not stopped():
+            with self.cond:
+                if not self.q:
+                    self.cond.wait(0.05)
+                    continue
+                f = self.q.pop(0)
+            yield f
+            if f["type"] == "session_end":
+                return
+
+
+class AnyAgent(unittest.TestCase):
+    """The Hub drives an agent only through the adapter interface: prompt -> tool -> permission -> answer -> turn_end."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.P = os.path.realpath(self.tmp.name)
+        self.agent = FakeAgent()
+        self.reports, self.installs = [], []
+        self.hub = cb.Hub({"fake": self.agent}, on_install=lambda *a: self.installs.append(a),
+                          on_activity=lambda s, st, d: self.reports.append((st, (d or {}).get("text"))))
+
+    def tearDown(self):
+        self.hub.close_all()
+        self.tmp.cleanup()
+
+    def test_end_to_end(self):
+        s = self.hub.open_new(self.P)
+        self.assertEqual((s.id, s.agent), ("fake-0001", "fake"))
+        self.hub.prompt(s.id, "build it")
+        self.assertEqual(self.agent.prompts, [("fake-0001", [{"type": "text", "text": "build it"}])])
+        intent = self.agent.normalize({"cmd": "make"})
+        self.agent.push({"type": "message_chunk", "text": "Running make."},
+                        {"type": "tool", "id": "t1", "kind": "execute", "title": "make", "command": "make", "status": "pending"},
+                        {"type": "permission", "rid": "r1", "tool": {"type": "tool", "id": "t1", "kind": "execute"}, "intent": intent})
+        self.assertTrue(wait_for(lambda: "r1" in s.pending))
+        self.assertEqual(self.reports[-1], ("waiting", "Wants to run: make"))
+        perm = [f for f in s.frames if f["type"] == "permission"][0]
+        self.assertEqual(perm["intent"]["command"], "make")       # stored as plain data for the page
+        self.assertEqual(self.agent.answers, [])                  # manual mode: a command asks
+        self.assertTrue(self.hub.answer(s.id, "r1", True, "me@x"))
+        self.assertEqual(self.agent.answers, [("fake-0001", "r1", True)])
+        self.agent.push({"type": "resolved", "rid": "r1", "allowed": True},
+                        {"type": "tool", "id": "t1", "status": "completed", "content": [{"type": "text", "text": "ok"}]},
+                        {"type": "message_chunk", "text": "Built."},
+                        {"type": "turn_end", "reason": "complete", "stop_reason": "end_turn"})
+        self.assertTrue(wait_for(lambda: not s.busy))
+        self.assertEqual([r[0] for r in self.reports], ["running", "waiting", "running", "done"])
+        self.assertEqual(self.reports[-1][1], "Running make.Built.")    # the reply since the prompt
+        self.assertEqual([f["type"] for f in s.frames],
+                         ["busy", "message_chunk", "tool", "permission", "answered", "resolved", "tool", "message_chunk", "turn_end"])
+        self.assertFalse(self.hub.answer(s.id, "r1", True, "me@x"))   # once only
+
+    def test_mode_and_capabilities(self):
+        s = self.hub.open_new(self.P, {"mode": "auto", "effort": "low", "unfiltered": True})
+        self.assertEqual(s.applied, {})          # no models or options: nothing sent
+        self.agent.push({"type": "permission", "rid": "r2", "intent": self.agent.normalize({"cmd": "npm install x"})},
+                        {"type": "permission", "rid": "r3", "intent": self.agent.normalize({"cmd": "ls"})})
+        self.assertTrue(wait_for(lambda: ("fake-0001", "r3", True) in self.agent.answers))
+        self.assertEqual(list(s.pending), ["r2"])                 # installs still ask in auto
+        self.agent.push({"type": "resolved", "rid": "r2", "allowed": False})
+        self.assertTrue(wait_for(lambda: self.installs))
+        self.assertEqual(self.installs, [("fake-0001", "npm install x", "x", "rejected")])
+        self.assertTrue(self.hub.cancel(s.id))
+        self.agent.push({"type": "session_end"})
+        self.assertTrue(wait_for(lambda: not s.alive))
+        with self.assertRaises(RuntimeError):
+            self.hub.open_new(self.P, agent="qwen")               # not set up in this hub
+
+
+class QwenFrames(unittest.TestCase):
+    """What the Qwen adapter makes of qwen serve's envelopes."""
+
+    def conv(self, *envs):
+        a = code_agents.QwenAdapter("http://127.0.0.1:9", TOKEN)
+        live = a._begin("s1", "c1")
+        return [f for e in envs for f in a._convert(live, e)]
+
+    def test_resolved_says_allowed(self):
+        req = {"type": "permission_request", "data": {"requestId": "r", "toolCall": shell_call("ls"), "options": OPTS}}
+        res = lambda opt: {"type": "permission_resolved", "data": {"requestId": "r", "outcome": {"optionId": opt}}}  # noqa: E731
+        self.assertEqual(self.conv(req, res("proceed_once"))[-1], {"type": "resolved", "rid": "r", "allowed": True})
+        self.assertEqual(self.conv(req, res("cancel"))[-1]["allowed"], False)
+        self.assertEqual(self.conv(res("proceed_always"))[-1]["allowed"], True)   # options not seen: by the id
+        self.assertEqual(self.conv(res(None))[-1]["allowed"], False)
+
+    def test_tool_frames(self):
+        up = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "kind": "execute", "title": "ls",
+              "rawInput": {"command": "ls", "description": "list"},
+              "content": [{"type": "content", "content": {"type": "text", "text": "a\nb"}}, {"type": "terminal", "terminalId": "x"}],
+              "_meta": {"toolName": "run_shell_command", "toolLifecycle": {"phase": "ended", "executionStatus": "error"}}}
+        f = self.conv({"type": "session_update", "data": {"update": up}})[0]
+        self.assertEqual(f, {"type": "tool", "id": "t", "kind": "execute", "title": "ls", "name": "run_shell_command",
+                             "command": "ls", "description": "list", "content": [{"type": "text", "text": "a\nb"}],
+                             "status": "failed"})
+        e = self.conv({"type": "session_update", "data": {"update": dict(edit_call("/p/a.txt"), sessionUpdate="tool_call", toolCallId="e", status="in_progress")}})[0]
+        self.assertEqual((e["path"], e["locations"], e["status"]), ("/p/a.txt", [{"path": "/p/a.txt", "line": None}], "in_progress"))
+
+    def test_turns_and_chunks(self):
+        got = self.conv({"type": "turn_error", "data": {"error": {"message": "boom"}}},
+                        {"type": "turn_complete", "data": {"stopReason": "max_tokens"}},
+                        {"type": "pending_prompt_started", "data": {}}, {"type": "session_died", "data": {}},
+                        {"type": "session_update", "data": {"update": {"sessionUpdate": "user_message_chunk",
+                                                                       "content": {"type": "image", "mimeType": "image/png", "attachmentId": "p.png"}}}},
+                        {"type": "session_update", "data": {"update": {"sessionUpdate": "available_commands_update"}}},
+                        {"type": "client_joined", "data": {}})
+        self.assertEqual(got, [{"type": "turn_end", "reason": "error", "error": "boom"},
+                               {"type": "turn_end", "reason": "complete", "stop_reason": "max_tokens"},
+                               {"type": "turn_start"}, {"type": "session_end"},
+                               {"type": "user_chunk", "text": "", "file": {"name": "p.png", "image": True}}])
 
 
 if __name__ == "__main__":

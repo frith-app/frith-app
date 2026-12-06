@@ -43,14 +43,20 @@ API (all JSON):
   GET  /api/img?u=URL&w=N              remote image through the server (checked, cached, resized)
   GET|POST /api/profiles/<p>/memories  a profile's memories; POST {"text"} adds one
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
+  GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
+  GET  /api/profiles/<p>/proposals     one profile's waiting suggestions {"proposals", "count"}
+  POST /api/proposals/<id>/approve     {"text"?: edited words} does it (memory limits apply); /dismiss sets it aside
   POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev", "profile"}
                                        saves the chat, builds the model input on the server, and writes
-                                       the finished reply back into the stored chat
+                                       the finished reply back into the stored chat. A chat's memory
+                                       and skills are frozen on its first turn (chat "ctx", kept by the
+                                       server); "refresh_ctx": true takes them afresh
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
   GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see notify.py
   /api/connectors/*                    MCP servers, skills and plugins of the account: see connectors.py
+  /api/import/*                        bring chats, notes, skills and servers in from another app: see importer.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
         {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
@@ -64,6 +70,7 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import socket
 import sys
 import threading
@@ -80,13 +87,14 @@ import store  # noqa: E402
 import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
-import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
+import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
 import api_keys  # noqa: E402  (per-account model API keys)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
+import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -299,6 +307,8 @@ class AccessVerifier:
 
 CONN = connectors.Connectors(STORE, DATA_DIR, CFG, lambda email: telemetry.is_admin(email, CFG), site_icon, NOTIFY)
 
+IMPORTER = importer.Importer(STORE, CONN, DATA_DIR, lambda email: telemetry.is_admin(email, CFG), ingest=media.ingest)
+
 VERIFIER = None
 if CFG.get("cf_team_domain") and CFG.get("cf_aud"):
     VERIFIER = AccessVerifier(CFG["cf_team_domain"], CFG["cf_aud"])
@@ -346,14 +356,77 @@ def ensure_settings(owner):
     return STORE.put_settings(owner, patch) if patch else settings
 
 
+def public_proposal(p):
+    """A proposal as the page sees it (store.Store._proposal without the owner). An imported skill's
+    instructions are sent as a preview, and its extra files by name only."""
+    out = {k: v for k, v in p.items() if k != "owner"}
+    pl = out.get("payload")
+    if out.get("kind") == "skill" and isinstance(pl, dict):
+        body = str(pl.get("body") or "")
+        out["payload"] = {**pl, "body": body[:4000], "body_chars": len(body), "files": sorted(pl.get("files") or {})}
+    return out
+
+
+def mark_proposal_step(owner, p, status):
+    """Writes the user's answer ("approved" | "dismissed") into the remember/forget step of the reply that
+    offered it, so its line says what was kept (the edited words, if the user changed them), in any version
+    of the chat. Returns the saved chat, or None if that step isn't there any more."""
+    if not p or not p.get("source_chat"):
+        return None
+    found = []
+
+    def walk(o):
+        if isinstance(o, list):
+            for x in o:
+                walk(x)
+        elif isinstance(o, dict):
+            for st in o.get("steps") if isinstance(o.get("steps"), list) else []:
+                if isinstance(st, dict) and isinstance(st.get("proposal"), dict) and st["proposal"].get("id") == p["id"]:
+                    st["decided"] = status
+                    if status == "approved" and p.get("text"):
+                        st["summary"] = p["text"]
+                    found.append(st)
+            for k, v in o.items():
+                if k != "steps" and isinstance(v, (list, dict)):
+                    walk(v)
+
+    def apply(doc):
+        walk(doc.get("messages"))
+        return bool(found)
+    try:
+        doc = STORE.update_chat(owner, p["source_chat"], apply)
+    except ValueError:   # the chat is too large to save again
+        return None
+    return doc if found else None
+
+
 # ---------------------------------------------------------------- prompt + model input
 def _clean(s, limit):
     return re.sub(r"\s+\n", "\n", str(s or "")).strip()[:limit]
 
 
-def system_prompt(web, settings, has_docs=False, profile=None, memories=None, knowledge="", owner=None):
+def chat_context(owner, chat, prof, refresh=False):
+    """The chat's frozen memory and skills blocks for its system prompt: taken on its first turn and
+    kept in chat["ctx"], so a remember/forget or a skill switched on or off doesn't change the prompt
+    of chats already under way (which would make the model server read each of them again from the
+    start). New chats, a different profile, memory switched on/off, or refresh take a new one."""
+    ctx = chat.get("ctx")
+    memory_on = bool(prof.get("memory"))
+    if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] \
+            or not isinstance(ctx.get("skills"), str) or not isinstance(ctx.get("memory"), (str, type(None))) \
+            or (ctx.get("memory") is not None) != memory_on:
+        mems = STORE.list_memories(owner, prof["id"]) if memory_on else None
+        ctx = {"profile": prof["id"], "at": round(time.time() * 1000),
+               "memory": profiles.memory_prompt(prof, mems) if memory_on else None,
+               "skills": CONN.system_prompt(owner) if owner and CONN else ""}
+        chat["ctx"] = ctx
+    return ctx
+
+
+def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowledge="", owner=None):
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
-    model server can reuse its cache of the conversation. The time goes on each user message."""
+    model server can reuse its cache of the conversation. The time goes on each user message.
+    ctx is the chat's frozen memory and skills blocks (chat_context)."""
     p = (f"You are Frith, a helpful multimodal assistant running on the user's own Mac. "
          f"The model behind you is {CFG['model_name']}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
@@ -382,10 +455,8 @@ def system_prompt(web, settings, has_docs=False, profile=None, memories=None, kn
         p += f"\n\nThe user's name is {name}."
     p += profiles.profile_prompt(profile or profiles.active(settings))
     p += knowledge
-    if memories is not None:
-        p += profiles.memory_prompt(profile, memories)
-    if owner and CONN:
-        p += CONN.system_prompt(owner)
+    if ctx:
+        p += (ctx.get("memory") or "") + (ctx.get("skills") or "")
     return p + profiles.date_line()
 
 
@@ -437,8 +508,9 @@ def _fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
-def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
-    """Turns a stored chat (messages before index `upto`) into the model's message list."""
+def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=False):
+    """Turns a stored chat (messages before index `upto`) into the model's message list.
+    Takes the chat's context snapshot (chat["ctx"]) if it has none yet, or refresh_ctx asks."""
     msgs = chat["messages"][:upto]
     # newest images first get a place in the budget
     image_budget = MAX_HISTORY_IMAGES
@@ -516,36 +588,93 @@ def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
     prof = prof or profiles.for_chat(settings, chat, upto)
     knowledge = knowledge_prompt(owner, prof)
     has_docs = has_docs or bool(knowledge)
-    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, memories, knowledge, owner)})
+    ctx = chat_context(owner, chat, prof, refresh_ctx)
+    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner)})
     return out, has_docs
+
+
+# The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
+# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
+# the search index walks the same branches.
+_branch_lists = store.branch_lists
+iter_messages = store.iter_messages   # every message, including those in hidden branch tails
+
+
+def find_message(messages, msg_id, role=None):
+    """The message with this id, wherever it is: on screen, or in a branch the user switched away
+    from (so a reply that finishes after a switch is written into its own message, not lost)."""
+    if not msg_id:
+        return None
+    return next((m for m in iter_messages(messages)
+                 if m.get("id") == msg_id and (role is None or m.get("role") == role)), None)
 
 
 def protect_replies(owner, doc, keep_streaming=None):
     """A client copy may hold an out-of-date version of a reply the server already finished
     (or is writing). The server's copy of those messages wins. Placeholders with no job are
-    closed so no device shows them as still being written."""
+    closed so no device shows them as still being written. This holds in hidden branch tails
+    too, where a reply may finish after the user switched to another version of a message."""
     cur = STORE.get_chat(owner, doc.get("id")) if isinstance(doc.get("id"), str) else None
-    stored = {m.get("id"): m for m in (cur or {}).get("messages", []) if isinstance(m, dict)}
-    out = []
-    for m in doc.get("messages") or []:
-        if not isinstance(m, dict):
-            continue
-        s = stored.get(m.get("id"))
-        if s and s.get("role") == "assistant" and s.get("jobId") and m.get("streaming") \
-                and m.get("jobId") in (None, s.get("jobId")) and m.get("id") != keep_streaming:
-            job = get_job(s["jobId"])
-            if not s.get("streaming") or (job and not job.done):
-                m = s
-        elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
-            m = {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
-        elif s and s.get("role") == "user" and m.get("role") == "user" and "at" in s and "at" not in m \
-                and m.get("text") == s.get("text"):
-            m = {**m, "at": s["at"]}
-        out.append(m)
-    doc["messages"] = out
+    stored = {m.get("id"): m for m in iter_messages((cur or {}).get("messages", []))}
+    if not isinstance(doc.get("messages"), list):
+        doc["messages"] = []
+    for lst in _branch_lists(doc["messages"]):
+        lst[:] = [_protect_one(m, stored.get(m.get("id")), keep_streaming) for m in lst if isinstance(m, dict)]
     if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
         doc["profile"] = cur["profile"]
+    # the context snapshot is the server's: a client can neither drop nor forge it
+    doc.pop("ctx", None)
+    if cur and isinstance(cur.get("ctx"), dict):
+        doc["ctx"] = cur["ctx"]
+    # so is the one-line gist written with the title (searched by search_chat)
+    doc.pop("gist", None)
+    if cur and isinstance(cur.get("gist"), str):
+        doc["gist"] = cur["gist"]
     return doc
+
+
+def _protect_one(m, s, keep_streaming):
+    """protect_replies for one client message m, given the stored message s with its id (or None)."""
+    if s and s.get("role") == "assistant" and s.get("jobId") and m.get("streaming") \
+            and m.get("jobId") in (None, s.get("jobId")) and m.get("id") != keep_streaming:
+        job = get_job(s["jobId"])
+        if not s.get("streaming") or (job and not job.done):
+            return s
+    elif m.get("streaming") and not m.get("jobId") and m.get("id") != keep_streaming:
+        return {**m, "streaming": False, "error": m.get("error") or "This reply didn't start. Regenerate to try again."}
+    elif s and s.get("role") == "user" and m.get("role") == "user":
+        return _keep_send_times(m, s)
+    return m
+
+
+def _keep_send_times(m, s):
+    """The server stamps a user message's send time ("at"); a client copy that lacks it gets it back,
+    for the version on screen and for earlier versions of an edited message (m["alts"]), matched
+    by version number and text."""
+    known = {s.get("n") or 1: s}
+    known.update((a.get("n"), a) for a in s.get("alts") or [] if isinstance(a, dict))
+
+    def stamp(v, n, fallback=None):
+        for k in (known.get(n), fallback):
+            if isinstance(k, dict) and "at" in k and k.get("text") == v.get("text"):
+                return k["at"]
+        return None
+    at = stamp(m, m.get("n") or 1, s) if "at" not in m else None
+    alts = m.get("alts")
+    fixed = None
+    if isinstance(alts, list):
+        fixed = [{**a, "at": t} if isinstance(a, dict) and "at" not in a and (t := stamp(a, a.get("n"))) is not None
+                 else a for a in alts]
+        if all(x is y for x, y in zip(fixed, alts)):
+            fixed = None
+    if at is None and fixed is None:
+        return m
+    m = {**m}
+    if at is not None:
+        m["at"] = at
+    if fixed is not None:
+        m["alts"] = fixed
+    return m
 
 
 def fold_events(events):
@@ -588,33 +717,56 @@ def record_usage(account, source, reply, ref=None):
         TELE.usage(account, source, MODEL_ID, *tok, ref=ref)
 
 
+TITLE_PROMPT = ("You name chat conversations and sum them up. Reply with exactly two lines and nothing else:\n"
+                "Title: a title of 2 to 6 words in the language of the conversation, no quotes, no emoji, "
+                "no full stop\n"
+                "Gist: one sentence of at most 25 words, in the same language, saying what the user wanted "
+                "and what came of it")
+
+
+def parse_title(raw):
+    """(title, gist) from the model's two lines. A reply without the labels is taken as a bare title."""
+    raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
+    clean = lambda s, n: s.strip().strip('"“”\'*#').strip()[:n]  # noqa: E731
+    title = gist = ""
+    for line in raw.splitlines():
+        m = re.match(r"^\W*(title|gist)\W*[:：]\s*(.*)$", line.strip(), re.I)
+        if m and m.group(1).lower() == "title" and not title:
+            title = clean(m.group(2), 80)
+        elif m and m.group(1).lower() == "gist" and not gist:
+            gist = clean(m.group(2), 300)
+    if not title and raw and not re.match(r"^\W*gist\W*[:：]", raw, re.I):
+        title = clean(raw.splitlines()[0], 80)
+    return title or None, gist or None
+
+
 def make_title(chat, account=None):
-    """A short title for a new chat, written by the model (no thinking, a few tokens)."""
+    """A short title for a new chat and a one-line gist of it, written by the model in one call (no
+    thinking, a few dozen tokens) once the first reply is in. Returns (title, gist); either may be None."""
     first = next((m for m in chat["messages"] if m.get("role") == "user"), None)
     if not first:
-        return None
+        return None, None
     text = (first.get("text") or "").strip()[:1500]
     names = ", ".join(str(f.get("name")) for f in first.get("files") or [])
     if names:
         text += f"\n(attached: {names})"
     if not text:
-        return None
+        return None, None
+    reply = next((m.get("content") for m in chat["messages"] if m.get("role") == "assistant"
+                  and isinstance(m.get("content"), str) and m["content"].strip()), "")
+    convo = f"User:\n{text}" + (f"\n\nAssistant:\n{reply.strip()[:1200]}" if reply else "")
     try:
         st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.3, "reasoning_effort": "off",
+            "model": MODEL_ID, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
             "messages": [
-                {"role": "system", "content": "You write titles for chat conversations. Reply with a title of "
-                                              "2 to 6 words in the language of the message. No quotes, no "
-                                              "emoji, no full stop."},
-                {"role": "user", "content": f"Title for a conversation that starts with:\n\n{text}"}]},
+                {"role": "system", "content": TITLE_PROMPT},
+                {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
             timeout=60)
-        title = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
         record_usage(account, "title", r)
     except Exception:
-        return None
-    title = re.sub(r"<think>.*?</think>", "", title, flags=re.S).strip().strip('"“”\'*#').strip()
-    title = title.splitlines()[0][:80] if title else ""
-    return title or None
+        return None, None
+    return parse_title(raw)
 
 
 def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
@@ -790,7 +942,12 @@ class Job:
                     elif name == "read_file":
                         text, ui = self._read_file(args)
                     elif name in profiles.TOOL_NAMES and memory:
-                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args)
+                        # web pages or apps read earlier in this reply may have planted the request
+                        outside = any(connectors.tool_kind(n) or n in self.app_names for n in self.tools_used[:-1])
+                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
+                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account),
+                                                     review=bool(profile.get("review")), flagged=outside,
+                                                     msg_id=self.msg_id)
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
@@ -881,17 +1038,23 @@ class Job:
         NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
 
     def _store_title(self, chat):
-        """Names a new chat once its first reply is written (after, so it never delays the reply)."""
-        title = make_title(chat, self.account)
-        if not title:
+        """Names a new chat, and notes its gist for search_chat, once its first reply is written (after,
+        so it never delays the reply). The same model call writes both."""
+        stored = STORE.get_chat(self.account, self.chat_id) if self.chat_id else None
+        title, gist = make_title(stored or chat, self.account)
+        if not title and not gist:
             return
 
         def apply(doc):
-            if not doc.get("autoTitle"):
-                return False
-            doc["title"] = title
-            doc.pop("autoTitle", None)
-            return True
+            changed = False
+            if title and doc.get("autoTitle"):   # not if the user renamed it meanwhile
+                doc["title"] = title
+                doc.pop("autoTitle", None)
+                changed = True
+            if gist and not doc.get("gist"):
+                doc["gist"] = gist
+                changed = True
+            return changed
         try:
             STORE.update_chat(self.account, self.chat_id, apply)
         except Exception as e:
@@ -935,17 +1098,16 @@ class Job:
         fields = fold_events(self.events + [final_ev])
         fields["jobId"] = self.id
         def apply(doc):
-            for m in doc["messages"]:
-                if m.get("id") == self.msg_id and m.get("role") == "assistant":
-                    if m.get("jobId") not in (None, self.id):
-                        return False  # a newer reply has taken this message over
-                    for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
-                        m.pop(k, None)
-                    m.update(fields)
-                    m.pop("reconnecting", None)
-                    m.pop("thinkingLive", None)
-                    return True
-            return False
+            # found on screen or in a branch the user switched away from while it was being written
+            m = find_message(doc.get("messages"), self.msg_id, role="assistant")
+            if m is None or m.get("jobId") not in (None, self.id):
+                return False  # gone, or a newer reply has taken this message over
+            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
+                m.pop(k, None)
+            m.update(fields)
+            m.pop("reconnecting", None)
+            m.pop("thinkingLive", None)
+            return True
         try:
             doc = STORE.update_chat(self.account, self.chat_id, apply)
             return doc["rev"] if doc else None
@@ -1295,6 +1457,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if CONN.handle(self, "GET", path, q, email, owner, self._json_body):
             return
+        if IMPORTER.handle(self, "GET", path, email, owner, self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/api-key":
@@ -1304,6 +1468,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+        if path == "/api/proposals":
+            counts = STORE.count_proposals(owner)
+            return self._json(200, {"proposals": [public_proposal(p) for p in STORE.list_proposals(owner)],
+                                    "counts": counts, "total": sum(counts.values())})
+        m = re.match(r"^/api/profiles/([\w-]+)/proposals$", path)
+        if m:
+            ps = [public_proposal(p) for p in STORE.list_proposals(owner, m.group(1))]
+            return self._json(200, {"proposals": ps, "count": len(ps)})
         if path == "/api/chats":
             return self._json(200, {"chats": STORE.list_chats(owner)})
         if path == "/api/export":
@@ -1357,6 +1529,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if CONN.handle(self, "POST", path, {}, email, owner, self._json_body):
             return
+        if IMPORTER.handle(self, "POST", path, email, owner, self._json_body):
+            return
         if path == "/api/jobs":
             return self._start(email, owner)
         if path == "/api/api-key":
@@ -1375,6 +1549,9 @@ class Handler(BaseHTTPRequestHandler):
                                                         if isinstance(body, dict) else None))
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
+        m = re.match(r"^/api/proposals/(\d+)/(approve|dismiss)$", path)
+        if m:
+            return self._decide_proposal(owner, int(m.group(1)), m.group(2))
         m = re.match(r"^/api/jobs/([^/]+)/approve$", path)
         if m:
             job = self._job_for(m.group(1), email)
@@ -1495,7 +1672,31 @@ class Handler(BaseHTTPRequestHandler):
                 patch["defaults"] = {**d, "profile": left[0]["id"]}
             saved = STORE.put_settings(owner, patch)
             STORE.clear_memories(owner, pid)
+            STORE.clear_proposals(owner, pid)
         self._json(200, saved)
+
+    def _decide_proposal(self, owner, pid, action):
+        """POST /api/proposals/<id>/approve {"text"?} or /dismiss: the user's answer to a suggestion."""
+        body = self._json_body(4096)
+        if body is None:
+            return
+        body = body if isinstance(body, dict) else {}
+        if action == "dismiss":
+            p = STORE.get_proposal(owner, pid)
+            if not STORE.dismiss_proposal(owner, pid):
+                return self._json(404, {"error": "That suggestion isn't waiting any more."})
+            return self._json(200, {"ok": True, "chat": mark_proposal_step(owner, p, "dismissed")})
+        text = body.get("text")
+        if text is not None and not isinstance(text, str):
+            return self._json(400, {"error": "The note must be text."})
+        try:
+            p, result = STORE.approve_proposal(owner, pid, text)
+        except LookupError as e:
+            return self._json(404, {"error": str(e)})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result,
+                                "chat": mark_proposal_step(owner, p, "approved")})
 
     # -- static files
     def _static(self, path, url, admin_page=False):
@@ -1632,7 +1833,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list) or not msg_id \
                 or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in chat["messages"]):
             return self._json(400, {"error": "This page is out of date. Reload it to get the latest version."})
-        chat = protect_replies(owner, chat, keep_streaming=msg_id)  # keeps the server's send times and profile
+        chat = protect_replies(owner, chat, keep_streaming=msg_id)  # keeps the server's send times, profile, ctx
         msgs = chat["messages"]
         idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg_id), -1)
         if idx < 1 or msgs[idx].get("role") != "assistant" or idx != len(msgs) - 1:
@@ -1659,11 +1860,10 @@ class Handler(BaseHTTPRequestHandler):
             msgs[idx]["lora"] = prof["lora"] > 0
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)
-        memories = STORE.list_memories(owner, prof["id"]) if prof["memory"] else None
         if msgs[idx - 1].get("role") == "user":
             CONN.expand(owner, email, msgs[idx - 1])   # a /command: expanded once, kept for later turns
-        try:
-            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, memories)
+        try:   # refresh_ctx: take the chat's memory and skills afresh (else kept from its first turn)
+            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, req.get("refresh_ctx") is True)
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})
@@ -1683,11 +1883,11 @@ class Handler(BaseHTTPRequestHandler):
         job.session = (getattr(self, "_tele", None) or (None, None))[1]
 
         def mark(doc):
-            for m in doc["messages"]:
-                if m.get("id") == msg_id:
-                    m["jobId"], m["streaming"] = job.id, True
-                    return True
-            return False
+            m = find_message(doc.get("messages"), msg_id)
+            if m is None:
+                return False
+            m["jobId"], m["streaming"] = job.id, True
+            return True
         saved = STORE.update_chat(owner, chat["id"], mark)
         title_for = chat if chat.get("autoTitle") and sum(m.get("role") == "user" for m in msgs) == 1 else None
         with JOBS_LOCK:
@@ -1771,12 +1971,16 @@ if __name__ == "__main__":
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",
         "steps": jobs[0].params.get("steps")})
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
+    # chats saved before search_chat existed: indexed in the background, a batch at a time
+    threading.Thread(target=STORE.backfill_index, daemon=True, name="chat-index").start()
     try:   # accounts taken out of api_users lose their keys at the next start
         for gone in API_KEYS.prune(has_own_api_key):
             print(f"api key revoked: {gone} is no longer in api_users", flush=True)
     except (OSError, RuntimeError) as e:
         print(f"api keys: {e}", flush=True)
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
+    # launchd/systemd stop the server with SIGTERM: exit normally, so Code mode's agent processes are stopped too
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"
     print(f"qwen4-webui on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
     srv.serve_forever()

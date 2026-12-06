@@ -1,93 +1,30 @@
-"""Bridge between the web UI and Qwen Code's daemon (`qwen serve`) for Code mode.
+"""Bridge between the web UI and a coding agent for Code mode. Agent-agnostic: every agent is
+an adapter (code_agents.py, which documents the interface and the Frith frames it yields).
 
-For every open Code session a background thread follows the daemon's event stream, so
+For every open Code session a background thread follows the agent's event stream, so
 approvals are handled even with no browser open:
-- file edits inside the session's project are approved here (code_policy.auto_allow);
+- requests the session's permission mode allows are approved here (code_policy.decide);
 - every other permission request waits in `pending` until the user answers on the page.
 Frames are kept in memory, numbered `n`, and served to pages from any `n` onwards.
 """
 import difflib
-import json
 import secrets
 import threading
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
+import code_agents
 import code_policy
 
-EFFORTS = ("none", "low", "medium", "xhigh")   # what Qwen Code offers for the local model
+EFFORTS = ("none", "low", "medium", "xhigh")   # Frith's thinking levels (adapters map them)
 DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}
 CAP = 5000                 # stored frames per session
-CHUNKS = ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk")
-READ_TIMEOUT = 45          # the daemon sends a heartbeat every 15 s
+CHUNKS = ("message_chunk", "thought_chunk", "user_chunk")
+DaemonDown = code_agents.AgentDown
 
 
-class DaemonDown(Exception):
-    pass
-
-
-class Daemon:
-    def __init__(self, base, token):
-        self.base = base.rstrip("/")
-        self.token = token
-
-    def headers(self, extra=None):
-        h = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
-        h.update(extra or {})
-        return h
-
-    def call(self, method, path, body=None, timeout=15, headers=None):
-        """Returns (status, parsed JSON or None). Raises DaemonDown if the daemon can't be reached."""
-        data = json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)
-        req = urllib.request.Request(self.base + path, data=data, method=method, headers=self.headers(headers))
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-                status = r.status
-        except urllib.error.HTTPError as e:
-            raw, status = e.read(), e.code
-        except (urllib.error.URLError, OSError) as e:
-            raise DaemonDown(str(e)) from e
-        try:
-            return status, json.loads(raw) if raw else None
-        except ValueError:
-            return status, None
-
-    def upload(self, path, data, ctype, timeout=60, headers=None):
-        """POSTs raw bytes. Returns (status, parsed JSON or None)."""
-        req = urllib.request.Request(self.base + path, data=data, method="POST",
-                                     headers=self.headers(dict(headers or {}, **{"Content-Type": ctype})))
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw, status = r.read(), r.status
-        except urllib.error.HTTPError as e:
-            raw, status = e.read(), e.code
-        except (urllib.error.URLError, OSError) as e:
-            raise DaemonDown(str(e)) from e
-        try:
-            return status, json.loads(raw) if raw else None
-        except ValueError:
-            return status, None
-
-    def stream(self, path, last_id=None):
-        h = self.headers({"Accept": "text/event-stream"})
-        if last_id:
-            h["Last-Event-ID"] = str(last_id)
-        req = urllib.request.Request(self.base + path, headers=h)
-        try:
-            return urllib.request.urlopen(req, timeout=READ_TIMEOUT)
-        except urllib.error.HTTPError as e:
-            return e  # has .status; 404 means the daemon no longer has this session
-        except (urllib.error.URLError, OSError) as e:
-            raise DaemonDown(str(e)) from e
-
-
-def _diff(tool_call):
+def _diff(tool):
     """A unified diff of an edit request's changes (only the changed lines and a little context)."""
     out = []
-    for c in tool_call.get("content") or []:
+    for c in tool.get("content") or []:
         if isinstance(c, dict) and c.get("type") == "diff":
             old = str(c.get("oldText") or "").splitlines()
             new = str(c.get("newText") or "").splitlines()
@@ -98,32 +35,25 @@ def _diff(tool_call):
 
 
 def _ask_text(req):
-    """What a permission request asks, in a line: a command, or the tool's title."""
+    """What a permission request asks, in a line: an install, a command, or the tool's title."""
     if req.get("install"):
         return f"Wants to install {req['install']}"
     if req.get("command"):
         return f"Wants to run: {str(req['command'])[:200]}"
-    tc = req.get("toolCall") if isinstance(req.get("toolCall"), dict) else {}
-    return str(tc.get("title") or "Wants your OK to continue")[:200]
-
-
-def _update_kind(env):
-    if env.get("type") != "session_update":
-        return None
-    return ((env.get("data") or {}).get("update") or {}).get("sessionUpdate")
+    intent = req.get("intent")
+    return str(getattr(intent, "title", "") or "Wants your OK to continue")[:200]
 
 
 class Session:
-    def __init__(self, sid, project, client_id, cap=CAP):
+    def __init__(self, sid, project, agent="qwen", cap=CAP):
         self.id = sid
         self.epoch = secrets.token_hex(6)   # a new copy of the session starts a new numbering
         self.project = project
-        self.client_id = client_id
+        self.agent = agent            # the adapter's name
         self.cap = cap
         self.frames = []
         self.n = 0
-        self.last_id = 0              # daemon event id, for Last-Event-ID
-        self.pending = {}             # requestId -> permission_request data (+ "install")
+        self.pending = {}             # requestId -> {"intent", "install", "command"}
         self.answers = {}             # requestId -> who answered from the page
         self.cond = threading.Condition()
         self.alive = True
@@ -132,8 +62,8 @@ class Session:
         self.reported = ()            # the last state told to on_activity (() = nothing yet)
         self.seeding = False          # replaying history: no activity reports
         self.prefs = dict(DEFAULT_PREFS)
-        self.applied = {}             # what the daemon was last told (effort, model)
-        self.attachments = {}         # attachmentId -> reference from the daemon
+        self.applied = {}             # what the agent was last told (effort, model)
+        self.attachments = {}         # attachmentId -> reference from the agent
 
     # -- buffer
     def add(self, env):
@@ -152,13 +82,10 @@ class Session:
         half = len(self.frames) // 2
         old, out = self.frames[:half], []
         for f in old:
-            k = _update_kind(f)
+            k = f.get("type")
             prev = out[-1] if out else None
-            if k in CHUNKS and prev is not None and _update_kind(prev) == k \
-                    and (f["data"]["update"].get("content") or {}).get("type") == "text" \
-                    and (prev["data"]["update"].get("content") or {}).get("type") == "text":
-                merged = json.loads(json.dumps(prev))
-                merged["data"]["update"]["content"]["text"] += f["data"]["update"]["content"].get("text", "")
+            if k in CHUNKS and prev is not None and prev.get("type") == k and "file" not in f and "file" not in prev:
+                merged = dict(prev, text=str(prev.get("text") or "") + str(f.get("text") or ""))
                 merged["n"] = f["n"]   # a reader that had reached f has everything in merged
                 out[-1] = merged
             else:
@@ -175,13 +102,11 @@ class Session:
             frames = list(self.frames)
         out = []
         for f in reversed(frames):
-            k = _update_kind(f)
-            if k == "user_message_chunk" or f.get("type") == "busy":
+            k = f.get("type")
+            if k in ("user_chunk", "busy"):
                 break
-            if k == "agent_message_chunk":
-                c = f["data"]["update"].get("content") or {}
-                if c.get("type") == "text":
-                    out.append(c.get("text") or "")
+            if k == "message_chunk":
+                out.append(f.get("text") or "")
         text = "".join(reversed(out)).strip()
         return text[-limit:] if len(text) > limit else text
 
@@ -197,8 +122,8 @@ class Session:
         return self.since(n)
 
 
-def clean_prefs(raw, base=None):
-    """Valid session settings from a page's request, on top of base."""
+def clean_prefs(raw, base=None, ceiling=None):
+    """Valid session settings from a page's request, on top of base, the mode no higher than ceiling."""
     out = _renamed(dict(base or DEFAULT_PREFS))
     if isinstance(raw, dict):
         raw = _renamed(dict(raw))
@@ -208,6 +133,8 @@ def clean_prefs(raw, base=None):
             out["effort"] = raw["effort"]
         if isinstance(raw.get("unfiltered"), bool):
             out["unfiltered"] = raw["unfiltered"]
+    if ceiling:
+        out["mode"] = code_policy.clamp_mode(out.get("mode"), ceiling)
     return out
 
 
@@ -230,27 +157,51 @@ class MemoryPrefs:
 
 
 class Hub:
-    def __init__(self, daemon, on_install=None, retry=(1.0, 10.0), prefs=None, models=None, on_activity=None):
-        self.daemon = daemon
+    """Live Code sessions of every agent: frames, approvals, settings and activity reports.
+
+    agents: {name: adapter} (or one adapter); the first is the default for new sessions.
+    agent_of: session id -> the agent recorded for it (None: the default)."""
+
+    def __init__(self, agents, on_install=None, prefs=None, models=None, on_activity=None, ceiling=None,
+                 agent_of=None):
+        self.agents = dict(agents) if isinstance(agents, dict) else {agents.name: agents}
+        self.default = next(iter(self.agents))
+        self.agent_of = agent_of
         self.on_install = on_install
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
+        self.ceiling = ceiling           # session id -> highest permission mode its owner may use (None: no cap)
         self.prefs = prefs or MemoryPrefs()
         self.models = dict({"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"}, **(models or {}))
-        self.retry = retry
         self.sessions = {}
         self.lock = threading.Lock()
         self.opening = {}             # session id -> lock, so one open/load runs at a time
 
+    # -- agents
+    def adapter(self, name=None):
+        a = self.agents.get(name or self.default)
+        if a is None:
+            raise RuntimeError(f"The agent {name!r} isn't set up here.")
+        return a
+
+    def adapter_for(self, sid):
+        """The adapter a session runs on: its live copy's, else the one on record."""
+        s = self.get(sid)
+        return self.adapter(s.agent if s else (self.agent_of(sid) if self.agent_of else None))
+
     # -- sessions
-    def open_new(self, project, prefs=None):
-        st, r = self.daemon.call("POST", "/session", {"cwd": project, "sessionScope": "thread"})
-        if st != 200 or not isinstance(r, dict) or not r.get("sessionId"):
-            raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-        self.prefs.put(r["sessionId"], clean_prefs(prefs))
-        return self._start(r["sessionId"], r.get("workspaceCwd") or project, r.get("clientId"))
+    def _cap(self, sid):
+        return self.ceiling(sid) if self.ceiling else None
+
+    def open_new(self, project, prefs=None, ceiling=None, agent=None, owner=None):
+        """A new session; ceiling is its creator's highest permission mode (it has no owner on record yet),
+        owner its creator's account (agents that run per user need it)."""
+        a = self.adapter(agent)
+        sid, cwd = a.open(project, prefs, owner=owner) if owner is not None else a.open(project, prefs)
+        self.prefs.put(sid, clean_prefs(prefs, ceiling=ceiling))
+        return self._start(a, sid, cwd, ceiling=ceiling)
 
     def open(self, sid, project):
-        """The bridge's Session for sid, loading it in the daemon if it isn't live."""
+        """The bridge's Session for sid, loading it in its agent if it isn't live."""
         with self.lock:
             gate = self.opening.setdefault(sid, threading.Lock())
         with gate:
@@ -261,16 +212,14 @@ class Hub:
             return self._load(sid, project)
 
     def _load(self, sid, project):
-        st, r = self.daemon.call("POST", f"/session/{sid}/load", {"cwd": project}, timeout=60)
-        if st not in (200, 201) or not isinstance(r, dict):
-            raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-        history = [e for e in (r.get("compactedReplay") or []) + (r.get("liveJournal") or []) if isinstance(e, dict)]
-        last = r.get("lastEventId") if isinstance(r.get("lastEventId"), int) else 0
-        return self._start(sid, r.get("workspaceCwd") or project, r.get("clientId"), history, last)
+        a = self.adapter_for(sid)
+        history, cwd = a.load(sid, project)
+        return self._start(a, sid, cwd, history)
 
-    def _start(self, sid, project, client_id, history=(), last_id=0):
-        s = Session(sid, project, client_id)
-        s.prefs = clean_prefs(self.prefs.get(sid))
+    def _start(self, a, sid, project, history=(), ceiling=None):
+        s = Session(sid, project, a.name)
+        # a mode saved before its owner's cap was lowered doesn't outlive the cap
+        s.prefs = clean_prefs(self.prefs.get(sid), ceiling=ceiling or self._cap(sid))
         with self.lock:
             old = self.sessions.get(sid)
         if old:
@@ -281,7 +230,7 @@ class Hub:
             # "reset" tells them to redraw from the history that follows
             s.n = old.n
             s.add({"type": "reset"})
-        self._seed(s, history, last_id)
+        self._seed(s, history)
         with self.lock:
             self.sessions[sid] = s
         threading.Thread(target=self._follow, args=(s,), daemon=True, name=f"code-{sid[:8]}").start()
@@ -299,33 +248,31 @@ class Hub:
         with self.lock:
             for s in self.sessions.values():
                 s.closed = True
+        for a in self.agents.values():
+            if getattr(a, "shutdown", None):
+                a.shutdown()       # agents with a process per session stop them all
 
     # -- settings
-    def _hdr(self, s):
-        return {"X-Qwen-Client-Id": s.client_id} if s and s.client_id else None
-
     def _apply(self, s):
-        """Tells the daemon the session's model and reasoning effort, when they changed."""
-        model = self.models["unfiltered" if s.prefs.get("unfiltered") else "normal"]
-        if s.applied.get("model") != model:
-            st, r = self.daemon.call("POST", f"/session/{s.id}/model", {"modelId": model}, headers=self._hdr(s))
-            if st != 200:
-                raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-            s.applied["model"] = model
-            s.applied.pop("effort", None)    # a model switch can reset the effort
+        """Tells the agent the session's model and reasoning effort, when they changed."""
+        a = self.agents[s.agent]
+        caps = a.capabilities
+        if caps.get("models"):
+            model = self.models["unfiltered" if s.prefs.get("unfiltered") else "normal"]
+            if s.applied.get("model") != model:
+                a.set_model(s.id, model)
+                s.applied["model"] = model
+                s.applied.pop("effort", None)    # a model switch can reset the effort
         effort = s.prefs.get("effort")
-        if effort and s.applied.get("effort") != effort:
-            st, r = self.daemon.call("POST", f"/session/{s.id}/config-option",
-                                     {"configId": "reasoning_effort", "value": effort}, headers=self._hdr(s))
-            if st != 200:
-                raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+        if effort and "effort" in (caps.get("options") or {}) and s.applied.get("effort") != effort:
+            a.set_option(s.id, "effort", effort)
             s.applied["effort"] = effort
 
     def set_prefs(self, sid, raw):
         """Changes a session's permission mode, effort or unfiltered switch. Requests already
         waiting that the new mode allows go ahead now."""
         s = self.get(sid)
-        prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS)
+        prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS, self._cap(sid))
         self.prefs.put(sid, prefs)
         if not s:
             return prefs
@@ -334,36 +281,29 @@ class Hub:
         with s.cond:
             waiting = list(s.pending.items())
         for rid, req in waiting:
-            if not code_policy.decide(req.get("toolCall") or {}, s.project, prefs["mode"]):
+            if not code_policy.decide(req.get("intent"), s.project, prefs["mode"]):
                 continue
             with s.cond:
                 if s.pending.pop(rid, None) is None:
                     continue          # answered meanwhile
-            if not self._vote(s, rid, req.get("options"), True):
+            if not self._vote(s, rid, True):
                 with s.cond:
                     s.pending[rid] = req
                 continue
-            s.add({"type": "auto_approved", "requestId": rid, "mode": prefs["mode"]})
-            if req.get("install") and self.on_install:
-                try:
-                    self.on_install(s.id, req.get("command"), req["install"], "allowed")
-                except Exception:  # noqa: BLE001
-                    pass
+            s.add({"type": "auto_approved", "rid": rid, "mode": prefs["mode"]})
+            if req.get("install"):
+                self._log_install(s, req.get("command"), req["install"], "allowed")
         if waiting:
             self._settled(s)
         self._apply(s)
         return prefs
 
     def attach(self, sid, data, ctype, name):
-        """Stores a file with the daemon for the session's next prompt. Returns its reference."""
+        """Stores a file with the agent for the session's next prompt. Returns its reference."""
         s = self.get(sid)
         if not s:
             raise RuntimeError("This session isn't open.")
-        q = urllib.parse.urlencode({"name": name})
-        st, r = self.daemon.upload(f"/session/{sid}/attachments?{q}", data, ctype, headers=self._hdr(s))
-        if st not in (200, 201) or not isinstance(r, dict) or not r.get("attachmentId"):
-            raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
-        ref = {k: r[k] for k in ("type", "attachmentId", "mimeType", "size") if k in r}
+        ref = self.agents[s.agent].attach(sid, data, ctype, name)
         with s.cond:
             s.attachments[ref["attachmentId"]] = ref
         return dict(ref, name=name)
@@ -371,7 +311,6 @@ class Hub:
     # -- actions
     def prompt(self, sid, text, attachments=()):
         s = self.get(sid)
-        hdr = self._hdr(s)
         if s:
             self._apply(s)
         blocks = [{"type": "text", "text": text}] if text else []
@@ -382,9 +321,7 @@ class Hub:
             blocks.append(ref)
         if not blocks:
             raise RuntimeError("Write a message first.")
-        st, r = self.daemon.call("POST", f"/session/{sid}/prompt", {"prompt": blocks}, headers=hdr)
-        if st not in (200, 202):
-            raise RuntimeError((r or {}).get("error") if isinstance(r, dict) else f"daemon answered {st}")
+        r = self.adapter_for(sid).prompt(sid, blocks)
         if s:
             s.busy = True
             s.add({"type": "busy", "busy": True})
@@ -394,21 +331,17 @@ class Hub:
     def delete(self, sid, project):
         """Ends the session if it is live, then deletes its history in its project. A session
         that was never saved (no message yet) has nothing to delete and counts as deleted."""
+        a = self.adapter_for(sid)
         with self.lock:
             s = self.sessions.pop(sid, None)
         if s:
             s.closed = True
             with s.cond:
                 s.cond.notify_all()
-        self.daemon.call("DELETE", f"/session/{sid}", timeout=15)
-        ws = urllib.parse.quote(project, safe="")
-        st, r = self.daemon.call("POST", f"/workspaces/{ws}/sessions/delete", {"sessionIds": [sid]}, timeout=30)
-        r = r if isinstance(r, dict) else {}
-        return st == 200 and (sid in (r.get("removed") or []) or sid in (r.get("notFound") or []))
+        return a.delete(sid, project)
 
     def cancel(self, sid):
-        st, r = self.daemon.call("POST", f"/session/{sid}/cancel", {})
-        return st in (200, 202, 204)
+        return self.adapter_for(sid).cancel(sid)
 
     def answer(self, sid, rid, allow, who):
         s = self.get(sid)
@@ -418,22 +351,23 @@ class Hub:
             req = s.pending.get(rid)
         if not req:
             return False
-        if not self._vote(s, rid, req.get("options"), allow):
+        if not self._vote(s, rid, allow):
             return False
         with s.cond:
             s.answers[rid] = who
-        s.add({"type": "answered", "requestId": rid, "allow": bool(allow), "by": who})
+        s.add({"type": "answered", "rid": rid, "allow": bool(allow), "by": who})
         self._settled(s, rid)
         return True
 
-    def _vote(self, s, rid, options, allow):
-        opt = code_policy.pick_option(options, allow)
-        if not opt:
-            return False
-        hdr = {"X-Qwen-Client-Id": s.client_id} if s.client_id else None
-        st, _ = self.daemon.call("POST", f"/session/{s.id}/permission/{rid}",
-                                 {"outcome": {"outcome": "selected", "optionId": opt}}, headers=hdr)
-        return st == 200
+    def _vote(self, s, rid, allow):
+        return self.agents[s.agent].answer(s.id, rid, bool(allow))
+
+    def _log_install(self, s, command, target, outcome):
+        if self.on_install:
+            try:
+                self.on_install(s.id, command, target, outcome)
+            except Exception:  # noqa: BLE001  (a logging failure must not stop approvals)
+                pass
 
     def _settled(self, s, rid=None):
         """A request was answered (rid, if it may still be listed as pending): once nothing else
@@ -453,147 +387,94 @@ class Hub:
             except Exception:  # noqa: BLE001  (notifications must never stop approvals)
                 pass
 
-    def _seed(self, s, history, last_id):
+    def _seed(self, s, history):
         """Replays a loaded session's history. Requests already answered are shown, not voted on."""
         s.seeding = True
         try:
-            self._seed_frames(s, history)
+            for f in history:
+                self._take(s, f)
         finally:
             s.seeding = False
-        s.last_id = last_id
         with s.cond:
             waiting = list(s.pending.values())
         if waiting:       # still waiting for an answer after a restart, so its turn is running
             s.busy = True
             self._report(s, "waiting", {"text": _ask_text(waiting[-1])})
 
-    def _seed_frames(self, s, history):
-        resolved = {(e.get("data") or {}).get("requestId") for e in history if e.get("type") == "permission_resolved"}
-        for env in history:
-            d = env.get("data") or {}
-            if env.get("type") == "permission_request" and d.get("requestId") in resolved:
-                s.add(env)
-                if code_policy.decide(d.get("toolCall") or {}, s.project, s.prefs.get("mode")):
-                    s.add({"type": "auto_approved", "requestId": d["requestId"]})
-                continue
-            self._handle(s, {k: v for k, v in env.items() if k != "id"})
-
     # -- event stream
     def _follow(self, s):
-        delay = self.retry[0]
-        while not s.closed:
-            try:
-                resp = self.daemon.stream(f"/session/{s.id}/events", s.last_id)
-            except DaemonDown:
-                resp = None
-            if resp is not None:
-                if resp.status in (401, 403, 404):
-                    s.alive = False
-                    s.add({"type": "session_ended"})
+        events = self.agents[s.agent].events(s.id, lambda: s.closed)
+        try:
+            for f in events:
+                if s.closed:
                     return
-                delay = self.retry[0]
                 try:
-                    self._read(s, resp)
-                except (OSError, ValueError):
-                    pass
-                finally:
-                    resp.close()
-            if s.closed or not s.alive:
-                return
-            time.sleep(delay)
-            delay = min(delay * 2, self.retry[1])
+                    self._take(s, f)
+                except Exception:  # noqa: BLE001  (an odd frame must not stop approvals for the session)
+                    s.add({"type": "bad_frame"})
+                if not s.alive:
+                    return
+        finally:
+            events.close()
 
-    def _read(self, s, resp):
-        data = []
-        for raw in resp:
-            if s.closed:
-                return
-            line = raw.decode("utf-8", "replace").rstrip("\r\n")
-            if line.startswith("data:"):
-                data.append(line[5:].lstrip())
-            elif line == "" and data:
-                try:
-                    env = json.loads("\n".join(data))
-                except ValueError:
-                    env = None
-                data = []
-                if isinstance(env, dict):
-                    try:
-                        self._handle(s, env)
-                    except Exception:  # noqa: BLE001  (an odd frame must not stop approvals for the session)
-                        s.add({"type": "bad_frame"})
-                    if not s.alive:
-                        return
+    def _permission_frame(self, s, f, intent):
+        intent.guarded = code_policy.guarded_write(intent, s.project)
+        return dict(f, intent=intent.as_dict())
 
-    def _handle(self, s, env):
-        if isinstance(env.get("id"), int):
-            if env["id"] <= s.last_id:
-                return  # already have it (replay after reconnect)
-            s.last_id = env["id"]
-        t = env.get("type")
-        d = env.get("data") or {}
-        if t == "permission_request":
-            rid, tc = d.get("requestId"), d.get("toolCall") or {}
+    def _take(self, s, f):
+        """One Frith frame from the session's agent: approvals, state and activity, then stored."""
+        t = f.get("type")
+        if t == "permission":
+            rid = f.get("rid")
+            intent = f.get("intent") if isinstance(f.get("intent"), code_policy.Intent) else code_policy.Intent()
             mode = s.prefs.get("mode")
-            if rid and code_policy.decide(tc, s.project, mode) and self._vote(s, rid, d.get("options"), True):
-                s.add(env)
-                s.add({"type": "auto_approved", "requestId": rid, "mode": mode})
-                cmd = (tc.get("rawInput") or {}).get("command") if isinstance(tc, dict) and tc.get("kind") == "execute" else None
-                target = code_policy.install_target(cmd) if isinstance(cmd, str) else None
-                if target and self.on_install:    # full access installs still go in the install log
-                    try:
-                        self.on_install(s.id, cmd, target, "allowed")
-                    except Exception:  # noqa: BLE001
-                        pass
+            if f.get("settled"):          # history: answered already, so shown, never voted on
+                s.add(self._permission_frame(s, f, intent))
+                if code_policy.decide(intent, s.project, mode):
+                    s.add({"type": "auto_approved", "rid": rid})
                 return
-            if not isinstance(tc, dict):
-                tc = {}
-            raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
-            cmd = raw.get("command") if tc.get("kind") == "execute" else None
-            target = code_policy.install_target(cmd) if cmd else None
-            env = dict(env)
-            if target:
-                env["install"] = target
-            if cmd and code_policy.grants_trust(cmd):
-                env["trust"] = True
-            diff = _diff(tc)
+            if rid and code_policy.decide(intent, s.project, mode) and self._vote(s, rid, True):
+                s.add(self._permission_frame(s, f, intent))
+                s.add({"type": "auto_approved", "rid": rid, "mode": mode})
+                if intent.install:        # full access installs still go in the install log
+                    self._log_install(s, intent.command, intent.install, "allowed")
+                return
+            frame = self._permission_frame(s, f, intent)
+            if intent.install:
+                frame["install"] = intent.install
+            if intent.trust:
+                frame["trust"] = True
+            diff = _diff(f.get("tool") or {})
             if diff:
-                env["diff"] = diff
+                frame["diff"] = diff
             with s.cond:
-                s.pending[rid] = dict(d, install=target, command=cmd)
+                s.pending[rid] = {"intent": intent, "install": intent.install, "command": intent.command}
             s.busy = True     # requests only come in a turn (and a session picked up mid-turn didn't see it start)
-            s.add(env)
+            s.add(frame)
             self._report(s, "waiting", {"text": _ask_text(s.pending[rid])})
             return
-        if t == "permission_resolved":
-            rid = d.get("requestId")
+        if t == "resolved":
             with s.cond:
-                req = s.pending.pop(rid, None)
+                req = s.pending.pop(f.get("rid"), None)
             # also when it was taken off the list already (a mode change approved it)
             self._settled(s)
-            if req and req.get("install") and self.on_install:
-                opt = ((d.get("outcome") or {}).get("optionId"))
-                kinds = {o.get("optionId"): o.get("kind", "") for o in req.get("options") or []}
-                outcome = "allowed" if kinds.get(opt, "").startswith("allow") else "rejected"
-                try:
-                    self.on_install(s.id, req.get("command"), req["install"], outcome)
-                except Exception:  # noqa: BLE001  (a logging failure must not stop the stream)
-                    pass
-        elif t in ("session_died", "session_closed"):
+            if req and req.get("install"):
+                self._log_install(s, req.get("command"), req["install"], "allowed" if f.get("allowed") else "rejected")
+        elif t == "session_end":
             s.alive = False
             self._report(s, None)
-        elif t in ("turn_complete", "turn_cancelled", "turn_error"):
+        elif t == "turn_end":
             s.busy = False
-            s.add(env)
-            if t == "turn_complete":
+            s.add(f)
+            if f.get("reason") == "complete":
                 self._report(s, "done", {"text": s.last_reply()})
-            elif t == "turn_error":
-                err = d.get("error") or d.get("message")
+            elif f.get("reason") == "error":
+                err = f.get("error")
                 self._report(s, "error", {"text": f"Stopped with an error: {err}" if err else "Stopped with an error."})
             else:
                 self._report(s, None)
             return
-        elif t in ("pending_prompt_started",):
+        elif t == "turn_start":
             s.busy = True
             self._report(s, "running")
-        s.add(env)
+        s.add(f)

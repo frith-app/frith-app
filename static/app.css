@@ -256,6 +256,18 @@ body[data-page="settings"] .account { background: var(--raised); box-shadow: var
 .account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.25; font-size: var(--t-sm); font-weight: 500; }
 .account-user { color: var(--muted); font-size: var(--t-xs); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-user:empty { display: none; }
+/* how many notes are waiting for your OK (learning.js): a small count at the end of the row */
+.learn-badge {
+  flex: none; margin-left: auto; min-width: 1.25rem; padding: 0 .375rem; border-radius: var(--r-pill);
+  background: var(--signal-soft); color: var(--signal-text);
+  font: 600 var(--t-xs)/1.25rem var(--font); text-align: center; font-variant-numeric: tabular-nums;
+}
+/* phones: the same, as a dot on the button that opens the sidebar */
+#openDrawer.has-learn { position: relative; }
+#openDrawer.has-learn::after {
+  content: ""; position: absolute; top: .45rem; right: .45rem; width: .4375rem; height: .4375rem;
+  border-radius: 50%; background: var(--signal-on-ground);
+}
 
 /* iOS zooms into any text field under 16px when it gets focus (and stays zoomed) */
 @media (pointer: coarse) {

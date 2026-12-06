@@ -101,6 +101,35 @@ class Models(unittest.TestCase):
         self.assertFalse(pub["quality_tags"])     # WAI's quality tags are WAI's
         self.assertTrue(pub["scheduler"])
 
+    def test_sdxl_works_without_external_vae(self):
+        """SDXL checkpoints have a baked-in VAE; missing sdxl-vae-fp16-fix.safetensors shouldn't hide them."""
+        write_safetensors(os.path.join(self.dirs["checkpoints"], "MySDXL.safetensors"),
+                          ["conditioner.embedders.1.model.x"])
+        ms = imagegen.models()
+        self.assertIn("ckpt-mysdxl", ms)
+        p = imagegen.normalize({"model": "ckpt-mysdxl", "prompt": "a cat", "loras": []}, {}, A)
+        g = imagegen.workflow(p, "x")
+        self.assertNotIn("vae", g)
+        self.assertEqual(g["decode"]["inputs"]["vae"], ["ckpt", 2])
+        open(os.path.join(self.dirs["vae"], "sdxl-vae-fp16-fix.safetensors"), "wb").close()
+        g2 = imagegen.workflow(p, "x")
+        self.assertEqual(g2["vae"]["class_type"], "VAELoader")
+        self.assertEqual(g2["decode"]["inputs"]["vae"], ["vae", 0])
+
+    def test_flux2_comfy_safetensors_auto_detected(self):
+        """FLUX.2 klein 9B switches to ComfyUI automatically when its ComfyUI safetensors are present."""
+        for d, fn in (("diffusion_models", "flux-2-klein-9b-fp8.safetensors"),
+                      ("text_encoders", "qwen_3_8b_fp8mixed.safetensors"),
+                      ("vae", "flux2-vae.safetensors")):
+            open(os.path.join(self.dirs[d], fn), "wb").close()
+        imagegen._models_cache["at"] = 0
+        m = imagegen.models()["flux2-klein-9b"]
+        self.assertEqual(m["engine"], "comfy")
+        p = imagegen.normalize({"model": "flux2-klein-9b", "prompt": "a red fox", "loras": []}, {}, A)
+        g = imagegen.workflow(p, "x")
+        self.assertEqual(g["unet"]["inputs"]["unet_name"], "flux-2-klein-9b-fp8.safetensors")
+        self.assertEqual(g["clip"]["inputs"]["type"], "flux2")
+
     def test_config_adds_and_overrides_models(self):
         self.install_wai()
         with mock.patch.dict(imagegen.CFG, {"models": {

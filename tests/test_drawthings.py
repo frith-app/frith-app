@@ -94,6 +94,8 @@ class DrawThings(unittest.TestCase):
         os.chmod(self.cli, os.stat(self.cli).st_mode | stat.S_IXUSR)
         self.record = os.path.join(d, "record.json")
         patches = [mock.patch.object(imagegen, "CKPT_DIR", self.dirs["checkpoints"]),
+                   mock.patch.object(imagegen, "UNET_DIR", os.path.join(d, "none-unet")),
+                   mock.patch.object(imagegen, "TE_DIR", os.path.join(d, "none-te")),
                    mock.patch.object(imagegen, "VAE_DIR", self.dirs["vae"]),
                    mock.patch.object(imagegen, "MLX_DIR", os.path.join(d, "none")),
                    mock.patch.object(imagegen, "LORA_DIR", self.dirs["loras"]),

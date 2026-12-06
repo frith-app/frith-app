@@ -7,35 +7,43 @@ paths and service manager by itself (`hostos.py`), so no Python edits are needed
 | Part | On macOS | On Linux |
 |---|---|---|
 | Services | launchd agents | systemd user units from `deploy/systemd/` ([below](#4-services-systemd)) |
-| FLUX.2 klein, Krea 2 | `mlx_engine.py` (Apple Silicon only) | FLUX.2 klein through ComfyUI. Krea 2 needs new code ([below](#6-image-generation)). |
-| Code mode | restarts `local.frith.code` with `launchctl` | restarts `frith-code` with `systemctl --user` ([below](#7-code-mode)) |
+| Image models | Draw Things (default), ComfyUI / `mlx_engine.py` | ComfyUI for SDXL / SD 1.5, FLUX.2 klein, and Krea 2 Turbo ([below](#6-image-generation)) |
+| Code mode | restarts `local.frith.code` with `launchctl`; Seatbelt sandbox | restarts `frith-code` with `systemctl --user`; `bubblewrap` sandbox ([below](#7-code-mode)) |
 | Config dir | `~/.config/frith` | `$XDG_CONFIG_HOME/frith` (normally the same `~/.config/frith`) |
 
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
-Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM).
+Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included where they differ.
 
 ## 1. GPU drivers
 
-The R9700 works with both of llama.cpp's AMD backends:
-
-- **Vulkan** needs only Mesa's RADV driver, which Ubuntu ships. Check with `vulkaninfo --summary` from the
+- **NVIDIA (CUDA):** install the proprietary NVIDIA driver and the CUDA toolkit (`nvidia-smi` should show your
+  GPU). PyTorch and ComfyUI use standard CUDA wheels.
+- **AMD — Vulkan** needs only Mesa's RADV driver, which Ubuntu ships. Check with `vulkaninfo --summary` from the
   `vulkan-tools` package.
-- **ROCm** is AMD's compute stack. It's also what PyTorch and ComfyUI need. Install it from AMD's docs
+- **AMD — ROCm** is AMD's compute stack. It's also what PyTorch and ComfyUI need on AMD GPUs. Install it from AMD's docs
   ([Radeon on ROCm](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/)), checking the
   compatibility matrix for your Ubuntu release. Then add your user to the `render` and `video` groups and
   log in again.
 
-You'll need ROCm anyway if you want image generation.
+On AMD, you'll need ROCm anyway if you want image generation.
 
 ## 2. llama-server
 
-Build llama.cpp with Vulkan, ROCm/HIP, or both, and compare with `llama-bench` on your model:
+Build llama.cpp for your GPU (CUDA, Vulkan, or ROCm/HIP; on AMD, compare Vulkan and ROCm with `llama-bench`
+on your model):
 
 ```bash
+# NVIDIA (CUDA)
+cmake -B build-cuda -DGGML_CUDA=ON && cmake --build build-cuda -j --config Release
+```
+
+```bash
+# AMD / generic (Vulkan)
 cmake -B build-vulkan -DGGML_VULKAN=ON && cmake --build build-vulkan -j --config Release
 ```
 
 ```bash
+# AMD (ROCm/HIP — adjust AMDGPU_TARGETS for your card, e.g. gfx1201 for RDNA4, gfx1100 for RX 7900)
 HIPCXX="$(hipconfig -l)/clang" HIP_PATH="$(hipconfig -R)" cmake -B build-rocm -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1201 && cmake --build build-rocm -j --config Release
 ```
 
@@ -84,7 +92,7 @@ sudo apt install python3-venv git
 ```
 
 ```bash
-git clone https://github.com/<you>/<your-fork>.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
 ```
 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open
@@ -146,73 +154,141 @@ There's one GPU, so the LLM and the image model share 32 GB of VRAM. llama-serve
 whole time. The web UI unloads image models after `idle_free_minutes`, but only that frees VRAM. Plan for
 the LLM plus one image model fitting together.
 
-**ComfyUI on ROCm.** Follow AMD's guide for RDNA4
-([ComfyUI on Radeon RX 9000](https://rocm.blogs.amd.com/artificial-intelligence/comfyui-radeon-9000/README.html),
-or the [ROCm ComfyUI docs](https://rocm.docs.amd.com/projects/comfyui/en/latest/)): a venv, PyTorch built
-for ROCm, then ComfyUI's requirements. Run it on `127.0.0.1:8188`, and point its
-`extra_model_paths.yaml` at the shared models folder (`~/ComfyUI-Shared/models`, see the README).
+**ComfyUI.** Clone ComfyUI into `~/ComfyUI`, create a venv at `~/ComfyUI/venv`, install PyTorch for your GPU
+(CUDA on NVIDIA, or follow AMD's guide for ROCm: [ComfyUI on Radeon RX 9000](https://rocm.blogs.amd.com/artificial-intelligence/comfyui-radeon-9000/README.html)
+or the [ROCm ComfyUI docs](https://rocm.docs.amd.com/projects/comfyui/en/latest/)), then install ComfyUI's
+`requirements.txt`. Run it on `127.0.0.1:8188`, and point its `extra_model_paths.yaml` at the shared models
+folder (`~/ComfyUI-Shared/models`, see the README).
 
-**SDXL / SD 1.5** use the ComfyUI path that macOS uses too, so they need no changes. An SDXL checkpoint
-needs about 7–9 GB of VRAM while it renders.
+**SDXL / SD 1.5** use the ComfyUI path that macOS uses too, so they need no changes. Drop any `.safetensors`
+checkpoint into `~/ComfyUI-Shared/models/checkpoints/` and it will appear automatically using its baked-in VAE
+(putting `sdxl-vae-fp16-fix.safetensors` in `~/ComfyUI-Shared/models/vae/` is optional, and recommended if a
+checkpoint produces NaN/black images in fp16). An SDXL checkpoint needs about 7–9 GB of VRAM while it renders.
 
-**FLUX.2 klein 9B.** `imagegen.py` still has a ComfyUI workflow for it (`_flux2_workflow`). It just isn't
-the default. To switch the built-in entry to ComfyUI, add this to `~/.config/frith/imagegen.json`:
+**FLUX.2 klein 9B.** Drop the ComfyUI `.safetensors` files into `~/ComfyUI-Shared/models/`:
+
+- `diffusion_models/flux-2-klein-9b-fp8.safetensors`
+- `text_encoders/qwen_3_8b_fp8mixed.safetensors`
+- `vae/flux2-vae.safetensors`
+
+Frith detects them and runs FLUX.2 klein through ComfyUI automatically (no `imagegen.json` needed). To use
+different filenames or quants (for example bf16), override `"files"` in `~/.config/frith/imagegen.json`:
 
 ```json
 {
   "models": {
     "flux2-klein-9b": {
-      "engine": "comfy",
-      "family": "FLUX.2 [klein] 9B · ComfyUI",
-      "files": {"unet": "<klein 9B diffusion model>.safetensors",
-                "clip": "<Qwen3-8B text encoder>.safetensors",
-                "vae": "<FLUX.2 VAE>.safetensors"}
+      "files": {
+        "unet": "<klein 9B diffusion model>.safetensors",
+        "clip": "<Qwen3-8B text encoder>.safetensors",
+        "vae": "flux2-vae.safetensors"
+      }
     }
   }
 }
 ```
 
-The files go in `models/diffusion_models`, `models/text_encoders` and `models/vae`. Use an fp8
-transformer if VRAM is tight; ComfyUI offloads the text encoder to system RAM between prompts. The full
-model needs ~26 GB in fp16, so it only fits next to a small LLM. Expect to unload the LLM or use
-`--n-cpu-moe` while rendering. FLUX.2 [klein] 9B is under a non-commercial license.
+Use an fp8 transformer if VRAM is tight; ComfyUI offloads the text encoder to system RAM between prompts. The
+full bf16 model needs ~26 GB, so it only fits next to a small LLM. FLUX.2 [klein] 9B is under a non-commercial
+license.
 
-**Krea 2 Turbo** only runs on the MLX engine (`workflow()` refuses it for ComfyUI). It stays hidden while its
-model folder is missing, so it does no harm. Running it on Linux needs a new ComfyUI workflow or engine
-in `imagegen.py`.
+**Krea 2 Turbo.** Drop the Comfy-Org Krea 2 `.safetensors` files
+([Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2)) into `~/ComfyUI-Shared/models/`:
 
-`mlx_engine.py` and its `MLX_ENGINE_*` settings don't apply on Linux. Leave the MLX engine out.
+- `diffusion_models/krea2_turbo_fp8_scaled.safetensors`
+- `text_encoders/qwen3vl_4b_fp8_scaled.safetensors`
+- `vae/qwen_image_vae.safetensors`
+
+Frith detects them and runs Krea 2 Turbo (and Krea 2 LoRAs) natively on ComfyUI using ComfyUI's `krea2` CLIP
+loader (make sure your ComfyUI checkout is up to date). To use another quant such as `krea2_turbo_bf16.safetensors`
+or `qwen3vl_4b_bf16.safetensors`, override `"files"` under `"krea2-turbo"` in `~/.config/frith/imagegen.json`.
+Krea 2 Turbo is under the Krea 2 Community License.
+
+`mlx_engine.py` and its `MLX_ENGINE_*` settings are Apple Silicon only; leave the MLX engine out on Linux.
 
 ## 7. Code mode
 
-Qwen Code runs on Linux. Install Node.js 20+, then Qwen Code into its own folder:
+Qwen Code runs on Linux. Install Node.js 20+ (Ubuntu 24.04's apt `nodejs` is 18, which is too old; install via
+`nvm`, NodeSource, or similar — `deploy/frith-code.sh` automatically picks up `nvm`, `fnm`, `volta`, `mise`,
+and `asdf` on `PATH`), then install Qwen Code into its own folder:
 
 ```bash
 npm install --prefix ~/.local/share/qwen-code @qwen-code/qwen-code
 ```
 
-Make the daemon's token and start the unit. `deploy/frith-code.sh` (what `frith-code.service` runs) reads
-`~/.config/qwen-code/projects.json` and passes each project to `qwen serve` as a `--workspace`:
+Create the daemon's bearer token and point Qwen Code's `~/.config/qwen-code/settings.json` at Frith's model
+API (`127.0.0.1:8081/v1` if running `frith-apiproxy`, or `127.0.0.1:8080/v1` for `llama-server` directly;
+`deploy/frith-code.sh` exports `FRITH_MODEL_KEY` from `~/.config/frith/api-key`):
 
 ```bash
 mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/server-token && chmod 600 ~/.config/qwen-code/server-token
 ```
 
+```json
+{
+  "security": {"auth": {"selectedType": "openai"}},
+  "modelProviders": {
+    "openai": [
+      {"id": "qwen4-35b-a3b", "name": "Frith", "baseUrl": "http://127.0.0.1:8081/v1", "envKey": "FRITH_MODEL_KEY"}
+    ]
+  },
+  "model": {"name": "qwen4-35b-a3b"}
+}
+```
+
+Then start the unit. `deploy/frith-code.sh` (what `frith-code.service` runs) reads
+`~/.config/qwen-code/projects.json` and passes each project to `qwen serve` as a `--workspace`:
+
 ```bash
 systemctl --user enable --now frith-code
 ```
 
-Point Qwen Code's own settings at the model API, as on macOS. On Linux the web UI:
+On Linux the web UI:
 
 - restarts the daemon with `systemctl --user restart frith-code` after you add or change a project
   (`"code_service"` in `webui.json` names another unit; `null` turns restarts off);
 - clones GitHub repos into `~/.cache/qwen-code/containers` (`"code_containers"` overrides it).
 
+**Per-session sandboxed agents (`qwen-acp`).** If you enable ACP agents in `webui.json`
+(`"code_agents": {"enabled": ["qwen", "qwen-acp"]}`, which also uses `frith-apiproxy.service`), Frith
+sandboxes each agent process with `bubblewrap` (`bwrap`). Install it:
+
+```bash
+sudo apt install bubblewrap
+```
+
+Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor by default, which causes `bwrap` to fail
+with `setting up uid map: Permission denied` (leaving agents unprotected, or refusing to start under
+`code_sandbox.mode: "required"`). Grant `bwrap` an AppArmor profile:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo systemctl reload apparmor
+```
+
+Check that Frith sees the sandbox:
+
+```bash
+~/.local/share/frith-app/venv/bin/python ~/.local/share/frith-app/code_sandbox.py status
+```
+
+It should print `bwrap`. (The shared `qwen serve` daemon's `code_sandbox.daemon` option is macOS Seatbelt
+only; on Linux, use `qwen-acp` for sandboxed sessions.)
+
 ## 8. Checklist
 
 - [ ] `llama-server` answers `curl -H "Authorization: Bearer $(cat ~/.config/frith/api-key)" 127.0.0.1:8080/v1/models`
 - [ ] Chat replies and web search work at `127.0.0.1:8090`
-- [ ] VRAM has room for the image model with the LLM loaded (`amd-smi`)
+- [ ] VRAM has room for the image model with the LLM loaded (`nvidia-smi` or `amd-smi`)
 - [ ] An SDXL render finishes in Image mode
 - [ ] Services come back after a reboot (`systemctl --user status`)
+- [ ] If using ACP Code agents, `code_sandbox.py status` prints `bwrap`
 - [ ] With Cloudflare Access on, `require_access` is `true` before the tunnel goes live

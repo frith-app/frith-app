@@ -350,9 +350,30 @@ def bwrap_args(p, relay_script=None):
                 _inside(x, d) for x in (p.tmp, p.agent_dir)):
             a += ["--tmpfs", d] if os.path.isdir(d) else ["--ro-bind-try", "/dev/null", d]
     if p.network == "model" and p.relay and relay_script:
+        py = _relay_python(p.home)
+        if _inside(py, p.home):
+            # rare: no system python3 and the interpreter itself lives inside $HOME
+            root = os.path.dirname(os.path.dirname(py))
+            if root != p.home:
+                a += ["--ro-bind-try", root, root]
         a += ["--ro-bind", relay_script, "/run/frith/relay.py", "--bind", p.relay, "/run/frith/model.sock"]
     a += ["--chdir", p.project]
     return a
+
+
+def _relay_python(home):
+    """A python executable visible inside bwrap (the relay runs -I, stdlib only).
+    Frith usually runs from a venv inside $HOME, which bwrap hides behind --tmpfs $HOME, so resolve
+    the venv symlink to the real interpreter and fall back to a system python3 if that also lives
+    under $HOME."""
+    exe = os.path.realpath(sys.executable)
+    if not _inside(exe, home):
+        return exe
+    for d in ("/usr/bin", "/usr/local/bin", "/bin"):
+        cand = os.path.join(d, "python3")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return exe
 
 
 def relay_prefix(p):
@@ -360,7 +381,7 @@ def relay_prefix(p):
     socket, then the agent."""
     if p.network != "model" or not p.relay or not p.ports:
         return []
-    return [sys.executable, "-I", "/run/frith/relay.py", "relay", str(sandbox_port(p.ports[0])),
+    return [_relay_python(p.home), "-I", "/run/frith/relay.py", "relay", str(sandbox_port(p.ports[0])),
             "/run/frith/model.sock", "--"]
 
 

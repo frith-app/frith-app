@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Qwen Code daemon for the web UI's Code mode (systemd unit qwen4-code, or launchd local.qwen4.code).
+# Qwen Code daemon for Frith's Code mode (systemd unit frith-code, or launchd local.frith.code).
 # Loopback only, bearer token required. Projects come from $QWEN_HOME/projects.json; Settings → Code in
-# the web UI edits that file and restarts this service.
+# Frith edits that file and restarts this service.
 #
-# Overrides (environment): QWEN_HOME (default ~/.config/qwen-code), QWEN4_CONFIG_DIR (~/.config/qwen4),
+# Overrides (environment): QWEN_HOME (default ~/.config/qwen-code), FRITH_CONFIG_DIR (~/.config/frith,
+# or ~/.config/qwen4 on an install from before the rename),
 # QWEN_BIN (the qwen executable; default: ~/.local/share/qwen-code/node_modules/.bin/qwen, else qwen on PATH),
 # QWEN_CODE_PORT (4170).
 #
@@ -15,8 +16,15 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export QWEN_HOME=${QWEN_HOME:-$HOME/.config/qwen-code}
-cfg=${QWEN4_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/qwen4}
-QWEN4_API_KEY=$(head -n1 "$cfg/api-key"); export QWEN4_API_KEY
+base=${XDG_CONFIG_HOME:-$HOME/.config}
+cfg=${FRITH_CONFIG_DIR:-${QWEN4_CONFIG_DIR:-}}
+if [[ -z $cfg ]]; then
+  cfg=$base/frith
+  if [[ ! -d $cfg && -d $base/qwen4 ]]; then cfg=$base/qwen4; fi
+fi
+# The model key, for Qwen Code's settings.json (envKey FRITH_MODEL_KEY; QWEN4_API_KEY in older settings)
+FRITH_MODEL_KEY=$(head -n1 "$cfg/api-key"); export FRITH_MODEL_KEY
+QWEN4_API_KEY=$FRITH_MODEL_KEY; export QWEN4_API_KEY
 QWEN_SERVER_TOKEN=$(head -n1 "$QWEN_HOME/server-token"); export QWEN_SERVER_TOKEN
 # GitHub plugin: a token you create yourself (fine-grained, only the repos you want), one line in this file
 if [[ -f $QWEN_HOME/github-token ]]; then
@@ -42,7 +50,7 @@ for p in "${projects[@]}"; do args+=(--workspace "$p"); done
 sandbox=()
 want=$(python3 -I -c '
 import json, os, sys
-p = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(sys.argv[1], "webui.json")
+p = os.environ.get("FRITH_WEBUI_CONFIG") or os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(sys.argv[1], "webui.json")
 try:
     s = json.load(open(p)).get("code_sandbox")
 except Exception:

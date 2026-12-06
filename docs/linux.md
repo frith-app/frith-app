@@ -8,8 +8,8 @@ paths and service manager by itself (`hostos.py`), so no Python edits are needed
 |---|---|---|
 | Services | launchd agents | systemd user units from `deploy/systemd/` ([below](#4-services-systemd)) |
 | FLUX.2 klein, Krea 2 | `mlx_engine.py` (Apple Silicon only) | FLUX.2 klein through ComfyUI. Krea 2 needs new code ([below](#6-image-generation)). |
-| Code mode | restarts `local.qwen4.code` with `launchctl` | restarts `qwen4-code` with `systemctl --user` ([below](#7-code-mode)) |
-| Config dir | `~/.config/qwen4` | `$XDG_CONFIG_HOME/qwen4` (normally the same `~/.config/qwen4`) |
+| Code mode | restarts `local.frith.code` with `launchctl` | restarts `frith-code` with `systemctl --user` ([below](#7-code-mode)) |
+| Config dir | `~/.config/frith` | `$XDG_CONFIG_HOME/frith` (normally the same `~/.config/frith`) |
 
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
 Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM).
@@ -59,14 +59,14 @@ Shrink the context to match, for example `-c 65536 -np 2`. Raise it for as long 
 A starting command (adjust the paths):
 
 ```bash
-mkdir -p ~/.config/qwen4 && openssl rand -hex 32 > ~/.config/qwen4/api-key && chmod 600 ~/.config/qwen4/api-key
+mkdir -p ~/.config/frith && openssl rand -hex 32 > ~/.config/frith/api-key && chmod 600 ~/.config/frith/api-key
 ```
 
 ```bash
-~/llama.cpp/build-vulkan/bin/llama-server -m ~/models/model.gguf --mmproj ~/models/mmproj.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 -c 65536 -np 2 --host 127.0.0.1 --port 8080 --api-key-file ~/.config/qwen4/api-key
+~/llama.cpp/build-vulkan/bin/llama-server -m ~/models/model.gguf --mmproj ~/models/mmproj.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 -c 65536 -np 2 --host 127.0.0.1 --port 8080 --api-key-file ~/.config/frith/api-key
 ```
 
-`--alias` is the name the web UI sends. To use another name, set it in `~/.config/qwen4/webui.json`, along
+`--alias` is the name the web UI sends. To use another name, set it in `~/.config/frith/webui.json`, along
 with the name the page shows:
 
 ```json
@@ -84,7 +84,7 @@ sudo apt install python3-venv git
 ```
 
 ```bash
-git clone https://github.com/<you>/<your-fork>.git ~/.local/share/qwen4-webui && cd ~/.local/share/qwen4-webui && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+git clone https://github.com/<you>/<your-fork>.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
 ```
 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open
@@ -93,30 +93,30 @@ Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and 
 ## 4. Services (systemd)
 
 User units replace the launchd agents. `deploy/systemd/` has one per service, written for the repo at
-`~/.local/share/qwen4-webui`:
+`~/.local/share/frith-app`:
 
 | Unit | Runs | Needs |
 |---|---|---|
-| `qwen4-server.service` | llama-server on :8080 | `~/.config/qwen4/llama-server.env` (copy `llama-server.env.example`) |
-| `qwen4-webui.service` | `server.py` on :8090 | the venv from step 3 |
-| `qwen4-apiproxy.service` | `api_proxy.py` on :8081 (optional) | `~/.config/qwen4/api-proxy.json` |
-| `qwen4-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
+| `frith-server.service` | llama-server on :8080 | `~/.config/frith/llama-server.env` (copy `llama-server.env.example`) |
+| `frith-app.service` | `server.py` on :8090 | the venv from step 3 |
+| `frith-apiproxy.service` | `api_proxy.py` on :8081 (optional) | `~/.config/frith/api-proxy.json` |
+| `frith-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
 | `comfyui.service` | ComfyUI on :8188 (optional) | ComfyUI in `~/ComfyUI` with its own venv ([section 6](#6-image-generation)) |
 
 Copy the units and the llama-server settings, then fill in the paths in `llama-server.env`:
 
 ```bash
-mkdir -p ~/.config/systemd/user && cp ~/.local/share/qwen4-webui/deploy/systemd/*.service ~/.config/systemd/user/
+mkdir -p ~/.config/systemd/user && cp ~/.local/share/frith-app/deploy/systemd/*.service ~/.config/systemd/user/
 ```
 
 ```bash
-cp ~/.local/share/qwen4-webui/deploy/systemd/llama-server.env.example ~/.config/qwen4/llama-server.env
+cp ~/.local/share/frith-app/deploy/systemd/llama-server.env.example ~/.config/frith/llama-server.env
 ```
 
 Then enable the ones you use, and let them run without anyone logged in:
 
 ```bash
-systemctl --user daemon-reload && systemctl --user enable --now qwen4-server qwen4-webui
+systemctl --user daemon-reload && systemctl --user enable --now frith-server frith-app
 ```
 
 ```bash
@@ -126,17 +126,17 @@ sudo loginctl enable-linger $USER
 Logs go to the journal, so there's no `~/Library/Logs`:
 
 ```bash
-journalctl --user -u qwen4-webui -f
+journalctl --user -u frith-app -f
 ```
 
-Restarting a service: `systemctl --user restart qwen4-webui`.
+Restarting a service: `systemctl --user restart frith-app`.
 
 ## 5. Web search, API proxy, Cloudflare
 
 These work the same as on macOS.
 
 - **SearXNG** runs well in Docker on port 8888, with `formats: [html, json]` in its settings.
-- **The API proxy** needs `~/.config/qwen4/api-proxy.json` (the example is at the top of `api_proxy.py`).
+- **The API proxy** needs `~/.config/frith/api-proxy.json` (the example is at the top of `api_proxy.py`).
 - **Cloudflare:** install `cloudflared` from Cloudflare's apt repository. `cloudflared service install`
   sets it up as a system service.
 
@@ -156,7 +156,7 @@ for ROCm, then ComfyUI's requirements. Run it on `127.0.0.1:8188`, and point its
 needs about 7–9 GB of VRAM while it renders.
 
 **FLUX.2 klein 9B.** `imagegen.py` still has a ComfyUI workflow for it (`_flux2_workflow`). It just isn't
-the default. To switch the built-in entry to ComfyUI, add this to `~/.config/qwen4/imagegen.json`:
+the default. To switch the built-in entry to ComfyUI, add this to `~/.config/frith/imagegen.json`:
 
 ```json
 {
@@ -191,7 +191,7 @@ Qwen Code runs on Linux. Install Node.js 20+, then Qwen Code into its own folder
 npm install --prefix ~/.local/share/qwen-code @qwen-code/qwen-code
 ```
 
-Make the daemon's token and start the unit. `deploy/qwen4-code.sh` (what `qwen4-code.service` runs) reads
+Make the daemon's token and start the unit. `deploy/frith-code.sh` (what `frith-code.service` runs) reads
 `~/.config/qwen-code/projects.json` and passes each project to `qwen serve` as a `--workspace`:
 
 ```bash
@@ -199,18 +199,18 @@ mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/serve
 ```
 
 ```bash
-systemctl --user enable --now qwen4-code
+systemctl --user enable --now frith-code
 ```
 
 Point Qwen Code's own settings at the model API, as on macOS. On Linux the web UI:
 
-- restarts the daemon with `systemctl --user restart qwen4-code` after you add or change a project
+- restarts the daemon with `systemctl --user restart frith-code` after you add or change a project
   (`"code_service"` in `webui.json` names another unit; `null` turns restarts off);
 - clones GitHub repos into `~/.cache/qwen-code/containers` (`"code_containers"` overrides it).
 
 ## 8. Checklist
 
-- [ ] `llama-server` answers `curl -H "Authorization: Bearer $(cat ~/.config/qwen4/api-key)" 127.0.0.1:8080/v1/models`
+- [ ] `llama-server` answers `curl -H "Authorization: Bearer $(cat ~/.config/frith/api-key)" 127.0.0.1:8080/v1/models`
 - [ ] Chat replies and web search work at `127.0.0.1:8090`
 - [ ] VRAM has room for the image model with the LLM loaded (`amd-smi`)
 - [ ] An SDXL render finishes in Image mode

@@ -22,7 +22,7 @@ uses it from then on. Delivered as a third mode, **Code**, next to Chat and Imag
 ## Non-goals
 Plain Python-package plugins for the chat mode, a sandbox, automatic approval of
 anything but in-folder edits, multi-user sharing of Code mode, editing the running web
-UI live (self-modification of `qwen4-webui` goes through a project folder + git like any
+UI live (self-modification of `frith-app` goes through a project folder + git like any
 other project), changes to the model server.
 
 ## Anti-goals

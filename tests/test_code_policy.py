@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import code_agents  # noqa: E402
 import code_policy as cp  # noqa: E402
 import store  # noqa: E402

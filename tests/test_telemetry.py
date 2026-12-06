@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import admin  # noqa: E402
 import api_proxy  # noqa: E402
 import telemetry  # noqa: E402

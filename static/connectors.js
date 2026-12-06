@@ -586,7 +586,7 @@
   let popup = null, popupTimer = 0;
   async function signIn(id) {
     // Opened right away (before the request) so popup blockers see the click.
-    popup = window.open("", "qwen-connector-signin", "popup,width=520,height=720");
+    popup = window.open("", "frith-connector-signin", "popup,width=520,height=720");
     try {
       const { url } = await req("POST", `/api/connectors/servers/${id}/auth`, {});
       if (popup && !popup.closed) popup.location.href = url;
@@ -599,7 +599,7 @@
     }
   }
   addEventListener("message", (e) => {
-    if (e.origin !== location.origin || e.data?.type !== "qwen-connector-auth") return;
+    if (e.origin !== location.origin || e.data?.type !== "frith-connector-auth") return;
     load().then(() => {
       const s = serverById(e.data.id);
       if (e.data.ok) toast(`${s?.title || "The app"} is connected.`);

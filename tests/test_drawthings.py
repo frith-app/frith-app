@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import imagegen  # noqa: E402
 from imagegen import ImageError  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -355,7 +355,7 @@ class DrawThings(unittest.TestCase):
         self.assertEqual(imagegen.dt_lora_state("Ink Style.safetensors"), "queued")
         self.assertEqual(imagegen.dt_convert_pending(), 1)
         fn = imagegen.dt_lora_file("Ink Style.safetensors")
-        self.assertEqual(fn, "qwen4_ink_style_lora_f16.ckpt")
+        self.assertEqual(fn, "frith_ink_style_lora_f16.ckpt")
         with open(self.conv_record) as f:
             argv = json.loads(f.readline())
         self.assertEqual(argv[argv.index("--version") + 1], "sdxl_base_v0.9")

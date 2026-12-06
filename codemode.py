@@ -1,5 +1,5 @@
 """Code mode: the web UI's routes for coding agents. The default agent is Qwen Code (`qwen serve`,
-service local.qwen4.code) through code_agents.QwenAdapter; agents that speak the Agent Client
+service local.frith.code) through code_agents.QwenAdapter; agents that speak the Agent Client
 Protocol run one process per session through code_acp.AcpAdapter, described by data in
 code_agents.json. Each session records its agent (store.code_sessions.agent) and everything here
 goes through the adapter interface.
@@ -15,7 +15,7 @@ Which agents are on (webui.json; without it only "qwen", as before):
                   "allow_unverified": false,          definitions not verified stay off unless true
                   "definitions": [...]}               extra or overriding definitions (by id)
   "code_agents_dir": where ACP agents keep Frith-owned homes and session journals
-                     (default ~/.config/qwen4/code-agents)
+                     (default ~/.config/frith/code-agents)
   "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Frith's API proxy (default
                      api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
   "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, MAINTENANCE.md)
@@ -52,7 +52,7 @@ import store as store_mod
 import telemetry
 
 DEFAULT_DAEMON = "http://127.0.0.1:4170"
-SERVICE = hostos.default_service("code")   # local.qwen4.code (launchd) or qwen4-code (systemd)
+SERVICE = hostos.default_service("code")   # local.frith.code (launchd) or frith-code (systemd)
 PING_S = 15
 # GitHub repos are cloned here, one throwaway folder each, never into the user's own folders:
 # ~/Library/Caches/Qwen Code/containers on macOS, ~/.cache/qwen-code/containers on Linux

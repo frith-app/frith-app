@@ -850,7 +850,7 @@
           const input = selfRow.querySelector("input"); input.disabled = true;
           try {
             await api("PUT", "/api/code/self", { on: v });
-            window.appShell.toast(v ? "Added. Pick “qwen4-webui (this app)” in Code mode." : "Removed Frith's folder from Code mode.");
+            window.appShell.toast(v ? `Added. Pick “${status.self_dir.split("/").filter(Boolean).pop()} (this app)” in Code mode.` : "Removed Frith's folder from Code mode.");
           } catch (e) { input.checked = !v; window.appShell.toast(e.message, { error: true }); }
           finally { input.disabled = false; }
         });

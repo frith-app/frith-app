@@ -23,11 +23,11 @@ import urllib.parse
 import tools
 
 PROTOCOL = "2025-06-18"
-CLIENT = {"name": "qwen4-webui", "title": "Frith", "version": "1.0"}
+CLIENT = {"name": "frith", "title": "Frith", "version": "1.0"}
 CONNECT_TIMEOUT = 15
 READ_TIMEOUT = 180          # one tool call may take a while
 MAX_MESSAGE = 8 * 1024 * 1024
-UA = "qwen4-webui-mcp/1.0"
+UA = "frith-mcp/1.0"
 
 
 class McpError(Exception):

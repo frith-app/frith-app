@@ -1,0 +1,352 @@
+/* Frith Desktop overlay stylesheet — strictly follows DESIGN.md tokens & surface contracts. */
+
+/* macOS frameless Overlay titlebar: drag on the ground topbar, leave traffic-light clearance on left */
+body.frith-desktop .topbar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+body.frith-desktop .topbar :is(button, a, input, select, .modes, .desk-pill, .desk-pop) {
+  -webkit-app-region: no-drag;
+}
+body.frith-desktop.platform-macos .topbar .brand {
+  padding-left: 4.5rem;
+}
+
+/* Desktop connection / offline / sync status pill on --ground */
+.desk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  border-radius: var(--r-pill);
+  border: 0;
+  background: var(--ground-fill);
+  color: var(--on-ground);
+  font-family: var(--font);
+  font-size: var(--t-xs);
+  font-weight: 500;
+  letter-spacing: var(--track-body);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.desk-pill:hover {
+  background-color: var(--ground-fill-2);
+}
+.desk-pill:active {
+  transform: scale(0.975);
+}
+.desk-pill:focus-visible {
+  outline: 2px solid var(--accent-on-ground);
+  outline-offset: 2px;
+}
+.desk-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: var(--r-pill);
+  background: var(--on-ground-muted);
+  flex: none;
+}
+.desk-pill[data-state="online"] .desk-dot {
+  background: var(--ok-dot);
+}
+.desk-pill[data-state="syncing"] .desk-dot {
+  background: var(--accent-on-ground);
+}
+.desk-pill[data-state="offline"] .desk-dot,
+.desk-pill[data-state="auth"] .desk-dot {
+  background: var(--signal-on-ground);
+}
+.desk-pill[data-state="auth"] {
+  color: var(--signal-on-ground);
+}
+
+/* Sync & Connection popover (surface: --raised on --tile / --shadow-pop) */
+.desk-pop {
+  position: fixed;
+  top: calc(var(--bar-h) + var(--gap));
+  right: var(--s3);
+  z-index: 65;
+  width: min(22rem, calc(100vw - 1.5rem));
+  padding: var(--s4);
+  border-radius: var(--r-tile);
+  background: var(--tile);
+  color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.desk-pop[hidden] {
+  display: none;
+}
+.desk-pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+.desk-pop-title {
+  margin: 0;
+  font-family: var(--font);
+  font-size: var(--t-base);
+  font-weight: 600;
+}
+.desk-pop-meta {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  word-break: break-all;
+}
+.desk-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2) var(--s4);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.desk-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.desk-stat-k {
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.desk-stat-v {
+  font-family: var(--font);
+  font-size: var(--t-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.desk-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* Dialogs (Server Connect + Cmd+K Universal Offline Search) */
+dialog.desk-dlg {
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-tile);
+  background: var(--tile);
+  color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: min(80vh, 42rem);
+  overflow: hidden;
+}
+dialog.desk-dlg::backdrop {
+  background: var(--scrim);
+}
+dialog.desk-dlg:not([open]) {
+  display: none;
+}
+
+.desk-connect {
+  padding: var(--s6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+.desk-connect h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-xl);
+  letter-spacing: var(--track-xl);
+  line-height: 1.12;
+}
+.desk-connect p {
+  margin: 0;
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.desk-connect-err {
+  padding: var(--s3);
+  border-radius: var(--r-ctl);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--t-sm);
+}
+.desk-connect-err[hidden] {
+  display: none;
+}
+.desk-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* One-click local setup card inside Welcome dialog (follows DESIGN.md: --raised on --tile, no border) */
+.desk-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4) var(--s5);
+  border-radius: var(--r-card);
+  background: var(--raised);
+}
+.desk-setup-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.desk-setup-title {
+  margin: 0;
+  font-family: var(--font);
+  font-size: var(--t-base);
+  font-weight: 600;
+  color: var(--ink);
+}
+.desk-setup-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+}
+.desk-setup-status[hidden] {
+  display: none;
+}
+.desk-connect-more {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+.desk-connect-more > summary {
+  cursor: pointer;
+  font-size: var(--t-sm);
+  font-weight: 500;
+  color: var(--accent-text);
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.desk-connect-more > summary::-webkit-details-marker {
+  display: none;
+}
+.desk-connect-more > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.desk-connect-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+
+/* Cmd+K Search Palette */
+.desk-search-wrap {
+  display: flex;
+  flex-direction: column;
+  max-height: min(80vh, 40rem);
+}
+.desk-search-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.desk-search-bar svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  color: var(--muted);
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.desk-search-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--t-base);
+  outline: none;
+}
+.desk-search-bar kbd {
+  font-family: var(--mono);
+  font-variant-ligatures: none;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--fill-1);
+}
+.desk-search-list {
+  overflow-y: auto;
+  padding: var(--s2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.desk-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.desk-hit:hover,
+.desk-hit[aria-selected="true"] {
+  background-color: var(--raised);
+  box-shadow: var(--shadow-raise);
+}
+.desk-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+.desk-hit-title {
+  font-size: var(--t-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desk-hit-sub {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  flex: none;
+}
+.desk-hit-snip {
+  font-size: var(--t-xs);
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desk-search-empty {
+  padding: var(--s6) var(--s4);
+  text-align: center;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+.desk-search-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s2) var(--s4);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-xs);
+  color: var(--muted);
+}

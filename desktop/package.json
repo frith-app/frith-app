@@ -1,0 +1,14 @@
+{
+  "name": "frith-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Frith Desktop — lightweight Tauri v2 client with offline chat and work history",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

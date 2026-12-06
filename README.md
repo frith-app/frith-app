@@ -245,6 +245,9 @@ Open any section to see what it covers.
   Sessions show their sandbox status and any blocked steps. The shared `qwen serve` daemon can be launched
   sandboxed too.
 - **Projects belong to accounts.** Each project has an owner and can be shared with other accounts.
+- **Add a project from GitHub.** *Add GitHub repo…* opens a searchable picker of the repositories in your connected
+  GitHub account. Private repos clone with that account's token, which never reaches the command line or
+  `.git/config`. Frith Desktop also has *Add local folder…* with a native folder chooser.
 - Sessions remember which agent they ran on, and resume where they left off.
 - Frith Desktop mirrors session transcripts, diffs and tool runs for offline reading through a read-only
   `/history` endpoint.
@@ -695,7 +698,7 @@ venv/bin/python -m unittest discover tests
 ```
 
 Most tests use temporary folders and mocked network calls. CI runs the suite on Python 3.11 and 3.12 (with
-bubblewrap installed so the Code sandbox tests really run) and builds the desktop app when `desktop/` or the
+bubblewrap installed so the Code sandbox tests really run) and builds the desktop app (macOS, Linux and Windows) when `desktop/` or the
 setup files change. Static files are read from disk on each request, so front-end changes show up on reload
 without restarting the server.
 

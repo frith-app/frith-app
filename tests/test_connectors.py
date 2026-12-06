@@ -9,6 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/qwen4)
 import connectors
 import mcp_client
 import mcp_oauth

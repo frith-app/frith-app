@@ -10,6 +10,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import imagegen  # noqa: E402
 
 A = "a@example.com"
@@ -135,7 +137,10 @@ class StartDownload(unittest.TestCase):
     def test_reuse_joins_a_running_download(self):
         running = {"id": "d1", "owner": A, "version_id": 2, "status": "downloading", "size": 10, "done_bytes": 0,
                    "name": "x.safetensors"}
+        installed = {k: dict(v, id=k) for k, v in imagegen.BUILTIN_MODELS.items()}   # an SDXL model takes Pony LoRAs
         with mock.patch.object(imagegen, "resolve_lora", return_value=self.INFO), \
+                mock.patch.object(imagegen, "models", return_value=installed), \
+                mock.patch.object(imagegen, "free_gb", return_value=100), \
                 mock.patch.object(imagegen.SERVICE.downloads, "active", return_value=[running]):
             self.assertIs(imagegen.start_lora_download(A, "1", reuse=True), running)
             with self.assertRaisesRegex(imagegen.ImageError, "already downloading"):

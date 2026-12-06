@@ -3,6 +3,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/qwen4)
 import hostos
 
 

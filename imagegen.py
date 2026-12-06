@@ -1987,7 +1987,10 @@ def _build_tools(owner, settings=None):
 
 
 def tools_for(web, owner=None, settings=None):
-    """Qwen's image tools for the account's current model; generate_image lists its LoRAs for that model."""
+    """Qwen's image tools for the account's current model; generate_image lists its LoRAs for that model.
+    Empty while no image model is installed (they describe the model, and there's nothing to render with)."""
+    if not models():
+        return []
     base, web_tools = _build_tools(owner or "local", settings)
     return base + (web_tools if web else [])
 

@@ -24,12 +24,37 @@ on:
       - "frithctl.py"
   workflow_dispatch:
 
-concurrency:
-  group: desktop-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  # A push to a branch that already has an open PR is built by the PR run;
+  # skip it here so each commit is built once.
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ] \
+             && [ "${{ github.ref_name }}" != "${{ github.event.repository.default_branch }}" ]; then
+            open=$(gh pr list -R "${{ github.repository }}" --head "${{ github.ref_name }}" --state open --json number -q length)
+            if [ "${open:-0}" != "0" ]; then
+              echo "Open PR for ${{ github.ref_name }}: leaving this commit to the pull_request run."
+              echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    # Keyed by branch, so opening a PR cancels the branch's in-flight push run.
+    concurrency:
+      group: desktop-build-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:

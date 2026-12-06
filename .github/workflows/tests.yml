@@ -15,6 +15,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements.txt
+      - name: Bubblewrap, so the Code sandbox tests really run
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: python -m unittest discover tests -v
       - name: Shell scripts parse
         run: bash -n deploy/qwen4-code.sh

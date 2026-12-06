@@ -1,4 +1,4 @@
-"""Profiles: separate set-ups (instructions, knowledge, memory, uncensored adapter) that a chat
+"""Profiles: separate set-ups (instructions, knowledge, memory, unfiltered adapter) that a chat
 is started with and keeps.
 
 A profile lives in the account's settings under "profiles" (a list); the one new chats use is
@@ -58,7 +58,7 @@ def normalize(raw):
 
 def migrate(settings):
     """Settings patch that gives an account its first profiles, or None if it has them.
-    Both start from the account's existing "about you" and instructions; the old Uncensored
+    Both start from the account's existing "about you" and instructions; the old Unfiltered
     default picks which one new chats use."""
     try:
         if normalize(settings.get("profiles")):
@@ -68,9 +68,9 @@ def migrate(settings):
     base = {"about": (settings.get("profile") or {}).get("about") or "",
             "instructions": settings.get("instructions") or "", "notes": "", "files": [], "memory": True}
     profiles = normalize([dict(base, id="normal", name="Normal", lora=0),
-                          dict(base, id="uncensored", name="Uncensored", lora=1)])
+                          dict(base, id="unfiltered", name="Unfiltered", lora=1)])
     defaults = dict(settings.get("defaults") or {})
-    defaults["profile"] = "uncensored" if defaults.get("lora") else "normal"
+    defaults["profile"] = "unfiltered" if defaults.get("lora") else "normal"
     return {"profiles": profiles, "defaults": defaults}
 
 
@@ -93,8 +93,8 @@ def active(settings):
 
 
 def for_chat(settings, chat, upto=None):
-    """The profile a chat continues with. Chats from before profiles had a per-reply Uncensored
-    switch: they continue as Uncensored if their latest reply (before index upto) used it."""
+    """The profile a chat continues with. Chats from before profiles had a per-reply Unfiltered
+    switch: they continue as Unfiltered if their latest reply (before index upto) used it."""
     ps = all_of(settings)
     pid = store.chat_profile({**chat, "messages": (chat.get("messages") or [])[:upto]})
     return next((p for p in ps if p["id"] == pid), ps[0])

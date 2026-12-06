@@ -1,132 +1,425 @@
-/* Code mode (static/code.js). Built from the chat view's pieces: .thread, .msg, .steps, .composer. */
-#view-code { display: flex; flex-direction: column; min-height: 0; }
-#view-code[hidden] { display: none; }
+/* Code mode (static/code.js): a coding agent working in a project on the Mac.
+   It is Chat's sibling and is built from the same pieces (.thread, .column, .msg, .steps, .step,
+   .composer, .box, .pill, .send, .empty). chat.css lays out #view-code exactly like #view-chat (one
+   tile on a wide screen; thread tile + composer tile on a phone) and styles those pieces; this file
+   only adds what Code has of its own:
+   - the session header (where the agent works, its mode, whether it's working)
+   - commands and their output, and diffs: always-dark --stage blocks, like chat's code blocks
+   - the approval card ("Needs your OK"), pinned above the message box
+   - banners, the loading skeleton, the repo groups in the drawer, Code's composer pills
+   Settings → Code is styled by settings.css. */
 
-/* a session that is working right now, in the sidebar list */
-.code-busy-dot { display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); margin-right: .45rem; vertical-align: .1em; }
-
-.code-banner {
-  display: flex; align-items: center; gap: .75rem; justify-content: space-between;
-  max-width: var(--col); width: calc(100% - 2.5rem); margin: 0 auto .5rem;
-  padding: .6rem .85rem; border-radius: .8rem;
-  background: color-mix(in srgb, var(--danger) 10%, var(--raised)); color: var(--ink); font-size: .9rem;
+/* ======================================================================== session header */
+/* Sticky at the top of the thread, on the tile; a hairline appears once the thread scrolls under it. */
+.code-session {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--tile);
+  transition: box-shadow var(--dur-1) var(--ease);
 }
-.code-banner[hidden] { display: none; }
-.code-retry { font: inherit; font-size: .88rem; color: var(--accent); background: none; border: 0; cursor: pointer; padding: .3rem .2rem; }
-
-#view-code .thread { min-height: 0; }
-.code-empty h1 { font-family: var(--serif); }
-.code-loading { text-align: center; margin-top: 2rem; }
-
-/* tool steps: same rhythm as chat's web steps, plus waiting state and details */
-.code-steps { margin: 0; }
-.step.waiting .step-label { color: var(--accent); opacity: 1; font-weight: 500; }
-.code-detail { margin: .15rem 0 .55rem 1.45rem; padding-left: .8rem; border-left: 2px solid var(--rule); display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
-.code-detail pre, .code-card pre {
-  margin: 0; padding: .55rem .7rem; border-radius: .6rem;
-  background: var(--code-bg); font: .8rem/1.5 var(--mono); color: var(--ink);
-  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto;
+.code-session.scrolled { box-shadow: 0 1px 0 var(--line); }
+.code-session-in {
+  container-type: inline-size;
+  display: flex; align-items: center; gap: var(--s4);
+  max-width: calc(var(--col) + 2 * var(--pad, 2rem)); min-height: 3.5rem; margin: 0 auto;
+  padding: var(--s3) var(--pad, 2rem);
 }
-.code-cmd { font-weight: 500; }
-.code-out { color: var(--muted) !important; }
-.code-path { font: .78rem/1.4 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-.code-diff { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
-.code-diff .add { color: var(--syn-str); }
-.code-diff .del { color: var(--danger); }
-.code-diff .more { color: var(--muted); }
-
-/* approval card, pinned above the message box */
-.code-pending { max-width: var(--col); margin: 0 auto .55rem; }
-.code-pending[hidden] { display: none; }
-.code-card {
-  background: var(--raised); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--rule));
-  border-radius: var(--radius-box); padding: .8rem .9rem .75rem;
-  box-shadow: 0 6px 24px -14px rgba(0, 0, 0, .35);
-  display: flex; flex-direction: column; gap: .55rem;
+.code-session-where {
+  flex: 1; min-width: 0; overflow: hidden;
+  display: flex; align-items: center; gap: var(--s2);
+  white-space: nowrap;
 }
-.code-card-head { display: flex; align-items: center; gap: .5rem; min-width: 0; font-size: .95rem; }
-.code-card-head svg { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.code-card-what { font: .85rem var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.code-card-more { margin-left: auto; flex: none; font-size: .8rem; color: var(--muted); }
-.code-card-body { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
-.code-card pre { max-height: 12rem; }
-.code-why { margin: 0; font-size: .88rem; color: var(--muted); }
-.code-card-actions { display: flex; justify-content: flex-end; gap: .5rem; }
-.code-card-actions button {
-  font: inherit; font-size: .95rem; min-height: 2.75rem; min-width: 6.5rem; padding: 0 1.1rem;
-  border-radius: 999px; cursor: pointer;
+/* when space runs out the folder goes first, then the branch shortens; the repo name stays whole */
+.code-session-repo {
+  flex: 0 0 auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis;
+  color: var(--ink); font: 500 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
 }
-.code-reject { background: none; border: 1px solid var(--rule); color: var(--ink); }
-.code-reject:hover { background: var(--sunk); }
-.code-allow { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); font-weight: 600; }
-.code-allow:hover { filter: brightness(1.08); }
-.code-card-actions button:disabled { opacity: .5; cursor: default; }
-
-
-@media (max-width: 560px) {
-  .code-banner { width: calc(100% - 1.5rem); }
-  .code-detail { margin-left: .9rem; }
+.code-session-branch {
+  flex: 0 0 auto; min-width: 3.5rem; display: inline-flex; align-items: center; gap: .3rem;
+  padding: .2rem .5rem .2rem .4rem; border-radius: var(--r-sm);
+  background: var(--fill-1); color: var(--ink-2);
+  font: 400 var(--t-sm)/1.3 var(--mono); letter-spacing: 0;
 }
-
-/* Settings → Code */
-.code-set-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
-.code-set-list li { display: flex; align-items: center; gap: .6rem; justify-content: space-between; min-width: 0; padding: .45rem .7rem; background: var(--raised); border: 1px solid var(--rule); border-radius: .7rem; }
-.code-set-path { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; }
-.code-set-path strong { font-weight: 600; }
-.code-set-add { display: flex; gap: .5rem; }
-.code-set-add input { flex: 1; min-width: 0; }
-.btn-quiet.small, .btn-danger.small { min-height: 2.2rem; padding: 0 .8rem; font-size: .85rem; flex: none; }
-.code-set-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; font-size: .86rem; }
-.code-set-log li { display: flex; gap: .7rem; }
-.code-set-when { color: var(--muted); flex: none; }
-.code-set-add { flex-direction: row; }
-.set-section .btn-primary:disabled, .code-set-list button:disabled { opacity: .4; cursor: default; }
-.code-warn { margin: 0; font-size: .88rem; color: var(--danger); font-weight: 500; }
-.code-card .code-unified { max-height: 16rem; }
-
-/* Code sidebar grouped by repo */
-.code-repo { display: flex; align-items: center; gap: .1rem; margin-top: .55rem; }
-.code-repo-toggle {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: .35rem;
-  border: 0; background: none; padding: .35rem .4rem; border-radius: .5rem; cursor: pointer;
-  font: inherit; font-size: .86rem; color: var(--ink); text-align: left;
+.code-session-branch svg { width: .875rem; height: .875rem; color: var(--muted); }
+.code-session-branch span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.code-session-path {
+  flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  color: var(--muted); font: 400 var(--t-xs)/1.3 var(--mono); letter-spacing: 0;
 }
-.code-repo-toggle:hover { background: var(--sunk); }
-.code-repo-toggle svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transform: rotate(90deg); transition: transform .15s; }
-.code-repo.closed .code-repo-toggle svg { transform: none; }
-.code-repo-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.code-repo-branch { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: .74rem var(--mono); color: var(--muted); }
-.code-repo-add { flex: none; display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border: 0; background: none; border-radius: .5rem; color: var(--muted); cursor: pointer; }
-.code-repo-add:hover { background: var(--sunk); color: var(--ink); }
-.code-repo-add svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.chat-item.code-in-repo a { padding-left: 1.55rem; }
-.code-repo-none { padding-left: 1.55rem; }
-.code-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.code-row-repo { display: block; font-size: .74rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { .code-repo-toggle svg { transition: none; } }
+/* (the branch only gives way once the folder is gone: sharing the squeeze, it would lose a sub-pixel and an ellipsis) */
+@container (max-width: 30rem) {
+  .code-session-path { display: none; }
+  .code-session-branch { flex-shrink: 1; }
+}
+.code-session-state { flex: none; display: flex; align-items: center; gap: var(--s2); }
+.code-session-busy {
+  display: inline-flex; align-items: center; gap: .4rem; margin-right: var(--s1);
+  font: 400 var(--t-sm)/1 var(--font);
+}
+.code-session-busy .door { font-size: var(--t-base); }
+.code-session-mode.signal::before {
+  content: ""; width: .375rem; height: .375rem; border-radius: 50%; background: var(--signal);
+}
+/* the column starts closer under the header than under the tile's edge */
+.code-session:not([hidden]) + .column { padding-top: var(--s5); }
 
-/* repo picker next to the message box */
-.code-where-pill { max-width: 60%; }
-#view-code .controls .send { margin-left: auto; }
-.code-where-pill svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.code-where { appearance: none; -webkit-appearance: none; border: 0; background: none; font: inherit; color: inherit; min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer; padding: 0; }
-.code-where:disabled { cursor: default; opacity: 1; color: var(--muted); }
+/* ======================================================================== empty and loading */
+.code-empty h1 .dim { color: var(--muted); }
+.code-empty h1 .dim:empty { display: none; }
 
-/* session settings next to the message box: permission mode, thinking, uncensored */
-.code-mode-pill.spicy, .code-unc.spicy { border-color: var(--accent); }
-.code-mode-pill.spicy select, .code-unc.spicy { color: var(--accent); }
-.code-mode-pill.spicy .ico { color: var(--accent); }
-.code-unc[hidden] { display: none; }
+/* opening a session: the shape of a thread, breathing */
+.code-loading { display: flex; flex-direction: column; gap: .75rem; padding-top: var(--s2); }
+.code-sk {
+  width: 92%; height: .875rem;
+  animation: code-sk 1.2s ease-in-out infinite alternate;
+}
+.code-sk.user { align-self: flex-end; width: min(40%, 18rem); height: 2.75rem; margin-bottom: var(--s5); border-radius: 18px; }
+.code-sk.short { width: 55%; }
+@keyframes code-sk { from { opacity: .5; } to { opacity: 1; } }
 
-/* files sent with a message */
-.code-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; margin-bottom: .35rem; }
+/* "Starting…", "Thinking…": the doorway in the icon column, the words being worked on */
+.code-live { display: flex; align-items: center; gap: .5rem; min-height: 1.875rem; margin: 0 0 var(--s2); }
+.code-live .door { margin: 0 .1875rem; }
+.code-live:has(.live) ~ .body.pending:empty::after { display: none; }   /* one doorway at a time */
+
+/* ======================================================================== messages */
+/* files sent with a request: small chips over the bubble */
+.code-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); max-width: min(85%, 36rem); margin-bottom: var(--s2); }
 .code-file {
-  display: inline-flex; align-items: center; gap: .35rem; max-width: 16rem;
-  padding: .3rem .6rem; border-radius: .6rem; background: var(--raised); border: 1px solid var(--rule);
-  font-size: .82rem; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: .4rem; max-width: 16rem; min-height: 2rem;
+  padding: 0 .8rem 0 .6rem; border-radius: var(--r-pill);
+  background: var(--raised); color: var(--ink); font: 500 var(--t-sm)/1 var(--font);
 }
-.code-file svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.code-file svg { width: 1rem; height: 1rem; color: var(--muted); }
+.code-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#view-code .msg .error svg { width: 1.125rem; height: 1.125rem; flex: none; }
 
-/* a GitHub repo being cloned, in the sidebar */
+/* ======================================================================== agent steps */
+/* Rows are chat's .step rows. A step waiting for you carries the signal colour. */
+.code-wait-dot {
+  flex: none; width: .5rem; height: .5rem; margin: 0 .25rem; border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  animation: act-halo 1.8s ease-out infinite;
+}
+.step.waiting .step-label { color: var(--signal-text); font-weight: 500; }
+.step.waiting .step-meta { color: var(--signal-text); }
+.step.waiting summary:hover .step-label { color: var(--signal-text); }
+/* a failed step without a reason under it keeps its label on the row */
+#view-code .step.failed summary:not(:has(.step-error)) { flex-wrap: nowrap; }
+
+/* what a step did, under its row, past the icon */
+.code-detail {
+  display: flex; flex-direction: column; gap: var(--s2); min-width: 0;
+  margin: .25rem 0 var(--s3) 1.5rem;
+}
+.code-detail > .code-path {
+  color: var(--muted); font: 400 var(--t-xs)/1.45 var(--mono); letter-spacing: 0; overflow-wrap: anywhere;
+}
+
+/* ======================================================================== commands and output */
+.code-run {
+  min-width: 0; overflow: hidden;
+  border-radius: var(--r-card); background: var(--stage); color: var(--on-stage);
+}
+.code-cmd {
+  display: flex; align-items: baseline; gap: .625rem;
+  padding: .6875rem .75rem .6875rem 1rem;
+  font: 400 var(--t-sm)/1.55 var(--mono); letter-spacing: 0;
+}
+.code-prompt { flex: none; color: var(--on-stage-muted); -webkit-user-select: none; user-select: none; }
+.code-cmd-text {
+  flex: 1; min-width: 0;
+  color: var(--on-stage); font: inherit; background: none; padding: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;              /* a command is read in full, never cut off */
+}
+.code-exit {
+  flex: none; align-self: center;
+  padding: .15rem .45rem; border-radius: var(--r-sm);
+  background: var(--stage-fill); color: var(--on-stage-muted);
+  font: 500 var(--t-xs)/1.3 var(--font); letter-spacing: 0; font-variant-numeric: tabular-nums;
+}
+.code-exit.ok { background: color-mix(in srgb, var(--syn-add) 16%, transparent); color: var(--syn-add); }
+.code-exit.bad { background: color-mix(in srgb, var(--syn-del) 18%, transparent); color: var(--syn-del); }
+
+.code-cmd + :is(.code-out, .code-out-wrap) { border-top: 1px solid var(--stage-line); }
+.code-out {
+  margin: 0; padding: .625rem 1rem .75rem;
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  font: 400 var(--t-sm)/1.55 var(--mono); letter-spacing: 0; tab-size: 4;
+  color: var(--on-stage-muted); white-space: pre;
+}
+.code-out code { display: block; width: max-content; min-width: 100%; font: inherit; color: inherit; background: none; padding: 0; }
+/* long output: the first lines, fading out, and a button for the rest */
+.code-out.capped {
+  max-height: calc(1.55em * 14 + 1.375rem);
+  -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent);
+          mask-image: linear-gradient(to bottom, black 65%, transparent);
+}
+.code-out-more {
+  display: flex; align-items: center; width: 100%; min-height: 2.25rem; padding: 0 1rem;
+  border: 0; border-top: 1px solid var(--stage-line); background: none; color: var(--on-stage-muted);
+  font: 500 var(--t-xs)/1 var(--font); text-align: left;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.code-out-more:hover { background: var(--stage-fill); color: var(--on-stage); }
+.code-out-more:focus-visible { outline-offset: -2px; border-radius: 0 0 var(--r-card) var(--r-card); }
+
+/* scrollbars on the stage */
+:is(.code-out, .code-unified) { scrollbar-color: color-mix(in srgb, var(--on-stage) 24%, transparent) transparent; }
+:is(.code-out, .code-unified)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--on-stage) 24%, transparent); border: 3px solid transparent; background-clip: padding-box; }
+:is(.code-run, .code-diff) ::selection { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* ======================================================================== diffs */
+.code-diffs { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+
+/* several files: what changed, as compact rows, before the files themselves */
+.code-changes { padding: 0 0 var(--s1); }
+.code-changes-head {
+  display: flex; align-items: center; gap: var(--s3); min-height: 1.75rem;
+  color: var(--ink-2); font: 500 var(--t-sm)/1.3 var(--font);
+}
+.code-changes ul { list-style: none; margin: 0; padding: 0; }
+.code-changes li {
+  display: flex; align-items: center; gap: var(--s3); min-height: 1.75rem;
+  border-top: 1px solid var(--line);
+}
+.code-changes .code-path {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink-2); font: 400 var(--t-xs)/1.3 var(--mono); letter-spacing: 0;
+}
+.code-changes-head > span:first-child { flex: 1; }
+
+/* +N −M: Inter, tabular */
+.code-count { flex: none; display: inline-flex; gap: .5rem; font: 500 var(--t-xs)/1 var(--font); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.code-count .plus { color: var(--ok); }
+.code-count .minus { color: var(--danger); }
+.code-diff .code-count .plus { color: var(--syn-add); }
+.code-diff .code-count .minus { color: var(--syn-del); }
+
+/* one file: an always-dark block, a header row, then the lines */
+.code-diff {
+  min-width: 0; overflow: hidden;
+  border-radius: var(--r-card); background: var(--stage); color: var(--on-stage);
+}
+.code-file-head {
+  display: flex; align-items: center; gap: var(--s3);
+  min-height: 2.5rem; padding: .5rem 1rem;
+  border-bottom: 1px solid var(--stage-line);
+}
+.code-file-head .code-path {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--on-stage); font: 400 var(--t-sm)/1.3 var(--mono); letter-spacing: 0;
+}
+.code-unified {
+  overflow: auto; overscroll-behavior-x: contain; padding: .375rem 0;
+  font: 400 var(--t-sm)/1.6 var(--mono);
+  font-variant-ligatures: none;              /* rows are divs, not <pre>: "===" stays three characters here too */
+  letter-spacing: 0; tab-size: 4;
+}
+.code-detail .code-unified { max-height: 30rem; }
+.code-lines { display: flex; flex-direction: column; width: max-content; min-width: 100%; }
+.code-ln {
+  --row: var(--stage);
+  display: flex; padding-right: 1rem;
+  background: var(--row); white-space: pre;
+}
+.code-ln.add { --row: color-mix(in srgb, var(--syn-add) 17%, var(--stage)); }
+.code-ln.del { --row: color-mix(in srgb, var(--syn-del) 19%, var(--stage)); }
+/* line numbers stay put while a long line scrolls sideways */
+.code-ln-n {
+  position: sticky; left: 0; flex: none;
+  width: calc(var(--nw, 2ch) + 1.5rem); padding: 0 .5rem 0 1rem; text-align: right;
+  background: var(--row); color: var(--on-stage-muted);
+  -webkit-user-select: none; user-select: none;
+}
+.code-ln-g {
+  flex: none; width: 1.5rem; text-align: center;
+  color: var(--on-stage-muted); -webkit-user-select: none; user-select: none;
+}
+.code-ln-g:first-child { width: 2rem; padding-left: .5rem; }
+.code-ln-s { flex: 1 0 auto; color: color-mix(in srgb, var(--on-stage) 78%, var(--stage)); }
+.code-ln:is(.add, .del) .code-ln-s { color: var(--on-stage); }
+.code-ln.add .code-ln-g { color: var(--syn-add); }
+.code-ln.del .code-ln-g { color: var(--syn-del); }
+/* a hunk boundary or folded unchanged lines */
+.code-ln.hunk { padding-top: .125rem; padding-bottom: .125rem; }
+.code-ln.hunk:not(:first-child) { margin-top: .25rem; }
+.code-ln.hunk:not(:last-child) { margin-bottom: .25rem; }
+.code-ln.hunk .code-ln-s { color: var(--on-stage-muted); font: 400 var(--t-xs)/1.6 var(--font); letter-spacing: 0; }
+
+/* ======================================================================== approval card */
+/* Needs your OK: the one moment Frith waits for you. A raised block pinned above the message box,
+   the signal dot breathing, the request in plain words, the exact command or change on a stage. */
+.code-pending { max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
+.code-card {
+  display: flex; flex-direction: column; gap: var(--s3);
+  padding: var(--s4) var(--s4) var(--s3);
+  border-radius: var(--r-card); background: var(--raised); color: var(--ink);
+  box-shadow: var(--shadow-raise), 0 0 0 1px color-mix(in srgb, var(--signal) 30%, transparent);
+  animation: code-card-in var(--dur-2) var(--ease);
+}
+@keyframes code-card-in { from { opacity: 0; translate: 0 .375rem; } }
+.code-card-head {
+  display: flex; align-items: center; gap: .5rem; min-height: 1.25rem;
+  color: var(--signal-text); font: 500 var(--t-sm)/1.2 var(--font);
+}
+.code-card-dot {
+  flex: none; width: .5rem; height: .5rem; border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  animation: act-halo 1.8s ease-out infinite;
+}
+.code-card-more {
+  margin-left: auto; padding: .15rem .45rem; border-radius: var(--r-sm);
+  background: var(--fill-1); color: var(--muted);
+  font: 500 var(--t-xs)/1.3 var(--font); font-variant-numeric: tabular-nums;
+}
+.code-card-what {
+  margin: -.25rem 0 0;
+  color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md);
+  overflow-wrap: anywhere;
+}
+.code-card-what code {
+  margin-left: .4em; padding: .1em .4em; border-radius: var(--r-sm);
+  background: var(--fill-1); color: var(--ink);
+  font: 400 .88em/1.4 var(--mono); letter-spacing: 0;
+}
+.code-card-body { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.code-card-body > .code-path {
+  padding: .6rem .75rem; border-radius: var(--r-ctl); background: var(--fill-1);
+  color: var(--ink-2); font: 400 var(--t-sm)/1.45 var(--mono); letter-spacing: 0; overflow-wrap: anywhere;
+}
+/* the card never pushes the message box away: what it shows scrolls inside it */
+.code-card { max-height: min(36rem, 64vh); }
+.code-card-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s1); }
+.code-card :is(.code-card-head, .code-card-what, .code-card-actions) { flex: none; }
+.code-card .code-run .code-cmd { max-height: 12rem; overflow-y: auto; }
+.code-why { margin: 0; color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body); }
+.code-card .code-warn {
+  display: flex; align-items: flex-start; gap: .5rem; margin: 0;
+  padding: .6rem .75rem; border-radius: var(--r-ctl);
+  background: var(--danger-soft); color: var(--danger);
+  font: 500 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body);
+}
+.code-card .code-warn svg { width: 1rem; height: 1rem; margin-top: .125rem; flex: none; }
+.code-card-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s1); }
+.code-card-actions button { min-height: 2.5rem; min-width: 6rem; padding: 0 1.25rem; font-size: var(--t-sm); }
+
+/* ======================================================================== banners */
+/* What's wrong with Code mode itself, with the way out: across the top of the tile. */
+.code-banner {
+  flex: none; display: flex; align-items: center; gap: .75rem;
+  min-height: 3rem; margin: var(--gap) var(--gap) 0; padding: .5rem .5rem .5rem 1rem;
+  border-radius: var(--r-card);
+  background: color-mix(in srgb, var(--danger) 9%, var(--tile)); color: var(--ink);
+  font: 400 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body);
+}
+.code-banner svg { width: 1.125rem; height: 1.125rem; flex: none; color: var(--danger); }
+.code-banner[data-kind="warn"] { background: color-mix(in srgb, var(--signal) 11%, var(--tile)); }
+.code-banner[data-kind="warn"] svg { color: var(--signal-text); }
+.code-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.code-retry {
+  flex: none; min-height: 2rem; padding: 0 .9rem;
+  border: 0; border-radius: var(--r-pill); background: var(--raised); color: var(--ink);
+  box-shadow: var(--shadow-raise);
+  font: 500 var(--t-xs)/1 var(--font);
+  transition: background var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.code-retry:hover { background: color-mix(in srgb, var(--raised) 88%, var(--ink)); }
+.code-retry:active { transform: scale(.96); }
+
+/* ======================================================================== drawer: sessions by repo */
+/* A repo is a group heading, like chat's date groups, that folds; + starts a session in it.
+   Session rows are the shell's .chat-item rows, unchanged. */
+.code-repo { display: flex; align-items: center; gap: 2px; padding-top: var(--s3); }
+.chat-list > .code-repo:first-child { padding-top: var(--s1); }
+.code-repo-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: .4rem;
+  min-height: 2rem; padding: 0 var(--row-inset, .75rem);
+  border: 0; border-radius: var(--r-ctl); background: none;
+  color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); text-align: left;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
+.code-repo-toggle:focus-visible { outline-offset: -2px; border-radius: var(--r-ctl); }
+.code-repo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-repo-branch {
+  flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font: 400 .6875rem/1.3 var(--mono); letter-spacing: 0;
+}
+.code-repo-toggle svg {
+  flex: none; width: .75rem; height: .75rem; margin-left: -.1rem; stroke-width: 2.25;
+  transform: rotate(90deg); transition: transform var(--dur-2) var(--ease);
+}
+.code-repo.closed .code-repo-toggle svg { transform: none; }
+.code-repo-add {
+  flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0;
+  border: 0; border-radius: var(--r-pill); background: none; color: var(--muted);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.code-repo-add:hover { background: var(--fill-2); color: var(--ink); }
+.code-repo-add:active { transform: scale(.92); }
+.code-repo-add svg { width: 1rem; height: 1rem; }
+/* a GitHub repo being cloned: the lit doorway and its name being worked on; or a red dot */
 .code-cloning { cursor: default; }
-.code-cloning:hover { background: none; }
+.code-cloning .door { margin-right: .1rem; }
+.code-clone-mark { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--danger); }
+.code-repo.failed .code-repo-branch { color: var(--danger); font-family: var(--font); font-size: var(--t-xs); }
+.code-repo-none { padding-top: var(--s1); padding-bottom: var(--s2); }
+/* grouped by date, a row also says which repo */
+.code-row-title, .code-row-repo { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-row-repo { margin-top: .1rem; color: var(--muted); font-size: var(--t-xs); font-weight: 400; }
+
+/* ======================================================================== composer pills */
+/* the shared .pill look; the repo pill keeps its icon, the others show theirs on phones (chat.css) */
+.code-where-pill { max-width: min(60%, 16rem); }
+.code-where-pill > svg { width: 1rem; height: 1rem; color: var(--muted); }
+.code-where {
+  min-width: 0; max-width: 100%; padding: 0; border: 0; background: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: inherit; color: inherit; cursor: pointer; appearance: none; -webkit-appearance: none;
+}
+/* a session stays in the repo it started in: the pill only says which */
+.code-where-pill:has(.code-where:disabled) { cursor: default; }
+.code-where-pill:has(.code-where:disabled):hover { background: var(--fill-1); }
+.composer .code-where-pill:has(.code-where:disabled)::after { display: none; }
+#view-code .composer .code-where:disabled { cursor: default; opacity: 1; color: var(--ink-2); }
+/* Full access and Unfiltered speak in the signal colour */
+#view-code .code-mode-pill.spicy, #view-code .code-unf.spicy { background: var(--signal-soft); color: var(--signal-text); }
+#view-code .code-mode-pill.spicy select, #view-code .code-mode-pill.spicy .ico { color: var(--signal-text); }
+#view-code .code-mode-pill.spicy:hover, #view-code .code-unf.spicy:hover { background: color-mix(in srgb, var(--signal) 18%, transparent); }
+
+/* ======================================================================== phones */
+@media (max-width: 860px) {
+  .code-session-in { min-height: 3rem; padding: var(--s2) var(--pad, 1.25rem); gap: var(--s3); }
+  .code-session-path { display: none; }
+  .code-session-branch { max-width: 45%; }
+  .code-session-busy .live-text { display: none; }
+  .code-session:not([hidden]) + .column { padding-top: var(--s4); }
+
+  /* the banner is a tile of its own, above the thread's */
+  .code-banner { margin: 0; border-radius: var(--r-tile); padding: .5rem .5rem .5rem 1.125rem; }
+
+  /* the approval sits inside the composer's tile, over the message box, a hairline between */
+  .code-pending { max-width: none; margin: 0 0 .5rem; }
+  .code-card {
+    max-height: 58vh; padding: .75rem .625rem 1rem; gap: var(--s3);
+    border-radius: 0; background: none; box-shadow: 0 1px 0 var(--line);
+  }
+  .code-card-actions { flex-direction: column-reverse; gap: var(--s2); }
+  .code-card-actions button { width: 100%; min-height: 2.75rem; font-size: var(--t-base); }
+
+  .code-detail { margin-left: 1.5rem; }
+  .code-files { max-width: 88%; }
+  .code-out-more, .code-retry { min-height: 2.5rem; }
+}
+@media (hover: none) {
+  .code-repo-add { width: 2.5rem; height: 2.5rem; }
+  .code-repo-toggle { min-height: 2.5rem; }
+}
+
+/* ======================================================================== motion */
+@media (prefers-reduced-motion: reduce) {
+  .code-sk, .code-card-dot, .code-wait-dot, .code-card { animation: none; }
+  .code-repo-toggle svg { transition: none; }
+}

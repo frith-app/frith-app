@@ -24,7 +24,9 @@ import sys
 import threading
 import time
 
-PATH = os.environ.get("QWEN4_API_KEYS") or os.path.expanduser("~/.config/qwen4/api-keys.json")
+import hostos
+
+PATH = os.environ.get("QWEN4_API_KEYS") or hostos.config_path("api-keys.json")
 PREFIX = "qk-"
 
 # What an account key may do on llama-server: generate replies and list models. Everything

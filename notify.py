@@ -38,8 +38,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import hostos
+
 HOME = os.path.expanduser("~")
-VAPID_PATH = os.path.join(HOME, ".config/qwen4/vapid.json")
+VAPID_PATH = hostos.config_path("vapid.json")
 PRESENCE_S = 45                # a page counts as in use this long after its last report
 KEEP_DONE_S = 3 * 86400        # unseen finished items are kept this long
 KEEP_SEEN_S = 3600             # ...seen ones this long (so other devices catch up)
@@ -254,7 +256,7 @@ class Notifier:
             if changed or state in ("done", "error", "waiting"):
                 self._bump()
                 self._save_soon()
-            title_now, url_now = it.get("title") or "Qwen", it.get("url") or "/"
+            title_now, url_now = it.get("title") or "Frith", it.get("url") or "/"
         if push:
             self.push(owner, push, title_now, body or "", url_now, tag=key)
 
@@ -471,7 +473,7 @@ def handle(h, method, path, query, owner, n, read_json):
         ep = str(b.get("endpoint") or "")
         if not n.subscription(owner, ep):
             return h._json(404, {"error": "This device isn't subscribed. Turn notifications on first."}) or True
-        n.push(owner, "test", "Notifications are on", "You'll hear from Qwen here when it needs your OK or finishes.",
+        n.push(owner, "test", "Notifications are on", "You'll hear from Frith here when it needs your OK or finishes.",
                "/#settings", tag="test", endpoint=ep, force=True)
         return h._json(200, {"ok": True}) or True
     return h._json(404, {"error": "Not found."}) or True

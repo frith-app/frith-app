@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 216">
+<title>Frith</title>
+<defs>
+<linearGradient id="dg" x1="0" y1="39" x2="0" y2="177" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#56A3FB"/>
+<stop offset="0.12" stop-color="#73ABFD"/>
+<stop offset="0.257" stop-color="#9FB8FA"/>
+<stop offset="0.33" stop-color="#B5BEF7"/>
+<stop offset="0.467" stop-color="#D6CAEB"/>
+<stop offset="0.583" stop-color="#E9D0DE"/>
+<stop offset="0.62" stop-color="#EFD2D9"/>
+<stop offset="0.793" stop-color="#F9CDBE"/>
+<stop offset="0.851" stop-color="#F7C7B3"/>
+<stop offset="0.888" stop-color="#F5C3AB"/>
+<stop offset="0.946" stop-color="#F1BCA0"/>
+<stop offset="1" stop-color="#EBB495"/>
+</linearGradient>
+<linearGradient id="ds" x1="54" y1="0" x2="162" y2="0" gradientUnits="userSpaceOnUse">
+<stop offset="0.0000" stop-opacity="0.068"/>
+<stop offset="0.0463" stop-opacity="0.049"/>
+<stop offset="0.0926" stop-opacity="0.036"/>
+<stop offset="0.1389" stop-opacity="0.023"/>
+<stop offset="0.1852" stop-opacity="0.011"/>
+<stop offset="0.2315" stop-opacity="0.004"/>
+<stop offset="0.2685" stop-opacity="0"/>
+<stop offset="0.7315" stop-opacity="0"/>
+<stop offset="0.7685" stop-opacity="0.004"/>
+<stop offset="0.8148" stop-opacity="0.011"/>
+<stop offset="0.8611" stop-opacity="0.023"/>
+<stop offset="0.9074" stop-opacity="0.036"/>
+<stop offset="0.9537" stop-opacity="0.049"/>
+<stop offset="1.0000" stop-opacity="0.068"/>
+</linearGradient>
+<radialGradient id="dr" cx="108" cy="93" r="54" gradientUnits="userSpaceOnUse">
+<stop offset="0.4630" stop-opacity="0"/>
+<stop offset="0.5370" stop-opacity="0.004"/>
+<stop offset="0.6296" stop-opacity="0.011"/>
+<stop offset="0.7222" stop-opacity="0.023"/>
+<stop offset="0.8148" stop-opacity="0.036"/>
+<stop offset="0.9074" stop-opacity="0.049"/>
+<stop offset="1.0000" stop-opacity="0.068"/>
+</radialGradient>
+<filter id="s" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+<feGaussianBlur in="SourceAlpha" stdDeviation="12.8" result="b"/>
+<feFlood flood-color="#FFFFFF" flood-opacity="0.053"/>
+<feComposite operator="in" in2="b"/>
+<feMerge>
+<feMergeNode/>
+<feMergeNode in="SourceGraphic"/>
+</feMerge>
+</filter>
+</defs>
+<g filter="url(#s)">
+<path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#191919"/>
+<path d="M54 177V93a54 54 0 0 1 108 0v84z" fill="url(#dg)"/>
+<path d="M54 177V93h108v84z" fill="url(#ds)"/>
+<path d="M54 93a54 54 0 0 1 108 0z" fill="url(#dr)"/>
+</g>
+</svg>

@@ -28,7 +28,9 @@ import trafilatura
 from ddgs import DDGS
 from pypdf import PdfReader
 
-BRAVE_KEY_PATH = os.path.expanduser("~/.config/qwen4/brave-api-key")
+import hostos
+
+BRAVE_KEY_PATH = hostos.config_path("brave-api-key")
 SEARXNG_URL = "http://127.0.0.1:8888/search"
 ENGINES = ["bing", "yahoo", "duckduckgo", "brave", "yandex", "mojeek", "google"]
 NEWS_ENGINES = ["bing", "duckduckgo", "yahoo"]

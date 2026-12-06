@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 380" width="1120" height="380">
+  <title>Frith: F that shelters</title>
+  <defs><symbol id="mark" viewBox="0 0 100 100"><path d="M74,17 H30 V84" fill="none" stroke="var(--fg)" stroke-width="11" stroke-linecap="round" stroke-linejoin="miter"/><path d="M30,50 H60" fill="none" stroke="var(--fg)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/><circle cx="57" cy="33" r="7" fill="var(--ac)"/></symbol></defs>
+  
+  <g transform="translate(0,0)">
+    <rect width="560" height="380" fill="#F4F1EC"/>
+    <text x="28" y="34" font-family="system-ui, sans-serif" font-size="13" fill="#6B645B">Light</text>
+    <use href="#mark" x="28" y="56" width="150" height="150" style="--fg:#26221E;--ac:#4A3FB0;--bg:#F4F1EC;--warm:#B4622A"/>
+    <g transform="translate(220,98)">
+      <use href="#mark" x="0" y="0" width="66" height="66" style="--fg:#26221E;--ac:#4A3FB0;--bg:#F4F1EC;--warm:#B4622A"/>
+      <text x="80" y="52" font-family="'Iowan Old Style', 'Charter', 'Bitstream Charter', 'Source Serif 4', Georgia, serif" font-size="58" letter-spacing="-0.5" fill="#26221E">Frith</text>
+    </g>
+    <g transform="translate(28,250)">
+      <rect width="96" height="96" rx="22" fill="#4A3FB0"/>
+      <use href="#mark" x="14" y="14" width="68" height="68" style="--fg:#F4F1EC;--ac:#F2B84B;--bg:#4A3FB0;--warm:#F2B84B"/>
+      <rect x="140" y="40" width="48" height="48" rx="11" fill="#4A3FB0"/>
+      <use href="#mark" x="147" y="47" width="34" height="34" style="--fg:#F4F1EC;--ac:#F2B84B;--bg:#4A3FB0;--warm:#F2B84B"/>
+      <use href="#mark" x="230" y="48" width="32" height="32" style="--fg:#26221E;--ac:#4A3FB0;--bg:#F4F1EC;--warm:#B4622A"/>
+      <use href="#mark" x="290" y="64" width="16" height="16" style="--fg:#26221E;--ac:#4A3FB0;--bg:#F4F1EC;--warm:#B4622A"/>
+      <text x="230" y="104" font-family="system-ui, sans-serif" font-size="11" fill="#6B645B">32 px</text>
+      <text x="290" y="104" font-family="system-ui, sans-serif" font-size="11" fill="#6B645B">16</text>
+    </g>
+  </g>
+  
+  <g transform="translate(560,0)">
+    <rect width="560" height="380" fill="#1D1B19"/>
+    <text x="28" y="34" font-family="system-ui, sans-serif" font-size="13" fill="#A1998E">Dark</text>
+    <use href="#mark" x="28" y="56" width="150" height="150" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#1D1B19;--warm:#D98A52"/>
+    <g transform="translate(220,98)">
+      <use href="#mark" x="0" y="0" width="66" height="66" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#1D1B19;--warm:#D98A52"/>
+      <text x="80" y="52" font-family="'Iowan Old Style', 'Charter', 'Bitstream Charter', 'Source Serif 4', Georgia, serif" font-size="58" letter-spacing="-0.5" fill="#ECE6DC">Frith</text>
+    </g>
+    <g transform="translate(28,250)">
+      <rect width="96" height="96" rx="22" fill="#262321"/>
+      <use href="#mark" x="14" y="14" width="68" height="68" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#262321;--warm:#A89DF6"/>
+      <rect x="140" y="40" width="48" height="48" rx="11" fill="#262321"/>
+      <use href="#mark" x="147" y="47" width="34" height="34" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#262321;--warm:#A89DF6"/>
+      <use href="#mark" x="230" y="48" width="32" height="32" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#1D1B19;--warm:#D98A52"/>
+      <use href="#mark" x="290" y="64" width="16" height="16" style="--fg:#ECE6DC;--ac:#A89DF6;--bg:#1D1B19;--warm:#D98A52"/>
+      <text x="230" y="104" font-family="system-ui, sans-serif" font-size="11" fill="#A1998E">32 px</text>
+      <text x="290" y="104" font-family="system-ui, sans-serif" font-size="11" fill="#A1998E">16</text>
+    </g>
+  </g>
+</svg>

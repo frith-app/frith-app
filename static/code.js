@@ -2,7 +2,7 @@
 // repo cloned into a throwaway container folder. Each session has a permission mode:
 // Manual (edits in the project go ahead), Auto (commands that stay in the project too) or
 // Full access (everything in the project); whatever the mode doesn't cover shows here as a
-// card to Allow or Reject. Also per session: thinking effort and the uncensored adapter.
+// card to Allow or Reject. Also per session: thinking effort and the unfiltered adapter.
 (() => {
   "use strict";
   const root = document.getElementById("view-code");
@@ -34,17 +34,24 @@
     if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status });
     return data;
   }
+  // One icon voice with the chat view (same glyphs where the two share a meaning). Tool kinds each
+  // have their own: read (a page), edit (a pencil), run (a prompt), search, think, fetch, delete, move.
   const ICON = {
     term: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l5 5-5 5M12 17h7"/></svg>',
-    edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>',
-    read: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+    read: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>',
     search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
-    plug: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 01-12 0zM12 17v5"/></svg>',
-    tool: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>',
-    warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2zM12 10v5M12 18h.01"/></svg>',
-    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V4h6v3"/></svg>',
+    think: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>',
+    fetch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
+    move: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M14 7l5 5-5 5"/></svg>',
+    plug: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>',
+    tool: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
     chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
+    branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9.2 7.4"/></svg>',
+    more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
@@ -55,10 +62,13 @@
                  ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes and anything outside it ask"],
                  ["full", "Full access", "Runs every command, install and edit inside the project without asking; only files outside it ask"]];
   const EFFORTS = [["none", "Off"], ["low", "Low"], ["medium", "Medium"], ["xhigh", "High"]];
-  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", uncensored: false };
+  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
   const ADD_REPO = "__add_repo__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
+  // a folder on the Mac, shortened the way a terminal would show it
+  const tidyPath = (p) => String(p || "").replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
+  const svg = (s) => { const t = document.createElement("template"); t.innerHTML = s; return t.content.firstChild; };
   // a select as wide as its current choice, so the pills around it stay small on a phone
   const measure = document.createElement("canvas").getContext("2d");
   function fitSelect(sel) {
@@ -81,21 +91,38 @@
     els.newBtn.append("New session");
     els.search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", autocomplete: "off" });
     els.list = h("nav", { class: "chat-list", "aria-label": "Code sessions" });
-    side.replaceChildren(els.group, els.newBtn,
-      h("label", { class: "chat-search", html: ICON.search }, els.search), els.list);
+    side.replaceChildren(els.newBtn,
+      h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list);
     els.search.addEventListener("input", paintSessions);
     els.group.addEventListener("keydown", (e) => {
       if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
       e.preventDefault(); setGroup(st.groupBy === "repo" ? "recent" : "repo"); els.group.querySelector('[aria-checked="true"]')?.focus();
     });
-    els.banner = h("div", { class: "code-banner", hidden: true });
+    els.banner = h("div", { class: "code-banner", role: "status", hidden: true });
     els.msgs = h("div", { class: "column" });
+    // where this session works: repo, branch, folder; its mode; whether it's working right now
+    els.headRepo = h("span", { class: "code-session-repo" });
+    els.headBranch = h("span", { class: "code-session-branch", html: ICON.branch });
+    els.headPath = h("span", { class: "code-session-path" });
+    els.headBusy = h("span", { class: "code-session-busy", hidden: true },
+      h("span", { class: "door live", "aria-hidden": "true" }), h("span", { class: "live-text", text: "Working" }));
+    els.headEnded = h("span", { class: "tag code-session-ended", text: "Ended", hidden: true });
+    els.headMode = h("span", { class: "tag code-session-mode" });
+    els.headUnf = h("span", { class: "tag signal code-session-unf", text: "Unfiltered", hidden: true });
+    els.head = h("header", { class: "code-session", hidden: true },
+      h("div", { class: "code-session-in" },
+        h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
+        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headMode, els.headUnf)));
+    els.emptyWhere = h("span", { class: "dim" });
+    els.emptyText = h("p");
     els.empty = h("div", { class: "empty code-empty" },
-      h("h1", { text: "Code" }),
-      h("p", { text: "Qwen Code works in a project folder on your Mac, or in a GitHub repo it clones into a throwaway container there. Pick how much it may do on its own next to the message box: Manual, Auto or Full access." }));
-    els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.msgs, els.empty);
+      h("img", { class: "empty-mark brand-light", src: "frith-mark-light.svg", alt: "", width: "216", height: "216" }),
+      h("img", { class: "empty-mark brand-dark", src: "frith-mark-dark.svg", alt: "", width: "216", height: "216" }),
+      h("h1", {}, "Code", els.emptyWhere), els.emptyText);
+    els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
+    els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
-    els.input = h("textarea", { rows: "1", placeholder: "Ask Qwen Code", enterkeyhint: "send", "aria-label": "Message" });
+    els.input = h("textarea", { rows: "1", placeholder: "Ask Frith", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
@@ -104,7 +131,7 @@
       if (els.where.value === ADD_REPO) { els.where.value = st.project || ""; addRepo(); return; }
       st.project = els.where.value; localStorage.setItem("code.project", st.project); fitSelect(els.where);
     };
-    // attachments, permission mode, thinking effort, uncensored adapter
+    // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
     els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", title: "Attach photos or files (up to 8 MB each)", html: ICON.clip }, els.file);
@@ -113,15 +140,16 @@
     els.modePill = h("label", { class: "pill code-mode-pill", html: ICON.shield }, els.mode);
     els.mode.onchange = () => setPrefs({ mode: els.mode.value });
     els.effort = h("select", { "aria-label": "Thinking level" }, ...EFFORTS.map(([v, t]) => h("option", { value: v, text: t })));
-    els.effortPill = h("label", { class: "pill", title: "How much Qwen thinks before acting", html: ICON.bulb }, h("span", { class: "lbl", text: "Thinking" }), els.effort);
+    els.effortPill = h("label", { class: "pill", title: "How much Frith thinks before acting", html: ICON.bulb }, h("span", { class: "lbl", text: "Thinking" }), els.effort);
     els.effort.onchange = () => setPrefs({ effort: els.effort.value });
-    els.unc = h("button", { type: "button", class: "pill toggle code-unc", "aria-pressed": "false", hidden: true,
-      title: "Use the uncensored adapter for this session" }, h("span", { class: "knob", "aria-hidden": "true" }), "Uncensored");
-    els.unc.onclick = () => setPrefs({ uncensored: els.unc.getAttribute("aria-pressed") !== "true" });
+    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true,
+      title: "Use the unfiltered adapter for this session" }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
+    els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.modePill, els.effortPill, els.unc, els.send)));
+        h("div", { class: "tools" }, els.attach, h("label", { class: "pill code-where-pill", html: ICON.repo }, els.where), els.modePill, els.effortPill, els.unf),
+        els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
@@ -139,13 +167,22 @@
     });
     els.form.addEventListener("submit", (e) => { e.preventDefault(); st.busy ? stop() : send(); });
   }
+  // the pill row's fade (app.js keeps it in step while it scrolls): set it again whenever a pill changes width
+  function paintRowEnd() {
+    const t = els.form?.querySelector(".tools");
+    if (t) requestAnimationFrame(() => {
+      t.classList.toggle("scrolled", t.scrollLeft > 2);
+      t.classList.toggle("at-end", t.scrollWidth - t.clientWidth - t.scrollLeft < 2);
+    });
+  }
+  function paintScrolled() { els.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
   function autosize() { els.input.style.height = "auto"; els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px"; }
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
   const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [],
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
-               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), sending: false,
+               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
@@ -162,21 +199,25 @@
       if (!st.project || !st.projects.some((p) => p.path === st.project))
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
       paintGroup(); paintWhere();
-      banner(st.up ? null : "Code mode isn't running right now. It may still be starting.");
+      banner(st.up ? null : "Code mode isn't running right now. It may still be starting.", "warn");
       if (st.up) await loadSessions();
     } catch (e) {
-      banner(e.status === 403 ? "Code mode isn't available for this account." : e.message);
+      if (e.status === 403) banner("Code mode isn't available for this account.", "warn");
+      else banner(e.message);
     }
   }
 
-  function banner(text) {
+  // kind: "warn" (signal: not ready yet) or the default, an error
+  function banner(text, kind) {
     els.banner.hidden = !text;
     if (!text) return;
-    els.banner.replaceChildren(h("span", { text }), h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
+    els.banner.dataset.kind = kind || "error";
+    els.banner.replaceChildren(svg(ICON.warn), h("span", { class: "code-banner-text", text }),
+      h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
   }
 
   const projectOf = (path) => st.projects.find((p) => p.path === path);
-  const repoLabel = (p) => p ? (p.repo || p.name) : "";
+  const repoLabel = (p) => p ? (p.self ? `${p.name} (this app)` : (p.repo || p.name)) : "";
   function paintGroup() {
     els.group.replaceChildren(...[["repo", "Repos"], ["recent", "Recent"]].map(([v, t]) => {
       const on = st.groupBy === v;
@@ -190,12 +231,36 @@
     paintGroup(); paintSessions();
   }
   function paintWhere() {
-    els.where.replaceChildren(...st.projects.map((p) => h("option", { value: p.path, text: repoLabel(p), title: p.path })),
+    els.where.replaceChildren(...(st.projects.length ? [] : [h("option", { value: "", text: "No repository", disabled: true })]),
+      ...st.projects.map((p) => h("option", { value: p.path, text: repoLabel(p), title: p.path })),
       ...(st.sid ? [] : [h("option", { value: ADD_REPO, text: "Add GitHub repo…" })]));
     els.where.value = st.project || "";
     els.where.disabled = !!st.sid;   // a session stays in the repo it started in
     els.where.title = st.sid ? "This session's repository" : "Repository for the new session";
-    fitSelect(els.where);
+    fitSelect(els.where); paintRowEnd();
+    const p = projectOf(st.project);
+    els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
+    els.emptyText.textContent = st.up && !st.projects.length
+      ? "There's no project to work in yet. Add a folder on your Mac in Settings, under Code, or pick “Add GitHub repo…” in the repository menu below."
+      : "Frith works in a project folder on your Mac, or in a GitHub repo it clones into a throwaway container there. Pick how much it may do on its own next to the message box: Manual, Auto or Full access.";
+    paintHead();
+  }
+  function paintHead() {
+    const p = st.sid ? projectOf(st.project) : null;
+    els.head.hidden = !p;
+    if (!p) return;
+    els.headRepo.textContent = repoLabel(p);
+    els.headBranch.hidden = !p.branch;
+    els.headBranch.replaceChildren(svg(ICON.branch), h("span", { text: p.branch || "" }));
+    els.headBranch.title = p.branch ? `Branch ${p.branch}` : "";
+    els.headPath.textContent = tidyPath(p.path);
+    els.headPath.title = p.container ? `GitHub repo in a container on the Mac: ${p.path}` : p.path;
+    const mode = MODES.find(([v]) => v === st.prefs.mode) || MODES[0];
+    els.headMode.textContent = mode[1]; els.headMode.title = mode[2];
+    els.headMode.classList.toggle("signal", st.prefs.mode === "full");
+    els.headUnf.hidden = !st.prefs.unfiltered;
+    els.headBusy.hidden = !st.busy;
+    els.headEnded.hidden = st.alive !== false || st.busy;
   }
 
   // ---------------------------------------------------------------- session settings
@@ -204,10 +269,11 @@
     els.mode.value = p.mode; els.effort.value = p.effort;
     els.modePill.classList.toggle("spicy", p.mode === "full");
     els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
-    els.unc.hidden = !st.lora && !p.uncensored;
-    els.unc.setAttribute("aria-pressed", String(!!p.uncensored));
-    els.unc.classList.toggle("spicy", !!p.uncensored);
+    els.unf.hidden = !st.lora && !p.unfiltered;
+    els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
+    els.unf.classList.toggle("spicy", !!p.unfiltered);
     fitSelect(els.mode); fitSelect(els.effort);
+    paintHead(); paintRowEnd();
   }
   async function setPrefs(patch) {
     const before = st.prefs;
@@ -320,22 +386,26 @@
     const q = els.search.value.trim().toLowerCase();
     const shown = st.list.filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
-    if (!out.length) out.push(h("p", { class: "chat-none", text: q ? "No sessions match." : "Your Code sessions will appear here." }));
+    if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match." : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
   }
   function byRepo(shown, q) {
     const out = [];
     for (const j of st.cloning || []) {
-      out.push(h("div", { class: "code-repo" }, h("span", { class: "code-repo-toggle code-cloning", title: j.error || "" },
-        h("span", { class: "code-repo-name", text: j.repo }), h("span", { class: "code-repo-branch", text: j.state === "error" ? "couldn't clone" : "cloning…" }))));
+      const failed = j.state === "error";
+      out.push(h("div", { class: "code-repo" + (failed ? " failed" : "") }, h("span", { class: "code-repo-toggle code-cloning", title: j.error || "" },
+        h("span", { class: failed ? "code-clone-mark" : "door sm live", "aria-hidden": "true" }),
+        h("span", { class: "code-repo-name" + (failed ? "" : " live-text"), text: j.repo }),
+        h("span", { class: "code-repo-branch", text: failed ? "couldn't clone" : "cloning…" }))));
     }
     for (const p of st.projects) {
       const items = shown.filter((s) => s.project === p.path);
       if (q && !items.length) continue;
       const closed = st.collapsed.has(p.path) && !q;
-      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path, html: ICON.chevron });
+      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
       if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
+      toggle.append(svg(ICON.chevron));
       if (p.container) toggle.title = `GitHub repo in a container on the Mac: ${p.path}`;
       toggle.onclick = () => {
         if (st.collapsed.has(p.path)) st.collapsed.delete(p.path); else st.collapsed.add(p.path);
@@ -374,17 +444,25 @@
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
     del.onclick = () => deleteSession(s);
-    row.append(a, h("span", { class: "chat-tools" }, del));
+    // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
+    const more = h("button", { type: "button", class: "chat-more", html: ICON.more, "aria-expanded": "false",
+      "aria-label": `More for "${s.title || "New session"}"` });
+    more.onclick = () => {
+      const open = !row.classList.contains("tools-open");
+      for (const r of els.list.querySelectorAll(".chat-item.tools-open")) { r.classList.remove("tools-open"); r.querySelector(".chat-more")?.setAttribute("aria-expanded", "false"); }
+      row.classList.toggle("tools-open", open); more.setAttribute("aria-expanded", String(open));
+    };
+    row.append(a, h("span", { class: "chat-tools" }, del, more));
     const m = window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null);
     if (m && window.actMark) row.append(window.actMark(m, "session"));
     return row;
   }
   async function deleteSession(s) {
-    if (!confirm(`Delete “${s.title || "New session"}”? Its history on the Mac is deleted too. Files Qwen changed stay as they are.`)) return;
+    if (!confirm(`Delete “${s.title || "New session"}”? Its history on the Mac is deleted too. Files Frith changed stay as they are.`)) return;
     try {
       await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
       st.list = st.list.filter((x) => x.id !== s.id);
-      if (st.sid === s.id) { location.hash = "code"; showEmpty(); }
+      if (st.sid === s.id) { nav("code"); showEmpty(); }
       paintSessions();
     } catch (e) { toast(e.message, { error: true }); }
   }
@@ -399,8 +477,9 @@
   function newSession(project) {
     if (project) { st.project = project; localStorage.setItem("code.project", project); }
     window.appShell?.closeDrawer();
-    if (location.hash !== "#code") location.hash = "code"; else showEmpty();
-    els.input.focus();
+    if (location.hash !== "#code") nav("code"); else showEmpty();
+    // like a new chat: on a phone, don't pop the keyboard up unasked
+    if (!matchMedia("(pointer: coarse)").matches) els.input.focus();
   }
 
   // ---------------------------------------------------------------- session stream
@@ -415,7 +494,10 @@
     if (item?.project) st.project = item.project;
     paintSessions(); paintWhere();
     window.appShell?.closeDrawer();
-    els.msgs.replaceChildren(h("p", { class: "note code-loading", text: "Opening session…" }));
+    els.msgs.replaceChildren(h("div", { class: "code-loading", role: "status" },
+      h("span", { class: "sr-only", text: "Opening session…" }),
+      h("span", { class: "skeleton code-sk user", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk", "aria-hidden": "true" }),
+      h("span", { class: "skeleton code-sk", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk short", "aria-hidden": "true" })));
     els.empty.hidden = true;
     connect();
     window.Activity?.view("code", "code:" + sid);
@@ -484,6 +566,11 @@
           if (t.status === "pending" || t.status === "in_progress") t.status = "completed";
         }
         if (d.stopReason && d.stopReason !== "end_turn" && d.stopReason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${d.stopReason.replace(/_/g, " ")}.` });
+        if (f.type === "turn_error") {
+          const err = d.error || d.message;
+          const why = typeof err === "string" ? err : err?.message || "";
+          st.items.push({ type: "error", text: why ? `Stopped with an error: ${why}` : "Stopped with an error." });
+        }
         return;
       case "pending_prompt_started": st.busy = true; return;
       case "history_trimmed": st.trimmed = true; return;
@@ -538,6 +625,13 @@
   let raf = 0;
   function schedule() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
 
+  // a quiet line that is lit (doorway + sweeping text) while Frith is at it
+  function liveNote(text, live) {
+    return h("p", { class: "note code-live" },
+      h("span", { class: "door sm" + (live ? " live" : " off"), "aria-hidden": "true" }),
+      h("span", { class: live ? "live-text" : null, text }));
+  }
+
   function render() {
     const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
     const out = [];
@@ -553,31 +647,35 @@
       steps = null;
       if (it.type === "user") {
         const m = h("div", { class: "msg user" });
-        if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, f.name))));
+        if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
         if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
         out.push(m);
       }
       else if (it.type === "note") out.push(h("p", { class: "note", text: it.text }));
+      else if (it.type === "error") out.push(h("div", { class: "msg assistant" }, h("p", { class: "error", role: "alert" }, svg(ICON.warn), h("span", { class: "error-text", text: it.text }))));
       else if (it.type === "assistant") {
-        const body = h("div", { class: "body" + (st.busy && i === visible.length - 1 ? " pending" : "") });
+        const last = st.busy && i === visible.length - 1;
+        const body = h("div", { class: "body" + (last ? " pending" : "") });
         if (it.text.trim()) {
           body.innerHTML = window.renderMarkdown ? window.renderMarkdown(it.text) : "";
           if (!window.renderMarkdown) body.textContent = it.text;
         }
         const msg = h("div", { class: "msg assistant" });
-        if (it.thought.trim() && !it.text.trim()) msg.append(h("p", { class: "note", text: "Thinking…" }));
+        if (it.thought.trim() && !it.text.trim()) msg.append(liveNote(last ? "Thinking…" : "Thought", last));
         msg.append(body);
         out.push(msg);
         try { window.enhanceMarkdown?.(body); } catch {}
       }
     });
-    if (st.busy && !visible.length) out.push(h("p", { class: "note", text: "Starting…" }));
+    if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
     if (!st.alive) out.push(h("p", { class: "note", text: "This session has ended on the Mac. Send a message to pick it up again." }));
     els.msgs.replaceChildren(...out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
     paintSend();
+    paintHead();
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;
+    paintScrolled();
   }
 
   function cmdOf(t) { return t.input?.command || ""; }
@@ -590,16 +688,20 @@
     if (t.kind === "read") return `${running ? "Reading" : "Read"} ${base(pathOf(t)) || t.title}`;
     return t.title || (t.name || "tool").replace(/_/g, " ");
   }
+  const KIND_ICON = { execute: "term", edit: "edit", read: "read", search: "search", think: "think", fetch: "fetch", delete: "trash", move: "move" };
   function renderTool(t) {
     const failed = t.status === "failed";
-    const d = h("details", { class: "step" + ((t.status === "in_progress") ? " live" : "") + (failed ? " failed" : "") + (t.perm?.state === "pending" ? " waiting" : "") });
+    const waiting = t.perm?.state === "pending";
+    const live = t.status === "in_progress" && !waiting;
+    const d = h("details", { class: "step" + (live ? " live" : "") + (failed ? " failed" : "") + (waiting ? " waiting" : "") });
     if (st.openSteps.has(t.id)) d.open = true;
     d.ontoggle = () => { if (d.open) st.openSteps.add(t.id); else st.openSteps.delete(t.id); };
-    const ico = failed ? ICON.warn : t.perm?.install ? ICON.plug : t.kind === "execute" ? ICON.term : t.kind === "edit" ? ICON.edit
-      : t.kind === "read" ? ICON.read : t.kind === "search" ? ICON.search : ICON.tool;
+    // running: the lit doorway in the icon's place (as in chat); waiting for you: the signal dot
+    const ico = failed ? ICON.warn : waiting ? '<span class="code-wait-dot" aria-hidden="true"></span>' : live ? '<span class="door live" aria-hidden="true"></span>'
+      : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool;
     const sum = h("summary", { html: ico });
-    sum.append(h("span", { class: "step-label", text: label(t) }));
-    const meta = t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
+    sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
+    const meta = waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
       : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
@@ -610,30 +712,165 @@
   function textOf(content) {
     return (content || []).map((c) => c.type === "content" ? (c.content?.text || "") : "").filter(Boolean).join("\n");
   }
+
+  // ---------------------------------------------------------------- commands and output
+  // exit status, when the tool's output reports one
+  function exitOf(t, out) {
+    const m = /\bexit code:?\s*(-?\d+)/i.exec(out || "");
+    if (m) return { ok: m[1] === "0", text: `exit ${m[1]}` };
+    if (t.perm?.state === "rejected") return { quiet: true, text: "not run" };
+    if (t.status === "failed") return { ok: false, text: "failed" };
+    if (t.status === "completed") return { ok: true, text: "done" };
+    return null;
+  }
+  const OUT_LINES = 14;
+  // a command (and what it printed) on an always-dark block: prompt, command, exit status, output
+  function runBlock(cmd, t, out) {
+    const ex = t && out !== undefined ? exitOf(t, out) : null;
+    const row = h("div", { class: "code-cmd" },
+      h("span", { class: "code-prompt", "aria-hidden": "true", text: "$" }),
+      h("code", { class: "code-cmd-text", text: cmd }),
+      ex ? h("span", { class: "code-exit" + (ex.quiet ? "" : ex.ok ? " ok" : " bad"), text: ex.text }) : null);
+    const blk = h("div", { class: "code-run" }, row);
+    if (out) blk.append(outBlock(t, out));
+    return blk;
+  }
+  function outBlock(t, out) {
+    const lines = out.split("\n").length;
+    const long = lines > OUT_LINES || out.length > 1600;
+    const open = long && st.openOut.has(t.id);
+    const pre = h("pre", { class: "code-out" + (long && !open ? " capped" : "") }, h("code", { text: out }));
+    if (!long) return pre;
+    const more = h("button", { type: "button", class: "code-out-more", "aria-expanded": String(open),
+      text: open ? "Show less" : `Show all ${lines} lines` });
+    more.onclick = () => { if (st.openOut.has(t.id)) st.openOut.delete(t.id); else st.openOut.add(t.id); schedule(); };
+    return h("div", { class: "code-out-wrap" }, pre, more);
+  }
+
+  // ---------------------------------------------------------------- diffs
+  // a line diff of two snippets (common prefix/suffix kept as context, LCS between)
+  function lineDiff(a, b) {
+    let pre = 0; while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+    let suf = 0; while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+    const A = a.slice(pre, a.length - suf), B = b.slice(pre, b.length - suf);
+    const rows = [];
+    for (let i = 0; i < pre; i++) rows.push({ t: " ", s: a[i], o: i, n: i });
+    if (A.length * B.length > 160000) {
+      A.forEach((s, i) => rows.push({ t: "-", s, o: pre + i }));
+      B.forEach((s, j) => rows.push({ t: "+", s, n: pre + j }));
+    } else {
+      const N = A.length, M = B.length, L = [];
+      for (let i = 0; i <= N; i++) L.push(new Uint32Array(M + 1));
+      for (let i = N - 1; i >= 0; i--) for (let j = M - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+      let i = 0, j = 0;
+      while (i < N || j < M) {
+        if (i < N && j < M && A[i] === B[j]) { rows.push({ t: " ", s: A[i], o: pre + i, n: pre + j }); i++; j++; }
+        else if (i < N && (j >= M || L[i + 1][j] >= L[i][j + 1])) { rows.push({ t: "-", s: A[i], o: pre + i }); i++; }
+        else { rows.push({ t: "+", s: B[j], n: pre + j }); j++; }
+      }
+    }
+    for (let k = 0; k < suf; k++) rows.push({ t: " ", s: a[a.length - suf + k], o: a.length - suf + k, n: b.length - suf + k });
+    return rows;
+  }
+  // long unchanged stretches fold into one quiet row; three lines of context stay either side
+  function fold(rows) {
+    const keep = rows.map((r) => r.t !== " ");
+    const near = rows.map((_, i) => keep.slice(Math.max(0, i - 3), i + 4).some(Boolean));
+    const out = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].t !== " " || near[i]) { out.push(rows[i]); continue; }
+      let j = i; while (j < rows.length && rows[j].t === " " && !near[j]) j++;
+      out.push({ t: "@", s: `${j - i} unchanged line${j - i === 1 ? "" : "s"}` });
+      i = j - 1;
+    }
+    return out;
+  }
+  // one file from an ACP diff entry ({path, oldText, newText})
+  function snippetFile(diff) {
+    const oldL = diff.oldText ? diff.oldText.split("\n") : [], newL = (diff.newText || "").split("\n");
+    const rows = fold(lineDiff(oldL, newL));
+    const isNew = !diff.oldText;
+    // line numbers only where they are real: a new file starts at line 1; a snippet's place in its file is unknown
+    if (isNew) for (const r of rows) if (r.n != null) r.num = r.n + 1;
+    return { path: diff.path || "", rows, numbered: isNew,
+             add: rows.filter((r) => r.t === "+").length, del: rows.filter((r) => r.t === "-").length };
+  }
+  // files from a unified diff (git diff output), with real line numbers from the hunk headers
+  function parseUnified(text) {
+    const files = [];
+    let f = null, o = 0, n = 0;
+    const start = (path) => { f = { path, rows: [], add: 0, del: 0, numbered: false }; files.push(f); };
+    const lines = text.replace(/\n$/, "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      if (l.startsWith("diff --git ")) { start((/ b\/(.+)$/.exec(l) || [])[1] || ""); continue; }
+      if (l.startsWith("--- ") && (lines[i + 1] || "").startsWith("+++ ")) {
+        if (!f || f.rows.length) start("");
+        const from = l.slice(4).replace(/^a\//, "").replace(/\t.*$/, ""), to = lines[i + 1].slice(4).replace(/^b\//, "").replace(/\t.*$/, "");
+        f.path = to === "/dev/null" ? from : to; i++; continue;
+      }
+      if (f && !f.rows.length && /^(index |new file|deleted file|similarity|rename |old mode|new mode|Binary)/.test(l)) continue;
+      const hm = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(l);
+      if (!f) start("");
+      if (hm) { o = +hm[1]; n = +hm[2]; f.numbered = true; if (f.rows.length || hm[3]) f.rows.push({ t: "@", s: hm[3] || "" }); continue; }
+      if (l.startsWith("+")) { f.rows.push({ t: "+", s: l.slice(1), num: f.numbered ? n : null }); n++; f.add++; }
+      else if (l.startsWith("-")) { f.rows.push({ t: "-", s: l.slice(1), num: f.numbered ? o : null }); o++; f.del++; }
+      else if (l.startsWith("\\")) f.rows.push({ t: "@", s: l.slice(1).trim() });
+      else { f.rows.push({ t: " ", s: l.startsWith(" ") ? l.slice(1) : l, num: f.numbered ? n : null }); o++; n++; }
+    }
+    return files.filter((x) => x.rows.length || x.path);
+  }
+  const MAX_ROWS = 160;
+  function counts(f) {
+    return h("span", { class: "code-count" },
+      f.add ? h("span", { class: "plus", text: `+${f.add}` }) : null,
+      f.del ? h("span", { class: "minus", text: `−${f.del}` }) : null);
+  }
+  function fileBlock(f, fallbackPath) {
+    const shown = f.rows.slice(0, MAX_ROWS);
+    const widest = Math.max(1, ...shown.map((r) => String(r.num ?? "").length));
+    const rows = shown.map((r) => {
+      if (r.t === "@") return h("div", { class: "code-ln hunk" }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
+        h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: r.s }));
+      return h("div", { class: "code-ln" + (r.t === "+" ? " add" : r.t === "-" ? " del" : "") },
+        f.numbered ? h("span", { class: "code-ln-n", text: r.num ?? "" }) : null,
+        h("span", { class: "code-ln-g", text: r.t === "+" ? "+" : r.t === "-" ? "−" : "" }),
+        h("span", { class: "code-ln-s", text: r.s }));
+    });
+    if (f.rows.length > MAX_ROWS) rows.push(h("div", { class: "code-ln hunk more" }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
+      h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: `${f.rows.length - MAX_ROWS} more lines` })));
+    const path = f.path || fallbackPath || "";
+    return h("div", { class: "code-diff", style: `--nw: ${widest}ch` },
+      h("div", { class: "code-file-head" }, h("span", { class: "code-path", title: path, text: path || "Changes" }), counts(f)),
+      h("div", { class: "code-unified" }, h("div", { class: "code-lines" }, ...rows)));
+  }
+  // several files: a compact list of what changed, then each file's block
+  function diffView(files, fallbackPath) {
+    if (!files.length) return null;
+    const box = h("div", { class: "code-diffs" });
+    if (files.length > 1) {
+      const add = files.reduce((s, f) => s + f.add, 0), del = files.reduce((s, f) => s + f.del, 0);
+      box.append(h("div", { class: "code-changes" },
+        h("div", { class: "code-changes-head" }, h("span", { text: `${files.length} files changed` }), counts({ add, del })),
+        h("ul", {}, ...files.map((f) => h("li", {}, h("span", { class: "code-path", text: f.path || fallbackPath || "" }), counts(f))))));
+    }
+    for (const f of files) box.append(fileBlock(f, fallbackPath));
+    return box;
+  }
   function diffOf(content) {
-    const diff = (content || []).find((c) => c.type === "diff");
-    if (!diff) return null;
-    const lines = [];
-    const oldL = (diff.oldText || "").split("\n"), newL = (diff.newText || "").split("\n");
-    if (diff.oldText) for (const l of oldL.slice(0, 80)) lines.push(h("span", { class: "del", text: "− " + l }));
-    for (const l of newL.slice(0, 120)) lines.push(h("span", { class: "add", text: "+ " + l }));
-    if (newL.length > 120) lines.push(h("span", { class: "more", text: `… ${newL.length - 120} more lines` }));
-    return h("div", { class: "code-diff" }, h("div", { class: "code-path", text: diff.path || "" }), h("pre", {}, ...lines.flatMap((x) => [x, "\n"])));
+    const diffs = (content || []).filter((c) => c.type === "diff");
+    return diffs.length ? diffView(diffs.map(snippetFile)) : null;
   }
-  function unified(text) {
-    const lines = text.split("\n").map((l) => h("span", { class: l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : l.startsWith("@@") ? "more" : "", text: l }));
-    return h("div", { class: "code-diff" }, h("pre", { class: "code-unified" }, ...lines.flatMap((x) => [x, "\n"])));
-  }
+  function unified(text, fallbackPath) { return diffView(parseUnified(text), fallbackPath); }
+
   function toolDetail(t) {
     const box = h("div", { class: "code-detail" });
-    if (t.kind === "execute" && cmdOf(t)) box.append(h("pre", { class: "code-cmd", text: "$ " + cmdOf(t) }));
+    let out = textOf(t.content).replace(/\n\nIf this command created or rewrote a deliverable file[\s\S]*$/, "");
+    if (out.length > 6000) out = out.slice(0, 6000) + "\n…";
+    if (t.kind === "execute" && cmdOf(t)) { box.append(runBlock(cmdOf(t), t, out)); out = ""; }
     const diff = t.kind === "edit" ? diffOf(t.content) : null;
     if (diff) box.append(diff);
-    let out = textOf(t.content).replace(/\n\nIf this command created or rewrote a deliverable file[\s\S]*$/, "");
-    if (out) {
-      if (out.length > 6000) out = out.slice(0, 6000) + "\n…";
-      box.append(h("pre", { class: "code-out", text: out }));
-    }
+    if (out) box.append(h("div", { class: "code-run" }, outBlock(t, out)));
     if (!box.childNodes.length && t.kind !== "execute" && pathOf(t)) box.append(h("div", { class: "code-path", text: pathOf(t) }));
     return box.childNodes.length ? box : null;
   }
@@ -646,6 +883,8 @@
     if (t.kind === "read") return ["Read a file outside the project", base(pathOf(t))];
     return [`Use ${t.title || (t.name || "a tool").replace(/_/g, " ")}`, null];
   }
+  // The one moment Frith waits for you: pinned above the message box until it's answered. Once
+  // answered it leaves, and the step in the thread says what you chose.
   function paintPending() {
     const waiting = [...st.tools.values()].filter((t) => t.perm?.state === "pending");
     els.pending.hidden = !waiting.length;
@@ -653,13 +892,13 @@
     const t = waiting[0];
     const [title, what] = cardTitle(t);
     const body = h("div", { class: "code-card-body" });
-    if (t.kind === "execute") body.append(h("pre", { class: "code-cmd", text: cmdOf(t) || t.title }));
-    else if (t.kind === "edit") body.append(t.perm.diff ? unified(t.perm.diff) : h("div", { class: "code-path", text: pathOf(t) }));
+    if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
+    else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
     if (t.input?.description) body.append(h("p", { class: "code-why", text: t.input.description }));
-    if (t.perm.trust) body.append(h("p", { class: "code-warn", text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Qwen to install it without --trust." }));
-    const allow = h("button", { type: "button", class: "code-allow", text: t.perm.install ? "Install" : "Allow" });
-    const reject = h("button", { type: "button", class: "code-reject", text: t.perm.install ? "Decline" : "Reject" });
+    if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Frith to install it without --trust." })));
+    const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
+    const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
     const answer = async (yes) => {
       allow.disabled = reject.disabled = true;
       try { await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/answer`, { requestId: t.perm.rid, allow: yes }); t.perm.state = yes ? "allowed" : "rejected"; render(); }
@@ -667,10 +906,11 @@
     };
     allow.onclick = () => answer(true);
     reject.onclick = () => answer(false);
-    els.pending.replaceChildren(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": title },
-      h("div", { class: "code-card-head", html: t.perm.install ? ICON.plug : t.kind === "execute" ? ICON.term : ICON.warn },
-        h("strong", { text: title }), what ? h("span", { class: "code-card-what", text: what }) : null,
+    els.pending.replaceChildren(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Needs your OK: ${title}` },
+      h("div", { class: "code-card-head" },
+        h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Needs your OK" }),
         waiting.length > 1 ? h("span", { class: "code-card-more", text: `+${waiting.length - 1} more` }) : null),
+      h("p", { class: "code-card-what" }, h("span", { text: title }), what ? h("code", { text: what }) : null),
       body, h("div", { class: "code-card-actions" }, reject, allow)));
   }
 
@@ -726,5 +966,5 @@
       if (location.hash.startsWith("#code")) route();
     }
   }).catch(() => {});
-  window.CodeView = { open: (sid) => { location.hash = sid ? "code=" + sid : "code"; }, newSession: () => newSession() };
+  window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession() };
 })();

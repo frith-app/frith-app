@@ -10,10 +10,10 @@ import store  # noqa: E402
 
 
 class Migration(unittest.TestCase):
-    def test_new_account_gets_normal_and_uncensored(self):
+    def test_new_account_gets_normal_and_unfiltered(self):
         patch = profiles.migrate({})
         ids = [p["id"] for p in patch["profiles"]]
-        self.assertEqual(ids, ["normal", "uncensored"])
+        self.assertEqual(ids, ["normal", "unfiltered"])
         self.assertEqual(patch["profiles"][0]["lora"], 0.0)
         self.assertEqual(patch["profiles"][1]["lora"], 1.0)
         self.assertEqual(patch["defaults"]["profile"], "normal")
@@ -25,7 +25,7 @@ class Migration(unittest.TestCase):
         for p in patch["profiles"]:
             self.assertEqual(p["about"], "I design things.")
             self.assertEqual(p["instructions"], "Be brief.")
-        self.assertEqual(patch["defaults"]["profile"], "uncensored")
+        self.assertEqual(patch["defaults"]["profile"], "unfiltered")
         self.assertEqual(patch["defaults"]["effort"], "low")  # other defaults kept
 
     def test_already_migrated_needs_nothing(self):
@@ -57,21 +57,21 @@ class ForChat(unittest.TestCase):
     S = profiles.migrate({})
 
     def test_explicit_profile(self):
-        self.assertEqual(profiles.for_chat(self.S, {"profile": "uncensored", "messages": []})["id"], "uncensored")
+        self.assertEqual(profiles.for_chat(self.S, {"profile": "unfiltered", "messages": []})["id"], "unfiltered")
 
     def test_old_chat_infers_from_latest_reply(self):
         chat = {"messages": [{"role": "user"}, {"role": "assistant", "lora": True}, {"role": "user"},
                              {"role": "assistant", "lora": False}]}
         # the last message is the reply being written now: it doesn't count
-        self.assertEqual(profiles.for_chat(self.S, chat, upto=3)["id"], "uncensored")
+        self.assertEqual(profiles.for_chat(self.S, chat, upto=3)["id"], "unfiltered")
         self.assertEqual(profiles.for_chat(self.S, chat)["id"], "normal")
 
     def test_deleted_profile_falls_back_to_first(self):
         self.assertEqual(profiles.for_chat(self.S, {"profile": "gone", "messages": []})["id"], "normal")
 
     def test_new_chat_uses_active(self):
-        s = dict(self.S, defaults={"profile": "uncensored"})
-        self.assertEqual(profiles.active(s)["id"], "uncensored")
+        s = dict(self.S, defaults={"profile": "unfiltered"})
+        self.assertEqual(profiles.active(s)["id"], "unfiltered")
         self.assertEqual(profiles.active(dict(self.S, defaults={"profile": "gone"}))["id"], "normal")
 
 
@@ -106,15 +106,15 @@ class Memories(unittest.TestCase):
 
     def test_add_list_delete_isolated_by_profile_and_owner(self):
         a = self.st.add_memory("me", "normal", "Likes tea")
-        self.st.add_memory("me", "uncensored", "Secret hobby")
+        self.st.add_memory("me", "unfiltered", "Secret hobby")
         self.st.add_memory("you", "normal", "Other person")
         self.assertEqual([m["text"] for m in self.st.list_memories("me", "normal")], ["Likes tea"])
         # another profile or account can't delete it
-        self.assertFalse(self.st.delete_memory("me", "uncensored", a["id"]))
+        self.assertFalse(self.st.delete_memory("me", "unfiltered", a["id"]))
         self.assertFalse(self.st.delete_memory("you", "normal", a["id"]))
         self.assertTrue(self.st.delete_memory("me", "normal", a["id"]))
         self.assertEqual(self.st.list_memories("me", "normal"), [])
-        self.assertEqual(len(self.st.list_memories("me", "uncensored")), 1)
+        self.assertEqual(len(self.st.list_memories("me", "unfiltered")), 1)
 
     def test_duplicates_and_limits(self):
         a = self.st.add_memory("me", "normal", "Likes tea")
@@ -131,10 +131,10 @@ class Memories(unittest.TestCase):
 
     def test_clear(self):
         self.st.add_memory("me", "normal", "a")
-        self.st.add_memory("me", "uncensored", "b")
+        self.st.add_memory("me", "unfiltered", "b")
         self.st.clear_memories("me", "normal")
         self.assertEqual(self.st.list_memories("me", "normal"), [])
-        self.assertEqual(len(self.st.list_memories("me", "uncensored")), 1)
+        self.assertEqual(len(self.st.list_memories("me", "unfiltered")), 1)
 
     def test_memory_tools(self):
         text, ui = profiles.run_tool(self.st, "me", "normal", "remember", {"text": "Lives in Toronto"})
@@ -148,21 +148,38 @@ class Memories(unittest.TestCase):
         self.assertFalse(ui["ok"])
 
     def test_chat_profile_column(self):
-        self.st.put_chat("me", {"id": "chat1", "messages": [], "profile": "uncensored"}, 0)
-        self.assertEqual(self.st.list_chats("me")[0]["profile"], "uncensored")
+        self.st.put_chat("me", {"id": "chat1", "messages": [], "profile": "unfiltered"}, 0)
+        self.assertEqual(self.st.list_chats("me")[0]["profile"], "unfiltered")
 
     def test_old_chats_are_filed_by_their_latest_reply(self):
         self.st.put_chat("me", {"id": "old1", "messages": [{"role": "user"}, {"role": "assistant", "lora": True}]}, 0)
         self.st.put_chat("me", {"id": "old2", "messages": [{"role": "user"}, {"role": "assistant"}]}, 0)
         got = {c["id"]: c["profile"] for c in self.st.list_chats("me")}
-        self.assertEqual(got, {"old1": "uncensored", "old2": None})
+        self.assertEqual(got, {"old1": "unfiltered", "old2": None})
 
     def test_backfill_on_open(self):
         self.st.put_chat("me", {"id": "old1", "messages": [{"role": "assistant", "lora": True}]}, 0)
         self.st.db.execute("UPDATE chats SET profile=NULL")  # as stored before profiles existed
         self.st.db.close()
         self.st = store.Store(self.tmp.name)
-        self.assertEqual(self.st.list_chats("me")[0]["profile"], "uncensored")
+        self.assertEqual(self.st.list_chats("me")[0]["profile"], "unfiltered")
+
+    def test_old_profile_id_is_renamed_on_open(self):
+        old = store.OLD_UNFILTERED_ID
+        self.st.put_settings("me", {"profiles": [{"id": "normal", "name": "Normal"}, {"id": old, "name": "Uncensored"}],
+                                    "defaults": {"profile": old}})
+        self.st.put_settings("you", {"profiles": [{"id": old, "name": "Unlocked"}]})
+        self.st.put_chat("me", {"id": "chat1", "messages": [], "profile": old}, 0)
+        self.st.add_memory("me", old, "Secret hobby")
+        self.st.db.close()
+        self.st = store.Store(self.tmp.name)
+        me = self.st.get_settings("me")
+        self.assertEqual(me["profiles"][1], {"id": "unfiltered", "name": "Unfiltered"})
+        self.assertEqual(me["defaults"]["profile"], "unfiltered")
+        self.assertEqual(self.st.get_settings("you")["profiles"][0], {"id": "unfiltered", "name": "Unlocked"})
+        self.assertEqual(self.st.list_chats("me")[0]["profile"], "unfiltered")
+        self.assertEqual(self.st.get_chat("me", "chat1")["profile"], "unfiltered")
+        self.assertEqual(len(self.st.list_memories("me", "unfiltered")), 1)
 
 
 if __name__ == "__main__":

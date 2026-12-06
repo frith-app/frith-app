@@ -3,23 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#F4F1EC" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1D1B19" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#0A0A0B" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex">
-<title>Admin · Qwen</title>
+<title>Admin · Frith</title>
+<link rel="icon" href="favicon.ico" sizes="48x48">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="frith.css">
 <link rel="stylesheet" href="admin.css">
 </head>
 <body>
-<header class="top">
-  <div class="top-title">
-    <a class="back" href="/" aria-label="Back to the app">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+<header class="strip">
+  <div class="strip-id">
+    <a class="icon-btn on-ground back" href="/" aria-label="Back to the app">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>
     </a>
+    <img class="mark" src="frith-glyph-dark.svg" alt="Frith" width="15" height="18">
     <h1>Admin</h1>
-    <span class="updated" id="updated" aria-live="polite"></span>
   </div>
-  <nav class="tabs" id="tabs" aria-label="Dashboard sections">
+  <nav class="tabs scroll-x" id="tabs" aria-label="Dashboard sections">
     <a href="#overview" data-tab="overview">Overview</a>
     <a href="#usage" data-tab="usage">Tokens</a>
     <a href="#people" data-tab="people">People</a>
@@ -27,127 +29,136 @@
     <a href="#activity" data-tab="activity">Activity</a>
     <a href="#telemetry" data-tab="telemetry">Requests</a>
   </nav>
+  <div class="strip-status">
+  <span class="updated" id="updated" aria-live="polite"></span>
+  <label class="live-toggle" title="Refresh every 15 seconds">
+    <input type="checkbox" id="live" checked aria-label="Refresh every 15 s">
+    <span class="door" aria-hidden="true"></span>
+    <span class="on-text" aria-hidden="true">Live</span><span class="off-text" aria-hidden="true">Paused</span>
+  </label>
+  </div>
 </header>
 
-<div class="filters" id="filters">
-  <div class="seg" role="radiogroup" aria-label="Time range" id="range">
-    <button type="button" role="radio" data-days="1">24 hours</button>
-    <button type="button" role="radio" data-days="7">7 days</button>
-    <button type="button" role="radio" data-days="30">30 days</button>
-    <button type="button" role="radio" data-days="90">90 days</button>
-    <button type="button" role="radio" data-days="365">1 year</button>
+<main id="main" class="bento">
+  <div class="tile head c12">
+    <h2 class="title" id="headTitle">Overview <span class="dim" id="headScope"></span></h2>
+    <div class="filters" id="filters">
+      <div class="segmented" role="radiogroup" aria-label="Time range" id="range">
+        <button type="button" role="radio" data-days="1">24 hours</button>
+        <button type="button" role="radio" data-days="7">7 days</button>
+        <button type="button" role="radio" data-days="30">30 days</button>
+        <button type="button" role="radio" data-days="90">90 days</button>
+        <button type="button" role="radio" data-days="365">1 year</button>
+      </div>
+      <label class="pill select">
+        <span class="sr-only">Account</span>
+        <select id="account" aria-label="Account"><option value="">All accounts</option></select>
+      </label>
+    </div>
   </div>
-  <label class="select">
-    <span class="sr-only">Account</span>
-    <select id="account" aria-label="Account"><option value="">All accounts</option></select>
-  </label>
-  <label class="toggle"><input type="checkbox" id="live" checked> Refresh every 15 s</label>
-</div>
 
-<main id="main">
+  <div class="tile load-error c12" id="loadError" role="alert" hidden>
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.01"/><circle cx="12" cy="12" r="9"/></svg>
+    <p id="loadErrorText"></p>
+    <button type="button" class="btn" id="retry">Try again</button>
+  </div>
+
   <section class="tab" data-panel="overview" hidden>
-    <div class="tiles" id="tiles"></div>
-    <div class="grid two">
-      <article class="card">
-        <header class="card-head"><h2>Running now</h2></header>
-        <div id="work"></div>
-      </article>
-      <article class="card">
-        <header class="card-head"><h2>Services</h2></header>
-        <ul class="services" id="services"></ul>
-        <p class="note" id="disk"></p>
-      </article>
-    </div>
-    <div class="grid two">
-      <article class="card">
-        <header class="card-head"><h2>Connected now</h2><a href="#sessions" class="more">All sessions</a></header>
-        <div id="onlineList"></div>
-      </article>
-      <article class="card">
-        <header class="card-head"><h2>Latest activity</h2><a href="#activity" class="more">Activity log</a></header>
-        <ol class="feed compact" id="recent"></ol>
-      </article>
-    </div>
+    <div class="kpis c12" id="tiles" data-skel="kpi:6"></div>
+    <article class="tile stage panel c7 work-tile">
+      <header class="panel-head"><h2>Running now</h2></header>
+      <div id="work" data-skel="work"></div>
+    </article>
+    <article class="tile panel c7">
+      <header class="panel-head"><h2>Connected now</h2><a href="#sessions" class="more">All sessions</a></header>
+      <div id="onlineList" data-skel="rows:3"></div>
+    </article>
+    <article class="tile panel c7">
+      <header class="panel-head"><h2>Services</h2></header>
+      <ul class="services" id="services" data-skel="rows:4"></ul>
+      <p class="note" id="disk"></p>
+    </article>
+    <article class="tile panel c5 recent-tile">
+      <header class="panel-head"><h2>Latest activity</h2><a href="#activity" class="more">Activity log</a></header>
+      <ol class="feed compact" id="recent" data-skel="rows:6"></ol>
+    </article>
   </section>
 
   <section class="tab" data-panel="usage" hidden>
-    <div class="tiles" id="usageTiles"></div>
-    <article class="card">
-      <header class="card-head">
+    <div class="kpis c12" id="usageTiles" data-skel="kpi:4"></div>
+    <article class="tile stage panel c12">
+      <header class="panel-head">
         <h2 id="usageChartTitle">Tokens</h2>
-        <div class="seg small" role="radiogroup" aria-label="Measure" id="measure">
+        <div class="segmented" role="radiogroup" aria-label="Measure" id="measure">
           <button type="button" role="radio" data-m="total">All tokens</button>
           <button type="button" role="radio" data-m="completion">Written</button>
           <button type="button" role="radio" data-m="fresh">Read (not cached)</button>
         </div>
       </header>
-      <div class="chart" id="usageChart"></div>
+      <div class="chart tall" id="usageChart" data-skel="chart"></div>
     </article>
-    <div class="grid three">
-      <article class="card"><header class="card-head"><h2>By account</h2></header><div id="byOwner"></div></article>
-      <article class="card"><header class="card-head"><h2>By source</h2></header><div id="bySource"></div></article>
-      <article class="card"><header class="card-head"><h2>By model name</h2></header><div id="byModel"></div></article>
-    </div>
-    <p class="note">Chat counts replies in the web app (each tool round is one model call). Code is Qwen Code on this Mac
+    <article class="tile panel c6 span-rows"><header class="panel-head"><h2>By account</h2></header><div id="byOwner" data-skel="bars:4"></div></article>
+    <article class="tile panel c6"><header class="panel-head"><h2>By source</h2></header><div id="bySource" data-skel="bars:3"></div></article>
+    <article class="tile panel c6"><header class="panel-head"><h2>By model name</h2></header><div id="byModel" data-skel="bars:1"></div></article>
+    <p class="ground-note c12">Chat counts replies in the web app (each tool round is one model call). Code is Qwen Code on this Mac
       and API is the public model API, both measured at the API proxy, so they have no account.
       Helpers are chat titles and the image skill's prompt writer.
       <a id="exportUsage" href="#">Download as CSV</a></p>
   </section>
 
   <section class="tab" data-panel="people" hidden>
-    <article class="card">
-      <header class="card-head"><h2>Accounts</h2><span class="hint">Select one to see its activity.</span></header>
-      <div class="table-wrap" id="peopleTable"></div>
+    <article class="tile stage panel c8">
+      <header class="panel-head"><h2>People active per day</h2></header>
+      <div class="chart tall fill" id="dailyChart" data-skel="chart"></div>
     </article>
-    <div class="grid two">
-      <article class="card">
-        <header class="card-head"><h2>People active per day</h2></header>
-        <div class="chart short" id="dailyChart"></div>
-      </article>
-      <article class="card">
-        <header class="card-head"><h2>Devices</h2></header>
-        <div id="devices"></div>
-      </article>
-    </div>
+    <article class="tile panel c4">
+      <header class="panel-head"><h2>Devices</h2></header>
+      <div id="devices" data-skel="bars:4"></div>
+    </article>
+    <article class="tile panel c12">
+      <header class="panel-head"><h2>Accounts</h2><span class="hint">Select one to see its activity.</span></header>
+      <div class="table-wrap" id="peopleTable" data-skel="table:5"></div>
+    </article>
   </section>
 
   <section class="tab" data-panel="sessions" hidden>
-    <article class="card">
-      <header class="card-head">
+    <article class="tile panel c12">
+      <header class="panel-head">
         <h2>Sign-in sessions</h2>
-        <label class="toggle"><input type="checkbox" id="onlyOnline"> Connected now only</label>
+        <label class="switch-row toggle"><input type="checkbox" class="switch" id="onlyOnline"><span>Connected now only</span></label>
       </header>
-      <div class="table-wrap" id="sessionsTable"></div>
-      <p class="note">A session is one Cloudflare Access sign-in in one browser. “Connected” means seen in the last
-        2½ minutes (the app checks in every minute while it's open). <a id="exportSessions" href="#">Download as CSV</a></p>
+      <div class="table-wrap" id="sessionsTable" data-skel="table:8"></div>
     </article>
+    <p class="ground-note c12">A session is one Cloudflare Access sign-in in one browser. “Connected” means seen in the last
+      2½ minutes (the app checks in every minute while it's open). <a id="exportSessions" href="#">Download as CSV</a></p>
   </section>
 
   <section class="tab" data-panel="activity" hidden>
-    <article class="card">
-      <header class="card-head">
+    <article class="tile panel c12">
+      <header class="panel-head">
         <h2>Activity</h2>
-        <label class="select small"><span class="sr-only">Kind</span>
-          <select id="kind" aria-label="Kind of activity"><option value="">Everything</option></select></label>
+        <label class="pill select"><span class="sr-only">Kind</span>
+          <select id="kind" aria-label="Kind of activity"><option value="">Everything</option></select>
+        </label>
       </header>
-      <ol class="feed" id="feed"></ol>
+      <ol class="feed" id="feed" data-skel="rows:10"></ol>
       <div class="more-row"><button type="button" class="btn" id="moreFeed" hidden>Show older</button></div>
-      <p class="note"><a id="exportActivity" href="#">Download as CSV</a></p>
     </article>
+    <p class="ground-note c12"><a id="exportActivity" href="#">Download as CSV</a></p>
   </section>
 
   <section class="tab" data-panel="telemetry" hidden>
-    <div class="tiles" id="reqTiles"></div>
-    <article class="card">
-      <header class="card-head"><h2>Requests</h2></header>
-      <div class="chart" id="reqChart"></div>
+    <div class="kpis c12" id="reqTiles" data-skel="kpi:4"></div>
+    <article class="tile stage panel c12">
+      <header class="panel-head"><h2>Requests</h2></header>
+      <div class="chart tall" id="reqChart" data-skel="chart"></div>
     </article>
-    <article class="card">
-      <header class="card-head"><h2>Routes</h2><span class="hint">Time is how long the server took to answer; streams are left out.</span></header>
-      <div class="table-wrap" id="routesTable"></div>
-      <p class="note">The request log keeps 30 days; activity, tokens and sessions keep a year.
-        <a id="exportRequests" href="#">Download as CSV</a></p>
+    <article class="tile panel c12">
+      <header class="panel-head"><h2>Routes</h2><span class="hint">Time is how long the server took to answer; streams are left out.</span></header>
+      <div class="table-wrap" id="routesTable" data-skel="table:8"></div>
     </article>
+    <p class="ground-note c12">The request log keeps 30 days; activity, tokens and sessions keep a year.
+      <a id="exportRequests" href="#">Download as CSV</a></p>
   </section>
 </main>
 

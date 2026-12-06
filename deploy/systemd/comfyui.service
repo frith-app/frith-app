@@ -1,0 +1,14 @@
+# ComfyUI on 127.0.0.1:8188, for Image mode. Optional. Assumes ComfyUI in ~/ComfyUI with its own venv;
+# point its extra_model_paths.yaml at ~/ComfyUI-Shared/models (see the README).
+[Unit]
+Description=ComfyUI image engine for the Qwen4 web UI
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/ComfyUI
+ExecStart=%h/ComfyUI/venv/bin/python main.py --listen 127.0.0.1 --port 8188
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

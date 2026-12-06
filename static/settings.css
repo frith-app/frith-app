@@ -1,0 +1,280 @@
+/* Settings (static/settings.js): everything inside #view-settings.
+   The view is a transparent flex container on the ground; it draws ONE tile (.settings) that scrolls.
+   Inside the tile: a section rail on the left and a content column (sticky header with the two-tone
+   title, then the sections). Narrow (container < 44rem): the header, then a sticky strip of pills,
+   then the sections, full width.
+   Shared components (fields, segmented, switch, buttons, copy rows) come from frith.css; this file
+   adds layout and settings-only modifiers. Rules are scoped to #view-settings so they also win over
+   older surface rules for the same class names. */
+
+/* ------------------------------------------------------------------ tile */
+#view-settings { overflow: visible; container-type: normal; }
+
+#view-settings .settings {
+  flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; max-width: none;
+  margin: 0; padding: 0; display: block;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--tile); color: var(--ink); border-radius: var(--r-tile);
+  container-type: inline-size; container-name: settings;
+}
+
+#view-settings .set-layout {
+  --set-pad: var(--s8);           /* inline padding inside the tile */
+  --set-head-h: 5rem;             /* sticky header height: sections land just below it */
+  display: grid; align-items: start;
+  grid-template-columns: 12rem minmax(0, 40rem);
+  column-gap: var(--s10);
+  padding: 0 var(--set-pad) calc(env(safe-area-inset-bottom) + var(--s16));
+}
+@container settings (min-width: 60rem) {
+  #view-settings .set-layout { grid-template-columns: 13rem minmax(0, 40rem); column-gap: var(--s16); }
+}
+#view-settings .set-col { min-width: 0; }
+#view-settings .set-main { min-width: 0; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------- header */
+#view-settings .set-head {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; gap: var(--s2);
+  min-height: var(--set-head-h); margin: 0; padding: var(--s3) 0;
+  background: var(--tile);
+  box-shadow: 0 1px 0 transparent;
+  transition: box-shadow var(--dur-2) var(--ease);
+}
+#view-settings .settings.scrolled .set-head { box-shadow: 0 1px 0 var(--line); }
+#view-settings .set-back { margin-left: -.5rem; color: var(--ink-2); }
+#view-settings .set-back:hover { color: var(--ink); }
+#view-settings .set-head h1 {
+  flex: 1 1 auto; min-width: 0; margin: 0;
+  font: 600 var(--t-xl)/1.15 var(--font-display); letter-spacing: var(--track-xl);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#view-settings .set-head h1 .dim:empty { display: none; }
+/* a wide tile: the view title at display scale, like the Connectors panel */
+@container settings (min-width: 60rem) {
+  #view-settings .set-head h1 { font-size: var(--t-2xl); line-height: 1.04; letter-spacing: var(--track-display); }
+}
+#view-settings .set-status {
+  flex: 0 1 auto; max-width: 50%; margin: 0 0 0 auto;
+  color: var(--muted); font-size: var(--t-sm); line-height: 1.35; text-align: right;
+}
+#view-settings .set-status:empty { display: none; }
+#view-settings .set-status.error { color: var(--danger); font-weight: 500; }
+
+#view-settings .set-intro { margin: var(--s1) 0 var(--s10); color: var(--muted); font-size: var(--t-base); }
+
+/* --------------------------------------------------------------- rail */
+#view-settings .set-nav {
+  position: sticky; top: 0; z-index: 10; align-self: start;
+  margin: 0; padding: calc((var(--set-head-h) - 2.25rem) / 2) 0 var(--s6);
+  background: none; border: 0;
+}
+#view-settings .set-nav ul {
+  position: relative;   /* offsetLeft of the pills, for keeping the current one in view */
+  list-style: none; margin: 0 0 0 -.75rem; padding: 0;
+  display: flex; flex-direction: column; gap: 2px; overflow: visible;
+}
+/* .scroll-x (edge fade) is for the narrow pill strip only */
+@container settings (min-width: 44rem) { #view-settings .set-nav ul { -webkit-mask-image: none; mask-image: none; } }
+#view-settings .set-nav li[hidden] { display: none; }
+#view-settings .set-nav button {
+  display: flex; align-items: center; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
+  border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink-2);
+  font: 400 var(--t-base)/1.25 var(--font); letter-spacing: var(--track-body); text-align: left; white-space: nowrap;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+#view-settings .set-nav button:hover { background: var(--fill-1); color: var(--ink); }
+#view-settings .set-nav button:active { background: var(--fill-2); }
+#view-settings .set-nav button[aria-current="true"] { background: var(--raised); color: var(--ink); font-weight: 500; }
+#view-settings .set-nav button:focus-visible { outline-offset: -2px; border-radius: var(--r-ctl); }
+
+/* ----------------------------------------------------------- sections */
+#view-settings .set-section {
+  display: flex; flex-direction: column; gap: var(--s5);
+  margin: 0; padding: 0; border: 0;
+  scroll-margin-top: var(--set-head-h);
+}
+#view-settings .set-section + .set-section {
+  margin-top: var(--s10); padding-top: var(--s10); border-top: 1px solid var(--line);
+  /* land the heading just under the sticky header; the hairline tucks beneath it */
+  scroll-margin-top: calc(var(--set-head-h) - var(--s10) + var(--s4));
+}
+#view-settings .set-section[hidden] { display: none; }
+#view-settings .set-section > h2 { margin: 0; }
+#view-settings .set-section > h2:focus { outline: none; }
+/* a section's description sits close under its heading */
+#view-settings .set-section > h2 + .field-hint { margin-top: calc(var(--s2) - var(--s5)); }
+#view-settings .set-section p.field-hint { max-width: 68ch; }
+/* sub-headings inside a section (Code: Projects, GitHub repos, Plugins) */
+#view-settings .set-section > h3 {
+  margin: var(--s3) 0 0; font: 600 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-md); color: var(--ink);
+ /* under 20px: Inter, not the display voice */
+}
+#view-settings .set-section > h3 + .field-hint { margin-top: calc(var(--s1) - var(--s5)); }
+#view-settings .switch-row[hidden], #view-settings .btn-row[hidden] { display: none; }
+#view-settings .switch-row .switch { margin-top: .1rem; align-self: flex-start; }
+#view-settings .switch-row:has(.field-hint) .switch { margin-top: .05rem; }
+#view-settings .account-line { margin-top: calc(var(--s2) - var(--s5)); }
+#view-settings .agent-fields { display: flex; flex-direction: column; gap: var(--s5); }
+#view-settings .copy-row + .copy-row { margin-top: var(--s1); }
+
+/* an input with its button (memories, Civitai key, Code folders and repos) */
+#view-settings .mem-add, #view-settings .code-set-add { display: flex; flex-direction: row; align-items: stretch; gap: var(--s2); }
+#view-settings .mem-add input, #view-settings .code-set-add input { flex: 1 1 auto; width: auto; min-width: 0; }
+#view-settings .mem-add .btn-quiet, #view-settings .code-set-add .btn-quiet { min-height: 2.5rem; }
+
+/* ----------------------------------------------------------- profiles */
+#view-settings .profile-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+/* the Unfiltered profile: signal orange when picked, a small signal mark always */
+#view-settings .profile-tabs label.spicy span { display: flex; align-items: center; gap: .4rem; }
+#view-settings .profile-tabs label.spicy span::before {
+  content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: var(--signal); flex: none;
+}
+#view-settings .profile-tabs label.spicy input:checked + span { background: var(--signal-soft); color: var(--signal-text); box-shadow: none; }
+
+/* the editor for the picked profile continues in the tile itself: no box, groups split by hairlines */
+#view-settings .profile-editor {
+  display: flex; flex-direction: column; gap: var(--s5);
+  margin-top: calc(var(--s6) - var(--s5));
+  padding: 0; border: 0; border-radius: 0; background: none;
+}
+#view-settings .profile-editor:empty { display: none; }
+#view-settings .profile-editor h3 {
+  margin: 0; font: 600 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
+ /* under 20px: Inter, not the display voice */
+  text-transform: none; color: var(--ink);
+}
+#view-settings .profile-editor h3:not(:first-child) {
+  margin-top: var(--s3); padding-top: var(--s6); border-top: 1px solid var(--line);
+}
+#view-settings .profile-editor h3 + * { margin-top: calc(var(--s3) - var(--s5)); }
+/* destructive actions inside the editor stay quiet until pointed at */
+#view-settings .profile-editor .btn-danger { background: none; padding: 0 .75rem; margin-left: -.75rem; }
+#view-settings .profile-editor .btn-danger:hover { background: var(--danger-soft); }
+#view-settings .profile-delete {
+  margin-top: var(--s1); padding-top: var(--s4); border-top: 1px solid var(--line);
+}
+
+/* documents and memories: plain rows between hairlines */
+#view-settings .kn-files, #view-settings .mem-list, #view-settings .code-set-list {
+  list-style: none; margin: 0; padding: 0; display: block; border-top: 1px solid var(--line);
+}
+#view-settings .kn-files:empty, #view-settings .mem-list:empty { display: none; }
+#view-settings .kn-files li, #view-settings .mem-list li, #view-settings .code-set-list li {
+  display: flex; align-items: center; gap: var(--s3); justify-content: flex-start;
+  min-height: 2.75rem; padding: var(--s1) 0; margin: 0;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none;
+  font-size: var(--t-base); line-height: 1.4;
+}
+#view-settings .kn-files li a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); text-decoration: none; }
+#view-settings .kn-files li a:hover { color: var(--accent-text); text-decoration: underline; }
+#view-settings .kn-size { flex: none; color: var(--muted); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#view-settings .mem-list li > span { flex: 1; min-width: 0; padding: var(--s1) 0; overflow-wrap: anywhere; }
+#view-settings .kn-files .icon-btn, #view-settings .mem-list .icon-btn { width: 2rem; height: 2rem; margin-right: -.375rem; }
+#view-settings .kn-files .icon-btn svg, #view-settings .mem-list .icon-btn svg { width: 1rem; height: 1rem; }
+#view-settings .kn-files .icon-btn:hover, #view-settings .mem-list .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+#view-settings .memory-box { display: flex; flex-direction: column; gap: var(--s3); }
+#view-settings .memory-box[hidden] { display: none; }
+#view-settings .memory-box .btn-row:has(> [hidden]:only-child) { display: none; }
+/* a button row whose buttons are all hidden (e.g. notifications unsupported) takes no space */
+#view-settings .set-section > .btn-row:not(:has(> :not([hidden]))) { display: none; }
+
+/* -------------------------------------------------------------- code */
+#view-settings .code-set-list li { justify-content: space-between; }
+#view-settings .code-set-list li.field-hint { justify-content: flex-start; color: var(--muted); font-size: var(--t-sm); }
+#view-settings .code-set-path { flex: 1; min-width: 0; font-size: var(--t-base); overflow-wrap: anywhere; }
+#view-settings .code-set-path:not(:has(strong)) { font-family: var(--mono); font-size: var(--t-sm); letter-spacing: 0; }
+#view-settings .code-set-path strong { font-weight: 500; }
+#view-settings .code-set-path .field-hint { display: inline; font-family: var(--mono); font-size: var(--t-xs); letter-spacing: 0; }
+#view-settings .code-set-list .btn-quiet.small, #view-settings .code-set-list .btn-danger.small { flex: none; }
+#view-settings .code-warn { display: block; margin: .2rem 0 0; color: var(--danger); font-size: var(--t-sm); font-weight: 500; }
+#view-settings .code-set-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); font-size: var(--t-sm); color: var(--ink-2); }
+#view-settings .code-set-log li { display: flex; gap: var(--s4); }
+#view-settings .code-set-when { flex: none; min-width: 9.5rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------ notifications */
+#view-settings .notify-state { display: flex; align-items: baseline; gap: var(--s2); margin: 0; font-size: var(--t-base); color: var(--ink); }
+#view-settings .notify-state::before {
+  content: ""; flex: none; width: .5rem; height: .5rem; border-radius: 50%; transform: translateY(-.05rem);
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+#view-settings .notify-state[data-state="on"]::before { background: var(--ok-dot); box-shadow: none; }
+#view-settings .notify-state[data-state="attention"]::before { background: var(--signal); box-shadow: none; }
+#view-settings .notify-state + .notify-steps { margin-top: calc(var(--s1) - var(--s5)); }
+#view-settings .notify-steps {
+  list-style: none; counter-reset: step; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: var(--s2);
+  color: var(--ink-2); font-size: var(--t-sm); line-height: 1.45;
+}
+#view-settings .notify-steps[hidden] { display: none; }
+#view-settings .notify-steps li { counter-increment: step; display: flex; align-items: flex-start; gap: var(--s3); }
+#view-settings .notify-steps li::before {
+  content: counter(step); flex: none; display: grid; place-items: center;
+  width: 1.25rem; height: 1.25rem; margin-top: -.0625rem; border-radius: 50%;
+  background: var(--fill-2); color: var(--ink); font: 600 var(--t-xs)/1 var(--font); font-variant-numeric: tabular-nums;
+}
+#view-settings .notify-steps.single li { padding-left: calc(.5rem + var(--s2)); }
+#view-settings .notify-steps.single li::before { display: none; }
+#view-settings .notify-grid { width: 100%; margin: var(--s2) 0 0; border-collapse: collapse; }
+#view-settings .notify-grid th {
+  width: 5.5rem; padding: 0 0 var(--s2);
+  font: 500 var(--t-xs)/1.2 var(--font); letter-spacing: 0; color: var(--muted); text-align: center;
+}
+#view-settings .notify-grid th:first-child { width: auto; text-align: left; }
+#view-settings .notify-grid td { padding: var(--s3) 0; border-top: 1px solid var(--line); vertical-align: middle; text-align: center; }
+#view-settings .notify-grid tbody tr:last-child td { border-bottom: 1px solid var(--line); }
+#view-settings .notify-grid td.notify-event { padding-right: var(--s4); text-align: left; }
+#view-settings .notify-grid .field-label { display: block; }
+#view-settings .notify-grid .field-hint { display: block; margin-top: .15rem; }
+#view-settings .notify-grid .switch { display: block; margin: 0 auto; }
+/* off for now (system notifications not on): keep the state readable, just inert */
+#view-settings .notify-grid .switch:disabled { opacity: 1; background: var(--fill-2); cursor: not-allowed; }
+#view-settings .notify-grid .switch:disabled::after { background: var(--tile); box-shadow: 0 0 0 1px var(--line-2); }
+#view-settings .notify-grid .switch:disabled:checked { background: color-mix(in srgb, var(--accent) 30%, var(--fill-2)); }
+#view-settings .notify-grid + .field-hint { margin-top: calc(var(--s2) - var(--s5)); }
+
+/* --------------------------------------------------------- narrow tile */
+@container settings (max-width: 43.99rem) {
+  /* one flow: header, sticky pill strip, sections. The column's children join the flow so both can stick */
+  #view-settings .set-layout { --set-pad: var(--s4); --set-head-h: 3.5rem; display: flex; flex-direction: column; align-items: stretch; padding-left: 0; padding-right: 0; }
+  #view-settings .set-col { display: contents; }
+  #view-settings .set-head { order: 0; padding: var(--s2) var(--set-pad) 0; box-shadow: none; }
+  #view-settings .set-head h1 { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
+  #view-settings .set-head h1 .dim { display: none; }    /* the pills name the section */
+  #view-settings .set-back { margin-left: -.375rem; width: 2.5rem; height: 2.5rem; }
+  #view-settings .set-nav {
+    order: 1; top: var(--set-head-h); align-self: stretch; min-width: 0; padding: var(--s1) 0 var(--s2);
+    background: var(--tile); box-shadow: 0 1px 0 transparent;
+    transition: box-shadow var(--dur-2) var(--ease);
+  }
+  #view-settings .settings.scrolled .set-nav { box-shadow: 0 1px 0 var(--line); }
+  #view-settings .set-nav ul {
+    flex-direction: row; gap: var(--s1); margin: 0; padding: 0 var(--set-pad);
+    overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    scroll-padding-inline: var(--set-pad);
+  }
+  #view-settings .set-nav ul::-webkit-scrollbar { display: none; }
+  #view-settings .set-nav li { flex: none; }
+  #view-settings .set-nav button {
+    width: auto; min-height: 2.5rem; padding: 0 1rem; border-radius: var(--r-pill);
+    font-size: var(--t-sm); font-weight: 500; color: var(--muted);
+  }
+  #view-settings .set-nav button[aria-current="true"] { background: var(--inv); color: var(--on-inv); }
+  #view-settings .set-main { order: 2; padding: 0 var(--set-pad); }
+  #view-settings .set-intro { margin: var(--s4) 0 var(--s8); font-size: var(--t-sm); }
+  #view-settings .set-section { scroll-margin-top: calc(var(--set-head-h) + 3.5rem + var(--s3)); }
+  #view-settings .set-section + .set-section { margin-top: var(--s8); padding-top: var(--s8); scroll-margin-top: calc(var(--set-head-h) + 3.5rem - var(--s8) + var(--s4)); }
+  #view-settings .notify-grid th { width: 4.25rem; }
+  #view-settings .code-set-log li { flex-direction: column; gap: 0; }
+  #view-settings .copy-row { flex-wrap: wrap; }
+  #view-settings .copy-row .copy-value { flex-basis: 100%; }
+}
+
+/* touch: 40px targets (16px field text on phones comes from frith.css) */
+@media (pointer: coarse) {
+  #view-settings .kn-files .icon-btn, #view-settings .mem-list .icon-btn { width: 2.5rem; height: 2.5rem; margin-right: -.5rem; }
+  #view-settings .btn-quiet, #view-settings .btn-primary, #view-settings .btn-danger { min-height: 2.5rem; }
+  #view-settings .segmented span { min-height: 2.25rem; display: flex; align-items: center; }
+  #view-settings .notify-grid td:has(.switch) { padding: var(--s4) var(--s2); }
+  #view-settings .notify-grid .switch::before { content: ""; position: absolute; inset: -.5rem -.25rem; }
+}

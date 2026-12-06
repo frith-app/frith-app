@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frith: logo concepts, round 1</title>
+<style>
+  :root {
+    --paper: #F4F1EC; --raised: #FCFBF8; --sunk: #EAE5DC; --ink: #26221E; --muted: #6B645B; --rule: #DFD8CD;
+    --accent: #4A3FB0; --amber: #F2B84B;
+    --d-paper: #1D1B19; --d-raised: #262321; --d-ink: #ECE6DC; --d-muted: #A1998E; --d-rule: #3A3531; --d-accent: #A89DF6;
+    --serif: "Iowan Old Style", "Charter", "Bitstream Charter", "Source Serif 4", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--sunk); color: var(--ink); font: 15px/1.5 var(--sans); }
+  header { max-width: 78rem; margin: 0 auto; padding: 2.5rem 1.5rem 1rem; }
+  h1 { font: 400 2.4rem/1.1 var(--serif); margin: 0 0 .4rem; letter-spacing: -.01em; }
+  header p { margin: 0; color: var(--muted); max-width: 44rem; }
+
+  .tabs { max-width: 78rem; margin: 1.2rem auto 0; padding: 0 1.5rem; display: grid; gap: .5rem; }
+  .tabbar { display: flex; gap: 2px; padding: 6px 6px 0; border-radius: 10px 10px 0 0; overflow-x: auto; }
+  .tabbar.light { background: #DCD6CC; }
+  .tabbar.dark { background: #121110; }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 7px 12px; min-width: 8.5rem;
+         border-radius: 8px 8px 0 0; font: 12px var(--sans); white-space: nowrap; }
+  .light .tab { background: var(--raised); color: var(--ink); }
+  .dark .tab { background: var(--d-raised); color: var(--d-ink); }
+  .tab svg { width: 16px; height: 16px; flex: none; }
+
+  main { max-width: 78rem; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1.5rem; }
+  .card { background: var(--raised); border-radius: 1.25rem; overflow: hidden; border: 1px solid var(--rule); }
+  .card-head { display: flex; align-items: baseline; gap: .75rem; padding: 1.1rem 1.4rem .2rem; flex-wrap: wrap; }
+  .card-head h2 { font: 400 1.45rem/1.2 var(--serif); margin: 0; }
+  .num { font: 600 .8rem var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .origin { font: 500 .72rem var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--accent);
+            border: 1px solid currentColor; border-radius: 99px; padding: 0 .5rem; }
+  .origin.brief { color: var(--muted); }
+  .story { padding: 0 1.4rem .9rem; margin: 0; color: var(--muted); max-width: 52rem; }
+  .halves { display: grid; grid-template-columns: 1fr 1fr; }
+  .half { padding: 1.4rem; display: grid; grid-template-columns: auto 1fr; gap: 1.2rem 1.6rem; align-items: center; }
+  .half.light { background: var(--paper); --fg: var(--ink); --ac: var(--accent); --bg: var(--paper); --warm: #B4622A; color: var(--ink); }
+  .half.dark { background: var(--d-paper); --fg: var(--d-ink); --ac: var(--d-accent); --bg: var(--d-paper); --warm: #D98A52; color: var(--d-ink); }
+  .big { width: 132px; height: 132px; grid-row: span 2; }
+  .lockup { display: flex; align-items: center; gap: .55rem; }
+  .lockup svg { width: 46px; height: 46px; }
+  .lockup span { font: 400 44px/1 var(--serif); letter-spacing: -.01em; transform: translateY(1px); }
+  .smalls { display: flex; align-items: flex-end; gap: 1.1rem; flex-wrap: wrap; }
+  .smalls figure { margin: 0; display: grid; justify-items: center; gap: .3rem; }
+  .smalls figcaption { font: 11px var(--sans); opacity: .6; }
+  .tile { display: grid; place-items: center; }
+  .tile svg { width: 70%; height: 70%; }
+  .light .tile { background: var(--accent); --fg: var(--paper); --ac: var(--amber); --bg: var(--accent); --warm: var(--amber); }
+  .dark .tile { background: var(--d-raised); --fg: var(--d-ink); --ac: var(--d-accent); --bg: var(--d-raised); --warm: #D98A52; }
+  .t80 { width: 80px; height: 80px; border-radius: 18px; }
+  .t40 { width: 40px; height: 40px; border-radius: 9px; }
+  .f32 { width: 32px; height: 32px; }
+  .f16 { width: 16px; height: 16px; }
+  canvas.zoom { width: 64px; height: 64px; image-rendering: pixelated; }
+  @media (max-width: 900px) { .halves { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Frith, round 1</h1>
+  <p>Eight marks on one 100-unit grid, in the app's own palette: ink on paper, the indigo accent, Iowan Old Style for the
+     wordmark. App icons use an indigo tile with an amber light (light) and the raised dark surface (dark).
+     The last square in each row is the 16&nbsp;px favicon blown up 4×, pixel for pixel, as a browser actually draws it.</p>
+</header>
+
+<section class="tabs" aria-label="All marks as favicons in a browser tab bar">
+  <div class="tabbar light" id="tabsLight"></div>
+  <div class="tabbar dark" id="tabsDark"></div>
+</section>
+
+<main id="cards"></main>
+
+<script>
+const CONCEPTS = [{"key": "gate-ring", "title": "Ring with a gate", "origin": "from the brief", "story": "The frithgeard: an enclosed sanctuary. One machine, a protected circle, one way in. The dot is whoever is home, and can double as the app's activity light.", "svg": "<path d=\"M61.63,81.95 A34,34 0 1 1 81.95,61.63\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"11\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"50\" cy=\"50\" r=\"9\" fill=\"var(--ac)\"/>"}, {"key": "frith-stool", "title": "Frith-stool", "origin": "from the brief", "story": "The stone peace-seat of Beverley and Hexham, reduced to arched back, seat and legs, with a light where the sitter would be.", "svg": "<path d=\"M32,54 V38 A18,18 0 0 1 68,38 V54\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M16,54 H84\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M25,54 V82 M75,54 V82\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"50\" cy=\"40\" r=\"7\" fill=\"var(--ac)\"/>"}, {"key": "woven-hedge", "title": "Woven hedge", "origin": "from the brief", "story": "Wattle fencing: three stakes for Chat, Image and Code, two withies woven over and under to hold them. Frith in its second sense, hedged land.", "svg": "<path d=\"M28,14 V86\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M50,14 V86\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M72,14 V86\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M14,38 H86\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M14,38 H86\" fill=\"none\" stroke=\"var(--ac)\" stroke-width=\"8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M14,62 H86\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M14,62 H86\" fill=\"none\" stroke=\"var(--ac)\" stroke-width=\"8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M50,31 V45\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M50,28 V48\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M28,55 V69\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M28,52 V72\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M72,55 V69\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M72,52 V72\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/>"}, {"key": "linked-rings", "title": "Linked rings", "origin": "from the brief", "story": "The peace-weaver (freoðuwebbe): two rings woven over and under. You and the people you share with.", "svg": "<circle cx=\"37\" cy=\"50\" r=\"23\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\"/><circle cx=\"63\" cy=\"50\" r=\"23\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\"/><circle cx=\"63\" cy=\"50\" r=\"23\" fill=\"none\" stroke=\"var(--ac)\" stroke-width=\"9\"/><path d=\"M55.12,64.16 A23,23 0 0 1 43.34,72.11\" fill=\"none\" stroke=\"var(--bg)\" stroke-width=\"15\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M55.12,64.16 A23,23 0 0 1 43.34,72.11\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"9\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/>"}, {"key": "thorn", "title": "Thorn", "origin": "from the brief", "story": "þ, from the Old English spelling friþ. A letter nobody else owns; the dot in the bowl helps it read as a mark, not a p.", "svg": "<path d=\"M34,10 V90\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"11\" stroke-linecap=\"butt\" stroke-linejoin=\"round\"/><path d=\"M34,32 H50 A19,19 0 0 1 50,70 H34\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"11\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"/><circle cx=\"51\" cy=\"51\" r=\"6\" fill=\"var(--ac)\"/>"}, {"key": "hearth-ring", "title": "Hearth in the ring", "origin": "new", "story": "The gated ring with the door turned down into a hearth mouth and a flame where the dot was. Warmer, says 'home' faster.", "svg": "<path d=\"M33.10,81.79 A36,36 0 1 1 66.90,81.79\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"10\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M50,27 C57,37 63,45 63,57 A13,13 0 0 1 37,57 C37,45 43,37 50,27 Z\" fill=\"var(--warm, var(--ac))\"/>"}, {"key": "f-shelter", "title": "F that shelters", "origin": "new", "story": "A plain F whose two arms roof over a small light. Letter-led like a monogram, but the counter carries the meaning.", "svg": "<path d=\"M74,17 H30 V84\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"11\" stroke-linecap=\"round\" stroke-linejoin=\"miter\"/><path d=\"M30,50 H60\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"11\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"57\" cy=\"33\" r=\"7\" fill=\"var(--ac)\"/>"}, {"key": "doorway", "title": "Lit doorway", "origin": "new", "story": "A round-headed doorway, open at the foot, with a lamp inside: the porch of sanctuary, and the one way in seen from the front.", "svg": "<path d=\"M26,86 V48 A24,24 0 0 1 74,48 V86\" fill=\"none\" stroke=\"var(--fg)\" stroke-width=\"10\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"50\" cy=\"60\" r=\"8\" fill=\"var(--ac)\"/>"}];
+const svg = (inner, cls = "") => `<svg viewBox="0 0 100 100" class="${cls}" aria-hidden="true">${inner}</svg>`;
+
+function half(c, mode) {
+  return `<div class="half ${mode}">
+    ${svg(c.svg, "big")}
+    <div class="lockup">${svg(c.svg)}<span>Frith</span></div>
+    <div class="smalls">
+      <figure><div class="tile t80">${svg(c.svg)}</div><figcaption>app icon</figcaption></figure>
+      <figure><div class="tile t40">${svg(c.svg)}</div><figcaption>40</figcaption></figure>
+      <figure>${svg(c.svg, "f32")}<figcaption>32</figcaption></figure>
+      <figure>${svg(c.svg, "f16")}<figcaption>16</figcaption></figure>
+      <figure><canvas class="zoom" width="16" height="16" data-key="${c.key}" data-mode="${mode}"></canvas><figcaption>16 ×4</figcaption></figure>
+    </div>
+  </div>`;
+}
+
+document.getElementById("cards").innerHTML = CONCEPTS.map((c, i) => `
+  <article class="card" id="${c.key}">
+    <div class="card-head">
+      <span class="num">${String(i + 1).padStart(2, "0")}</span>
+      <h2>${c.title}</h2>
+      <span class="origin ${c.origin === "new" ? "" : "brief"}">${c.origin}</span>
+    </div>
+    <p class="story">${c.story}</p>
+    <div class="halves">${half(c, "light")}${half(c, "dark")}</div>
+  </article>`).join("");
+
+for (const [id, mode] of [["tabsLight", "light"], ["tabsDark", "dark"]]) {
+  const el = document.getElementById(id);
+  const vars = mode === "light" ? "--fg:#26221E;--ac:#4A3FB0;--bg:#FCFBF8;--warm:#B4622A" : "--fg:#ECE6DC;--ac:#A89DF6;--bg:#262321;--warm:#D98A52";
+  el.innerHTML = CONCEPTS.map((c, i) => `<div class="tab" style="${vars}">${svg(c.svg)}<span>${i + 1} · Frith</span></div>`).join("");
+}
+
+// Rasterise each mark at a true 16x16 so the zoomed view shows real favicon pixels.
+const COLORS = { light: ["#26221E", "#4A3FB0", "#F4F1EC", "#B4622A"], dark: ["#ECE6DC", "#A89DF6", "#1D1B19", "#D98A52"] };
+for (const cv of document.querySelectorAll("canvas.zoom")) {
+  const c = CONCEPTS.find(x => x.key === cv.dataset.key);
+  const [fg, ac, bg, warm] = COLORS[cv.dataset.mode];
+  const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="16" height="16" style="--fg:${fg};--ac:${ac};--bg:${bg};--warm:${warm}"><rect width="100" height="100" fill="${bg}"/>${c.svg}</svg>`;
+  const img = new Image();
+  img.onload = () => cv.getContext("2d").drawImage(img, 0, 0, 16, 16);
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(src);
+}
+</script>
+</body>
+</html>

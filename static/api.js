@@ -1,3 +1,40 @@
+// In-app navigation. In the installed app (standalone) every move replaces the current history
+// entry instead of adding one: with no history behind it, iOS has nothing to swipe back to, so the
+// left-edge swipe is free to open the sidebar (app.js) and the app never slides away under the finger.
+(() => {
+  "use strict";
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  let prev = location.hash;
+  function nav(hash) {
+    hash = String(hash ?? "").replace(/^#/, "");
+    const from = location.hash;
+    if (("#" + hash) === from || (!hash && !from)) return;
+    prev = from;
+    if (!standalone) { location.hash = hash; return; }
+    const old = location.href;
+    history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search);
+    const now = location.href;   // fired a moment later, like the browser's own
+    setTimeout(() => dispatchEvent(new HashChangeEvent("hashchange", { oldURL: old, newURL: now })));
+  }
+  // where to go back to (settings' back arrow); the browser's own history in a tab
+  nav.back = (fallback = "") => {
+    if (!standalone && history.length > 1) { history.back(); return; }
+    nav(prev && prev !== location.hash ? prev : fallback);
+  };
+  nav.standalone = standalone;
+  addEventListener("hashchange", (e) => { if (!standalone && e.oldURL) prev = new URL(e.oldURL).hash; });
+  // in-page links (#settings, chat rows, image tiles) go through nav too
+  if (standalone) document.addEventListener("click", (e) => {
+    const a = e.target.closest?.('a[href^="#"]');
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const h = a.getAttribute("href");
+    if (h.length < 2 || document.getElementById(h.slice(1))) return;   // a real in-page anchor
+    e.preventDefault();
+    nav(h);
+  });
+  window.nav = nav;
+})();
+
 // Talks to the server: settings and chats per account, file uploads.
 // Keeps a small local copy so the page opens instantly and still shows chats offline.
 (() => {

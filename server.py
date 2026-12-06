@@ -48,7 +48,9 @@ API (all JSON):
                                        the finished reply back into the stored chat
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
+  POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
   GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see notify.py
+  /api/connectors/*                    MCP servers, skills and plugins of the account: see connectors.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
         {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
@@ -75,7 +77,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tools  # noqa: E402  (web_search / fetch_url; needs the venv)
 import media  # noqa: E402
 import store  # noqa: E402
-import profiles  # noqa: E402  (Normal / Uncensored / ...: instructions, knowledge, memory per profile)
+import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
 import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
@@ -83,10 +85,12 @@ import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usag
 import admin  # noqa: E402  (admin dashboard routes)
 import api_keys  # noqa: E402  (per-account model API keys)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
+import hostos  # noqa: E402  (what differs between macOS and Linux)
+import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 
 HOME = os.path.expanduser("~")
-CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or os.path.join(HOME, ".config/qwen4/webui.json")
-KEY_PATH = os.path.join(HOME, ".config/qwen4/api-key")
+CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or hostos.config_path("webui.json")
+KEY_PATH = hostos.config_path("api-key")
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 JOBS_DIR = os.path.join(HERE, "jobs")
@@ -107,6 +111,7 @@ ALLOWED_CHAT_FIELDS = {
 
 def load_config():
     cfg = {"listen": "127.0.0.1", "port": 8090, "upstream": "http://127.0.0.1:8080",
+           "model_id": "qwen4-35b-a3b", "model_name": "Qwen4 35B",
            "cf_team_domain": "", "cf_aud": "", "require_access": False,
            "api_public_url": "", "api_key_viewers": []}
     if os.path.exists(CONFIG_PATH):
@@ -119,6 +124,7 @@ CFG = load_config()
 with open(KEY_PATH) as f:
     API_KEY = f.readline().strip()
 UP = urllib.parse.urlsplit(CFG["upstream"])
+MODEL_ID = CFG["model_id"]         # the name llama-server answers to (its --alias)
 
 
 def read_api_key():
@@ -157,6 +163,7 @@ os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
 TELE = telemetry.get(os.environ.get("QWEN4_TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
 NOTIFY = notify.Notifier(DATA_DIR)
+CONN = None   # connectors.Connectors, made once the helpers it uses exist (below)
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
 
 
@@ -201,6 +208,12 @@ def sign_ui(ui):
         if host and re.fullmatch(r"[a-z0-9.-]+", host, re.I):
             src["icon_p"] = proxied(f"https://icons.duckduckgo.com/ip3/{host}.ico")
     return ui
+
+
+def site_icon(host):
+    """A proxied favicon address for a site name, or None."""
+    host = str(host or "").strip().lower()
+    return proxied(f"https://icons.duckduckgo.com/ip3/{host}.ico") if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host) else None
 
 
 # ---------------------------------------------------------------- Access JWT
@@ -284,6 +297,8 @@ class AccessVerifier:
             return None
 
 
+CONN = connectors.Connectors(STORE, DATA_DIR, CFG, lambda email: telemetry.is_admin(email, CFG), site_icon, NOTIFY)
+
 VERIFIER = None
 if CFG.get("cf_team_domain") and CFG.get("cf_aud"):
     VERIFIER = AccessVerifier(CFG["cf_team_domain"], CFG["cf_aud"])
@@ -336,10 +351,11 @@ def _clean(s, limit):
     return re.sub(r"\s+\n", "\n", str(s or "")).strip()[:limit]
 
 
-def system_prompt(web, settings, has_docs=False, profile=None, memories=None, knowledge=""):
+def system_prompt(web, settings, has_docs=False, profile=None, memories=None, knowledge="", owner=None):
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
     model server can reuse its cache of the conversation. The time goes on each user message."""
-    p = ("You are Qwen, a helpful multimodal assistant running on the user's own Mac. "
+    p = (f"You are Frith, a helpful multimodal assistant running on the user's own Mac. "
+         f"The model behind you is {CFG['model_name']}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
          "documents. Format answers in Markdown. Write math in LaTeX between $...$ (inline) or $$...$$ "
          "(display). You can draw diagrams (flowcharts, sequences, timelines) in ```mermaid code blocks.")
@@ -368,6 +384,8 @@ def system_prompt(web, settings, has_docs=False, profile=None, memories=None, kn
     p += knowledge
     if memories is not None:
         p += profiles.memory_prompt(profile, memories)
+    if owner and CONN:
+        p += CONN.system_prompt(owner)
     return p + profiles.date_line()
 
 
@@ -481,6 +499,9 @@ def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
                 if isinstance(url, str) and url.startswith("data:image/"):
                     parts.append({"type": "image_url", "image_url": {"url": url}})
             text = m.get("text") or ""
+            exp = CONN.expansion(owner, m) if CONN and text.startswith("/") else None
+            if exp:   # a /skill, /command, /app or /app:prompt the user picked, as expanded when it was sent
+                text += "\n\n" + exp["content"]
             if isinstance(m.get("at"), (int, float)):
                 text = (text + "\n\n" if text else "") + profiles.sent_stamp(m["at"])
             if any(p["type"] == "image_url" for p in parts):
@@ -495,7 +516,7 @@ def build_messages(owner, chat, upto, settings, web, prof=None, memories=None):
     prof = prof or profiles.for_chat(settings, chat, upto)
     knowledge = knowledge_prompt(owner, prof)
     has_docs = has_docs or bool(knowledge)
-    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, memories, knowledge)})
+    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, memories, knowledge, owner)})
     return out, has_docs
 
 
@@ -564,7 +585,7 @@ def record_usage(account, source, reply, ref=None):
     """Stores the tokens a finished (non-streamed) model call used."""
     tok = telemetry.tokens_from(reply)
     if tok:
-        TELE.usage(account, source, "qwen4-35b-a3b", *tok, ref=ref)
+        TELE.usage(account, source, MODEL_ID, *tok, ref=ref)
 
 
 def make_title(chat, account=None):
@@ -580,7 +601,7 @@ def make_title(chat, account=None):
         return None
     try:
         st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": "qwen4-35b-a3b", "max_tokens": 24, "temperature": 0.3, "reasoning_effort": "off",
+            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.3, "reasoning_effort": "off",
             "messages": [
                 {"role": "system", "content": "You write titles for chat conversations. Reply with a title of "
                                               "2 to 6 words in the language of the message. No quotes, no "
@@ -597,8 +618,8 @@ def make_title(chat, account=None):
 
 
 def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
-    """One short model call without thinking (a tool's helper). lora: the reply's Uncensored adapter, if on."""
-    body = {"model": "qwen4-35b-a3b", "max_tokens": max_tokens, "temperature": temperature,
+    """One short model call without thinking (a tool's helper). lora: the reply's Unfiltered adapter, if on."""
+    body = {"model": MODEL_ID, "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off", "messages": messages}
     if lora:
         body["lora"] = lora
@@ -661,6 +682,7 @@ class Job:
         self.last_save = 0.0
         self.tokens = [0, 0, 0]                # prompt (with cached), cached, completion: all rounds
         self.tools_used = []
+        self.approvals = {}                    # tool call id -> {"event", "decision"} while it waits for the user
 
     def emit(self, ev, final=False):
         with self.cond:
@@ -673,8 +695,28 @@ class Job:
         if not final and time.time() - self.last_save > 5:
             self.save()  # so a restart can recover what was written so far
 
+    def approve(self, call_id, info):
+        """Waits for the user to allow a tool (connectors.py asks): "once", "always", "deny" or "timeout"."""
+        slot = {"event": threading.Event(), "decision": None}
+        self.approvals[call_id] = slot
+        self.emit({"tool_progress": {"id": call_id, "approval": info}})
+        key = f"chat:{self.chat_id}"
+        NOTIFY.update(self.account, key, "waiting", body=f"{info.get('app')} wants to use {info.get('tool')}",
+                      push="waiting")
+        deadline = time.time() + connectors.APPROVAL_WAIT_S
+        while not slot["event"].wait(1):
+            if self.cancelled or time.time() > deadline:
+                break
+        self.approvals.pop(call_id, None)
+        decision = slot["decision"] or ("deny" if self.cancelled else "timeout")
+        self.emit({"tool_progress": {"id": call_id, "approval": None, "decision": decision}})
+        NOTIFY.update(self.account, key, "running")
+        return decision
+
     def cancel(self):
         self.cancelled = True
+        for slot in list(self.approvals.values()):
+            slot["event"].set()
         sock = getattr(self.conn, "sock", None)
         if sock:
             try:
@@ -686,7 +728,7 @@ class Job:
         """Runs the reply. With tools, loops: model -> tool calls -> results -> model."""
         status, err = "done", None
         memory = bool(profile and profile.get("memory"))
-        # SafeSearch follows the Uncensored switch: off while the LoRA is applied, moderate otherwise
+        # SafeSearch follows the Unfiltered switch: off while the LoRA is applied, moderate otherwise
         self.safesearch = 0 if any(a.get("scale", 0) > 0 for a in req.get("lora") or []) else 1
         self.tps = None
         self.think_start = self.think_ms = None
@@ -696,11 +738,16 @@ class Job:
         self.links = tools.LinkPolicy(user_texts or ())
         rounds = trims = 0
         try:
+            try:
+                app_tools, self.app_names = CONN.toolset(self.account)
+            except Exception as e:  # noqa: BLE001  (connectors must never stop a reply)
+                sys.stderr.write(f"job {self.id}: connectors: {type(e).__name__}: {e}\n")
+                app_tools, self.app_names = [], {}
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
-                + imageskill.TOOLS + (profiles.TOOLS if memory else [])
+                + imageskill.TOOLS + (profiles.TOOLS if memory else []) + app_tools
             while True:
                 final = rounds >= MAX_TOOL_ROUNDS
-                body = dict(req, messages=messages, model="qwen4-35b-a3b", stream=True)
+                body = dict(req, messages=messages, model=MODEL_ID, stream=True)
                 if toolset:
                     body["tools"] = toolset
                     if final:
@@ -747,7 +794,7 @@ class Job:
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
-                            uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
                             emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
                             links=self.links)
                     elif name in imageskill.TOOL_NAMES:
@@ -755,9 +802,12 @@ class Job:
                             name, args, owner=self.account, settings=STORE.get_settings(self.account),
                             put_settings=lambda patch: STORE.put_settings(self.account, patch),
                             llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
-                            uncensored=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
                             emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
                             links=self.links)
+                    elif name in self.app_names or name in connectors.TOOL_NAMES:
+                        text, ui = CONN.run_tool(self.account, self.owner, name, args, self.app_names,
+                                                 lambda info, cid=call["id"]: self.approve(cid, info))
                     elif not web and name in ("web_search", "fetch_url"):
                         text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                     else:
@@ -827,7 +877,7 @@ class Job:
         if status == "error":
             body = f"The reply stopped: {err}" if err else "The reply stopped with an error."
         else:
-            body = notify_snippet(text) or "Qwen finished replying."
+            body = notify_snippet(text) or "Frith finished replying."
         NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
 
     def _store_title(self, chat):
@@ -995,7 +1045,7 @@ class Job:
         self.conn.close()
         if round_tokens:
             self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
-            TELE.usage(self.account, "chat", "qwen4-35b-a3b", *round_tokens, ms=(time.time() - started) * 1000,
+            TELE.usage(self.account, "chat", MODEL_ID, *round_tokens, ms=(time.time() - started) * 1000,
                        ref=self.id)
         if pending and not stray and not self.cancelled:
             self._emit_content(pending, first_content)
@@ -1243,6 +1293,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if notify.handle(self, "GET", path, q, owner, NOTIFY, self._json_body):
             return
+        if CONN.handle(self, "GET", path, q, email, owner, self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/api-key":
@@ -1303,6 +1355,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if notify.handle(self, "POST", path, {}, owner, NOTIFY, self._json_body):
             return
+        if CONN.handle(self, "POST", path, {}, email, owner, self._json_body):
+            return
         if path == "/api/jobs":
             return self._start(email, owner)
         if path == "/api/api-key":
@@ -1321,6 +1375,18 @@ class Handler(BaseHTTPRequestHandler):
                                                         if isinstance(body, dict) else None))
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
+        m = re.match(r"^/api/jobs/([^/]+)/approve$", path)
+        if m:
+            job = self._job_for(m.group(1), email)
+            body = self._json_body(4096)
+            if body is None:
+                return
+            slot = job.approvals.get(str((body or {}).get("call") or "")) if job and isinstance(body, dict) else None
+            if not slot:
+                return self._json(404, {"error": "Nothing is waiting for that answer any more."})
+            slot["decision"] = body.get("decision") if body.get("decision") in ("once", "always", "deny") else "deny"
+            slot["event"].set()
+            return self._json(200, {"ok": True})
         m = re.match(r"^/api/jobs/([^/]+)/cancel$", path)
         if m:
             job = self._job_for(m.group(1), email)
@@ -1342,6 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
         owner = store.owner_key(email)
         path = urllib.parse.urlsplit(self.path).path
         if codemode.handle(self, "PUT", path, {}, email, owner, self._json_body):
+            return
+        if CONN.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
         if path == "/api/settings":
             patch = self._json_body(store.MAX_SETTINGS_BYTES)
@@ -1387,6 +1455,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if codemode.handle(self, "DELETE", path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query),
                            email, owner, self._json_body):
+            return
+        if CONN.handle(self, "DELETE", path, {}, email, owner, self._json_body):
             return
         if path == "/api/chats":
             STORE.delete_all_chats(owner)
@@ -1519,7 +1589,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- model
     def _config(self, email):
-        info = {"model": "Qwen4 35B", "lora_available": False, "user": email, "online": False,
+        info = {"model": CFG["model_name"], "model_id": MODEL_ID, "host": hostos.host_kind(),
+                "lora_available": False, "user": email, "online": False,
                 "code": codemode.allowed(email, CFG), "admin": telemetry.is_admin(email, CFG),
                 "limits": {"upload_mb": media.MAX_UPLOAD // 1048576}, "api_access": can_view_api_key(email) or has_own_api_key(email)}
         try:
@@ -1589,6 +1660,8 @@ class Handler(BaseHTTPRequestHandler):
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)
         memories = STORE.list_memories(owner, prof["id"]) if prof["memory"] else None
+        if msgs[idx - 1].get("role") == "user":
+            CONN.expand(owner, email, msgs[idx - 1])   # a /command: expanded once, kept for later turns
         try:
             messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, memories)
         except Exception as e:

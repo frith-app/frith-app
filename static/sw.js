@@ -16,11 +16,12 @@ self.addEventListener("push", (e) => {
   // Every push must show a notification: Safari ends the subscription of a site that pushes silently.
   e.waitUntil(Promise.all([
     setBadge(d.badge),
-    self.registration.showNotification(d.title || "Qwen", {
+    self.registration.showNotification(d.title || "Frith", {
       body: d.body || "",
       tag: d.tag || undefined,
       renotify: !!d.tag,
-      icon: "/icon-180.png",
+      icon: "/icon-192.png",
+      badge: "/badge-96.png",   // Android status bar: white on transparent
       requireInteraction: d.kind === "waiting",
       data: { url: d.url || "/", key: d.tag || null },
     }),

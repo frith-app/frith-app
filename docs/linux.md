@@ -1,14 +1,15 @@
 # Running on Linux
 
-The web UI was built and tested on macOS, and the Linux steps below are untested. Chat, web search, the
-model API proxy and the admin dashboard are plain Python with no macOS dependencies, so they should work
-as they are. Three parts need changes:
+The web UI was built on macOS. Linux x86-64 is the first other platform it targets: the unit tests run on
+Ubuntu in CI, but the full setup below hasn't been run on real hardware yet. The code picks the right
+paths and service manager by itself (`hostos.py`), so no Python edits are needed. What differs:
 
 | Part | On macOS | On Linux |
 |---|---|---|
-| Services | launchd agents | systemd user units ([below](#4-services-systemd)) |
+| Services | launchd agents | systemd user units from `deploy/systemd/` ([below](#4-services-systemd)) |
 | FLUX.2 klein, Krea 2 | `mlx_engine.py` (Apple Silicon only) | FLUX.2 klein through ComfyUI. Krea 2 needs new code ([below](#6-image-generation)). |
-| Code mode | restarts `qwen serve` with `launchctl` | a one-line patch, or turn the restart off ([below](#7-code-mode)) |
+| Code mode | restarts `local.qwen4.code` with `launchctl` | restarts `qwen4-code` with `systemctl --user` ([below](#7-code-mode)) |
+| Config dir | `~/.config/qwen4` | `$XDG_CONFIG_HOME/qwen4` (normally the same `~/.config/qwen4`) |
 
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
 Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM).
@@ -65,9 +66,14 @@ mkdir -p ~/.config/qwen4 && openssl rand -hex 32 > ~/.config/qwen4/api-key && ch
 ~/llama.cpp/build-vulkan/bin/llama-server -m ~/models/model.gguf --mmproj ~/models/mmproj.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 -c 65536 -np 2 --host 127.0.0.1 --port 8080 --api-key-file ~/.config/qwen4/api-key
 ```
 
-Keep `--alias qwen4-35b-a3b` even for a different model. The UI sends that name, and the README's
-"Making it yours" section lists where to change it. If you have an Uncensored LoRA, add
-`--lora-scaled adapter.gguf:0`.
+`--alias` is the name the web UI sends. To use another name, set it in `~/.config/qwen4/webui.json`, along
+with the name the page shows:
+
+```json
+{"model_id": "my-model", "model_name": "My Model 32B"}
+```
+
+If you have an Unfiltered LoRA, add `--lora-scaled adapter.gguf:0`.
 
 ## 3. Web UI
 
@@ -86,25 +92,28 @@ Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and 
 
 ## 4. Services (systemd)
 
-User units replace the launchd agents. Put one unit per service in `~/.config/systemd/user/`. For example,
-`qwen4-webui.service`:
+User units replace the launchd agents. `deploy/systemd/` has one per service, written for the repo at
+`~/.local/share/qwen4-webui`:
 
-```ini
-[Unit]
-Description=Qwen4 web UI
-After=network-online.target
+| Unit | Runs | Needs |
+|---|---|---|
+| `qwen4-server.service` | llama-server on :8080 | `~/.config/qwen4/llama-server.env` (copy `llama-server.env.example`) |
+| `qwen4-webui.service` | `server.py` on :8090 | the venv from step 3 |
+| `qwen4-apiproxy.service` | `api_proxy.py` on :8081 (optional) | `~/.config/qwen4/api-proxy.json` |
+| `qwen4-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
+| `comfyui.service` | ComfyUI on :8188 (optional) | ComfyUI in `~/ComfyUI` with its own venv ([section 6](#6-image-generation)) |
 
-[Service]
-WorkingDirectory=%h
-ExecStart=%h/.local/share/qwen4-webui/venv/bin/python -I %h/.local/share/qwen4-webui/server.py
-Restart=always
+Copy the units and the llama-server settings, then fill in the paths in `llama-server.env`:
 
-[Install]
-WantedBy=default.target
+```bash
+mkdir -p ~/.config/systemd/user && cp ~/.local/share/qwen4-webui/deploy/systemd/*.service ~/.config/systemd/user/
 ```
 
-Write `qwen4-server.service` (llama-server), `qwen4-apiproxy.service`, `comfyui.service` and, for Code
-mode, `qwen4-code.service` the same way. Then enable them, and let them run without anyone logged in:
+```bash
+cp ~/.local/share/qwen4-webui/deploy/systemd/llama-server.env.example ~/.config/qwen4/llama-server.env
+```
+
+Then enable the ones you use, and let them run without anyone logged in:
 
 ```bash
 systemctl --user daemon-reload && systemctl --user enable --now qwen4-server qwen4-webui
@@ -176,22 +185,28 @@ in `imagegen.py`.
 
 ## 7. Code mode
 
-Qwen Code runs on Linux. Install Node.js, then Qwen Code, and run `qwen serve --port 4170 --no-web
---require-auth --workspace <project>` as a systemd user unit (`qwen4-code.service`). Like on macOS, it
-reads its token from `~/.config/qwen-code/server-token`.
+Qwen Code runs on Linux. Install Node.js 20+, then Qwen Code into its own folder:
 
-Two macOS defaults in `codemode.py` need attention:
+```bash
+npm install --prefix ~/.local/share/qwen-code @qwen-code/qwen-code
+```
 
-- **Daemon restarts.** The web UI restarts the daemon with `launchctl` after you add or change a project.
-  Either set `"code_service": null` in `webui.json`, which turns the restart off so you'd restart the unit
-  yourself, or change `_restart_service()` to run:
+Make the daemon's token and start the unit. `deploy/qwen4-code.sh` (what `qwen4-code.service` runs) reads
+`~/.config/qwen-code/projects.json` and passes each project to `qwen serve` as a `--workspace`:
 
-  ```python
-  subprocess.run(["systemctl", "--user", "restart", "qwen4-code"], timeout=20, check=False, capture_output=True)
-  ```
+```bash
+mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/server-token && chmod 600 ~/.config/qwen-code/server-token
+```
 
-- **Containers folder.** GitHub repos cloned from Code mode default to `~/Library/Caches/Qwen Code/containers`.
-  Set `"code_containers": "~/.cache/qwen-code/containers"` in `webui.json`.
+```bash
+systemctl --user enable --now qwen4-code
+```
+
+Point Qwen Code's own settings at the model API, as on macOS. On Linux the web UI:
+
+- restarts the daemon with `systemctl --user restart qwen4-code` after you add or change a project
+  (`"code_service"` in `webui.json` names another unit; `null` turns restarts off);
+- clones GitHub repos into `~/.cache/qwen-code/containers` (`"code_containers"` overrides it).
 
 ## 8. Checklist
 

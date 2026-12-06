@@ -4,7 +4,7 @@
 Coding agents let you pick a model by name but can't add llama-server's per-request
 "lora" field. This proxy maps model names to LoRA settings, for example
   qwen4-35b-a3b              -> the model with the adapter off
-  qwen4-35b-a3b-uncensored   -> the same model with the uncensored adapter on
+  qwen4-35b-a3b-unfiltered   -> the same model with the unfiltered adapter on
 and lists the extra names on GET /v1/models. A request that sets "lora" itself keeps it.
 This works on the OpenAI API (/v1/chat/completions, /v1/completions). llama-server's Anthropic
 API (/v1/messages) ignores per-request adapters, so names that need one are refused there.
@@ -22,7 +22,7 @@ Standard library only. Config: ~/.config/qwen4/api-proxy.json (QWEN4_API_PROXY_C
    "api_key_path": "~/.config/qwen4/api-key",   (optional) llama-server's key, for account keys
    "models": {
      "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
-     "qwen4-35b-a3b-uncensored": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
+     "qwen4-35b-a3b-unfiltered": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
 Adapter ids are the ones llama-server lists on GET /lora-adapters.
 """
 import copy
@@ -36,9 +36,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
 import api_keys  # noqa: E402  (per-account keys)
+import hostos  # noqa: E402  (config dir per OS)
 import telemetry  # noqa: E402  (token usage for the admin dashboard)
 
-CONFIG_PATH = os.environ.get("QWEN4_API_PROXY_CONFIG") or os.path.expanduser("~/.config/qwen4/api-proxy.json")
+CONFIG_PATH = os.environ.get("QWEN4_API_PROXY_CONFIG") or hostos.config_path("api-proxy.json")
 MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
 # Hop-by-hop headers, and ones this proxy sets itself.
 SKIP_REQUEST = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer",
@@ -48,7 +49,7 @@ SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
 
 def load_config(path=CONFIG_PATH):
     cfg = {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080", "models": {},
-           "api_key_path": "~/.config/qwen4/api-key"}
+           "api_key_path": hostos.config_path("api-key")}
     if os.path.exists(path):
         with open(path) as f:
             cfg.update(json.load(f))

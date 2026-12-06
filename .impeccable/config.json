@@ -38,6 +38,48 @@
         ],
         "createdAt": "2026-12-05T00:51:18.873Z",
         "reason": "Claude triage: the admin page reuses the app's existing paper tokens (--paper #F4F1EC / #1D1B19 in static/app.css, shipped before this session) so it matches the app it belongs to"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "static/index.html"
+        ],
+        "createdAt": "2026-12-05T20:21:04.851Z",
+        "reason": "Claude triage: index.html uses the app's own paper tokens (--paper in static/app.css, shipped before this session); the same exception for static/admin.html was committed by the user in a8dea3b. This session only changed the empty-state text."
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "static/setup.html"
+        ],
+        "createdAt": "2026-12-05T20:36:50.192Z",
+        "reason": "Claude triage: the setup wizard reuses the app's existing paper tokens (--paper #F4F1EC / #1D1B19 from static/app.css) so it matches the app it installs; same exception as static/index.html and static/admin.html (the latter committed by the user in a8dea3b)"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          ".frith-next/app/static/frith.css"
+        ],
+        "createdAt": "2026-12-06T00:04:16.763Z",
+        "reason": "Claude triage: .live-text is the live 'being written' sweep on Thinking/step labels, a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/app.css"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "static/frith.css"
+        ],
+        "createdAt": "2026-12-06T00:04:16.781Z",
+        "reason": "Claude triage: .live-text is the live 'being written' sweep on Thinking/step labels, a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/app.css"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-06T00:11:00.823Z",
+        "reason": "user confirmed: the redesign brief says 'Use Inter as the primary typeface'"
       }
     ]
   }

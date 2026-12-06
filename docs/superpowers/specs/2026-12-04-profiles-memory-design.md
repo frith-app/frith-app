@@ -1,12 +1,12 @@
 # Qwen chat — profiles and memory
 
 ## Intent
-Separate "Normal" and "Uncensored" set-ups, each with its own instructions, knowledge
-and memory, instead of one Uncensored switch flipped per reply. Plus a fix for the
+Separate "Normal" and "Unfiltered" set-ups, each with its own instructions, knowledge
+and memory, instead of one Unfiltered switch flipped per reply. Plus a fix for the
 prompt cache, which the minute-level timestamp in the system prompt was defeating.
 
 ## Goals (user-stated)
-1. Profiles (at least Normal and Uncensored) with their own instructions and knowledge.
+1. Profiles (at least Normal and Unfiltered) with their own instructions and knowledge.
 2. Persistent memory per profile.
 
 ## Goals (proposed by Claude, accepted)
@@ -19,13 +19,13 @@ hiding one profile's chats from another's list.
 
 ## Design
 - **Profile** (in settings, `profiles: [...]`, active one in `defaults.profile`):
-  id, name, lora (0 or 1.0 — the uncensored adapter; >0 also turns SafeSearch off and
-  allows uncensored image prompts, as the switch did), about, instructions, notes
+  id, name, lora (0 or 1.0 — the unfiltered adapter; >0 also turns SafeSearch off and
+  allows unfiltered image prompts, as the switch did), about, instructions, notes
   (knowledge text), files (knowledge documents, uploaded like chat attachments), memory (on/off).
-- **Migration**: an account without `profiles` gets Normal + Uncensored, both starting
+- **Migration**: an account without `profiles` gets Normal + Unfiltered, both starting
   from its existing "about" and "instructions"; `defaults.lora` picks the active one.
 - **Chat ↔ profile**: a new chat takes the active profile and keeps it (`chat.profile`).
-  Older chats resolve to Uncensored if their latest reply used the adapter, else the
+  Older chats resolve to Unfiltered if their latest reply used the adapter, else the
   first profile. A chat whose profile was deleted continues with the first profile.
   The server resolves the profile and sets the adapter; the page can't mix them.
 - **Memory**: sqlite table `memories(owner, profile, id, text, …)`. With memory on, the

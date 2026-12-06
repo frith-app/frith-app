@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frith: logo concepts, round 2</title>
+<style>
+  :root {
+    --ink: #111111; --white: #FFFFFF; --verm: #FF4B1F; --ultra: #2433FF; --acid: #D4FF3A;
+    --grey: #8A8A8A; --line: #DADADA;
+    --sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--white); color: var(--ink); font: 15px/1.45 var(--sans); }
+
+  .masthead { background: var(--ink); color: var(--white); position: relative; }
+  .masthead::before { content: ""; position: absolute; left: 0; right: 0; top: 14px; height: 6px; background: var(--white); }
+  .masthead-in { max-width: 88rem; margin: 0 auto; padding: 4.5rem 2rem 2.5rem; display: grid;
+                 grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 3rem; align-items: end; }
+  .masthead svg { width: 100%; max-width: 40rem; height: auto; display: block; --fg: var(--white); --wd: var(--verm); }
+  .masthead p { margin: 0 0 .8rem; color: #CFCFCF; max-width: 34rem; }
+  .masthead strong { color: var(--white); }
+  .round { font-weight: 700; font-size: .78rem; letter-spacing: .12em; text-transform: uppercase; color: var(--verm); }
+  .swatches { display: flex; gap: 0; margin-top: 1.2rem; }
+  .swatches span { flex: 1; height: 2.6rem; display: flex; align-items: flex-end; padding: .3rem .45rem;
+                   font: 700 11px var(--sans); letter-spacing: .04em; }
+
+  .tabs { max-width: 88rem; margin: 2.5rem auto 0; padding: 0 2rem; display: grid; gap: 6px; }
+  .tabbar { display: flex; gap: 2px; padding: 6px 6px 0; overflow-x: auto; }
+  .tabbar.light { background: #E4E4E4; }
+  .tabbar.dark { background: #000; }
+  .tab { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-width: 9rem; font: 12px var(--sans); white-space: nowrap; }
+  .light .tab { background: var(--white); }
+  .dark .tab { background: #232323; color: var(--white); }
+  .tab svg { width: 16px; height: 16px; flex: none; }
+
+  main { max-width: 88rem; margin: 0 auto; padding: 2.5rem 2rem 5rem; display: grid; gap: 4rem; }
+  .card { display: grid; grid-template-columns: minmax(0, 26rem) minmax(0, 1fr); border-top: 6px solid var(--ink); padding-top: 1.2rem; gap: 0 2rem; }
+  .card-head { grid-column: 1 / -1; display: grid; grid-template-columns: 4rem 1fr; gap: 0 1rem; margin-bottom: 1.4rem; align-items: start; }
+  .num { font: 700 3.4rem/0.85 var(--sans); letter-spacing: -.04em; }
+  .card-head h2 { font: 700 1.9rem/1 var(--sans); letter-spacing: -.02em; margin: 0 0 .5rem; }
+  .card-head p { margin: 0; color: #444; max-width: 46rem; }
+  .hero { aspect-ratio: 1; display: block; width: 100%; }
+  .right { display: grid; grid-template-rows: auto auto; }
+  .halves { display: grid; grid-template-columns: 1fr 1fr; }
+  .half { padding: 1.6rem; display: grid; gap: 1.6rem; align-content: space-between; min-height: 100%; }
+  .half.light { background: var(--white); box-shadow: inset 0 0 0 1px var(--line); }
+  .half.dark { background: var(--ink); color: var(--white); }
+  .lockup svg { width: 100%; max-width: 21rem; height: auto; display: block; }
+  .smalls { display: flex; align-items: flex-end; gap: 1.2rem; flex-wrap: wrap; }
+  .smalls figure { margin: 0; display: grid; justify-items: center; gap: .35rem; }
+  .smalls figcaption { font: 700 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; opacity: .6; }
+  .tile { display: grid; place-items: center; }
+  .tile svg { width: 72%; height: 72%; }
+  .dark .tile { box-shadow: inset 0 0 0 1px #3A3A3A; }
+  .t88 { width: 88px; height: 88px; border-radius: 20px; }
+  .t44 { width: 44px; height: 44px; border-radius: 10px; }
+  .f32 { width: 32px; height: 32px; }
+  .f16 { width: 16px; height: 16px; }
+  canvas.zoom { width: 64px; height: 64px; image-rendering: pixelated; }
+  .system { grid-column: 1 / -1; margin-top: 2rem; display: grid; grid-template-columns: auto 1fr; gap: 2rem; align-items: center; }
+  .bullets { display: flex; gap: 1.4rem; }
+  .bullets figure { margin: 0; display: grid; justify-items: center; gap: .5rem; }
+  .bullets svg { width: 72px; height: 72px; }
+  .bullets figcaption { font: 700 .8rem var(--sans); }
+  .sign { display: block; width: 100%; max-width: 34rem; height: auto; }
+  .refs { max-width: 88rem; margin: 0 auto; padding: 0 2rem 4rem; color: #555; font-size: .85rem; }
+  .refs a { color: inherit; }
+  @media (max-width: 980px) {
+    .masthead-in, .card { grid-template-columns: 1fr; }
+    .hero { max-width: 26rem; margin-bottom: 1rem; }
+    .halves { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-in">
+    <!--WORDMARK-->
+    <div>
+      <p class="round">Round 2 · bolder</p>
+      <p><strong>A new world, not a polish of the old one.</strong> Flat signal colour, solid geometric shapes, square cut ends,
+         and a lowercase wordmark built from the same strokes as the marks, so no font licence and nothing that looks like
+         a default. The i's dot is the one warm light in it.</p>
+      <p>Drawn after the Unimark/Vignelli subway system (solid bullets, the black band with a white rule) and
+         Kurppa Hosk's habit of building a brand from two or three primitives.</p>
+      <div class="swatches">
+        <span style="background:#111;color:#fff;outline:1px solid #333">INK 111111</span>
+        <span style="background:#fff;color:#111">WHITE</span>
+        <span style="background:#FF4B1F;color:#111">VERMILION FF4B1F</span>
+        <span style="background:#2433FF;color:#fff">ULTRA 2433FF</span>
+        <span style="background:#D4FF3A;color:#111">ACID D4FF3A</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section class="tabs" aria-label="All marks as favicons in a browser tab bar">
+  <div class="tabbar light" id="tabsLight"></div>
+  <div class="tabbar dark" id="tabsDark"></div>
+</section>
+
+<main id="cards"></main>
+
+<p class="refs">References: <a href="https://www.moma.org/collection/works/89303">NYCTA Graphics Standards Manual, Vignelli &amp; Noorda / Unimark, 1970 (MoMA)</a> ·
+  <a href="https://www.itsnicethat.com/news/kurppa-hosk-soundation-rebrand-graphic-design-130319">Kurppa Hosk, Soundation identity</a> ·
+  <a href="https://red-dot.org/kurppa-hosk-studio">Kurppa Hosk studio (Red Dot)</a>.</p>
+
+<script>
+const CONCEPTS = /*CONCEPTS*/[];
+const st = c => `--fg:${c.fg};--ac:${c.ac};--bg:${c.bg};--wd:${c.wd};--on:${c.on}`;
+const mark = (c, vars, cls = "", vb = "0 0 100 100") =>
+  `<svg viewBox="${vb}" class="${cls}" style="${st(vars)}" aria-hidden="true">${c.svg}</svg>`;
+
+function half(c, mode) {
+  const v = c[mode];
+  return `<div class="half ${mode}">
+    <div class="lockup"><svg viewBox="${c.lockup_vb}" style="${st(v)}" role="img" aria-label="Frith lockup">${c.lockup}</svg></div>
+    <div class="smalls">
+      <figure><div class="tile t88" style="background:${c.tile.color}">${mark(c, c.tile)}</div><figcaption>App icon</figcaption></figure>
+      <figure><div class="tile t44" style="background:${c.tile.color}">${mark(c, c.tile)}</div><figcaption>44</figcaption></figure>
+      <figure>${mark(c, v, "f32")}<figcaption>32</figcaption></figure>
+      <figure>${mark(c, v, "f16")}<figcaption>16</figcaption></figure>
+      <figure><canvas class="zoom" width="16" height="16" data-key="${c.key}" data-mode="${mode}"></canvas><figcaption>16 ×4</figcaption></figure>
+    </div>
+  </div>`;
+}
+
+function system(c) {
+  if (!c.system) return "";
+  const b = c.system.map(s => `<figure><svg viewBox="0 0 100 100" style="--on:${s.on}">
+      <circle cx="50" cy="50" r="47" fill="${s.color}"/>${s.svg}</svg><figcaption>${s.name}</figcaption></figure>`).join("");
+  return `<div class="system"><div class="bullets">${b}</div>
+    <p style="margin:0;color:#444;max-width:30rem">The bullet becomes a system: each mode is a line with its own colour,
+    usable in the app's mode switcher, docs and the setup page.</p></div>`;
+}
+
+document.getElementById("cards").innerHTML = CONCEPTS.map((c, i) => `
+  <article class="card" id="${c.key}">
+    <div class="card-head">
+      <span class="num">${String(i + 1).padStart(2, "0")}</span>
+      <div><h2>${c.title}</h2><p>${c.story}</p></div>
+    </div>
+    <svg class="hero" viewBox="${c.hero.crop}" style="${st(c.hero)};background:${c.hero.color}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${c.svg}</svg>
+    <div class="right"><div class="halves">${half(c, "light")}${half(c, "dark")}</div></div>
+    ${system(c)}
+  </article>`).join("");
+
+for (const [id, mode] of [["tabsLight", "light"], ["tabsDark", "dark"]]) {
+  document.getElementById(id).innerHTML = CONCEPTS.map((c, i) => {
+    const v = { ...c[mode], bg: mode === "light" ? "#FFFFFF" : "#232323" };
+    return `<div class="tab">${mark(c, v)}<span>${String(i + 1).padStart(2, "0")} · Frith</span></div>`;
+  }).join("");
+}
+
+// Rasterise each mark at a true 16x16 so the zoom shows the real favicon pixels.
+for (const cv of document.querySelectorAll("canvas.zoom")) {
+  const c = CONCEPTS.find(x => x.key === cv.dataset.key);
+  const v = c[cv.dataset.mode];
+  const bg = cv.dataset.mode === "light" ? "#FFFFFF" : "#111111";
+  const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="16" height="16" style="${st(v)}"><rect width="100" height="100" fill="${bg}"/>${c.svg}</svg>`;
+  const img = new Image();
+  img.onload = () => cv.getContext("2d").drawImage(img, 0, 0, 16, 16);
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(src);
+}
+</script>
+</body>
+</html>

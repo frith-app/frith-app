@@ -18,7 +18,7 @@ import urllib.request
 import code_policy
 
 EFFORTS = ("none", "low", "medium", "xhigh")   # what Qwen Code offers for the local model
-DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "uncensored": False}
+DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}
 CAP = 5000                 # stored frames per session
 CHUNKS = ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk")
 READ_TIMEOUT = 45          # the daemon sends a heartbeat every 15 s
@@ -199,15 +199,23 @@ class Session:
 
 def clean_prefs(raw, base=None):
     """Valid session settings from a page's request, on top of base."""
-    out = dict(base or DEFAULT_PREFS)
+    out = _renamed(dict(base or DEFAULT_PREFS))
     if isinstance(raw, dict):
+        raw = _renamed(dict(raw))
         if raw.get("mode") in code_policy.MODES:
             out["mode"] = raw["mode"]
         if raw.get("effort") in EFFORTS:
             out["effort"] = raw["effort"]
-        if isinstance(raw.get("uncensored"), bool):
-            out["uncensored"] = raw["uncensored"]
+        if isinstance(raw.get("unfiltered"), bool):
+            out["unfiltered"] = raw["unfiltered"]
     return out
+
+
+def _renamed(prefs):
+    """Prefs saved before the rename called the unfiltered switch "uncensored"."""
+    if "uncensored" in prefs:
+        prefs.setdefault("unfiltered", prefs.pop("uncensored"))
+    return prefs
 
 
 class MemoryPrefs:
@@ -227,7 +235,7 @@ class Hub:
         self.on_install = on_install
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
         self.prefs = prefs or MemoryPrefs()
-        self.models = dict({"normal": "qwen4-35b-a3b", "uncensored": "qwen4-35b-a3b-uncensored"}, **(models or {}))
+        self.models = dict({"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"}, **(models or {}))
         self.retry = retry
         self.sessions = {}
         self.lock = threading.Lock()
@@ -298,7 +306,7 @@ class Hub:
 
     def _apply(self, s):
         """Tells the daemon the session's model and reasoning effort, when they changed."""
-        model = self.models["uncensored" if s.prefs.get("uncensored") else "normal"]
+        model = self.models["unfiltered" if s.prefs.get("unfiltered") else "normal"]
         if s.applied.get("model") != model:
             st, r = self.daemon.call("POST", f"/session/{s.id}/model", {"modelId": model}, headers=self._hdr(s))
             if st != 200:
@@ -314,7 +322,7 @@ class Hub:
             s.applied["effort"] = effort
 
     def set_prefs(self, sid, raw):
-        """Changes a session's permission mode, effort or uncensored switch. Requests already
+        """Changes a session's permission mode, effort or unfiltered switch. Requests already
         waiting that the new mode allows go ahead now."""
         s = self.get(sid)
         prefs = clean_prefs(raw, (s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS)

@@ -1,4 +1,4 @@
-# Krea 2 Turbo for (uncensored) image generation
+# Krea 2 Turbo for (unfiltered) image generation
 
 ## Intent (user-stated)
 A user asked for Krea 2 Turbo for NSFW image generation; set it up.
@@ -26,7 +26,7 @@ A user asked for Krea 2 Turbo for NSFW image generation; set it up.
   ER-SDE (or Euler: the two Krea 2 samplers mflux has), no scheduler choice, ~1 MP sizes, steps ≤ 16, CFG ≤ 5. The
   flux2-only checks became `DISTILLED_KINDS`. Prompts in plain sentences (Qwen's tools follow).
 - **LoRAs**: new family `krea2` = Civitai base model "Krea 2" (there are many NSFW ones; LoRA and LoKR load through
-  mflux, live on the quantized layers). Uncensored output comes from those: Krea tuned the base model against
+  mflux, live on the quantized layers). Unfiltered output comes from those: Krea tuned the base model against
   sexual content.
 
 ## License

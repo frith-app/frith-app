@@ -406,7 +406,7 @@ def _mins(s):
 
 
 # ---------------------------------------------------------------- tools
-def run_tool(name, args, owner, settings, put_settings=None, llm=None, uncensored=False, web=True,
+def run_tool(name, args, owner, settings, put_settings=None, llm=None, unfiltered=False, web=True,
              should_stop=None, emit=None, links=None):
     """Returns (text_for_model, ui_info). put_settings(patch) saves the account's settings;
     llm(messages, max_tokens) -> text runs a short model call."""
@@ -418,12 +418,12 @@ def run_tool(name, args, owner, settings, put_settings=None, llm=None, uncensore
                 raise ImageError("Prompt writing isn't available here.")
             if emit:
                 emit({"phase": "writing"})
-            r = tagify(args.get("description"), llm, keep=args.get("keep_tags") or (), sfw=not uncensored, check=web)
+            r = tagify(args.get("description"), llm, keep=args.get("keep_tags") or (), sfw=not unfiltered, check=web)
             return _prompt_text(r), {"ok": True, "prompt": r["prompt"], "changes": r["changes"],
                                      "unknown": r["unknown"], "checked": r["checked"],
                                      "summary": f"{len(r['tags'])} tags" + (" · checked" if r["checked"] else "")}
         if name == "queue_images":
-            return _queue(acct, args, settings, llm, uncensored, web, emit, should_stop, links)
+            return _queue(acct, args, settings, llm, unfiltered, web, emit, should_stop, links)
         if name == "image_queue":
             return _image_queue(acct, args)
         if name == "image_settings":
@@ -463,7 +463,7 @@ def _prompt_text(r):
     return text
 
 
-def _queue(acct, args, settings, llm, uncensored, web, emit, should_stop=None, links=None):
+def _queue(acct, args, settings, llm, unfiltered, web, emit, should_stop=None, links=None):
     tasks = args.get("tasks")
     if isinstance(tasks, dict):
         tasks = [tasks]
@@ -505,12 +505,12 @@ def _queue(acct, args, settings, llm, uncensored, web, emit, should_stop=None, l
                 emit({"phase": "writing", "task": n})
             trig = [installed[l["name"]]["trigger_words"][0] for l in loras
                     if named and l["weight"] > 0 and installed[l["name"]].get("trigger_words")]
-            r = tagify(t["description"], llm, keep=trig, sfw=not uncensored, check=web)
+            r = tagify(t["description"], llm, keep=trig, sfw=not unfiltered, check=web)
             prompt, note = r["prompt"], r
         w, h = _sized(base["width"], base["height"], t.get("orientation"), base["model"])
         p = {"prompt": prompt, "width": w, "height": h, "loras": loras, "seed": t.get("seed", -1),
              "negative": ",".join(x for x in (base["negative"], str(t.get("negative_prompt") or "")) if x.strip()),
-             "sfw": False if uncensored else base["sfw"]}
+             "sfw": False if unfiltered else base["sfw"]}
         if t.get("steps") is not None:
             p["steps"] = t["steps"]
         plans.append((imagegen.normalize(p, base, acct), count, note))

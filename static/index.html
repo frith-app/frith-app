@@ -3,32 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#F4F1EC" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1D1B19" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#0A0A0B" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Qwen">
-<title>Qwen</title>
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Frith">
+<title>Frith</title>
+<link rel="icon" href="favicon.ico" sizes="48x48">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32-light.png" sizes="32x32" type="image/png" media="(prefers-color-scheme: light)">
+<link rel="icon" href="favicon-32-dark.png" sizes="32x32" type="image/png" media="(prefers-color-scheme: dark)">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="stylesheet" href="vendor/katex-0.19.1/katex.min.css">
+<link rel="stylesheet" href="frith.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="chat.css">
+<link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="image.css">
 <link rel="stylesheet" href="code.css">
 <link rel="stylesheet" href="welcome.css">
+<link rel="stylesheet" href="connectors.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
-  <aside class="drawer" id="drawer" aria-label="Chats">
+  <!-- the strip on the ground: brand over the drawer column; modes, status and new chat over the work area -->
+  <header class="topbar">
+    <span class="brand">
+      <img class="brand-glyph" src="frith-glyph-dark.svg" alt="" width="15" height="18">
+      <span class="brand-name">Frith</span>
+    </span>
+    <button class="icon-btn on-ground only-narrow" id="openDrawer" aria-label="Open chat list">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+    </button>
+    <nav class="modes" aria-label="Mode">
+      <span class="mode-pill" aria-hidden="true"></span>
+      <button type="button" data-mode="chat" aria-current="true">Chat</button>
+      <button type="button" data-mode="image" aria-current="false">Image</button>
+      <button type="button" data-mode="code" aria-current="false" hidden>Code</button>
+    </nav>
+    <div class="model chat-only">
+      <span class="door unknown" id="statusDot" aria-hidden="true"></span>
+      <span class="model-name" id="modelName">Status</span>
+      <span class="model-off" id="modelOff" hidden>Offline</span>
+    </div>
+    <button class="icon-btn on-ground list-only" id="newChatTop" aria-label="New chat" title="New chat">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
+    </button>
+  </header>
+
+  <aside class="drawer" id="drawer" aria-labelledby="drawerTitle">
     <div class="drawer-head">
-      <span class="drawer-title" id="drawerTitle">Chats</span>
+      <h2 class="drawer-title" id="drawerTitle">Chats</h2>
       <button class="icon-btn only-narrow" id="closeDrawer" aria-label="Close chat list">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <div class="profile-modes chat-part" id="profileModes" role="radiogroup" aria-label="Profile" hidden></div>
     <button class="new-chat chat-part" id="newChatSide">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       New chat
@@ -37,7 +68,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
       <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
     </label>
-    <nav class="chat-list chat-part" id="chatList"></nav>
+    <div class="profile-modes chat-part" id="profileModes" role="radiogroup" aria-label="Profile" hidden></div>
+    <nav class="chat-list chat-part" id="chatList" aria-label="Chats"></nav>
     <div class="drawer-code" id="drawerCode"></div>
     <a class="account" href="#settings">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
@@ -47,42 +79,30 @@
   <div class="scrim" id="scrim" hidden></div>
 
   <main class="main">
-    <header class="topbar">
-      <button class="icon-btn only-narrow list-only" id="openDrawer" aria-label="Open chat list">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
-      </button>
-      <nav class="modes" aria-label="Mode">
-        <button type="button" data-mode="chat" aria-current="true">Chat</button>
-        <button type="button" data-mode="image" aria-current="false">Image</button>
-        <button type="button" data-mode="code" aria-current="false" hidden>Code</button>
-      </nav>
-      <div class="model chat-only">
-        <span class="status-dot" id="statusDot" aria-hidden="true"></span>
-        <span id="modelName">Qwen4 35B</span>
-      </div>
-      <button class="icon-btn list-only" id="newChatTop" aria-label="New chat" title="New chat">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
-      </button>
-    </header>
-
     <section class="view" data-view="chat" id="view-chat">
       <section class="thread" id="thread" aria-live="polite">
         <div class="column" id="messages"></div>
         <div class="empty" id="empty">
+          <img class="empty-mark brand-light" src="frith-mark-light.svg" alt="" width="216" height="216">
+          <img class="empty-mark brand-dark" src="frith-mark-dark.svg" alt="" width="216" height="216">
           <h1 id="greeting">Ask anything.</h1>
-          <p>Qwen4 35B, running on your Mac. It can search the web, show you photos and videos, and read the images, videos and documents you attach. Your chats are saved to your account.</p>
+          <p>Frith, running <span id="modelBlurb">Qwen4 35B</span> on <span id="hostBlurb">your Mac</span>. It can search the web, show you photos and videos, and read the images, videos and documents you attach. Your chats are saved to your account.</p>
         </div>
       </section>
 
       <form class="composer" id="composer" autocomplete="off">
         <div class="box">
           <div class="attachments" id="attachments" hidden></div>
-          <textarea id="input" rows="1" placeholder="Message Qwen" enterkeyhint="send" aria-label="Message"></textarea>
+          <textarea id="input" rows="1" placeholder="Ask Frith, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
           <div class="controls">
+            <div class="tools">
             <label class="icon-btn attach" aria-label="Attach photos, videos or files" title="Attach photos, videos or files">
               <input type="file" id="fileInput" multiple hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
             </label>
+            <button type="button" class="icon-btn connectors-btn" id="connectorsBtn" aria-label="Connectors: apps, skills and plugins" title="Connectors: apps, skills and plugins (or type /)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>
+            </button>
             <label class="pill" title="How much the model thinks before answering">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
               <span class="lbl">Thinking</span>
@@ -94,13 +114,14 @@
               </select>
             </label>
             <button type="button" class="pill toggle" id="webToggle" aria-pressed="true"
-                    title="Let Qwen search the web, read pages and show photos and videos" aria-label="Web search">
+                    title="Let Frith search the web, read pages and show photos and videos" aria-label="Web search">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>Search
             </button>
             <label class="pill profile-pill" id="profilePill" hidden>
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0114 0"/></svg>
               <select id="profileSel" aria-label="Profile"></select>
             </label>
+            </div>
             <button type="submit" class="send" id="send" aria-label="Send" disabled>
               <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
               <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
@@ -116,10 +137,8 @@
     <section class="view" data-view="code" id="view-code" hidden></section>
 
     <section class="view" data-view="image" id="view-image" hidden>
-      <div class="view-placeholder">
-        <h1>Image</h1>
-        <p>Image generation is being set up and will appear here.</p>
-      </div>
+      <!-- image.js builds Image mode here: section switch, Create / Gallery / LoRAs panels, lightbox -->
+      <p class="img-loading">Loading Image mode…</p>
     </section>
   </main>
 </div>
@@ -132,6 +151,7 @@
 <script src="media.js"></script>
 <script src="settings.js"></script>
 <script src="app.js"></script>
+<script src="connectors.js"></script>
 <script src="image.js"></script>
 <script src="code.js"></script>
 <script src="welcome.js"></script>

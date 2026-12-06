@@ -138,6 +138,46 @@ class Repos(Base):
         self.assertEqual([x["id"] for x in codemode.list_all(["/bad", "/ok"], lf)], ["a"])
 
 
+class SelfProject(Base):
+    """Admins can add the web UI's own folder as a project; other Code users never see it."""
+    def setUp(self):
+        super().setUp()
+        self.me = os.path.join(self.home, ".local", "share", "qwen4-webui")
+        os.makedirs(self.me)
+        codemode.configure({"code_users": ["me@x.com", "dev@x.com"], "admins": ["me@x.com"],
+                            "code_daemon": "http://127.0.0.1:9", "code_home": self.code_home,
+                            "code_service": None, "require_access": True, "code_self_dir": self.me,
+                            "code_containers": os.path.join(self.root, "containers")}, self.store, home=self.home)
+
+    def test_non_admin_refused(self):
+        _, h = run("PUT", "/api/code/self", body={"on": True}, email="dev@x.com")
+        self.assertEqual(h.status, 403)
+        self.assertNotIn(self.me, codemode.projects())
+
+    def test_admin_adds_and_removes(self):
+        _, h = run("PUT", "/api/code/self", body={"on": True})
+        self.assertEqual(h.status, 200)
+        self.assertTrue(h.body["on"])
+        self.assertIn(self.me, codemode.projects())
+        _, h = run("GET", "/api/code/status")
+        self.assertTrue(any(p["self"] and p["path"] == self.me for p in h.body["projects"]))
+        _, h = run("GET", "/api/code/status", email="dev@x.com")
+        self.assertFalse(any(p["path"] == self.me for p in h.body["projects"]))
+        self.assertIsNone(h.body["self_dir"])
+        _, h = run("POST", "/api/code/sessions", body={"project": self.me}, email="dev@x.com")
+        self.assertEqual(h.status, 400)
+        _, h = run("PUT", "/api/code/self", body={"on": False})
+        self.assertFalse(h.body["on"])
+        self.assertNotIn(self.me, codemode.projects())
+        self.assertTrue(os.path.isdir(self.me))      # never deleted
+
+    def test_saving_projects_keeps_it(self):
+        run("PUT", "/api/code/self", body={"on": True})
+        _, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj")]}, email="dev@x.com")
+        self.assertEqual(h.status, 200)
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "proj"), self.me])
+
+
 class Projects(Base):
     def test_projects_validation(self):
         handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj"), "/etc"]})

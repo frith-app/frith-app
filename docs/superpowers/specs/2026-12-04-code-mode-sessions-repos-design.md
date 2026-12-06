@@ -1,4 +1,4 @@
-# Code mode: uploads, effort, permission modes, uncensored, GitHub repos
+# Code mode: uploads, effort, permission modes, unfiltered, GitHub repos
 
 Builds on `2026-12-04-code-mode-design.md`. Tiger asked for six things and asked Claude to
 make the calls; the calls made are marked.
@@ -9,7 +9,7 @@ make the calls; the calls made are marked.
 3. Permission modes: manual, auto, full access. Full access = "accept all changes and
    commands within the work scope; run autonomously and make your own calls; don't ask
    for approval of commands".
-4. Toggle the uncensored LoRA on/off (no marking in the sidebar).
+4. Toggle the unfiltered LoRA on/off (no marking in the sidebar).
 5. Add a remote GitHub repository and work off it, treating the MacBook Pro like a cloud
    machine.
 6. Files for a remote repo live in temporary containers on the Mac, not in Tiger's folders.
@@ -26,7 +26,7 @@ also to a session already running.
 |---|---|---|
 | Permission mode | manual / auto / full | Bridge votes on `permission_request`s (`code_policy.decide`). The daemon stays in its "ask for everything" mode, so only the bridge decides. |
 | Effort | none / low / medium / xhigh ("Off/Low/Medium/High") | `POST /session/:id/config-option {configId: reasoning_effort}`, the values Qwen Code offers for this model. |
-| Uncensored | on / off | `POST /session/:id/model` → `qwen4-35b-a3b-uncensored`, a second model entry in Qwen Code's settings that goes through the API proxy (:8081), which turns the LoRA on by name. Normal stays on llama.cpp directly (adapter scale defaults to 0). |
+| Unfiltered | on / off | `POST /session/:id/model` → `qwen4-35b-a3b-unfiltered`, a second model entry in Qwen Code's settings that goes through the API proxy (:8081), which turns the LoRA on by name. Normal stays on llama.cpp directly (adapter scale defaults to 0). |
 
 ### Permission modes (`code_policy.decide`)
 - **Manual**: unchanged: edits inside the project (not `.git/.qwen/.agents/.claude`) go ahead.

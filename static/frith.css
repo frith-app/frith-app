@@ -1,0 +1,550 @@
+/* Frith design system: tokens, base and shared components.
+   Every page links this file first (index, admin, setup, oauth-done). Surface stylesheets
+   (app.css, settings.css, image.css, code.css, connectors.css, …) build on these tokens and
+   never redefine them.
+
+   The world in one line: light or dark TILES sit on a black GROUND with a narrow gutter between
+   them; navigation lives on the ground; titles, headings and large text are set in Uncut Sans, large
+   and tight, and everything you read or operate is Inter; one cobalt accent does the
+   functional work; the logo's dawn gradient appears only where Frith itself is present or working. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("vendor/inter-4.1/InterVariable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("vendor/inter-4.1/InterVariable-Italic.woff2") format("woff2");
+}
+
+/* Uncut Sans (Kasper Nordkvist, OFL): the display voice. Titles, headings and large text only. */
+@font-face {
+  font-family: "Uncut Sans";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("vendor/uncut-sans/UncutSans-Variable.woff2") format("woff2");
+}
+
+/* Stylistic sets are bound to their font, so they can never leak from one face into the other
+   (Inter's ss05 is circled letters; Uncut Sans's ss05 is the plain 1). NEVER set ss0x through
+   font-feature-settings anywhere: it is inherited by whatever font a child uses. */
+@font-feature-values "Uncut Sans" { @styleset { plain-one: 5; } }      /* a 1 without the slab foot */
+@font-feature-values "Inter" { @styleset { round-quotes: 3; } }        /* round quotes and commas */
+*, *::before, *::after { font-variant-alternates: styleset(plain-one, round-quotes) !important; }
+
+/* ------------------------------------------------------------------ tokens */
+:root {
+  /* ground: the black field every tile sits on. Black in both themes. */
+  --ground: #0A0A0B;
+  --on-ground: #F2F2F0;
+  --on-ground-muted: #9A9AA1;
+  --ground-fill: rgb(255 255 255 / .09);      /* hover / resting fill for controls on the ground */
+  --ground-fill-2: rgb(255 255 255 / .16);
+  --ground-pill: #F2F2F0;                     /* the selected item / primary action on the ground: a light pill in both themes */
+  --ground-ink: #0C0C0D;                      /* text on that pill */
+  --signal-on-ground: #FF8A5C;                /* signal orange that reads on black */
+  --accent-on-ground: #7F9BFF;                /* cobalt that reads on black: marks, links, dots on the ground or a stage */
+
+  /* tiles */
+  --tile: #F3F3F2;        /* main working surface */
+  --tile-2: #E6E6E4;      /* receding surface: sidebar, side panels */
+  --raised: #FFFFFF;      /* things that sit on a tile: composer, user bubble, popovers, selected rows */
+  --sunk: #E8E8E6;        /* wells cut into a tile */
+  --thumb: #FFFFFF;       /* the selected option of a segmented control */
+  --stage: #121213;       /* always-dark tile: code blocks, image stage, media viewers */
+  --on-stage: #EDEDEB;
+  --on-stage-muted: #8E8E95;
+  --stage-fill: rgb(255 255 255 / .08);   /* fills and hairlines on a stage tile or on the ground */
+  --stage-line: rgb(255 255 255 / .13);
+  --scrim: rgb(0 0 0 / .55);  /* behind dialogs, sheets and the phone drawer */
+  --island: #0A0A0B;      /* floating notices and toasts */
+  --on-island: #F2F2F0;
+  --on-island-muted: #A2A2A9;
+
+  /* fills that work on any tile (hover, pressed, quiet controls) */
+  --fill-1: rgb(0 0 0 / .05);
+  --fill-2: rgb(0 0 0 / .085);
+  --fill-3: rgb(0 0 0 / .14);
+
+  /* ink */
+  --ink: #0C0C0D;
+  --ink-2: #47474C;
+  --muted: #5A5A60;       /* ≥ 4.5:1 even on --fill-2 over --tile-2, the darkest ground it sits on */
+  --faint: #A3A3A9;       /* decoration and disabled glyphs only, never body text */
+  --line: rgb(0 0 0 / .09);
+  --line-2: rgb(0 0 0 / .17);
+
+  /* primary action: the inverse of the tile */
+  --inv: #0C0C0D;
+  --on-inv: #F5F5F3;
+
+  /* cobalt: links, focus, selection, switched-on state, progress */
+  --accent: #1D4AF2;
+  --on-accent: #FFFFFF;
+  --accent-text: #1A41D6;
+  --accent-soft: rgb(29 74 242 / .1);
+
+  /* signal orange: needs attention, warnings, Unfiltered mode */
+  --signal: #E8470F;
+  --signal-text: #B5360A;
+  --signal-soft: rgb(232 71 15 / .11);
+
+  --ok: #08784A;
+  --ok-dot: #17B26A;
+  --ok-soft: rgb(23 178 106 / .13);
+  --danger: #C9281C;
+  --danger-soft: rgb(201 40 28 / .09);
+
+  /* the caret of every select: a stroked chevron in the icon voice */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235A5A60' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --chevron-on-ground: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239A9AA1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+
+  /* dawn: the logo's gradient. Only for the mark, and for live "Frith is working" states. */
+  --dawn: linear-gradient(180deg, #56A3FB 0%, #9FB8FA 26%, #D6CAEB 47%, #EFD2D9 62%, #F9CDBE 80%, #EBB495 100%);
+  --dawn-h: linear-gradient(90deg, #56A3FB 0%, #9FB8FA 26%, #D6CAEB 47%, #EFD2D9 62%, #F9CDBE 80%, #EBB495 100%);
+
+  /* syntax, on --stage (code blocks are dark in both themes) */
+  --syn-kw: #8FA8FF; --syn-str: #6FD6A2; --syn-num: #FF9A62; --syn-fn: #C3B2FF; --syn-com: #74747B; --syn-attr: #62CDE0;
+  --syn-add: #6FD6A2; --syn-del: #FF8E84;   /* diff lines, and danger text on a stage tile */
+
+  /* type: two voices. --font-display (Uncut Sans) for titles, headings and large text (≥ --t-lg);
+     --font (Inter) for body text, UI labels, controls, data and anything small. */
+  --font-display: "Uncut Sans", "Inter", ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC", sans-serif;
+  --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans", "Noto Sans CJK SC", sans-serif;
+  --font-serif: "Iowan Old Style", "Charter", "Bitstream Charter", "Source Serif 4", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --t-xs: .75rem;      /* 12  meta, captions, table heads */
+  --t-sm: .8125rem;    /* 13  secondary UI, buttons, chips */
+  --t-base: .9375rem;  /* 15  UI default */
+  --t-md: 1.0625rem;   /* 17  reading text, leads */
+  --t-lg: 1.25rem;     /* 20  section headings */
+  --t-xl: 1.625rem;    /* 26  view titles */
+  --t-2xl: 2.25rem;    /* 36  display */
+  --t-3xl: 3.25rem;    /* 52  hero display (welcome, setup, empty states on wide screens) */
+  --track-body: -.008em;
+  --track-md: -.014em;
+  --track-lg: -.012em;
+  --track-xl: -.022em;
+  --track-display: -.03em;
+
+  /* space (4px grid) */
+  --s1: .25rem; --s2: .5rem; --s3: .75rem; --s4: 1rem; --s5: 1.25rem; --s6: 1.5rem;
+  --s8: 2rem; --s10: 2.5rem; --s12: 3rem; --s16: 4rem;
+
+  /* shape */
+  --gap: 6px;             /* the gutter between tiles, and between the tiles and the window edge */
+  --r-tile: 20px;
+  --r-card: 14px;         /* things inside a tile: composer, cards, popovers, media */
+  --r-ctl: 10px;          /* inputs, list rows, small panels */
+  --r-sm: 6px;            /* tags, inline code, tiny marks */
+  --r-pill: 999px;        /* buttons, chips, segmented controls */
+  --bar-h: 3rem;          /* the navigation strip on the ground */
+
+  /* depth: tone first; shadows only for things that float */
+  --shadow-raise: 0 1px 2px rgb(0 0 0 / .06), 0 0 0 1px rgb(0 0 0 / .03);
+  --shadow-pop: 0 14px 36px -10px rgb(0 0 0 / .24), 0 3px 8px -2px rgb(0 0 0 / .1), 0 0 0 1px rgb(0 0 0 / .05);
+
+  /* motion: short, exponential ease-out */
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+
+  /* reading text in replies (Settings can change these) */
+  --reply-font: var(--font);
+  --reply-size: var(--t-md);
+
+  --col: 38rem;           /* reading column: about 72 characters of 17px Inter */
+  --drawer: 17.5rem;
+
+  /* legacy names, so anything not yet migrated still renders in-world */
+  --paper: var(--tile); --rule: var(--line); --accent-ink: var(--on-accent); --code-bg: var(--sunk);
+  --sans: var(--font); --serif: var(--font-serif); --warn: var(--signal-text); --radius-box: var(--r-card);
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --ground: #000000; --on-ground: #F2F2F0; --on-ground-muted: #8E8E95;
+  --tile: #161617; --tile-2: #0F0F10; --raised: #232325; --sunk: #0B0B0C; --thumb: #3A3A3E;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23909097' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --stage: #0A0A0B; --on-stage: #EDEDEB; --on-stage-muted: #8E8E95;
+  --island: #2A2A2D; --on-island: #F2F2F0; --on-island-muted: #B0B0B6;
+  --fill-1: rgb(255 255 255 / .06); --fill-2: rgb(255 255 255 / .1); --fill-3: rgb(255 255 255 / .16);
+  --ink: #F3F3F1; --ink-2: #C4C4C8; --muted: #909097; --faint: #5E5E64;
+  --line: rgb(255 255 255 / .09); --line-2: rgb(255 255 255 / .17);
+  --inv: #F3F3F1; --on-inv: #0C0C0D;
+  --accent: #4165FF; --on-accent: #FFFFFF; --accent-text: #8EA6FF; --accent-soft: rgb(77 111 255 / .18);
+  --signal: #FF6A33; --signal-text: #FF8A5C; --signal-soft: rgb(255 106 51 / .15);
+  --ok: #57D28F; --ok-dot: #2FD27B; --ok-soft: rgb(47 210 123 / .14);
+  --danger: #FF6B60; --danger-soft: rgb(255 107 96 / .13);
+  --shadow-raise: 0 1px 2px rgb(0 0 0 / .4), 0 0 0 1px rgb(255 255 255 / .05);
+  --shadow-pop: 0 18px 44px -10px rgb(0 0 0 / .7), 0 4px 10px -2px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .08);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #000000; --on-ground: #F2F2F0; --on-ground-muted: #8E8E95;
+    --tile: #161617; --tile-2: #0F0F10; --raised: #232325; --sunk: #0B0B0C; --thumb: #3A3A3E;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23909097' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    --stage: #0A0A0B; --on-stage: #EDEDEB; --on-stage-muted: #8E8E95;
+    --island: #2A2A2D; --on-island: #F2F2F0; --on-island-muted: #B0B0B6;
+    --fill-1: rgb(255 255 255 / .06); --fill-2: rgb(255 255 255 / .1); --fill-3: rgb(255 255 255 / .16);
+    --ink: #F3F3F1; --ink-2: #C4C4C8; --muted: #909097; --faint: #5E5E64;
+    --line: rgb(255 255 255 / .09); --line-2: rgb(255 255 255 / .17);
+    --inv: #F3F3F1; --on-inv: #0C0C0D;
+    --accent: #4165FF; --on-accent: #FFFFFF; --accent-text: #8EA6FF; --accent-soft: rgb(77 111 255 / .18);
+    --signal: #FF6A33; --signal-text: #FF8A5C; --signal-soft: rgb(255 106 51 / .15);
+    --ok: #57D28F; --ok-dot: #2FD27B; --ok-soft: rgb(47 210 123 / .14);
+    --danger: #FF6B60; --danger-soft: rgb(255 107 96 / .13);
+    --shadow-raise: 0 1px 2px rgb(0 0 0 / .4), 0 0 0 1px rgb(255 255 255 / .05);
+    --shadow-pop: 0 18px 44px -10px rgb(0 0 0 / .7), 0 4px 10px -2px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .08);
+    color-scheme: dark;
+  }
+}
+
+/* reading preferences (Settings → Appearance) */
+:root[data-font="serif"] { --reply-font: var(--font-serif); }
+:root[data-size="s"] { --reply-size: var(--t-base); }
+:root[data-size="l"] { --reply-size: 1.1875rem; }
+
+/* Frith artwork comes in two versions. *-light is drawn for light surfaces, *-dark for dark ones.
+   On the ground (always black) use the dark-surface artwork directly, without these classes. */
+:root[data-theme="dark"] .brand-light, :root[data-theme="light"] .brand-dark { display: none; }
+@media not (prefers-color-scheme: dark) { :root:not([data-theme="dark"]) .brand-dark { display: none; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-light { display: none; } }
+
+/* -------------------------------------------------------------------- base */
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--ground); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 var(--t-base)/1.5 var(--font);
+  letter-spacing: var(--track-body);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+button, select, textarea, input { font: inherit; letter-spacing: inherit; color: inherit; }
+button { cursor: pointer; }
+h1, h2, h3, h4 { text-wrap: balance; }
+/* headings speak in the display voice by default; Inter's stylistic set does not apply to it */
+h1, h2, h3, .display, .title, .heading, .figure {
+  font-family: var(--font-display);
+  /* Never use tabular figures with Uncut Sans: the tabular set has no plain 1 and spaces widely, so it
+     reads like a typewriter. Large standalone numbers stay proportional; anything that must align in a
+     column or tick in place is Inter. */
+  font-variant-numeric: lining-nums proportional-nums;
+}
+p, li { text-wrap: pretty; }
+a { color: var(--accent-text); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+code, kbd, pre, samp { font-family: var(--mono); font-variant-ligatures: none; }   /* === stays three characters */
+time, .num, .tnum { font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }
+
+::selection { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+input, textarea { caret-color: var(--accent); }
+* { scrollbar-width: thin; scrollbar-color: var(--fill-3) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--fill-3); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--faint); border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+/* ------------------------------------------------------------------- type */
+.display {
+  margin: 0;
+  font-size: var(--t-2xl);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: var(--track-display);
+}
+.display.hero { font-size: clamp(var(--t-2xl), 6vw, var(--t-3xl)); line-height: 1; }
+/* two-tone headline: the second voice is the same size, one step quieter */
+.display .dim, .title .dim { color: var(--muted); }
+.title { margin: 0; font-size: var(--t-xl); font-weight: 600; line-height: 1.15; letter-spacing: var(--track-xl); }
+.heading { margin: 0; font-size: var(--t-lg); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-lg); }
+/* a large standalone number (a KPI, a total, a countdown that does not tick every second) */
+.figure { margin: 0; font-size: var(--t-2xl); font-weight: 600; line-height: 1; letter-spacing: var(--track-xl); }
+.label { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
+.small { font-size: var(--t-sm); }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: .92em; letter-spacing: 0; }
+.note { margin: var(--s2) 0 0; color: var(--muted); font-size: var(--t-sm); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ------------------------------------------------------------------ tiles */
+.tile { background: var(--tile); color: var(--ink); border-radius: var(--r-tile); }
+.tile.receding { background: var(--tile-2); }
+.tile.stage { background: var(--stage); color: var(--on-stage); }
+/* a floating surface: menus, popovers, pickers */
+.pop { background: var(--raised); color: var(--ink); border-radius: var(--r-card); box-shadow: var(--shadow-pop); }
+
+/* ------------------------------------------------------------------ icons */
+/* One icon voice: 24-unit grid, 1.75 stroke, round caps and joins, no fills. */
+.ico, .icon-btn svg, .btn svg, .btn-primary svg, .btn-quiet svg, .btn-danger svg, .pill svg, .chip svg {
+  width: 1.125rem; height: 1.125rem; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------- buttons */
+.btn, .btn-primary, .btn-quiet, .btn-danger, .btn-accent {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 2.25rem; padding: 0 1rem;
+  border: 0; border-radius: var(--r-pill);
+  background: var(--fill-1); color: var(--ink);
+  font: 500 var(--t-sm)/1 var(--font); letter-spacing: -.006em; white-space: nowrap; text-decoration: none;
+  cursor: pointer; -webkit-user-select: none; user-select: none;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), opacity var(--dur-1) var(--ease);
+}
+.btn:hover, .btn-quiet:hover { background: var(--fill-2); }
+.btn:active, .btn-primary:active, .btn-quiet:active, .btn-danger:active, .btn-accent:active { transform: scale(.975); }
+.btn-primary, .btn.primary { background: var(--inv); color: var(--on-inv); }
+.btn-primary:hover, .btn.primary:hover { background: color-mix(in srgb, var(--inv) 84%, var(--tile)); }
+.btn-accent { background: var(--accent); color: var(--on-accent); }
+.btn-accent:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.btn-danger, .btn.danger { background: var(--danger-soft); color: var(--danger); }
+.btn-danger:hover, .btn.danger:hover { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.btn:disabled, .btn-primary:disabled, .btn-quiet:disabled, .btn-danger:disabled, .btn-accent:disabled,
+.btn[aria-disabled="true"], .btn-primary[aria-disabled="true"] { opacity: .42; cursor: default; transform: none; pointer-events: none; }
+.btn.small, .btn-primary.small, .btn-quiet.small, .btn-danger.small { min-height: 1.875rem; padding: 0 .75rem; font-size: var(--t-xs); }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+/* actions that sit on the ground. The primary is a light pill in BOTH themes (on black, light is the inverse). */
+.btn-ground, .btn-ground-quiet {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 2.75rem; padding: 0 var(--s6); border: 0; border-radius: var(--r-pill);
+  font: 600 var(--t-base)/1 var(--font); white-space: nowrap; text-decoration: none; cursor: pointer;
+  -webkit-user-select: none; user-select: none;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.btn-ground { background: var(--ground-pill); color: var(--ground-ink); }
+.btn-ground:hover { background: color-mix(in srgb, var(--ground-pill) 86%, var(--ground)); }
+.btn-ground:disabled, .btn-ground[aria-disabled="true"] { background: var(--ground-fill); color: var(--on-ground-muted); cursor: default; transform: none; }
+.btn-ground-quiet { background: none; color: var(--on-ground-muted); font-weight: 500; }
+.btn-ground-quiet:hover { background: var(--ground-fill); color: var(--on-ground); }
+.btn-ground:active, .btn-ground-quiet:active { transform: scale(.975); }
+
+.icon-btn {
+  display: inline-grid; place-items: center; flex: none;
+  width: 2.25rem; height: 2.25rem; padding: 0;
+  border: 0; border-radius: var(--r-pill); background: none; color: var(--muted);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.icon-btn:hover { background: var(--fill-1); color: var(--ink); }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
+/* controls that sit on the ground or on a stage tile */
+.on-ground .icon-btn, .icon-btn.on-ground { color: var(--on-ground-muted); }
+.on-ground .icon-btn:hover, .icon-btn.on-ground:hover { background: var(--ground-fill); color: var(--on-ground); }
+
+/* ------------------------------------------------------- pills, chips, tags */
+/* pill: a compact labelled control (composer options, filters). */
+.pill {
+  display: inline-flex; align-items: center; gap: .35rem;
+  min-height: 2rem; padding: 0 .7rem;
+  border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink-2);
+  font: 500 var(--t-sm)/1 var(--font); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.pill:hover { background: var(--fill-2); color: var(--ink); }
+.pill .lbl { color: var(--muted); font-weight: 400; }
+.pill select { border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; appearance: none; -webkit-appearance: none; }
+.pill select:focus-visible { outline: none; }
+.pill:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* switched on: cobalt */
+.pill[aria-pressed="true"], .pill.on { background: var(--accent-soft); color: var(--accent-text); }
+
+/* chip: a small link-like object (a source, a file, a reference). */
+.chip {
+  display: inline-flex; align-items: center; gap: .4rem; max-width: 100%;
+  min-height: 1.75rem; padding: 0 .65rem 0 .4rem;
+  border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink-2);
+  font: 500 var(--t-xs)/1 var(--font); text-decoration: none; white-space: nowrap;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.chip:hover { background: var(--fill-2); color: var(--ink); }
+
+/* tag: a static label on an object. */
+.tag {
+  display: inline-flex; align-items: center; gap: .3rem;
+  padding: .15rem .45rem; border-radius: var(--r-sm);
+  background: var(--fill-1); color: var(--ink-2);
+  font: 500 var(--t-xs)/1.3 var(--font); white-space: nowrap;
+}
+.tag.accent { background: var(--accent-soft); color: var(--accent-text); }
+.tag.signal, .tag.warn { background: var(--signal-soft); color: var(--signal-text); }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.danger { background: var(--danger-soft); color: var(--danger); }
+/* tags on the ground or on a stage tile */
+.tag.on-ground { background: var(--ground-fill); color: var(--on-ground); }
+.tag.on-ground.signal { background: color-mix(in srgb, var(--signal) 24%, transparent); color: var(--signal-on-ground); }
+.tag.on-ground.accent { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent-on-ground); }
+
+/* ------------------------------------------------------------------ forms */
+.field { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+.field-label { font-size: var(--t-base); font-weight: 500; color: var(--ink); }
+.field-hint { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.45; }
+
+.input, .field input[type="text"], .field input[type="search"], .field input[type="url"], .field input[type="email"],
+.field input[type="password"], .field input[type="number"], .field input:not([type]), .field textarea, .field select {
+  width: 100%; min-height: 2.5rem; padding: .55rem .75rem;
+  border: 1px solid transparent; border-radius: var(--r-ctl);
+  background: var(--fill-1); color: var(--ink);
+  font-size: var(--t-base); line-height: 1.4;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.input:hover, .field input:hover, .field textarea:hover, .field select:hover { background-color: var(--fill-2); }
+.input:focus, .field input:focus, .field textarea:focus, .field select:focus {
+  outline: none; background-color: var(--raised); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.input::placeholder, .field input::placeholder, .field textarea::placeholder, textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
+.field textarea { display: block; min-height: 6rem; resize: vertical; line-height: 1.5; }
+.field select, select.input {
+  width: auto; min-width: 10rem; max-width: 100%; align-self: flex-start; padding-right: 2rem;
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  background-image: var(--chevron); background-position: right .6rem center; background-size: 1rem 1rem; background-repeat: no-repeat;
+}
+.field input:disabled, .field textarea:disabled, .field select:disabled, .input:disabled { opacity: .5; cursor: default; }
+/* a horizontally scrolling row (tabs, pills) fades at the edge it continues past: add .scroll-x */
+.scroll-x {
+  --fade-l: 0rem; --fade-r: 2.5rem;
+  overflow-x: auto; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.scroll-x::-webkit-scrollbar { display: none; }
+.scroll-x.scrolled { --fade-l: 2.5rem; }   /* not at the start: fade the left edge too */
+.scroll-x.at-end { --fade-r: 0rem; }       /* at the end: lift the right fade */
+.field.error input, .field.error textarea, .input.error { border-color: var(--danger); }
+
+/* iOS zooms the page when a focused field's text is under 16px */
+@media (pointer: coarse) {
+  .input, .field input, .field textarea, .field select { font-size: 1rem; }
+}
+
+/* segmented control: radio inputs in labels (label > input + span), or buttons with aria-current / aria-pressed / aria-selected */
+.segmented {
+  display: inline-flex; flex-wrap: wrap; gap: 2px; align-self: flex-start;
+  padding: 3px; border-radius: var(--r-pill); background: var(--fill-1);
+}
+.segmented label { position: relative; }
+.segmented input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.segmented span, .segmented button {
+  display: block; min-height: 1.875rem; padding: .4rem .9rem;
+  border: 0; border-radius: var(--r-pill); background: none; color: var(--muted);
+  font: 500 var(--t-sm)/1.15 var(--font); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-2) var(--ease), color var(--dur-1) var(--ease), box-shadow var(--dur-2) var(--ease);
+}
+.segmented label:hover span, .segmented button:hover { color: var(--ink); }
+.segmented input:checked + span,
+.segmented button[aria-current="true"], .segmented button[aria-pressed="true"], .segmented button[aria-selected="true"],
+.segmented button[aria-checked="true"], .segmented button.on {
+  background: var(--thumb); color: var(--ink); box-shadow: var(--shadow-raise);
+}
+/* a segmented control that sits on the ground: the selected option is a light pill in both themes */
+.segmented.on-ground { background: var(--ground-fill); }
+.segmented.on-ground span, .segmented.on-ground button { color: var(--on-ground-muted); }
+.segmented.on-ground label:hover span, .segmented.on-ground button:hover { color: var(--on-ground); }
+.segmented.on-ground input:checked + span,
+.segmented.on-ground button[aria-current="true"], .segmented.on-ground button[aria-pressed="true"], .segmented.on-ground button[aria-selected="true"],
+.segmented.on-ground button[aria-checked="true"], .segmented.on-ground button.on { background: var(--ground-pill); color: var(--ground-ink); box-shadow: none; }
+.segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.segmented input:disabled + span { opacity: .45; cursor: default; }
+
+/* switch: <input type="checkbox" class="switch"> */
+.switch {
+  appearance: none; -webkit-appearance: none; flex: none; position: relative;
+  width: 2.5rem; height: 1.5rem; margin: 0;
+  border-radius: var(--r-pill); background: var(--fill-3); cursor: pointer;
+  transition: background var(--dur-2) var(--ease);
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: calc(1.5rem - 6px); height: calc(1.5rem - 6px);
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .28);
+  transition: transform var(--dur-2) var(--ease);
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(1rem); }
+.switch:disabled { cursor: default; background: var(--fill-2); }
+.switch:disabled::after { background: var(--tile); box-shadow: none; }
+.switch:disabled:checked { background: color-mix(in srgb, var(--accent) 45%, var(--tile)); }
+.switch-row { display: flex; align-items: center; gap: var(--s4); cursor: pointer; }
+.switch-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+
+/* a value to copy (an API key, a URL, a command) */
+.copy-row { display: flex; align-items: center; gap: var(--s2); }
+.copy-value {
+  flex: 1; min-width: 0; padding: .55rem .75rem; border-radius: var(--r-ctl);
+  background: var(--fill-1); color: var(--ink);
+  font-family: var(--mono); font-size: var(--t-sm); letter-spacing: 0; overflow-wrap: anywhere;
+}
+.copy-value.masked { color: var(--muted); letter-spacing: .08em; white-space: nowrap; overflow: hidden; -webkit-user-select: none; user-select: none; }
+
+/* ------------------------------------------------- the lit doorway (state) */
+/* Frith's mark is a doorway. A small one, lit with the dawn gradient, is the product's
+   "present / working" indicator: status in the bar, a reply being written, a running step. */
+.door {
+  display: inline-block; flex: none; vertical-align: -.08em;
+  width: .7em; height: .875em; border-radius: .35em .35em .09em .09em;
+  background: var(--dawn);
+}
+.door.sm { width: .625rem; height: .78rem; border-radius: .3125rem .3125rem .08rem .08rem; vertical-align: -.06rem; }
+.door.live { background-size: 100% 260%; animation: door-lit 1.8s ease-in-out infinite alternate; }
+.door.off { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.door.warn { background: var(--signal); }
+@keyframes door-lit { from { background-position: 50% 0%; } to { background-position: 50% 100%; } }
+/* text that is being worked on right now: a slow dawn sweep, never a spinner */
+.live-text {
+  --lt-rest: var(--muted); --lt-peak: var(--ink);
+  background: linear-gradient(90deg, var(--lt-rest) 0%, var(--lt-rest) 35%, var(--lt-peak) 50%, var(--lt-rest) 65%, var(--lt-rest) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: live-sweep 2.2s linear infinite;
+}
+/* on a stage tile or on the ground */
+.live-text.on-stage, .tile.stage .live-text, .on-stage .live-text, .on-ground .live-text { --lt-rest: var(--on-stage-muted); --lt-peak: var(--on-stage); }
+@keyframes live-sweep { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+
+/* a placeholder block while content loads (never a spinner in the middle of content) */
+.skeleton { display: block; min-height: 1em; border-radius: var(--r-sm); background: var(--fill-1); color: transparent; }
+
+/* ------------------------------------------------------------------ toast */
+.toast {
+  position: fixed; z-index: 90; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 1.25rem);
+  transform: translateX(-50%);
+  max-width: min(32rem, calc(100vw - 2rem)); margin: 0; padding: .65rem 1.05rem;
+  border-radius: var(--r-pill); background: var(--island); color: var(--on-island);
+  font-size: var(--t-sm); font-weight: 500; line-height: 1.35; text-align: center;
+  box-shadow: var(--shadow-pop);
+  animation: toast-in var(--dur-3) var(--ease);
+}
+.toast.error { background: var(--danger); color: #fff; }
+:root[data-theme="dark"] .toast.error { color: #1A0705; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .toast.error { color: #1A0705; } }
+.toast:has(.toast-action) { display: flex; align-items: center; gap: var(--s3); padding-right: .4rem; text-align: left; }
+.toast-action {
+  flex: none; min-height: 1.75rem; padding: 0 .75rem; border: 0; border-radius: var(--r-pill);
+  background: rgb(255 255 255 / .16); color: inherit; font: 500 var(--t-xs)/1 var(--font); cursor: pointer;
+}
+.toast-action:hover { background: rgb(255 255 255 / .26); }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, .5rem); } }
+/* on phones the composer owns the bottom edge: lift the toast clear of it */
+@media (max-width: 860px) { .toast { bottom: calc(env(safe-area-inset-bottom) + 7rem); } }
+
+/* ----------------------------------------------------------------- motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  .live-text { animation: none; background: none; color: var(--lt-rest); }
+  .door.live { animation: none; }
+}

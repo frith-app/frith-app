@@ -7,6 +7,7 @@ permission options, models and settings, plugins) lives in an adapter here.
 Adapter interface
 -----------------
     name, label        "qwen", "Qwen Code"
+    description        one plain line for the agent picker
     capabilities       {"resume", "list", "delete", "models", "images": bool,
                         "options": {key: (values...)}}  - the page hides what an agent lacks
                         (no attach button without images, no thinking pill without options["effort"]);
@@ -283,6 +284,7 @@ class QwenAdapter:
     """Qwen Code's daemon (`qwen serve`, HTTP + SSE), one per Frith; see deploy/qwen4-code.sh."""
     name = "qwen"
     label = "Qwen Code"
+    description = "The standard helper, always on and shared by everyone here."
     capabilities = {"resume": True, "list": True, "delete": True, "models": True, "images": True,
                     "options": {"effort": ("none", "low", "medium", "xhigh")}}
     _OPTION_IDS = {"effort": "reasoning_effort"}

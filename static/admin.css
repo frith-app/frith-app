@@ -126,6 +126,7 @@ body {
 .span-rows { grid-row: span 2; }
 #tiles > .kpi { grid-column: span 2; }
 #usageTiles > .kpi, #reqTiles > .kpi { grid-column: span 3; }
+#sysTiles > .kpi { grid-column: span 2; }
 /* overview: live things down the left, the activity log down the right */
 .tab[data-panel="overview"] { grid-auto-flow: row dense; }
 .tab[data-panel="overview"] .recent-tile { grid-column: 8 / -1; grid-row: 2 / span 3; }
@@ -142,7 +143,7 @@ body {
 /* the view title: the same scale as Settings and Connectors */
 @media (min-width: 1100px) { .head .title { font-size: var(--t-2xl); line-height: 1.04; letter-spacing: var(--track-display); } }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
-body[data-tab="sessions"] #range, body[data-tab="activity"] #range { display: none; }
+body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-tab="system"] #range { display: none; }
 .filters .segmented { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .filters .segmented::-webkit-scrollbar { display: none; }
 
@@ -368,6 +369,37 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .tile.stage .chart-table th { background: var(--stage); }
 .tile:not(.stage) .chart-table th { background: var(--tile); }
 
+/* line charts (System) */
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .area { opacity: .14; stroke: none; }
+.chart .rule { stroke: var(--c-line-2); stroke-width: 1; shape-rendering: crispEdges; pointer-events: none; }
+.chart .dot-mark { stroke: var(--c-bg, var(--tile)); stroke-width: 1.5; pointer-events: none; }
+.tile.stage .chart .dot-mark { stroke: var(--stage); }
+.chart .hit { fill: transparent; outline: none; cursor: crosshair; }
+.chart .hit:focus-visible { stroke: var(--accent); stroke-width: 2; }
+
+/* ------------------------------------------------------------------ System */
+.kpi .spark { display: block; width: 100%; height: 28px; margin-top: auto; padding-top: var(--s3); overflow: visible; }
+.kpi .spark-line { fill: none; stroke: var(--c-one); stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: .55; }
+.kpi.warn .value .n { color: var(--danger); }
+.meter { display: flex; gap: 2px; height: 8px; border-radius: 4px; background: var(--c-fill); overflow: hidden; }
+.meter .seg-fill { height: 100%; border-radius: 4px; }
+.sys-break { margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--c-line); }
+.sys-legend { margin: var(--s3) 0 0; font-variant-numeric: tabular-nums; }
+.sys-legend b { color: var(--c-ink); font-weight: 600; }
+.sys-legend .key[style*="transparent"] { display: none; }
+.sys-rows { margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--c-line); }
+.sys-rows li:first-child { padding-top: 0; }
+.sys-rows .side { white-space: pre; }
+.disk-list .tag { flex: none; margin-left: .15rem; font-size: var(--t-xs); font-weight: 500; }
+.disk-list .track { height: 8px; border-radius: 4px; }
+#ioChart { margin-top: var(--s6); padding-top: var(--s4); border-top: 1px solid var(--c-line); }
+#ioChart:empty { display: none; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .7rem var(--s6); margin: 0; font-size: var(--t-sm); }
+.facts dt { color: var(--c-muted); }
+.facts dd { margin: 0; color: var(--c-ink); font-weight: 500; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.facts .sk-row { grid-column: 1 / -1; }
+
 /* tooltip: a floating island */
 .tooltip {
   --series-1: color-mix(in srgb, var(--accent) 65%, var(--accent-on-ground));
@@ -412,7 +444,7 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 
 /* --------------------------------------------------------------- responsive */
 @media (max-width: 1199px) {
-  #tiles > .kpi { grid-column: span 4; }
+  #tiles > .kpi, #sysTiles > .kpi { grid-column: span 4; }
 }
 @media (max-width: 900px) {
   .c8, .c7, .c6, .c5, .c4, .tab[data-panel="overview"] .recent-tile { grid-column: 1 / -1; }
@@ -457,7 +489,7 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .kpi { padding: var(--s4) var(--s5); }
   .kpi .value { margin-top: var(--s4); font-size: var(--t-2xl); }
   .kpi .unit { font-size: var(--t-md); }
-  #tiles > .kpi, #usageTiles > .kpi, #reqTiles > .kpi { grid-column: span 6; }
+  #tiles > .kpi, #usageTiles > .kpi, #reqTiles > .kpi, #sysTiles > .kpi { grid-column: span 6; }
   .work-status { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
   .services li { grid-template-columns: minmax(0, 1fr) auto; }
   .services .ms { display: none; }

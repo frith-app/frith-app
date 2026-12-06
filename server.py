@@ -56,6 +56,7 @@ API (all JSON):
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
   GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see notify.py
   /api/connectors/*                    MCP servers, skills and plugins of the account: see connectors.py
+  /api/import/*                        bring chats, notes, skills and servers in from another app: see importer.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
         {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
@@ -92,6 +93,7 @@ import api_keys  # noqa: E402  (per-account model API keys)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
+import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -304,6 +306,8 @@ class AccessVerifier:
 
 CONN = connectors.Connectors(STORE, DATA_DIR, CFG, lambda email: telemetry.is_admin(email, CFG), site_icon, NOTIFY)
 
+IMPORTER = importer.Importer(STORE, CONN, DATA_DIR, lambda email: telemetry.is_admin(email, CFG), ingest=media.ingest)
+
 VERIFIER = None
 if CFG.get("cf_team_domain") and CFG.get("cf_aud"):
     VERIFIER = AccessVerifier(CFG["cf_team_domain"], CFG["cf_aud"])
@@ -352,8 +356,14 @@ def ensure_settings(owner):
 
 
 def public_proposal(p):
-    """A proposal as the page sees it (store.Store._proposal without the owner)."""
-    return {k: v for k, v in p.items() if k != "owner"}
+    """A proposal as the page sees it (store.Store._proposal without the owner). An imported skill's
+    instructions are sent as a preview, and its extra files by name only."""
+    out = {k: v for k, v in p.items() if k != "owner"}
+    pl = out.get("payload")
+    if out.get("kind") == "skill" and isinstance(pl, dict):
+        body = str(pl.get("body") or "")
+        out["payload"] = {**pl, "body": body[:4000], "body_chars": len(body), "files": sorted(pl.get("files") or {})}
+    return out
 
 
 def mark_proposal_step(owner, p, status):
@@ -1446,6 +1456,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if CONN.handle(self, "GET", path, q, email, owner, self._json_body):
             return
+        if IMPORTER.handle(self, "GET", path, email, owner, self._json_body):
+            return
         if path == "/api/config":
             return self._config(email)
         if path == "/api/api-key":
@@ -1515,6 +1527,8 @@ class Handler(BaseHTTPRequestHandler):
         if notify.handle(self, "POST", path, {}, owner, NOTIFY, self._json_body):
             return
         if CONN.handle(self, "POST", path, {}, email, owner, self._json_body):
+            return
+        if IMPORTER.handle(self, "POST", path, email, owner, self._json_body):
             return
         if path == "/api/jobs":
             return self._start(email, owner)

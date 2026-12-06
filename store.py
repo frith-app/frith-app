@@ -157,6 +157,9 @@ class Store:
         self.files_dir = os.path.join(root, "files")
         os.makedirs(self.files_dir, mode=0o700, exist_ok=True)
         self.lock = threading.RLock()
+        # kind -> fn(owner, proposal) -> result: what approving a proposal of another kind does (an
+        # imported skill is installed by importer.approve_skill). ValueError: a message for the user.
+        self.approvers = {}
         self.db = sqlite3.connect(os.path.join(root, "app.db"), check_same_thread=False, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
@@ -672,6 +675,8 @@ class Store:
                 gone = self.get_memory(owner, p["profile"], mid) if mid is not None else None
                 result = {"forgotten": bool(gone and self.delete_memory(owner, p["profile"], mid)),
                           "text": gone["text"] if gone else p["text"]}
+            elif p["kind"] in self.approvers:
+                result = self.approvers[p["kind"]](owner, p)
             else:
                 raise ValueError("This kind of suggestion can't be approved here yet.")
             self._decide(owner, pid, "approved")

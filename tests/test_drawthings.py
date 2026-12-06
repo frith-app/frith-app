@@ -54,6 +54,25 @@ print("Wrote: " + out, flush=True)
 '''
 
 
+# A stand-in for Draw Things' LoRAConverter: writes <name>_lora_f16.ckpt into -o and prints the spec JSON, like the
+# real one (Apps/LoRAConverter/Converter.swift). FAKE_CONV=fail makes it fail.
+FAKE_CONV = r'''#!{python}
+import json, os, re, sys
+a = sys.argv[1:]
+arg = lambda f: a[a.index(f) + 1]
+with open(os.environ["FAKE_CONV_RECORD"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+if os.environ.get("FAKE_CONV") == "fail":
+    print("Error: tensorNotFound", file=sys.stderr)
+    sys.exit(1)
+fn = re.sub(r"[^a-z0-9._]+", "_", arg("-n").lower()) + "_lora_f16.ckpt"
+open(os.path.join(arg("-o"), fn), "wb").close()
+print("progress 1.0")
+print(json.dumps({{"name": arg("-n"), "file": fn, "version": arg("--version"), "t_i_embedding": False,
+                  "text_embedding_length": 0, "is_lo_ha": False}}, indent=2))
+'''
+
+
 class DrawThings(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -82,7 +101,8 @@ class DrawThings(unittest.TestCase):
                    mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.dirs["gallery"], "o.json")),
                    mock.patch.dict(imagegen.CFG, {"models": {}, "default_model": "wai-illustrious-17",
                                                   "drawthings": True, "drawthings_cli": self.cli,
-                                                  "drawthings_models": self.dirs["dt"]}),
+                                                  "drawthings_models": self.dirs["dt"],
+                                                  "drawthings_lora_converter": os.path.join(d, "no-converter")}),
                    mock.patch.dict(os.environ, {"FAKE_RECORD": self.record, "FAKE_MODE": "ok"}),
                    mock.patch.object(imagegen, "sampler_options",
                                      return_value=(imagegen.FALLBACK_SAMPLERS, imagegen.FALLBACK_SCHEDULERS)),
@@ -260,6 +280,145 @@ class DrawThings(unittest.TestCase):
             self.install_krea(dt=False)
             self.assertFalse(imagegen.use_drawthings(self.krea_params()))
             self.assertEqual(imagegen.public_model(imagegen.get_model("krea2-turbo"))["engine"], "mlx")
+
+    def test_krea_with_only_draw_things_copy_is_listed_without_loras(self):
+        with mock.patch.object(imagegen, "MLX_DIR", os.path.join(self.tmp.name, "mlx")):
+            open(os.path.join(self.dirs["dt"], "krea_2_turbo_i4x.ckpt"), "wb").close()
+            imagegen._models_cache["at"] = 0
+            m = imagegen.get_model("krea2-turbo")
+            self.assertIsNotNone(m)
+            self.assertIsNone(m["loras"])
+            self.assertEqual(imagegen.public_model(m)["lora_family"], None)
+            self.assertTrue(imagegen.use_drawthings(self.krea_params()))
+
+    # -- FLUX.2 klein 9B: Draw Things for every sampler, MLX for LoRAs
+    def klein_params(self, **kw):
+        p = dict(model="flux2-klein-9b", prompt="a fox in a meadow", negative="", steps=4, cfg=1.0, sampler="euler")
+        p.update(kw)
+        return self.params(**p)
+
+    def test_klein_renders_on_draw_things_with_any_sampler(self):
+        with mock.patch.object(imagegen, "MLX_DIR", os.path.join(self.tmp.name, "mlx")):
+            open(os.path.join(self.dirs["dt"], "flux_2_klein_9b_q6p.ckpt"), "wb").close()
+            imagegen._models_cache["at"] = 0
+            m = imagegen.get_model("flux2-klein-9b")
+            self.assertIsNotNone(m)
+            self.assertIsNone(m["loras"])   # no MLX folder here
+            self.assertEqual(imagegen.public_model(m)["engine"], "drawthings")
+            for s in ("euler", "dpmpp_2m", "euler_ancestral"):
+                self.assertTrue(imagegen.use_drawthings(self.klein_params(sampler=s)))
+            j = imagegen.RenderJob(A, self.klein_params(), "image")
+            self.svc._render(j)
+        a = self.seen()["argv"]
+        self.assertEqual(a[a.index("--model") + 1], "flux_2_klein_9b_q6p.ckpt")
+        self.assertNotIn("sampler", json.loads(a[a.index("--config-json") + 1]))
+        self.assertEqual((j.step, j.engine), (4, "drawthings"))
+
+    def test_klein_keeps_loras_with_its_mlx_folder(self):
+        with mock.patch.object(imagegen, "MLX_DIR", os.path.join(self.tmp.name, "mlx")):
+            os.makedirs(os.path.join(self.tmp.name, "mlx", "flux2-klein-9b-8bit", "transformer"))
+            open(os.path.join(self.dirs["dt"], "flux_2_klein_9b_q6p.ckpt"), "wb").close()
+            imagegen._models_cache["at"] = 0
+            self.assertEqual(imagegen.get_model("flux2-klein-9b")["loras"], "flux2-klein-9b")
+            name = "k.safetensors"
+            open(os.path.join(self.dirs["loras"], name), "wb").close()
+            with open(imagegen._lora_meta_path(name), "w") as f:
+                json.dump({"title": "k", "base_model": "Flux.2 Klein 9B"}, f)
+            imagegen.claim_lora(A, name)
+            self.assertFalse(imagegen.use_drawthings(self.klein_params(loras=[{"name": "k", "weight": 0.7}])))
+
+    # -- LoRAs converted to Draw Things' format
+    def converter(self):
+        path = os.path.join(self.tmp.name, "LoRAConverter")
+        with open(path, "w") as f:
+            f.write(FAKE_CONV.format(python=sys.executable))
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        self.conv_record = os.path.join(self.tmp.name, "conv.jsonl")
+        for p in (mock.patch.dict(imagegen.CFG, {"drawthings_lora_converter": path}),
+                  mock.patch.dict(os.environ, {"FAKE_CONV_RECORD": self.conv_record}),
+                  mock.patch.dict(imagegen._dtl, {"failed": {}, "busy": None})):
+            p.start()
+            self.addCleanup(p.stop)
+        return path
+
+    def add_lora(self, name, base):
+        open(os.path.join(self.dirs["loras"], name), "wb").close()
+        with open(imagegen._lora_meta_path(name), "w") as f:
+            json.dump({"title": name, "base_model": base}, f)
+        imagegen.claim_lora(A, name)
+
+    def test_lora_converted_registered_and_rendered_on_draw_things(self):
+        self.converter()
+        with open(os.path.join(self.dirs["dt"], "custom_lora.json"), "w") as f:   # the app's own entries stay
+            json.dump([{"file": "app_lora_f16.ckpt", "name": "app", "version": "sdxl_base_v0.9"}], f)
+        self.add_lora("Ink Style.safetensors", "Illustrious")
+        self.assertEqual(imagegen.dt_lora_state("Ink Style.safetensors"), "queued")
+        self.assertEqual(imagegen.dt_convert_pending(), 1)
+        fn = imagegen.dt_lora_file("Ink Style.safetensors")
+        self.assertEqual(fn, "qwen4_ink_style_lora_f16.ckpt")
+        with open(self.conv_record) as f:
+            argv = json.loads(f.readline())
+        self.assertEqual(argv[argv.index("--version") + 1], "sdxl_base_v0.9")
+        with open(os.path.join(self.dirs["dt"], "custom_lora.json")) as f:
+            self.assertEqual([x["file"] for x in json.load(f)], ["app_lora_f16.ckpt", fn])
+        self.assertEqual(imagegen.list_loras(A)[0]["drawthings"], "ready")
+        self.assertEqual(imagegen.dt_convert_pending(), 0)   # done once
+        p = self.params(loras=[{"name": "Ink Style", "weight": 0.6}])
+        self.assertTrue(imagegen.use_drawthings(p))
+        with mock.patch.object(imagegen.Service, "_render_comfy") as comfy:
+            self.svc._render(imagegen.RenderJob(A, p, "image"))
+        comfy.assert_not_called()
+        a = self.seen()["argv"]
+        self.assertEqual(json.loads(a[a.index("--config-json") + 1])["loras"], [{"file": fn, "weight": 0.6}])
+
+    def test_lora_versions_by_family_and_unsupported_skipped(self):
+        self.converter()
+        self.add_lora("k.safetensors", "Flux.2 Klein 9B")
+        self.add_lora("r.safetensors", "Krea 2")
+        self.add_lora("x.safetensors", "Wan Video")   # no family here
+        self.assertEqual(imagegen.dt_convert_pending(), 2)
+        with open(self.conv_record) as f:
+            versions = sorted(json.loads(x)[json.loads(x).index("--version") + 1] for x in f)
+        self.assertEqual(versions, ["flux2_9b", "krea_2"])
+
+    def test_failed_conversion_is_remembered_and_job_falls_back(self):
+        self.converter()
+        self.add_lora("bad.safetensors", "Illustrious")
+        with mock.patch.dict(os.environ, {"FAKE_CONV": "fail"}):
+            self.assertEqual(imagegen.dt_convert_pending(), 0)
+            self.assertEqual(imagegen.dt_convert_pending(), 0)
+        with open(self.conv_record) as f:
+            self.assertEqual(len(f.readlines()), 1)   # not retried in a loop
+        self.assertEqual(imagegen.dt_lora_state("bad.safetensors"), "failed")
+        self.assertIn("tensorNotFound", imagegen._dtl["failed"]["bad.safetensors"])
+        self.assertFalse(imagegen.use_drawthings(self.params(loras=[{"name": "bad", "weight": 1.0}])))
+
+    def test_deleting_a_lora_removes_its_copy(self):
+        self.converter()
+        self.add_lora("k.safetensors", "Illustrious")
+        imagegen.dt_convert_pending()
+        fn = imagegen.dt_lora_file("k.safetensors")
+        imagegen.delete_lora(A, "k.safetensors")
+        self.assertFalse(os.path.exists(os.path.join(self.dirs["dt"], fn)))
+        with open(os.path.join(self.dirs["dt"], "custom_lora.json")) as f:
+            self.assertEqual(json.load(f), [])
+
+    def test_draw_things_only_model_keeps_loras_with_converter(self):
+        with mock.patch.object(imagegen, "MLX_DIR", os.path.join(self.tmp.name, "mlx")):
+            open(os.path.join(self.dirs["dt"], "krea_2_turbo_i4x.ckpt"), "wb").close()
+            imagegen._models_cache["at"] = 0
+            self.assertIsNone(imagegen.get_model("krea2-turbo")["loras"])
+            self.converter()
+            imagegen._models_cache["at"] = 0
+            self.assertEqual(imagegen.get_model("krea2-turbo")["loras"], "krea2")
+            self.add_lora("r.safetensors", "Krea 2")
+            p = self.krea_params(loras=[{"name": "r", "weight": 0.8}])
+            with self.assertRaisesRegex(ImageError, "isn't converted"):   # copy not made yet, no MLX here
+                self.svc._render(imagegen.RenderJob(A, p, "image"))
+            imagegen.dt_convert_pending()
+            self.svc._render(imagegen.RenderJob(A, p, "image"))
+        a = self.seen()["argv"]
+        self.assertEqual(a[a.index("--model") + 1], "krea_2_turbo_i4x.ckpt")
 
     def test_warm_does_not_load_comfy(self):
         with mock.patch.object(imagegen, "comfy") as comfy, mock.patch.object(imagegen.threading, "Thread") as th:

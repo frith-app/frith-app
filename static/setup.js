@@ -25,8 +25,8 @@
         ["Graphics", "32-core GPU (Metal)"], ["Free disk", "412 GB on Macintosh HD"]],
       pools: [{ id: "main", label: "Unified memory", gb: 64, sys: 8 }], disk: 412,
       found: [{ ok: true, t: "Ollama is running", d: "Port 11434, with 2 models" }, { ok: true, t: "Node.js 22.12", d: "Needed for Code mode" },
-        { ok: true, t: "Tailscale", d: "Signed in to your tailnet" }, LLAMA_NOTE, { ok: false, t: "No ComfyUI found", d: "Setup can install it, or use a folder you have" }, NO_DOCKER],
-      has: { ollama: true, node: true, tailscale: true }, accel: "mac",
+        { ok: true, t: "Tailscale", d: "Signed in to your tailnet" }, LLAMA_NOTE, { ok: false, t: "No Draw Things CLI", d: "Setup can install it for images" }, NO_DOCKER],
+      has: { ollama: true, node: true, tailscale: true, xcode: true }, accel: "mac",
       llama: { build: "macOS arm64, Metal", mb: 34 }, torch: "PyTorch for Apple Silicon (MPS)",
       svc: "launchd agent", svcPath: "~/Library/LaunchAgents/local.hearth.plist",
       paths: [["Settings", "~/.config/hearth"], ["Chats and files", "~/Library/Application Support/Hearth"],
@@ -97,6 +97,12 @@
       ["Copy your team domain and the application's AUD tag into the fields above."]] },
       links: [["https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/", "Create a tunnel"],
         ["https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/", "Add an Access application"]] },
+    drawthings: { title: "Installing draw-things-cli by hand", steps: { mac: [
+      ["Download the release build (v26.1128 or newer: older builds don't know Krea 2) into ~/.local/bin:",
+        "mkdir -p ~/.local/bin && curl -fL -o ~/.local/bin/draw-things-cli https://github.com/drawthingsai/draw-things-community/releases/download/v26.1128.0/draw-things-cli"],
+      ["Make it runnable, then check it starts:", "chmod +x ~/.local/bin/draw-things-cli && ~/.local/bin/draw-things-cli --version"],
+      ["Homebrew has it too (brew tap drawthingsai/draw-things), but its build can lag behind the releases page."]] },
+      links: [["https://github.com/drawthingsai/draw-things-community/releases", "draw-things-cli releases"], ["https://drawthings.ai", "Draw Things"]] },
     hf: { title: "How to get a Hugging Face token", steps: { any: [
       ["Sign in to Hugging Face, open each model's page (the license links above) and accept its license."],
       ["Create an access token of type Read, and paste it here."]] },
@@ -131,17 +137,17 @@
   const CTX = [16, 32, 64, 128, 256, 512];
   const IMAGE_MODELS = [
     { id: "wai", name: "WAI-Illustrious v17", base: "SDXL", desc: "Anime and illustration. Prompted with Danbooru tags.",
-      v: { mac: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 9 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 8.5 },
+      v: { mac: { engine: "drawthings", label: "Draw Things, fp16", dl: 6.8, peak: 2.5 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 8.5 },
         rocm: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 8.5 }, cpu: { engine: "comfy", label: "ComfyUI on the processor", dl: 6.9, peak: 9, slow: true } } },
     { id: "flux2", name: "FLUX.2 klein 9B", base: "FLUX.2", gated: true, page: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
       license: "FLUX Non-Commercial License", terms: "It doesn't allow commercial use.",
       desc: "Photos, illustration and lettering. Prompted in plain sentences.",
-      v: { mac: { engine: "mlx", label: "MLX engine, 4-bit", dl: 5.4, peak: 9 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 },
+      v: { mac: { engine: "drawthings", label: "Draw Things, 6-bit", dl: 15.8, peak: 10 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 },
         rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 } }, none: "Too slow without a GPU." },
     { id: "krea2", name: "Krea 2 Turbo", base: "Krea 2", gated: true, page: "https://huggingface.co/krea/Krea-2-Turbo",
       license: "Krea 2 Community License", terms: "It makes whoever runs it responsible for filtering content.",
       desc: "Photoreal people and scenes. Prompted in plain sentences.",
-      v: { mac: { engine: "mlx", label: "MLX engine, 4-bit", dl: 9.8, peak: 11 } }, none: "Runs on Apple Silicon only, for now." },
+      v: { mac: { engine: "drawthings", label: "Draw Things, 4-bit", dl: 12.4, peak: 2 } }, none: "Runs on Apple Silicon only, for now." },
   ];
   const STEPS = [
     { id: "machine", title: "This computer" }, { id: "access", title: "Who can use it" }, { id: "chat", title: "Chat model" },
@@ -158,6 +164,7 @@
       backend: "managed", model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
       ollamaTag: OLLAMA_TAGS[0].tag, serverUrl: "", serverKey: "", serverTested: false,
       wantImages: d.images.length > 0, images: new Set(d.images), comfy: mc.accel === "rocm" ? "" : d.comfy,
+      dt: mc.has.drawthings ? "existing" : "install", dtPath: "", dtPathTested: false, dtLoras: !!mc.has.xcode,
       comfyDir: "", comfyDirTested: false, comfyUrl: "", comfyTested: false, licenses: new Set(), hfToken: "",
       code: !!mc.has.node, search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null };
@@ -172,6 +179,9 @@
   const selectedImages = () => (S.wantImages ? IMAGE_MODELS.filter((im) => S.images.has(im.id) && variant(im)) : []);
   const usesComfy = () => selectedImages().some((im) => variant(im).engine === "comfy");
   const usesMlx = () => selectedImages().some((im) => variant(im).engine === "mlx");
+  // Draw Things downloads its own builds (draw-things-cli models ensure), so only the other engines need a token
+  const needsHf = (im) => im.gated && variant(im).engine !== "drawthings";
+  const usesDt = () => selectedImages().some((im) => variant(im).engine === "drawthings");
   const imagePeak = () => Math.max(0, ...selectedImages().map((im) => variant(im).peak));
   const loraOn = () => S.backend === "managed" && S.lora && chatModel().lora;
 
@@ -279,7 +289,15 @@
       else a.push({ id: "comfy", what: "Connect to ComfyUI", detail: S.comfyUrl });
     }
     if (usesMlx()) a.push({ id: "mlx", what: "Install the MLX engine", detail: "Its own Python environment with mlx and mflux", gb: 0.6 });
-    for (const im of selectedImages()) a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: variant(im).label, gb: variant(im).dl });
+    if (usesDt()) {
+      if (S.dt === "install") a.push({ id: "dt", what: "Install draw-things-cli", detail: "v26.1128 from Draw Things' GitHub releases, checksum checked, into ~/.local/bin", gb: 0.28 });
+      else a.push({ id: "dt", what: "Use your draw-things-cli", detail: S.dt === "path" ? S.dtPath : "~/.local/bin/draw-things-cli" });
+      if (S.dtLoras && mc.has.xcode) a.push({ id: "dtlora", what: "Build Draw Things' LoRA converter", detail: "From draw-things-community at the CLI's version, with Swift; converts each LoRA as it's added", gb: 0.6 });
+    }
+    for (const im of selectedImages()) {
+      const v = variant(im);
+      a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, with draw-things-cli models ensure` : v.label, gb: v.dl });
+    }
     if (S.code) a.push({ id: "code", what: "Install Qwen Code", detail: "For Code mode, pointed at your model", gb: 0.25 });
     if (S.search === "searxng" && has("docker") && !S.searxUrl) a.push({ id: "searx", what: "Run SearXNG in Docker", detail: "Port 8888, JSON results on", gb: 0.2 });
     if (S.api) a.push({ id: "api", what: "Turn on the model API", detail: "Port 8081, a key for each account" });
@@ -465,7 +483,22 @@
           </div></fieldset>`;
       const mlxModels = selectedImages().filter((im) => variant(im).engine === "mlx");
       const mlxNote = mlxModels.length ? `<p class="group-hint">${mlxModels.map((im) => im.name).join(" and ")} ${mlxModels.length > 1 ? "run" : "runs"} in the MLX engine, built for Apple Silicon. Setup installs it.</p>` : "";
-      const gated = selectedImages().filter((im) => im.gated);
+      const dtModels = selectedImages().filter((im) => variant(im).engine === "drawthings");
+      const dtBlock = !dtModels.length ? "" : `
+        <fieldset class="group"><legend class="group-title">Draw Things</legend>
+          <p class="group-hint">${dtModels.map((im) => im.name).join(" and ")} ${dtModels.length > 1 ? "render" : "renders"} with draw-things-cli, built for Apple Silicon: one process per picture, so nothing stays in memory between pictures. The Draw Things app isn't needed.</p>
+          <div class="choices">
+          ${mc.has.drawthings ? choice("dt", "existing", "Use the draw-things-cli that's installed", "Found in ~/.local/bin. Version 26.1128 or newer is needed for Krea 2.", { checked: S.dt === "existing", tag: "Found", tagCls: "ok" }) : ""}
+          ${choice("dt", "install", "Install draw-things-cli for me", "The release build from Draw Things' GitHub, checksum checked, into ~/.local/bin. About 280 MB. No sudo.", { checked: S.dt === "install", tag: mc.has.drawthings ? "" : "Recommended", tagCls: "accent" })}
+          ${choice("dt", "path", "Use a copy I installed", "Homebrew's, or one you downloaded yourself.", {
+            checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
+              <button type="button" class="btn-quiet" data-act="dtpath">Check</button></div>
+              ${S.dtPathTested ? ok("draw-things-cli 26.1128.0, knows FLUX.2 klein and Krea 2") : ""}${howto("drawthings")}` : "" })}
+          </div>
+          <div class="panel">${sw("dtLoras", "Convert LoRAs for Draw Things", "LoRAs you add from Civitai are converted to Draw Things' format as they arrive, so LoRA pictures render here too. Setup builds Draw Things' LoRA converter from its source with Xcode's Swift, which takes about 10 minutes.", {
+            disabled: !mc.has.xcode, why: mc.has.xcode ? "" : "Needs Xcode. Without it, LoRA pictures need ComfyUI (WAI-Illustrious) or the MLX engine (FLUX.2 klein, Krea 2)." })}</div>
+        </fieldset>`;
+      const gated = selectedImages().filter(needsHf);
       const hf = gated.length ? `<section class="group"><h3 class="group-title">Hugging Face</h3>
         <p class="group-hint">${gated.map((im) => im.name).join(" and ")} ${gated.length > 1 ? "are" : "is"} gated: Hugging Face only lets you download ${gated.length > 1 ? "them" : "it"} after you accept the license on its page, signed in.</p>
         ${field("hfToken", "Hugging Face token", { type: "password", value: S.hfToken, ph: "hf_…", hint: "Used only for these downloads. Stored on this computer." })}
@@ -475,7 +508,7 @@
         <p class="group-hint">Only one loads at a time, and it unloads after 15 quiet minutes so the chat model gets the memory back.</p>
         <div class="choices">${models}</div>
         <p class="group-hint after">More checkpoints and LoRAs from Civitai can be added later, from the Image tab.</p></fieldset>
-        ${mlxNote}${comfyBlock}${hf}`;
+        ${dtBlock}${mlxNote}${comfyBlock}${hf}`;
     },
 
     extras() {
@@ -513,7 +546,7 @@
       const chatText = S.backend === "managed" ? `${m.name}, ${S.quant}<small>llama.cpp, ${S.ctx}K context, ${S.parallel} at once${S.vision && m.vision ? ", reads images" : ""}${S.lora && m.lora ? ", Unfiltered adapter" : ""}</small>`
         : S.backend === "ollama" ? `${S.ollamaTag}<small>Ollama</small>` : `Your server<small>${esc(S.serverUrl)}</small>`;
       const comfyText = { existing: "your ComfyUI", folder: "your ComfyUI folder", install: "a new ComfyUI", url: "ComfyUI at " + esc(S.comfyUrl) }[S.comfy];
-      const imgText = selectedImages().length ? selectedImages().map((im) => im.name).join(", ") + `<small>${[usesMlx() && "MLX engine", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
+      const imgText = selectedImages().length ? selectedImages().map((im) => im.name).join(", ") + `<small>${[usesDt() && "Draw Things", usesMlx() && "MLX engine", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
       let extras = [S.code && "Code mode", S.api && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
@@ -535,6 +568,7 @@
       const svcs = [
         S.backend === "managed" && ["Model server", "llama.cpp, port 8080"], ["Web app", "port 8090"],
         usesComfy() && ["ComfyUI", S.comfy === "url" ? S.comfyUrl : "port 8188"], usesMlx() && ["MLX engine", "port 8190"],
+        usesDt() && ["Draw Things", "draw-things-cli, started per picture"],
         S.code && ["Qwen Code", "port 4170"], S.api && ["Model API", "port 8081"],
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
@@ -752,9 +786,10 @@
       if (!selectedImages().length) return "Pick at least one image model, or choose Not now.";
       const need = selectedImages().filter((im) => im.license && !S.licenses.has(im.id));
       if (need.length) return `Accept the license for ${need.map((im) => im.name).join(" and ")}, or untick it.`;
-      if (selectedImages().some((im) => im.gated) && S.hfToken.length < 8) return "Paste a Hugging Face token for the gated models.";
+      if (selectedImages().some(needsHf) && S.hfToken.length < 8) return "Paste a Hugging Face token for the gated models.";
       if (usesComfy() && !S.comfy) return "Choose where ComfyUI runs.";
       if (usesComfy() && S.comfy === "folder" && !S.comfyDirTested) return "Enter your ComfyUI folder and press Check.";
+      if (usesDt() && S.dt === "path" && !S.dtPathTested) return "Enter the path to draw-things-cli and press Check.";
       if (usesComfy() && S.comfy === "url" && !S.comfyTested) return "Enter ComfyUI's address and press Test.";
     }
     if (id === "extras") {
@@ -848,6 +883,7 @@
     if (k === "serverUrl") S.serverTested = false;
     if (k === "comfyUrl") S.comfyTested = false;
     if (k === "comfyDir") S.comfyDirTested = false;
+    if (k === "dtPath") S.dtPathTested = false;
     paintNav(); renderDownload();
   });
   // <details> toggles don't bubble: listen in the capture phase, so open help stays open across re-renders
@@ -887,6 +923,7 @@
     if (name === "servertest") fakeTest("serverTested", () => /^https?:\/\//.test(S.serverUrl));
     if (name === "comfytest") fakeTest("comfyTested", () => /^https?:\/\//.test(S.comfyUrl));
     if (name === "comfydir") fakeTest("comfyDirTested", () => S.comfyDir.trim().length > 1);
+    if (name === "dtpath") fakeTest("dtPathTested", () => /draw-things-cli$/.test(S.dtPath.trim()));
     if (name === "retry") {
       const x = S.install.items[Number(el.dataset.i)];
       x.state = "run"; x.tries++; S.install.log.push(`[${stamp()}] retrying from ${fmt(x.gb * x.p)}`);

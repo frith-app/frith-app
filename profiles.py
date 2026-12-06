@@ -237,8 +237,13 @@ def search_chat(st, owner, pid, args, chat_id=None, settings=None):
         return (f"No earlier chats in this profile mention {query!r}. Try other words, or tell the user you "
                 "couldn't find it.", {"ok": True, "summary": "Nothing found", "chats": []})
     text, shown = _search_text(hits)
+    full = {h["id"]: h["hits"] for h in hits}
+
+    def at(h):
+        # the link opens at the first matching message; a gist match has none, so look past it
+        return next((s for s in h["hits"] + full.get(h["id"], []) if s.get("msg")), {})
     links = [{"id": h["id"], "title": h["title"], "date": h["date"],
-              "msg": (h["hits"] or [{}])[0].get("msg"), "path": (h["hits"] or [{}])[0].get("path") or []}
+              "msg": at(h).get("msg"), "path": at(h).get("path") or []}
              for h in shown]
     return text, {"ok": True, "summary": f"{len(links)} chat{'s' if len(links) != 1 else ''}", "chats": links}
 

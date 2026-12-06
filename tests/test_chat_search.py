@@ -249,6 +249,12 @@ class Searching(Base):
         hit = self.search("holiday")[0]
         self.assertEqual((hit["id"], hit["hits"][0]["role"]), ("trip", "gist"))
 
+    def test_link_skips_a_gist_hit_for_a_message(self):
+        self.st.update_chat(ME, "trip", lambda d: d.update(gist="Planning a ryokan holiday in Japan"))
+        _, ui = self.tool({"query": "ryokan holiday"})
+        link = next(c for c in ui["chats"] if c["id"] == "trip")
+        self.assertIn(link["msg"], {"u1", "a1"})
+
 
 class ToolList(unittest.TestCase):
     def test_search_chat_is_offered_with_memory(self):

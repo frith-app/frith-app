@@ -427,10 +427,45 @@
       document.title = d.title || "Frith";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
+      applyJump();
     } catch (e) {
+      if (jump?.id === id) jump = null;
       if (e.status === 404) { toast("That chat doesn't exist anymore."); newChat(); }
       else if (!cached) { current._error = e.message; renderThread(); }
     }
+  }
+
+  // Opens a chat at one message (a link from "Looked through earlier chats"). path: the version
+  // switches that show it, [{id, n}], outermost first, when it is in an earlier version of an edited
+  // message or reply; those are switched to, as if picked with the arrows.
+  let jump = null;
+  function openChatAt(id, msg, path) {
+    jump = { id, msg, path: Array.isArray(path) ? path : [] };
+    if (current?.id === id && !current._loading) applyJump();
+    else nav("c=" + id);
+  }
+  function applyJump() {
+    const j = jump;
+    if (!j || current?.id !== j.id) return;
+    jump = null;
+    let switched = false, blocked = false;
+    for (const step of j.path) {
+      const m = current.messages.find((x) => x.id === step.id);
+      if (!m || (m.n || 1) === step.n) continue;
+      if (chatBusy(current)) { blocked = true; break; }
+      if (m.role === "user") switchUserVersion(m, step.n); else switchVersion(m, step.n);
+      switched = (m.n || 1) === step.n || switched;
+    }
+    const node = j.msg && [...els.messages.children].find((n) => n.dataset.id === j.msg);
+    if (node) {
+      node.scrollIntoView({ block: "center" });
+      node.classList.add("jump-hit");
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+      setTimeout(() => node.classList.remove("jump-hit"), 2400);
+    }
+    if (blocked) toast("That part is in an earlier version of this chat. Switch with the arrows once Frith finishes replying.");
+    else if (switched) toast("Showing the earlier version of this chat where that came up.");
   }
 
   // An open chat belongs to one profile: the sidebar switches to it, so the list shows its neighbours.
@@ -734,6 +769,12 @@
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
         const what = st.summary || st.args?.text || "";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
+      } else if (st.name === "search_chat") {
+        ico = icon.search;
+        const reading = !!st.args?.chat_id;
+        label.textContent = st.running ? (reading ? "Reading an earlier chat…" : "Looking through earlier chats…")
+          : st.ok === false ? (reading ? "Couldn't open that earlier chat" : "Couldn't look through earlier chats")
+          : reading ? "Read an earlier chat" : "Looked through earlier chats";
       } else if (IMAGE_LABELS[st.name]) {
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
@@ -757,7 +798,19 @@
       d.append(sum);
       const extra = window.Connectors?.isStep(st.name) ? window.Connectors.stepBody(st, m) : null;
       if (extra) { d.append(extra); if (st.approval) { d.open = true; d._auto = true; } }   // opened for the question only
-      if (st.sources?.length) {
+      if (st.name === "search_chat" && st.chats?.length) {
+        // each chat it found or read, as a link that opens it (at the message, in the right version)
+        const ul = el("ul", "sources chat-hits");
+        for (const c of st.chats) {
+          const li = el("li");
+          const a = el("a", null, c.title || "Untitled chat");
+          a.href = "#c=" + encodeURIComponent(c.id);
+          a.onclick = (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); openChatAt(c.id, c.msg, c.path); };
+          li.append(a, el("span", null, c.path?.length ? `${c.date} · an earlier version` : c.date || ""));
+          ul.append(li);
+        }
+        d.append(ul);
+      } else if (st.sources?.length) {
         const ul = el("ul", "sources");
         for (const src of st.sources) {
           const li = el("li");

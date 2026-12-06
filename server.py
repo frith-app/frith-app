@@ -541,27 +541,11 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     return out, has_docs
 
 
-def _branch_lists(messages):
-    """The chat's message lists: `messages` (the path on screen), then the tails kept with each
-    earlier version of an edited user message (m["alts"][k]["tail"]), at any depth. Iterative,
-    so a deeply branched chat can't hit the recursion limit; anything malformed is skipped."""
-    todo = [messages]
-    while todo:
-        lst = todo.pop()
-        if not isinstance(lst, list):
-            continue
-        yield lst
-        for m in lst:
-            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("alts"), list):
-                todo.extend(a["tail"] for a in m["alts"] if isinstance(a, dict) and isinstance(a.get("tail"), list))
-
-
-def iter_messages(messages):
-    """Every message in a chat, including those in the hidden tails of earlier branches."""
-    for lst in _branch_lists(messages):
-        for m in lst:
-            if isinstance(m, dict):
-                yield m
+# The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
+# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
+# the search index walks the same branches.
+_branch_lists = store.branch_lists
+iter_messages = store.iter_messages   # every message, including those in hidden branch tails
 
 
 def find_message(messages, msg_id, role=None):
@@ -590,6 +574,10 @@ def protect_replies(owner, doc, keep_streaming=None):
     doc.pop("ctx", None)
     if cur and isinstance(cur.get("ctx"), dict):
         doc["ctx"] = cur["ctx"]
+    # so is the one-line gist written with the title (searched by search_chat)
+    doc.pop("gist", None)
+    if cur and isinstance(cur.get("gist"), str):
+        doc["gist"] = cur["gist"]
     return doc
 
 
@@ -677,33 +665,56 @@ def record_usage(account, source, reply, ref=None):
         TELE.usage(account, source, MODEL_ID, *tok, ref=ref)
 
 
+TITLE_PROMPT = ("You name chat conversations and sum them up. Reply with exactly two lines and nothing else:\n"
+                "Title: a title of 2 to 6 words in the language of the conversation, no quotes, no emoji, "
+                "no full stop\n"
+                "Gist: one sentence of at most 25 words, in the same language, saying what the user wanted "
+                "and what came of it")
+
+
+def parse_title(raw):
+    """(title, gist) from the model's two lines. A reply without the labels is taken as a bare title."""
+    raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
+    clean = lambda s, n: s.strip().strip('"“”\'*#').strip()[:n]  # noqa: E731
+    title = gist = ""
+    for line in raw.splitlines():
+        m = re.match(r"^\W*(title|gist)\W*[:：]\s*(.*)$", line.strip(), re.I)
+        if m and m.group(1).lower() == "title" and not title:
+            title = clean(m.group(2), 80)
+        elif m and m.group(1).lower() == "gist" and not gist:
+            gist = clean(m.group(2), 300)
+    if not title and raw and not re.match(r"^\W*gist\W*[:：]", raw, re.I):
+        title = clean(raw.splitlines()[0], 80)
+    return title or None, gist or None
+
+
 def make_title(chat, account=None):
-    """A short title for a new chat, written by the model (no thinking, a few tokens)."""
+    """A short title for a new chat and a one-line gist of it, written by the model in one call (no
+    thinking, a few dozen tokens) once the first reply is in. Returns (title, gist); either may be None."""
     first = next((m for m in chat["messages"] if m.get("role") == "user"), None)
     if not first:
-        return None
+        return None, None
     text = (first.get("text") or "").strip()[:1500]
     names = ", ".join(str(f.get("name")) for f in first.get("files") or [])
     if names:
         text += f"\n(attached: {names})"
     if not text:
-        return None
+        return None, None
+    reply = next((m.get("content") for m in chat["messages"] if m.get("role") == "assistant"
+                  and isinstance(m.get("content"), str) and m["content"].strip()), "")
+    convo = f"User:\n{text}" + (f"\n\nAssistant:\n{reply.strip()[:1200]}" if reply else "")
     try:
         st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.3, "reasoning_effort": "off",
+            "model": MODEL_ID, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
             "messages": [
-                {"role": "system", "content": "You write titles for chat conversations. Reply with a title of "
-                                              "2 to 6 words in the language of the message. No quotes, no "
-                                              "emoji, no full stop."},
-                {"role": "user", "content": f"Title for a conversation that starts with:\n\n{text}"}]},
+                {"role": "system", "content": TITLE_PROMPT},
+                {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
             timeout=60)
-        title = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
         record_usage(account, "title", r)
     except Exception:
-        return None
-    title = re.sub(r"<think>.*?</think>", "", title, flags=re.S).strip().strip('"“”\'*#').strip()
-    title = title.splitlines()[0][:80] if title else ""
-    return title or None
+        return None, None
+    return parse_title(raw)
 
 
 def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
@@ -879,7 +890,8 @@ class Job:
                     elif name == "read_file":
                         text, ui = self._read_file(args)
                     elif name in profiles.TOOL_NAMES and memory:
-                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args)
+                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
+                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account))
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
@@ -970,17 +982,23 @@ class Job:
         NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
 
     def _store_title(self, chat):
-        """Names a new chat once its first reply is written (after, so it never delays the reply)."""
-        title = make_title(chat, self.account)
-        if not title:
+        """Names a new chat, and notes its gist for search_chat, once its first reply is written (after,
+        so it never delays the reply). The same model call writes both."""
+        stored = STORE.get_chat(self.account, self.chat_id) if self.chat_id else None
+        title, gist = make_title(stored or chat, self.account)
+        if not title and not gist:
             return
 
         def apply(doc):
-            if not doc.get("autoTitle"):
-                return False
-            doc["title"] = title
-            doc.pop("autoTitle", None)
-            return True
+            changed = False
+            if title and doc.get("autoTitle"):   # not if the user renamed it meanwhile
+                doc["title"] = title
+                doc.pop("autoTitle", None)
+                changed = True
+            if gist and not doc.get("gist"):
+                doc["gist"] = gist
+                changed = True
+            return changed
         try:
             STORE.update_chat(self.account, self.chat_id, apply)
         except Exception as e:
@@ -1858,6 +1876,8 @@ if __name__ == "__main__":
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",
         "steps": jobs[0].params.get("steps")})
     threading.Thread(target=janitor, daemon=True, name="janitor").start()
+    # chats saved before search_chat existed: indexed in the background, a batch at a time
+    threading.Thread(target=STORE.backfill_index, daemon=True, name="chat-index").start()
     try:   # accounts taken out of api_users lose their keys at the next start
         for gone in API_KEYS.prune(has_own_api_key):
             print(f"api key revoked: {gone} is no longer in api_users", flush=True)

@@ -49,7 +49,7 @@
 @container (max-width: 30rem) {
   .code-session-path { display: none; }
   .code-session-branch { flex-shrink: 1; }
-  .code-session-agent { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .code-session-agent { display: inline-block; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 .code-session-state { flex: none; display: flex; align-items: center; gap: var(--s2); }
 .code-session-busy {

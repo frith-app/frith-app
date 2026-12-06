@@ -1,0 +1,39 @@
+/* Resizable sidebar and side panel (resize.js). Desktop only: two separators sit in the gutters beside the
+   drawer and the panel and are positioned by script over the live tile rects. The hit area is wider than the
+   6px gutter; the indicator is a short rounded line on the black ground. Widths are the --drawer / --panel
+   custom properties, which resize.js sets inline on .shell. */
+
+.rz {
+  position: absolute; z-index: 30;               /* above the tiles, below scrims (39+), menus and toasts */
+  top: 0; left: 0; width: 10px; height: 0;       /* geometry is set by script */
+  padding: 0; margin: 0; border: 0; background: none;
+  cursor: col-resize; touch-action: none;
+  -webkit-app-region: no-drag; app-region: no-drag;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.rz[hidden] { display: none; }
+.rz::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 3px; height: 2.5rem; margin: -1.25rem 0 0 -1.5px; border-radius: 999px;
+  background: var(--on-ground-muted); opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+@media (hover: hover) { .rz:hover::after { opacity: .55; } }
+.rz:focus-visible::after, .rz.dragging::after { background: var(--accent-on-ground); opacity: 1; }
+/* a click leaves no ring behind (the keyboard keeps its indicator) */
+.by-pointer .rz:focus-visible:not(.dragging)::after { background: var(--on-ground-muted); opacity: 0; }
+@media (hover: hover) { .by-pointer .rz:focus-visible:not(.dragging):hover::after { opacity: .55; } }
+
+/* while dragging: the whole document shows the resize cursor, nothing selects, nothing animates, and
+   frames / the work area cannot steal the pointer */
+html.resizing, html.resizing * { cursor: col-resize !important; }
+html.resizing { user-select: none; -webkit-user-select: none; }
+html.resizing .shell, html.resizing .shell *, html.rz-instant .shell, html.rz-instant .shell * { transition: none !important; }
+html.resizing .main, html.resizing iframe, html.resizing webview { pointer-events: none; }
+html.resizing .rz { pointer-events: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rz::after { transition: opacity var(--dur-1) var(--ease); }
+}
+@media (max-width: 860px) { .rz { display: none; } }

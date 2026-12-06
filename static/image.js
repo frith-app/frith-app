@@ -62,6 +62,8 @@
 
   // ---------------------------------------------------------------- state
   let cfg = null;            // /api/image/config
+  let pickedSize = false;    // the user changed the shape since the last picture: the stage previews it
+  function sizePicked() { pickedSize = true; renderStage(); }
   let s = null;              // the user's image settings (synced as settings.image)
   let snap = { jobs: [], downloads: [], avg_step_s: 3.8 };
   let tab = "create";
@@ -69,6 +71,7 @@
   let viewing = null;        // gallery item shown in the lightbox
   let lastStage = null;      // job shown on the stage
   let started = false;
+  let ctl = {};              // the Create view's nodes (stage, queue, controls, fields), rebuilt by buildCreate
 
   const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed", "model", "per_model"];
   const PER_MODEL = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "loras"];
@@ -116,17 +119,74 @@
 
   // ---------------------------------------------------------------- layout
   root.innerHTML = "";
-  // the section switch sits on the ground, a sibling of the mode switcher in the top strip
+  // the section switch sits on the ground, first in the view: under the strip, in the centre column
   const tabs = h("nav", { class: "img-tabs segmented on-ground", "aria-label": "Image sections" },
     ["create", "gallery", "loras"].map((t) => h("button", { type: "button", "data-tab": t, onclick: () => go(t) },
       { create: "Create", gallery: "Gallery", loras: "LoRAs" }[t])));
   const barMeta = h("p", { class: "img-bar-meta", hidden: true });
+  const barHint = h("p", { class: "img-bar-hint", hidden: true });   // Create: the model-load note, right-aligned
   const createEl = h("div", { class: "img-create", "data-panel": "create" });
   const galleryEl = h("div", { class: "img-gallery", "data-panel": "gallery", hidden: true });
   const lorasEl = h("div", { class: "img-loras", "data-panel": "loras", hidden: true });
   const lightbox = h("div", { class: "img-lightbox", hidden: true, role: "dialog", "aria-modal": "true", "aria-label": "Image" });
-  root.append(h("div", { class: "img-shell" }, h("div", { class: "img-bar" }, tabs, barMeta), createEl, galleryEl, lorasEl), lightbox);
+  const bar = h("div", { class: "img-bar" }, tabs, barMeta, barHint);
+  const shell = h("div", { class: "img-shell" }, bar, createEl, galleryEl, lorasEl);
+  root.append(shell, lightbox);
   createEl.append(h("p", { class: "img-loading", text: "Loading image settings…" }));
+  document.body.dataset.imgSection = tab;   // the shell reads it before Image mode has loaded anything
+
+  // ---------------------------------------------------------------- docking (wide screens)
+  // On a wide screen Image mode uses the shell's slots like Chat and Code: the queue in the sidebar
+  // (#drawerImage, in every section) and, in Create, the prompt, settings and Generate in the right panel (the
+  // "image" side-panel provider below), leaving the stage alone in the middle. The section switch (.img-bar)
+  // never moves: it is the first row of the view, under the strip. The same nodes move there and back (never
+  // rebuilt), so references, handlers and live progress keep working. On a phone, and whenever a slot is
+  // missing, they stay in the view: switch row, then the stage, queue, controls.
+  const wide = matchMedia("(min-width: 861px)");
+  let panelBody = null;                       // the side panel's container for Image, once it has mounted
+  const panelNote = h("p", { class: "img-loading img-pane-note", text: "Loading image settings…" });
+  const DOCK_SECTIONS = ["create"];           // sections whose controls live in the panel (the queue is docked in all of them)
+  const byId = (id) => document.getElementById(id);
+
+  function place() {
+    const drawer = byId("drawerImage");
+    const queueDocked = wide.matches && !!drawer;                                          // every section
+    const ctlDocked = queueDocked && DOCK_SECTIONS.includes(tab) && !!panelBody;           // Create only
+    const q = ctl.queue, c = ctl.controls;
+    // a move drops focus: put it back
+    const had = document.activeElement;
+    const keep = had && had !== document.body && (q?.contains(had) || c?.contains(had)) ? had : null;
+    if (queueDocked) { if (q && q.parentNode !== drawer) drawer.append(q); }
+    else if (q && q.parentNode !== createEl) createEl.append(q);
+    if (ctlDocked) { if (c && c.parentNode !== panelBody) panelBody.prepend(c); }
+    else if (c && c.parentNode !== createEl) createEl.prepend(c);   // the original order inside Create: controls, stage, queue
+    // .is-docked = the stacked fallback is off: the controls are in the panel and the queue in the sidebar
+    createEl.classList.toggle("is-docked", queueDocked && ctlDocked);
+    panelNote.hidden = !!c || !!panelNote.dataset.failed;
+    if (keep && document.activeElement !== keep && keep.isConnected) keep.focus({ preventScroll: true });
+  }
+  wide.addEventListener("change", place);
+
+  const panelProvider = {
+    title: "Image settings",
+    mount(el) {
+      panelBody = el;
+      el.classList.add("img-pane");
+      el.append(panelNote);
+      place();
+    },
+    show() { place(); },
+    hide() {},   // the nodes stay where they are: the shell hides and cross-fades their containers
+  };
+  let panelRegistered = false;
+  function registerPanel() {
+    if (panelRegistered || !window.SidePanel?.register) return;
+    panelRegistered = true;
+    window.SidePanel.register("image", panelProvider);
+  }
+  registerPanel();
+  document.addEventListener("DOMContentLoaded", registerPanel, { once: true });
+  addEventListener("load", registerPanel, { once: true });
 
   function go(t, sub) { nav("image" + (t === "create" ? "" : "/" + t) + (sub ? "/" + sub : "")); }
 
@@ -145,6 +205,11 @@
     for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.tab === t));
     createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras";
     barMeta.hidden = t !== "gallery";
+    barHint.hidden = t !== "create";
+    // the shell shows the Create panel (and the queue in the sidebar) by this
+    document.body.dataset.imgSection = t;
+    window.dispatchEvent(new CustomEvent("imagesection", { detail: { section: t } }));
+    place();
     if (t === "gallery") { if (gallery.loaded) renderGallery(); else loadGallery(true); }   // images may have finished while away
     if (t === "loras") renderLoras();
   }
@@ -153,10 +218,12 @@
   async function start() {
     if (started) return;
     started = true;
+    delete panelNote.dataset.failed; panelNote.hidden = !!ctl.controls;
     try {
       cfg = await api("GET", "/api/image/config");
     } catch (e) {
       started = false;
+      panelNote.dataset.failed = "1"; panelNote.hidden = true;   // the stage area says what went wrong
       createEl.innerHTML = "";
       createEl.append(h("div", { class: "img-empty img-failed" }, h("h2", { class: "title", text: "Image mode couldn't load" }), h("p", { text: e.message }),
         h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Try again")));
@@ -175,7 +242,7 @@
   if (location.hash.startsWith("#image") || document.body.dataset.mode === "image") start();
   window.Api?.onSettings?.((st) => {
     // another device changed the image settings: take them unless the user is typing here
-    if (!cfg || !s || !st?.image || document.activeElement?.closest?.("#view-image")) return;
+    if (!cfg || !s || !st?.image || document.activeElement?.closest?.("#view-image, .img-controls")) return;
     const before = JSON.stringify(s), model = s.model;
     Object.assign(s, st.image);
     if (!cfg.models?.some((m) => m.id === s.model)) s.model = model;
@@ -184,8 +251,9 @@
   });
 
   // ---------------------------------------------------------------- Create
-  let ctl = {};
   function buildCreate() {
+    const scroller = panelBody?.closest(".sp-body"), scrolled = scroller?.scrollTop || 0;
+    ctl.queue?.remove(); ctl.controls?.remove();   // they may be in the sidebar and the panel
     createEl.innerHTML = "";
     ctl = {};
     const m = mdl();
@@ -210,9 +278,11 @@
     ctl.stage = stage;
 
     // prompt
-    const prompt = h("textarea", { class: "img-prompt", rows: 5, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
+    const prompt = h("textarea", { class: "img-prompt", rows: 2, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
       placeholder: natural ? "Describe the image you want to generate"
         : "1girl, café window, afternoon light, coffee cup, book" });
+    // the prompt sits on the drafting table, right under the preview window
+    stage.insertBefore(h("div", { class: "stage-prompt" }, prompt), stage.querySelector(".stage-meta"));
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
     prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
@@ -233,11 +303,11 @@
     const maxSide = Math.max(...m.sizes.map(([, w, hh]) => Math.max(w, hh)));
     const sizeChips = h("div", { class: "shapes", role: "group", "aria-label": "Shape" },
       m.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "shape-opt", "data-w": w, "data-h": hh, "data-name": name,
-        title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
+        title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); sizePicked(); } },
         h("span", { class: "shape-box", "aria-hidden": "true" },
           h("span", { class: "shape", style: `width:${(100 * w / maxSide).toFixed(1)}%;height:${(100 * hh / maxSide).toFixed(1)}%` })))));
-    const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => (s.width = v));
-    const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
+    const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => { s.width = v; sizePicked(); });
+    const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => { s.height = v; sizePicked(); });
     const steps = slider("Steps", 1, m.max_steps || 60, 1, () => s.steps, (v) => (s.steps = v));
     const cfgS = slider("CFG", 1, m.max_cfg || 15, 0.5, () => s.cfg, (v) => { s.cfg = v; ctl.negWrap && ctl.negWrap.classList.toggle("dim", m.negative_needs_cfg && v <= 1); });
     const sampler = selectEl("Sampler", m.samplers || cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
@@ -252,20 +322,34 @@
         h("label", { class: "seed-fix" }, h("span", { text: "Fixed" }), seedFix)),
       h("div", { class: "seed-line" }, seedIn,
         iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); })));
-    const neg = h("textarea", { class: "img-neg input", rows: 3, "aria-label": "Negative prompt", spellcheck: "false",
+    const neg = h("textarea", { class: "img-prompt img-neg", rows: 2, hidden: true, "aria-label": "Negative prompt", spellcheck: "false",
       placeholder: "What to keep out of the picture" });
     neg.value = s.negative || "";
     neg.addEventListener("input", () => { s.negative = neg.value; save(); syncNegSum(); });
+    neg.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
     const qt = toggle("Add quality tags", `Appends “${cfg.quality_tags}”`, () => s.quality_tags, (v) => (s.quality_tags = v));
     const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v), "sfw-row");
     const reset = h("button", { type: "button", class: "link", onclick: () => {
       Object.assign(s, pick(m.defaults, PER_MODEL.filter((k) => k !== "loras")), { fixedSeed: false }); save(); syncControls(); toast(`Settings reset to ${m.name}’s defaults.`);
     } }, "Reset to defaults");
-    // the negative prompt: a secondary field under the prompt, closed until needed
-    const negWrap = section("neg", "Negative prompt", false, neg,
-      m.negative_needs_cfg ? h("p", { class: "field-hint", text: "Used only when CFG is above 1." }) : null);
-    negWrap.classList.add("neg-field");
-    ctl.negWrap = negWrap; ctl.negSum = negWrap.querySelector(".sum");
+    // the negative prompt shares the prompt box under the preview: a Prompt / Negative switch picks the field
+    const negNote = m.negative_needs_cfg ? "Used only when CFG is above 1." : "";
+    const promptWrap = prompt.parentNode;
+    const tabBtn = (key, label) => h("button", { type: "button", role: "tab", "data-k": key, text: label, onclick: () => showField(key) });
+    const pTab = tabBtn("pos", "Prompt"), nTab = tabBtn("neg", "Negative");
+    const hint = h("span", { class: "pm-hint" });
+    const showField = (k) => {
+      const isNeg = k === "neg";
+      prompt.hidden = isNeg; neg.hidden = !isNeg;
+      pTab.setAttribute("aria-selected", String(!isNeg)); nTab.setAttribute("aria-selected", String(isNeg));
+      hint.textContent = isNeg ? negNote : "";
+      (isNeg ? neg : prompt).focus({ preventScroll: true });
+    };
+    pTab.setAttribute("aria-selected", "true"); nTab.setAttribute("aria-selected", "false");
+    promptWrap.prepend(h("div", { class: "pm-head" }, h("div", { class: "pm-tabs", role: "tablist", "aria-label": "Prompt field" }, pTab, nTab), hint));
+    promptWrap.append(neg);
+    const negWrap = promptWrap;   // .dim on it fades the negative field while CFG is 1
+    ctl.negWrap = negWrap; ctl.negTab = nTab;
     const shapeName = h("span", { class: "fld-val" });
     ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS; ctl.shapeName = shapeName;
     ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
@@ -294,7 +378,7 @@
       save(); renderActiveLoras();
     });
     const loras = section("loras", "LoRAs", true, loraList,
-      h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Get more")));
+      h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Browse LoRAs")));
     ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
 
     // the model: a row that opens the list of installed models (just the row when there's only one)
@@ -332,16 +416,18 @@
     // the controls tile: prompt first, settings under it, Generate pinned to its foot
     const controls = h("section", { class: "img-controls", "aria-label": "Prompt and settings" },
       h("div", { class: "ctl-body" },
-        h("div", { class: "ctl-prompt" }, prompt),
-        negWrap, model, settings, loras),
+        model, settings, loras),
       h("div", { class: "ctl-foot" },
         h("div", { class: "gen-row" }, h("span", { class: "count-wrap" }, countBtn), genBtn),
         eta));
+    ctl.controls = controls;
     createEl.append(controls, stage, queue);
+    place();
     syncControls();
     renderActiveLoras();
     renderQueue();
     renderStage();
+    if (scroller && scrolled) scroller.scrollTop = scrolled;
   }
 
   const samplerName = (v) => ({ euler: "Euler", euler_ancestral: "Euler a", dpmpp_2m: "DPM++ 2M", dpmpp_2m_sde: "DPM++ 2M SDE",
@@ -390,10 +476,7 @@
   }
 
   function syncNegSum() {
-    if (!ctl.negSum) return;
-    const t = (s.negative || "").trim();
-    ctl.negSum.textContent = t || "None";
-    ctl.negSum.title = t;
+    ctl.negTab?.classList.toggle("has", !!(s.negative || "").trim());
   }
 
   function syncControls() {
@@ -565,7 +648,8 @@
     if (!ctl.stage) return;
     const running = snap.jobs.find((j) => j.status === "running");
     const recent = [...snap.jobs].reverse().find((j) => j.status === "done" && j.image);
-    const j = running || (lastStage && snap.jobs.find((x) => x.id === lastStage.id && x.status !== "queued")) || recent;
+    if (running || snap.jobs.some((x) => x.status === "queued")) pickedSize = false;
+    const j = pickedSize ? null : running || (lastStage && snap.jobs.find((x) => x.id === lastStage.id && x.status !== "queued")) || recent;
     const img = $(".stage-img", ctl.stage), empty = $(".stage-empty", ctl.stage), bar = $(".stage-bar span", ctl.stage);
     const status = $(".stage-status", ctl.stage), actions = $(".stage-actions", ctl.stage);
     const frame = $(".stage-frame", ctl.stage);
@@ -578,12 +662,14 @@
     if (!j) {
       img.hidden = true; empty.hidden = false; bar.style.width = "0"; frame.classList.remove("live");
       frame.style.aspectRatio = `${s.width} / ${s.height}`; frame.style.setProperty("--fr", s.width / s.height);
-      say(snap.loaded === false && cfg.online !== false ? "The model loads when you generate (about 10 s the first time)." : "");
+      say("");
+      barHint.textContent = snap.loaded === false && cfg.online !== false ? "The model loads when you generate (about 10 s the first time)." : "";
       status.classList.remove("error");
       actions.innerHTML = ""; lastStage = null;
       return;
     }
     frame.style.aspectRatio = `${j.width} / ${j.height}`; frame.style.setProperty("--fr", j.width / j.height);
+    barHint.textContent = "";
     const changedJob = lastStage?.id !== j.id;
     lastStage = j;
     empty.hidden = !!(j.preview_n || j.image) ? true : false;
@@ -835,18 +921,18 @@
   function renderLoras() {
     if (!cfg) return;
     lorasEl.innerHTML = "";
-    const src = h("input", { type: "text", class: "input civ-src", placeholder: "civitai.com/models/… link or model id", "aria-label": "Civitai link or model id" });
-    const addBtn = h("button", { type: "submit", class: "btn primary" }, "Add LoRA");
+    const src = h("input", { type: "text", class: "input civ-src", placeholder: "Paste a civitai.com link or model ID", "aria-label": "Civitai link or model ID" });
+    const addBtn = h("button", { type: "submit", class: "btn primary" }, "Download");
     const addForm = h("form", { class: "civ-add", onsubmit: async (e) => {
       e.preventDefault();
       const v = src.value.trim(); if (!v) return;
       addBtn.disabled = true;
-      try { const d = await api("POST", "/api/image/loras", { source: v }); src.value = ""; if (d.already) { toast(d.had ? `${d.title} is already in your list.` : `${d.title} added.`); await refreshLoras(); } }
+      try { const d = await api("POST", "/api/image/loras", { source: v }); src.value = ""; if (d.already) { toast(d.had ? `${d.title} is already installed.` : `${d.title} added to your LoRAs.`); await refreshLoras(); } }
       catch (err) { toast(err.message, { error: true }); }
       addBtn.disabled = false;
     } }, src, addBtn);
-    const q = h("input", { type: "search", class: "input", placeholder: "Search Civitai for a character, style, or concept", "aria-label": "Search Civitai", value: civ.q });
-    const nsfw = h("label", { class: "civ-nsfw" }, h("input", { type: "checkbox", class: "switch", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
+    const q = h("input", { type: "search", class: "input", placeholder: "Or search Civitai for a character, style, or look", "aria-label": "Search Civitai", value: civ.q });
+    const nsfw = h("label", { class: "civ-nsfw" }, h("input", { type: "checkbox", class: "switch", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW results");
     const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, h("button", { type: "submit", class: "btn" }, "Search"), nsfw);
     const installed = h("ul", { class: "lora-installed" });
     const fam = mdl().lora_family, famLabel = mdl().lora_label || "";
@@ -861,26 +947,26 @@
           h("p", { class: "li-meta", text: [l.base_model, fmtSize(l.size)].filter(Boolean).join(" · ") }),
           l.trigger_words.length
             ? h("p", { class: "li-trigs" }, l.trigger_words.slice(0, 5).map((t) => h("span", { class: "tag", text: t })))
-            : h("p", { class: "li-meta", text: "No trigger words" })),
+            : h("p", { class: "li-meta", text: "No trigger words listed" })),
         h("div", { class: "li-actions" },
           fits ? h("button", { type: "button", class: "btn small", disabled: inUse || null, onclick: () => {
-            s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`${l.title} added to your settings.`);
-          } }, inUse ? "In use" : "Use")
-            : h("span", { class: "for-other", text: `For ${forLabel}` }),
+            s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`Now using ${l.title}.`);
+          } }, inUse ? "In use" : "Use it")
+            : h("span", { class: "for-other", text: `Made for ${forLabel}` }),
           iconBtn(ICON.trash, `Remove ${l.title}`, async () => {
-            if (!await Dialog.confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`, { ok: "Remove", danger: true })) return;
+            if (!await Dialog.confirm(`Remove “${l.title}”? You can download it again from Civitai later.`, { ok: "Remove", danger: true })) return;
             try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
             catch (e) { toast(e.message, { error: true }); }
           }))));
     }
     lorasEl.append(h("div", { class: "loras-page" },
       h("section", { class: "lora-sec" },
-        h("h2", { class: "title" }, "Add from Civitai"),
-        h("p", { class: "lora-lead", text: `Paste a Civitai link or model ID, or search for ${famLabel || "SDXL"} LoRAs compatible with ${mdl().name}. Downloads are checksum-verified.` + (cfg.civitai_key ? "" : " Some downloads require a Civitai API key (add one in Settings).") }),
+        h("h2", { class: "title" }, "Find a LoRA"),
+        h("p", { class: "lora-lead", text: `A LoRA is a small add-on that gives ${mdl().name} a particular style, character, or look. Search Civitai for ${famLabel || "compatible"} LoRAs, or paste a link to one.` + (cfg.civitai_key ? "" : " Some files need a Civitai API key; add one in Settings.") }),
         addForm, h("div", { class: "downloads", "aria-live": "polite" }), searchForm, h("div", { class: "civ-results" })),
       h("section", { class: "lora-sec" },
-        h("h2", { class: "title" }, "Installed ", h("span", { class: "dim", text: String(cfg.loras.length) })),
-        cfg.loras.length ? installed : h("p", { class: "lora-lead", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." }))));
+        h("h2", { class: "title" }, "Your LoRAs ", h("span", { class: "dim", text: String(cfg.loras.length) })),
+        cfg.loras.length ? installed : h("p", { class: "lora-lead", text: "No LoRAs yet. Download one above to change the style or draw a specific character." }))));
     renderDownloads();
     renderCivitai();
   }
@@ -925,7 +1011,7 @@
     box.innerHTML = "";
     if (civ.loading) { box.append(h("p", { class: "civ-note" }, h("span", { class: "live-text", text: "Searching Civitai…" }))); return; }
     if (!civ.items) return;
-    if (!civ.items.length) { box.append(h("p", { class: "civ-note", text: `No ${mdl().lora_label || "compatible"} LoRAs found for “${civ.q}”.` })); return; }
+    if (!civ.items.length) { box.append(h("p", { class: "civ-note", text: `No ${mdl().lora_label || "compatible"} LoRAs match “${civ.q}”. Try a shorter or different search.` })); return; }
     const installed = new Set(cfg.loras.map((l) => l.url));
     for (const r of civ.items) {
       const img = r.thumb ? h("img", { src: `/api/image/civitai/thumb?u=${encodeURIComponent(r.thumb)}`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" });
@@ -941,7 +1027,7 @@
           h("button", { type: "button", class: "btn small" + (have ? "" : " primary"), disabled: have || null, onclick: async (e) => {
             e.target.disabled = true;
             try { await api("POST", "/api/image/loras", { source: r.url }); } catch (err) { toast(err.message, { error: true }); e.target.disabled = false; }
-          } }, have ? "Installed" : "Add"))));
+          } }, have ? "Installed" : "Download"))));
     }
     renderDownloads();
   }

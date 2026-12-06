@@ -1,6 +1,10 @@
 /* Image mode: a studio of tiles on the black ground.
-   Create  = [queue tile (drawer width) | stage tile (always dark) | controls tile], Gallery = pictures
-   straight on the ground, LoRAs = one tile, the lightbox = black with an info tile. Built on frith.css
+   Create  = the stage tile (always dark) in the middle; on a wide screen the queue lives in the sidebar
+   (#drawerImage, in every section) and the prompt, settings and Generate in the right panel (the "image"
+   side-panel provider); image.js moves those nodes there and back. The section switch (.img-bar) is the first
+   row of the centre column, under the strip, lined up with the mode switch above it. On a phone (and when a
+   slot is missing) they stay in the view: stage, queue, controls stacked.
+   Gallery = pictures straight on the ground, LoRAs = one tile, the lightbox = black with an info tile. Built on frith.css
    tokens and its shared components (.btn, .chip, .tag, .input, .switch, .icon-btn, .door, .live-text);
    nothing here redefines them. Chat's image steps (.img-step, .qstep, .tag-step) are at the end. */
 
@@ -11,19 +15,30 @@
 
 /* ------------------------------------------------ the section switch, on the ground */
 .img-bar { flex: none; display: flex; align-items: center; gap: var(--s4); min-height: 2.25rem; }
-/* the shared .segmented.on-ground (lines up directly beneath the mode switcher in the top strip) */
+/* the shared .segmented.on-ground */
 .img-tabs { flex: none; align-self: center; }
+.img-bar-meta { margin: 0 0 0 auto; padding-right: var(--s2); font-weight: 500; color: var(--on-ground-muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.img-bar-hint { margin: 0; padding: 0 var(--s2); font-weight: 500; color: var(--on-ground-muted); font-size: var(--t-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.img-bar-hint:empty { display: none; }
+/* wide: the row under the strip in the centre column. The pill is left-aligned and 2rem tall like the mode pills
+   above it, and starts at the same x as the strip's sidebar button: --sbtn-inset (sidepanel.css; desktop.css adds
+   the traffic lights) is how far that button sits right of the centre column's left edge, which is 0 on the web,
+   so the pill is flush with the tile below. That tile follows one gutter lower (.img-shell's gap). */
 @media (min-width: 861px) {
-  .img-tabs { margin-left: calc(var(--drawer) + var(--gap)); }
+  .img-bar { min-height: 0; justify-content: flex-start; gap: var(--s3); min-width: 0; margin-left: var(--sbtn-inset, 0px); }
+  html[data-sp-anim] .img-bar { transition: margin-left var(--dur-3) var(--ease); }
+  .img-tabs { align-self: flex-start; margin: 0; padding: 2px; flex-wrap: nowrap; }
+  .img-tabs button { min-height: 0; height: calc(2rem - 4px); padding: 0 .85rem; line-height: 1; font-size: var(--t-sm); }
+  .img-bar-meta { margin: 0; padding: 0; min-width: 0; max-width: 20rem; }
+  .img-bar-hint { padding: 0; }
 }
-.img-bar-meta { margin: 0 0 0 auto; padding-right: var(--s2); color: var(--on-ground-muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* a text action inside a tile */
-#view-image .link {
+:is(#view-image, .img-controls) .link {
   border: 0; background: none; padding: .35rem 0; border-radius: var(--r-sm);
   color: var(--accent-text); font: 500 var(--t-sm)/1.2 var(--font); text-align: left; cursor: pointer;
 }
-#view-image .link:hover { text-decoration: underline; text-underline-offset: .2em; }
+:is(#view-image, .img-controls) .link:hover { text-decoration: underline; text-underline-offset: .2em; }
 
 /* loading and load failure, on the ground */
 .img-loading { margin: 0; padding: var(--s4) var(--s1); color: var(--on-ground-muted); font-size: var(--t-sm); }
@@ -31,40 +46,42 @@
 .img-failed p { margin: 0 0 var(--s2); color: var(--on-ground-muted); }
 
 /* numbers that tick or line up */
-#view-image input.num { font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
-#view-image input.num::-webkit-inner-spin-button, #view-image input.num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+:is(#view-image, .img-controls) input.num { font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
+:is(#view-image, .img-controls) input.num::-webkit-inner-spin-button, :is(#view-image, .img-controls) input.num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 /* compact inputs inside the controls */
-#view-image .input { min-height: 2.25rem; padding: .4rem .7rem; }
-#view-image select.input { width: 100%; min-width: 0; }
+:is(#view-image, .img-controls) .input { min-height: 2.25rem; padding: .4rem .7rem; }
+:is(#view-image, .img-controls) select.input { width: 100%; min-width: 0; }
 
 /* sliders: a thin track, an ink thumb */
-#view-image input[type="range"] {
+:is(#view-image, .img-controls) input[type="range"] {
   -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; height: 1.5rem; margin: 0;
   background: transparent; cursor: pointer;
 }
-#view-image input[type="range"]::-webkit-slider-runnable-track { height: 2px; border-radius: 2px; background: var(--fill-3); }
-#view-image input[type="range"]::-webkit-slider-thumb {
+:is(#view-image, .img-controls) input[type="range"]::-webkit-slider-runnable-track { height: 2px; border-radius: 2px; background: var(--fill-3); }
+:is(#view-image, .img-controls) input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; width: .875rem; height: .875rem; margin-top: calc(1px - .4375rem);
   border: 0; border-radius: 50%; background: var(--ink);
   transition: transform var(--dur-1) var(--ease);
 }
-#view-image input[type="range"]::-moz-range-track { height: 2px; border-radius: 2px; background: var(--fill-3); }
-#view-image input[type="range"]::-moz-range-thumb { width: .875rem; height: .875rem; border: 0; border-radius: 50%; background: var(--ink); }
-#view-image input[type="range"]:hover::-webkit-slider-thumb, #view-image input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
-#view-image input[type="range"]:focus-visible { outline: none; }
-#view-image input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--tile), 0 0 0 4px var(--accent); }
-#view-image input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--tile), 0 0 0 4px var(--accent); }
+:is(#view-image, .img-controls) input[type="range"]::-moz-range-track { height: 2px; border-radius: 2px; background: var(--fill-3); }
+:is(#view-image, .img-controls) input[type="range"]::-moz-range-thumb { width: .875rem; height: .875rem; border: 0; border-radius: 50%; background: var(--ink); }
+:is(#view-image, .img-controls) input[type="range"]:hover::-webkit-slider-thumb, :is(#view-image, .img-controls) input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
+:is(#view-image, .img-controls) input[type="range"]:focus-visible { outline: none; }
+:is(#view-image, .img-controls) input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--tile), 0 0 0 4px var(--accent); }
+:is(#view-image, .img-controls) input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--tile), 0 0 0 4px var(--accent); }
 
 /* ================================================================ Create */
-/* Queue on the left at exact --drawer width so the seam lines up with Chat/Code and the navbar switcher. */
-.img-create {
-  display: grid; gap: var(--gap);
-  grid-template-columns: var(--drawer) minmax(0, 1fr) minmax(20rem, 23rem);
-  grid-template-rows: minmax(0, 1fr);
-}
-.img-create > .queue { grid-column: 1; grid-row: 1; }
-.img-create > .stage { grid-column: 2; grid-row: 1; }
-.img-create > .img-controls { grid-column: 3; grid-row: 1; }
+/* The view's own layout is the stacked one (phones, and wide screens when a shell slot is missing):
+   stage, queue, controls, scrolling together. Docked on a wide screen the stage is alone and fills the
+   middle at the full height of the sidebar and the panel. */
+.img-create { display: flex; flex-direction: column; gap: var(--gap); overflow-y: auto; overscroll-behavior: contain; }
+.img-create > * { flex: none; }
+.img-create > .stage { order: 1; }
+.img-create > .queue { order: 2; }
+.img-create > .img-controls { order: 3; }
+.img-create.is-docked { overflow: visible; }
+.img-create.is-docked > .stage { flex: 1 1 0; }
+.img-failed { margin: auto; }
 
 /* ---------------------------------------------------- the controls tile */
 .img-controls {
@@ -73,16 +90,17 @@
 }
 .ctl-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--s4); }
 
-/* the prompt: first, largest, sitting on the tile one gutter in (radius concentric with the tile) */
-.ctl-prompt { padding: var(--gap) var(--gap) 0; }
+/* the prompt: a short, full-width field on the stage, under the preview window */
+.stage-prompt { flex: none; }
 .img-prompt {
-  display: block; width: 100%; min-height: 9rem; max-height: 45vh; resize: vertical; margin: 0;
-  padding: var(--s4) var(--s4) var(--s3);
-  border: 1px solid transparent; border-radius: var(--r-card);
-  background: var(--raised); color: var(--ink); box-shadow: var(--shadow-raise);
+  display: block; width: 100%; min-height: 3.5rem; max-height: 10rem; resize: none; margin: 0;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--stage-line); border-radius: var(--r-card);
+  background: var(--stage); color: var(--on-stage);
   font: 400 var(--t-md)/1.5 var(--font); letter-spacing: var(--track-md);
   transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
+.img-prompt::placeholder { color: var(--on-stage-muted); }
 .img-prompt:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 /* groups: a hairline and a quiet title row; open to reveal the fields */
@@ -109,8 +127,18 @@
 .sec-neg .row-lbl { font-size: var(--t-sm); font-weight: 500; color: var(--ink-2); letter-spacing: var(--track-body); }
 .sec-neg .sum { text-align: left; padding-left: var(--s2); }
 .sec-neg .sec-body { gap: var(--s2); padding: 0 0 var(--s4); }
-.img-neg { display: block; width: 100%; min-height: 4.5rem; resize: vertical; font-size: var(--t-sm) !important; line-height: 1.5; }
-.neg-field.dim .img-neg { opacity: .55; }
+.img-prompt[hidden] { display: none; }
+.stage-prompt.dim .img-neg { opacity: .55; }
+.pm-head { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
+.pm-tabs { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r-pill); background: var(--stage-fill); }
+.pm-tabs button {
+  min-height: 0; height: 1.5rem; padding: 0 .8rem; border: 0; border-radius: var(--r-pill); background: none; cursor: pointer;
+  color: var(--on-stage-muted); font: 500 var(--t-sm)/1 var(--font); position: relative;
+}
+.pm-tabs button:hover { color: var(--on-stage); }
+.pm-tabs button[aria-selected="true"] { background: var(--on-stage); color: var(--stage); }
+.pm-tabs button.has:not([aria-selected="true"])::after { content: ""; position: absolute; top: 4px; right: 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--on-stage-muted); }
+.pm-hint { color: var(--on-stage-muted); font-size: var(--t-sm); }
 
 /* the model */
 .model-row { display: flex; align-items: center; gap: var(--s3); min-height: 3.25rem; }
@@ -138,7 +166,7 @@
 .model-opt[aria-checked="true"] .radio { box-shadow: inset 0 0 0 5px var(--accent); }
 
 /* fields */
-.fld { display: grid; gap: var(--s2); min-width: 0; }
+.fld { display: grid; gap: var(--s2); min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .fld .label { line-height: 1.3; }
 .fld-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 1.5rem; }
 .fld-val { color: var(--ink-2); font-size: var(--t-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -160,9 +188,9 @@
 .shape-box { display: grid; place-items: center; width: 1.125rem; height: 1.125rem; }
 .shape { display: block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 2.5px; }
 .wh { display: flex; align-items: center; gap: var(--s2); }
-.wh .input { width: 5.25rem; flex: none; }
+.wh .input { width: 5.25rem; flex: 0 1 5.25rem; min-width: 0; }
 .wh .times { color: var(--muted); font-size: var(--t-sm); }
-.mp { margin-left: auto; color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mp { flex: none; margin-left: auto; color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* steps, CFG */
 .slider-row { display: grid; grid-template-columns: 3.75rem minmax(0, 1fr) 4.25rem; align-items: center; gap: var(--s3); }
@@ -174,7 +202,7 @@
 .seed-line { display: flex; align-items: center; gap: var(--s1); }
 .seed-line .seed-in { flex: 1; min-width: 0; }
 /* off (random seed): a quieter filled field, clearly not the active one */
-#view-image .seed-in:disabled { opacity: 1; background: color-mix(in srgb, var(--fill-1) 55%, transparent); border-color: transparent; color: var(--muted); }
+:is(#view-image, .img-controls) .seed-in:disabled { opacity: 1; background: color-mix(in srgb, var(--fill-1) 55%, transparent); border-color: transparent; color: var(--muted); }
 
 /* toggles */
 .toggles { display: grid; gap: var(--s4); }
@@ -220,19 +248,43 @@
 .gen-row .gen { flex: 1; min-height: 2.75rem; font-size: var(--t-base); }
 .gen-eta { margin: 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.35; font-variant-numeric: tabular-nums; text-align: center; }
 
+/* ---- docked: the right panel is the tile and scrolls (.sp-body); the controls add no chrome of their own.
+   Generate stays at the panel's foot: sticky inside the scrolling body, stretched over its side and
+   bottom padding so the settings never show around it. Any panel width works: nothing here is fixed. */
+.img-pane { display: flex; flex-direction: column; min-height: 100%; }
+.img-pane .img-controls { flex: 1; overflow: visible; background: none; border-radius: 0; }
+.img-pane .ctl-body { flex: 1 0 auto; overflow: visible; padding-bottom: var(--s2); }
+.img-pane .setup-sec, .img-pane .model-row { margin: 0; }
+.img-pane .model-list { margin: 0 calc(-1 * var(--s2)); }
+.img-pane .img-loading { padding: var(--s4) 0; color: var(--muted); }
+.img-pane .ctl-foot {
+  bottom: calc(-1 * var(--s6)); margin: 0 calc(-1 * var(--s5)) calc(-1 * var(--s6));
+  padding: var(--s3) var(--s5) var(--s4);
+}
+.img-pane .gen-row .gen { min-width: 0; }
+
 /* ---------------------------------------------------------- the stage (always dark) */
 .stage {
   display: flex; flex-direction: column; gap: var(--s3); min-width: 0; min-height: 0; overflow: hidden;
-  padding: var(--s4); background: var(--stage); color: var(--on-stage); border-radius: var(--r-tile);
+  padding: var(--s4); color: var(--on-stage);
+  /* a faint drafting-table grid: fine lines every 16px, heavier every 80px */
+  --grid: color-mix(in srgb, white 5%, transparent); --grid-major: color-mix(in srgb, white 9%, transparent);
+  background-color: color-mix(in srgb, var(--stage), white 8%);
+  background-image:
+    linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+    linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 80px 80px, 80px 80px, 16px 16px, 16px 16px;
+  background-position: center; border-radius: var(--r-tile);
 }
 .stage-body { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
 .stage-frame {
   position: relative; display: grid; place-items: center;
   width: min(100cqw, calc(100cqh * var(--fr, 1))); max-height: 100cqh; aspect-ratio: 1 / 1;
   border-radius: var(--r-card); overflow: hidden;
-  background: var(--stage-fill);
+  background: var(--stage); border: 1.5px solid #fff;
   container-type: inline-size;
 }
+.stage-frame:has(.stage-img:not([hidden])) { border-color: transparent; }
 .stage-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .stage-empty { position: relative; display: grid; justify-items: center; gap: var(--s3); padding: var(--s6); text-align: center; max-width: 24rem; }
 .stage-hint { margin: 0; color: var(--on-stage-muted); font-size: var(--t-base); line-height: 1.5; text-wrap: balance; }
@@ -244,7 +296,7 @@
 .stage.offline .stage-hint { display: none; }
 .stage.offline .stage-offline { display: grid; justify-items: center; gap: var(--s2); }
 /* the notice sits straight on the stage: no frame box behind it, sized to its content */
-.stage.offline .stage-frame { background: none; aspect-ratio: auto !important; width: 100%; max-height: none; overflow: visible; }
+.stage.offline .stage-frame { background: none; border: 0; aspect-ratio: auto !important; width: 100%; max-height: none; overflow: visible; }
 .stage-offline .door.off { font-size: 1.75rem; margin-bottom: var(--s2); box-shadow: inset 0 0 0 1.5px var(--on-stage-muted); }
 .stage-offline .btn-ground { margin-top: var(--s1); }
 .stage-offline-title { margin: 0; font: 600 var(--t-lg)/1.25 var(--font-display); letter-spacing: var(--track-lg); color: var(--on-stage); text-wrap: balance; }
@@ -317,6 +369,17 @@
 .queue.is-empty .queue-list { display: none; }
 .queue-tools { flex: none; display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
 .queue-tools:not(:has(> :not([hidden]))) { display: none; }
+
+/* ---- docked: the queue is the sidebar's list in Image mode, not a tile of its own. Section label like the chat
+   list's date groups, rows concentric with the drawer's, Cancel / Clear pinned at the foot under a hairline. */
+.drawer-image .queue { flex: 1; background: none; border-radius: 0; overflow: visible; }
+.drawer-image .queue-head { padding: var(--s2) var(--row-inset) var(--s1); align-items: baseline; }
+.drawer-image .queue-title { font: 500 var(--t-xs)/1.3 var(--font); letter-spacing: var(--track-body); color: var(--muted); }
+.drawer-image .queue-count { font-size: var(--t-xs); }
+.drawer-image .queue-list { margin: 0 calc(-1 * var(--drawer-pad)); padding: 0 var(--drawer-pad) var(--s2); }
+.drawer-image .q { padding: var(--s2) var(--row-inset); }
+.drawer-image .queue-empty { padding: var(--s2) var(--row-inset) var(--s3); }
+.drawer-image .queue-tools { padding: var(--s3) var(--row-inset) var(--s1); }
 
 /* ================================================================ Gallery: pictures on the ground */
 .img-gallery { overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--s8); }
@@ -401,10 +464,11 @@
 body.img-lb-open { overflow: hidden; }
 
 /* ================================================================ LoRAs: one tile */
-.img-loras { overflow-y: auto; overscroll-behavior: contain; background: var(--tile); color: var(--ink); border-radius: var(--r-tile); }
+.img-loras { overflow-y: auto; overscroll-behavior: contain; background: var(--tile); color: var(--ink); border-radius: var(--r-tile); container: loras / inline-size; }
 .loras-page { max-width: 60rem; padding: var(--s8) var(--s8) var(--s12); display: grid; gap: var(--s12); align-items: start; }
-/* wide: find and add on the left, what you have on the right */
-@media (min-width: 1200px) {
+/* wide: find and add on the left, what you have on the right (by the tile's own width: the sidebar and the
+   panel take a variable share of the window) */
+@container loras (min-width: 64rem) {
   .loras-page { max-width: 92rem; grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem); gap: var(--s12) var(--s10); }
 }
 .lora-sec { display: grid; gap: var(--s4); align-content: start; min-width: 0; }
@@ -509,14 +573,19 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
 .tag-step-note { margin: var(--s1) 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .tag-step-actions { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s3); }
 
-/* ================================================================ narrower desktops: the queue drops under the stage */
+/* ================================================================ wide, but a shell slot is missing: the stacked view, like a phone's */
+@media (min-width: 861px) {
+  .img-create:not(.is-docked) > .stage { padding: var(--s3); gap: var(--s2); }
+  .img-create:not(.is-docked) .stage-body { container-type: inline-size; }
+  .img-create:not(.is-docked) .stage-frame { width: min(100%, calc(58dvh * var(--fr, 1))); max-height: none; }
+  .img-create:not(.is-docked) .stage.offline .stage-frame { width: 100%; }
+  .img-create:not(.is-docked) > .queue.is-empty { display: none; }
+  .img-create:not(.is-docked) .queue-list { max-height: 14rem; }
+  .img-create:not(.is-docked) > .img-controls { overflow: clip; }
+  .img-create:not(.is-docked) .ctl-body { overflow: visible; }
+  .img-create:not(.is-docked) .ctl-foot { border-radius: 0 0 var(--r-tile) var(--r-tile); }
+}
 @media (max-width: 1100px) and (min-width: 861px) {
-  .img-create { grid-template-columns: minmax(0, 1fr) minmax(19rem, 22rem); grid-template-rows: minmax(0, 1fr) auto; }
-  .img-create > .stage { grid-column: 1; grid-row: 1; }
-  .img-create > .queue { grid-column: 1; grid-row: 2; max-height: 13.5rem; }
-  .img-create:has(.queue.is-empty) > .stage { grid-row: 1 / span 2; }
-  .img-create > .img-controls { grid-column: 2; grid-row: 1 / span 2; }
-  .queue.is-empty { display: none; }
   .img-lightbox .lb-main { padding: var(--s12) var(--s12); }
   .img-lightbox { grid-template-columns: minmax(0, 1fr) 20rem; }
 }
@@ -529,9 +598,10 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
     align-items: center; gap: var(--s2);
   }
   .img-tabs { grid-column: 2; justify-self: center; }
-  .img-bar-meta { grid-column: 3; justify-self: end; margin: 0; padding-right: var(--s2); max-width: 100%; }
+  .img-bar-meta, .img-bar-hint { grid-column: 3; justify-self: end; margin: 0; padding-right: var(--s2); max-width: 100%; }
+  .img-bar-hint { grid-column: 3; justify-self: start; padding: 0; }
   .img-tabs button { min-height: 2.5rem; }
-  #view-image .input { min-height: 2.5rem; }
+  :is(#view-image, .img-controls) .input { min-height: 2.5rem; }
   .img-create { display: flex; flex-direction: column; gap: var(--gap); overflow-y: auto; overscroll-behavior: contain; }
   .img-create > * { flex: none; }
   .stage { order: 1; padding: var(--s3); gap: var(--s2); }
@@ -574,7 +644,7 @@ progress.img-progress::-moz-progress-bar { background: var(--accent); border-rad
 @media (max-width: 480px) {
   .img-bar { grid-template-columns: 1fr; justify-items: center; gap: var(--s1); }
   .img-tabs { grid-column: 1; }
-  .img-bar-meta { grid-column: 1; justify-self: center; padding-right: 0; }
+  .img-bar-meta, .img-bar-hint { grid-column: 1; justify-self: center; padding-right: 0; white-space: normal; text-align: center; }
 }
 @media (max-width: 440px) {
   .slider-row { grid-template-columns: 3.25rem minmax(0, 1fr) 4rem; }

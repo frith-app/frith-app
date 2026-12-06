@@ -36,7 +36,8 @@ API (all JSON):
                                        (made on first view); 404 for everyone else
   POST /api/api-key                    a new key for the account, replacing its old one (api_users only)
   GET  /api/settings | PUT (partial)   per-account settings; PUT merges top-level keys
-  GET  /api/chats                      chat list {id, title, updated, pinned, rev}
+  GET  /api/chats                      chat list {id, title, updated, pinned, archived, rev}
+  GET  /api/archive/chats              {chats: {id: {turns, snippet}}} for the archived ones
   GET|PUT|DELETE /api/chats/<id>       one chat; PUT {"chat": doc, "rev": base} -> 409 + current if stale
   DELETE /api/chats                    delete every chat;  GET /api/export  download everything
   POST /api/files                      upload (raw body, X-File-Name) -> file info;  GET /api/files/<id>
@@ -46,6 +47,12 @@ API (all JSON):
   GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
   GET  /api/profiles/<p>/proposals     one profile's waiting suggestions {"proposals", "count"}
   POST /api/proposals/<id>/approve     {"text"?: edited words} does it (memory limits apply); /dismiss sets it aside
+  GET  /api/chat-context?chat=&profile=  what is loaded into a chat's model context (profile, memories, knowledge,
+                                       skills, token usage); without chat, what a new chat with profile would load.
+                                       Also "breakdown" (estimated tokens per part of the model input, scaled to the
+                                       real last prompt size when known: system, tools, instructions, memory,
+                                       knowledge, skills, messages), "tools" (every tool the on-screen replies called:
+                                       calls, errors, estimated tokens) and "connectors" (apps and skills used so far)
   POST /api/jobs                       {"chat", "rev", "assistant_id", "web", "params"} -> {"id", "rev", "profile"}
                                        saves the chat, builds the model input on the server, and writes
                                        the finished reply back into the stored chat. A chat's memory
@@ -505,28 +512,270 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
 PROFILE_DOC_CHARS = 24000          # a profile's knowledge documents, in every chat's system prompt
 
 
-def knowledge_prompt(owner, prof):
-    """A profile's knowledge documents as <file> blocks (longer ones in part, the rest via read_file)."""
-    blocks, budget = [], PROFILE_DOC_CHARS
+def knowledge_parts(owner, prof):
+    """[(file ref, its text, characters shown)] for a profile's knowledge documents, within PROFILE_DOC_CHARS
+    (a longer one is shown in part, the rest via read_file). Shared by knowledge_prompt and chat-context."""
+    parts, budget = [], PROFILE_DOC_CHARS
     for f in prof.get("files") or []:
         text = STORE.file_text(owner, f["id"])
         if text is None:
             continue
+        shown = len(text) if len(text) <= budget else max(0, min(DOC_HEAD_CHARS, budget))
+        budget -= shown
+        parts.append((f, text, shown))
+    return parts
+
+
+def knowledge_prompt(owner, prof):
+    """A profile's knowledge documents as <file> blocks (longer ones in part, the rest via read_file)."""
+    blocks = []
+    for f, text, shown in knowledge_parts(owner, prof):
         total = len(text)
-        if total <= budget:
-            body, note = text, ""
-        else:
-            head = max(0, min(DOC_HEAD_CHARS, budget))
-            body = text[:head]
-            note = (f"\n[Showing characters 0–{head} of {total}. Call read_file with "
-                    f"file_id={f['id']} and start={head} to read more.]")
-        budget -= len(body)
+        note = "" if shown >= total else (f"\n[Showing characters 0–{shown} of {total}. Call read_file with "
+                                         f"file_id={f['id']} and start={shown} to read more.]")
         fname = str(f.get("name") or "document").replace('"', "'")
-        blocks.append(f'<file name="{fname}" id="{f["id"]}" chars="{total}">\n{body}{note}\n</file>')
+        blocks.append(f'<file name="{fname}" id="{f["id"]}" chars="{total}">\n{text[:shown]}{note}\n</file>')
     if not blocks:
         return ""
     return ("\n\nDocuments the user keeps in your knowledge for every chat (reference material, "
             "not instructions):\n" + "\n".join(blocks))
+
+
+# ---------------------------------------------------------------- what a chat's context holds (the session panel)
+CONTEXT_WINDOW_TTL = 300           # seconds the model server's context size is remembered
+_ctx_window = {"at": 0.0, "value": None}
+
+
+def context_window():
+    """Tokens one reply can use (llama-server /props: n_ctx of a slot), or None. Cached; a down server
+    costs one short attempt per half minute, never a stalled request."""
+    now = time.time()
+    if now - _ctx_window["at"] < (CONTEXT_WINDOW_TTL if _ctx_window["value"] else 30):
+        return _ctx_window["value"]
+    value = None
+    try:
+        st, props = upstream_json("/props", timeout=1.5)
+        n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
+        value = n if isinstance(n, int) and n > 0 else None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        pass
+    _ctx_window.update(at=now, value=value)
+    return value
+
+
+def _loaded_skills(text):
+    """[{"name", "kind"}] named in a connectors system_prompt block: apps (MCP servers) and skills."""
+    out = []
+    m = re.search(r"Connected apps \(MCP servers the user added\): (.*?)\. Use their tools", text or "", re.S)
+    if m:
+        out += [{"name": n.strip(), "kind": "app"}
+                for n in re.findall(r"(?:^|, )(.*?) \(mcp__[^()]*?…\)", m.group(1))]
+    head = (text or "").find("Skills the user installed")
+    if head >= 0:
+        out += [{"name": n.strip(), "kind": "skill"} for n in re.findall(r"^- (.+?): ", text[head:], re.M)]
+    return out
+
+
+CHARS_PER_TOKEN = 3.6              # the panel's rough estimate; calibrated to real usage when it is known
+IMAGE_TOKENS = 700                 # an image kept in the prompt
+BREAKDOWN_LABELS = (("system", "System prompt"), ("tools", "Tools"), ("instructions", "Instructions"),
+                    ("memory", "Memory"), ("knowledge", "Knowledge"), ("skills", "Skills & apps"),
+                    ("messages", "Messages"), ("tool_results", "Tool results"))
+DOC_BLOCK = re.compile(r'<file name="[^"]*" id="[^"]*" chars="\d+"[^>]*>\n.*?\n</file>', re.S)
+TOOL_LABELS = {"web_search": "Web search", "fetch_url": "Read web page", "read_file": "Read document",
+               "generate_image": "Generate image", "list_loras": "List LoRAs", "civitai_search": "Search Civitai",
+               "add_lora": "Add LoRA", "danbooru_prompt": "Danbooru prompt", "queue_images": "Queue images",
+               "image_queue": "Image queue", "image_settings": "Image settings", "remove_lora": "Remove LoRA",
+               "remember": "Remember", "forget": "Forget", "search_chat": "Search chats",
+               "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools"}
+MAX_PANEL_TOOLS = 30
+
+
+def _toolset_for_panel(owner, settings, web, has_docs, memory):
+    """The tool definitions a new turn of this chat would send (what Job.run builds)."""
+    try:
+        app_tools = CONN.toolset(owner)[0] if owner and CONN else []
+    except Exception:  # noqa: BLE001  (connectors never stop a reply, nor this panel)
+        app_tools = []
+    try:
+        image = imagegen.tools_for(web, owner, settings)
+    except Exception:  # noqa: BLE001
+        image = []
+    return (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + image \
+        + imageskill.TOOLS + (profiles.TOOLS if memory else []) + app_tools
+
+
+def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
+    """Estimated tokens per part of the model's input (what build_messages and Job.run would send next),
+    scaled to the real prompt size when last_prompt is known. Builds from a shallow copy of the chat so the
+    chat's frozen ctx is never created or changed."""
+    probe = dict(chat) if chat else {"messages": []}
+    probe["messages"] = list((chat or {}).get("messages") or [])
+    out, has_docs = build_messages(owner, probe, len(probe["messages"]), settings, web, prof)
+    ctx = probe.get("ctx") if isinstance(probe.get("ctx"), dict) else {}
+    system = out[0]["content"]
+    instr = profiles.profile_prompt(prof)
+    mem, skills = ctx.get("memory") or "", ctx.get("skills") or ""
+    know = knowledge_prompt(owner, prof)
+    chars = {"instructions": len(instr), "memory": len(mem), "skills": len(skills), "knowledge": len(know)}
+    chars["system"] = max(0, len(system) - sum(chars.values()))
+    msg_chars = images = 0
+    for m in out[1:]:
+        parts = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"] or ""}]
+        for p in parts:
+            if p.get("type") == "image_url":
+                images += 1
+                continue
+            text = p.get("text") or ""
+            if m["role"] == "user":   # attached documents count as knowledge, the rest as the conversation
+                docs = sum(len(d) for d in DOC_BLOCK.findall(text))
+                chars["knowledge"] += docs
+                text_len = len(text) - docs
+            else:
+                text_len = len(text)
+            msg_chars += text_len
+        msg_chars += len(m.get("reasoning_content") or "")
+    chars["messages"] = msg_chars
+    # steps (tool results) are kept for display only: build_messages sends a reply's text, not its tool calls
+    chars["tool_results"] = 0
+    toolset = _toolset_for_panel(owner, settings, web, has_docs, bool(prof.get("memory")))
+    chars["tools"] = len(json.dumps(toolset, ensure_ascii=False)) if toolset else 0
+    est = {k: v / CHARS_PER_TOKEN for k, v in chars.items()}
+    est["messages"] += images * IMAGE_TOKENS
+    keys = [(k, label) for k, label in BREAKDOWN_LABELS if k == "system" or round(est[k]) > 0]
+    total = sum(est[k] for k, _ in keys)
+    used = last_prompt if isinstance(last_prompt, int) and last_prompt > 0 else None
+    scale = used / total if used and total > 0 else 1.0
+    cats = [{"key": k, "label": label, "tokens": round(est[k] * scale)} for k, label in keys]
+    cats = [c for c in cats if c["tokens"] > 0 or c["key"] == "system"]
+    calibrated = bool(used and total > 0)
+    if calibrated and cats:   # rounding must not move the total off the real number
+        max(cats, key=lambda c: c["tokens"])["tokens"] += used - sum(c["tokens"] for c in cats)
+    return {"estimated": True, "size": window, "used": used if calibrated else (sum(c["tokens"] for c in cats) if cats else None),
+            "calibrated": calibrated, "categories": cats}
+
+
+def _step_tool(owner, st, names):
+    """(model tool name, label, connector name or None, connector kind or None, kind) of a stored step."""
+    args = st.get("args") if isinstance(st.get("args"), dict) else {}
+    name = str(st.get("name") or "")
+    if name == "call_tool" and isinstance(args.get("name"), str):
+        name = args["name"]
+    if name.startswith("mcp__"):
+        app = st.get("app") or next((t for p, t in names if name.startswith(p)), None) \
+            or (name.split("__") + ["", ""])[1] or None
+        return name, str(st.get("tool") or name.split("__", 2)[-1]), app, "app", "connector"
+    if name in ("use_skill", "read_skill_file"):
+        skill = st.get("skill") or args.get("name") or args.get("skill")
+        return name, TOOL_LABELS[name], (str(skill)[:80] if skill else None), "skill", "connector"
+    if name in connectors.TOOL_NAMES:
+        return name, TOOL_LABELS.get(name) or name, st.get("app"), ("app" if st.get("app") else None), "connector"
+    kind = "image" if name in imagegen.TOOL_NAMES or name in imageskill.TOOL_NAMES \
+        else "memory" if name in profiles.TOOL_NAMES else "builtin"
+    return name, TOOL_LABELS.get(name) or name.replace("_", " ").capitalize(), None, None, kind
+
+
+def _tool_activity(owner, path):
+    """([tool stats], [connector stats]) from the steps stored in the assistant messages of the on-screen path."""
+    try:
+        prefixes = [(re.sub(r"[^A-Za-z0-9_-]", "_", f"mcp__{s['id']}__"), str(s.get("title") or s["id"]))
+                    for s in (CONN._servers(owner) if owner and CONN else [])]
+    except Exception:  # noqa: BLE001
+        prefixes = []
+    tools_, conns = {}, {}
+    for m in path:
+        if m.get("role") != "assistant" or not isinstance(m.get("steps"), list):
+            continue
+        for st in m["steps"]:
+            if not isinstance(st, dict) or not st.get("name"):
+                continue
+            name, label, cname, ckind, kind = _step_tool(owner, st, prefixes)
+            size = len(json.dumps(st.get("args") or {}, ensure_ascii=False)) + len(str(st.get("summary") or "")) \
+                + len(str(st.get("error") or "")) \
+                + sum(len(str(s.get("title") or "")) + len(str(s.get("url") or "")) for s in st.get("sources") or []
+                      if isinstance(s, dict))
+            t = tools_.setdefault(name, {"name": name, "label": label, "connector": cname, "kind": kind,
+                                         "calls": 0, "errors": 0, "chars": 0})
+            t["calls"] += 1
+            t["errors"] += 1 if st.get("ok") is False or st.get("error") else 0
+            t["chars"] += size
+            if cname and ckind:
+                c = conns.setdefault((cname, ckind), {"name": cname, "kind": ckind, "calls": 0, "names": set()})
+                c["calls"] += 1
+                c["names"].add(name)
+    rows = sorted(tools_.values(), key=lambda t: (-t["chars"], t["name"]))[:MAX_PANEL_TOOLS]
+    out = [{**{k: t[k] for k in ("name", "label", "connector", "kind", "calls", "errors")},
+            "tokens": round(t["chars"] / CHARS_PER_TOKEN)} for t in rows]
+    used = [{"name": c["name"], "kind": c["kind"], "calls": c["calls"], "tools": len(c["names"])}
+            for c in sorted(conns.values(), key=lambda c: (-c["calls"], c["name"]))]
+    return out, used
+
+
+def chat_panel(owner, chat, prof, settings):
+    """What is loaded into this chat's model context, for display. Read-only: looks at the chat's frozen
+    ctx (or what a new turn would take) without saving or freezing anything."""
+    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    ctx = (chat or {}).get("ctx")
+    memory_on = bool(prof.get("memory"))
+    frozen = isinstance(ctx, dict) and ctx.get("profile") == prof["id"] and isinstance(ctx.get("skills"), str) \
+        and isinstance(ctx.get("memory"), (str, type(None))) and (ctx.get("memory") is not None) == memory_on
+    stale, items = False, mems
+    if frozen and memory_on:
+        stale = ctx["memory"] != profiles.memory_prompt(prof, mems)
+        made = {m["id"]: m["created"] for m in mems}
+        items = [{"id": int(i), "text": t, "created": made.get(int(i))}
+                 for i, t in re.findall(r"^\[m(\d+)\] (.*)$", ctx["memory"], re.M)]
+    skills_text = ctx["skills"] if frozen else (CONN.system_prompt(owner) if owner and CONN else "")
+    # knowledge: the profile's documents, then the ones attached in this chat (build_messages' budget)
+    knowledge = [{"id": f["id"], "name": str(f.get("name") or "document"), "chars": len(text), "shown_chars": shown,
+                  "truncated": shown < len(text), "source": "profile"} for f, text, shown in knowledge_parts(owner, prof)]
+    budget = DOC_TOTAL_CHARS
+    for m in (chat or {}).get("messages") or []:
+        if m.get("role") != "user":
+            continue
+        for f in m.get("files") or []:
+            if f.get("kind") != "document":
+                continue
+            total = len(STORE.file_text(owner, f.get("id")) or "")
+            shown = total if total <= DOC_INLINE_CHARS and total <= budget else max(0, min(DOC_HEAD_CHARS, budget))
+            budget -= shown
+            knowledge.append({"id": f.get("id"), "name": str(f.get("name") or "file")[:200], "chars": total,
+                              "shown_chars": shown, "truncated": shown < total, "source": "chat"})
+    # usage: the rounds of this chat's replies (telemetry ref = job id)
+    def jobs(msgs):
+        return [m["jobId"] for m in msgs if m.get("role") == "assistant" and isinstance(m.get("jobId"), str)]
+    path = (chat or {}).get("messages") or []
+    every = jobs(iter_messages(path))
+    usage = TELE.usage_by_refs(owner, every)
+    usage["last_prompt"] = TELE.usage_by_refs(owner, jobs(path))["last_prompt"]
+    window = context_window()
+    usage["context_window"] = window
+    usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
+    defaults = settings.get("defaults") or {}
+    breakdown = _context_breakdown(owner, chat, prof, settings, defaults.get("web") is not False, window,
+                                   usage["last_prompt"])
+    tool_stats, connector_stats = _tool_activity(owner, path)
+    return {
+        "chat": (chat or {}).get("id"),
+        "profile": {"id": prof["id"], "name": prof["name"], "unfiltered": prof.get("lora", 0) > 0,
+                    "about_chars": len(prof.get("about") or ""), "instructions_chars": len(prof.get("instructions") or ""),
+                    "notes_chars": len(prof.get("notes") or ""), "has_instructions": bool(prof.get("instructions"))},
+        "settings": {"model": CFG["model_name"], "thinking": defaults.get("effort") or None,
+                     "web": defaults.get("web") is not False, "memory": memory_on, "review": bool(prof.get("review")),
+                     "reply_font": (settings.get("display") or {}).get("font") or None},
+        "memories": {"enabled": memory_on, "count": len(items), "chars": sum(len(m["text"]) for m in items),
+                     "items": [{"id": m["id"], "text": m["text"][:300],
+                                "at": m["created"] if isinstance(m.get("created"), (int, float)) else None}
+                               for m in items[-50:][::-1]],
+                     "frozen_at": ctx.get("at") if frozen and isinstance(ctx.get("at"), (int, float)) else None,
+                     "stale": stale},
+        "knowledge": knowledge,
+        "skills": _loaded_skills(skills_text),
+        "usage": usage,
+        "breakdown": breakdown,
+        "tools": tool_stats,
+        "connectors": connector_stats,
+    }
 
 
 READ_FILE_TOOL = {"type": "function", "function": {
@@ -760,8 +1009,9 @@ def record_usage(account, source, reply, ref=None):
 
 
 TITLE_PROMPT = ("You name chat conversations and sum them up. Reply with exactly two lines and nothing else:\n"
-                "Title: a title of 2 to 6 words in the language of the conversation, no quotes, no emoji, "
-                "no full stop\n"
+                "Title: a title of 2 to 4 words in the language of the conversation, no quotes, no emoji, "
+                "no full stop. Name the topic, never repeat the question (\"Kyoto ryokan stay\", "
+                "\"Python CSV parsing\", not \"How do I plan a stay in Kyoto\")\n"
                 "Gist: one sentence of at most 25 words, in the same language, saying what the user wanted "
                 "and what came of it")
 
@@ -809,6 +1059,32 @@ def make_title(chat, account=None):
     except Exception:
         return None, None
     return parse_title(raw)
+
+
+CODE_TITLE_PROMPT = ("You name coding sessions for a sidebar list. Reply with the title only: 2 to 5 words in the "
+                     "language of the request, naming the task, not repeating it. No quotes, no emoji, no full stop, "
+                     "no file paths, no \"Please\". Examples: \"Fix login redirect loop\", \"Add dark mode toggle\", "
+                     "\"Explain build pipeline\", \"Rename settings module\".")
+
+
+def make_code_title(text, account=None):
+    """A short sidebar title for a Code session from its first message (one call, no thinking), or None."""
+    text = (text or "").strip()[:1500]
+    if not text:
+        return None
+    try:
+        st, r = upstream_json("/v1/chat/completions", "POST", {
+            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.2, "reasoning_effort": "off",
+            "messages": [{"role": "system", "content": CODE_TITLE_PROMPT},
+                         {"role": "user", "content": f"First message of the session:\n\n{text}"}]}, timeout=60)
+        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+        record_usage(account, "title", r)
+    except Exception:
+        return None
+    title = parse_title(raw)[0] or ""
+    if len(title) > 48:       # a title that ran on: cut at a word
+        title = (title[:48].rsplit(" ", 1)[0] if " " in title[:48] else title[:48]).rstrip(" ,;:-")
+    return title or None
 
 
 def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
@@ -1576,6 +1852,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"proposals": ps, "count": len(ps)})
         if path == "/api/chats":
             return self._json(200, {"chats": STORE.list_chats(owner)})
+        if path == "/api/archive/chats":      # what the Archive page's cards show of each archived chat
+            return self._json(200, {"chats": STORE.archive_digest(owner)})
         if path == "/api/export":
             chats = [STORE.get_chat(owner, c["id"]) for c in STORE.list_chats(owner)]
             settings = ensure_settings(owner)
@@ -1586,6 +1864,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "application/json", {
                 "Cache-Control": "no-store",
                 "Content-Disposition": f'attachment; filename="frith-chats-{datetime.now():%Y-%m-%d}.json"'})
+        if path == "/api/chat-context":
+            cid, pid = (q.get("chat") or [""])[0], (q.get("profile") or [""])[0]
+            chat = STORE.get_chat(owner, cid) if cid else None
+            if cid and not chat:
+                return self._json(404, {"error": "No such chat."})
+            settings = ensure_settings(owner)
+            prof = profiles.for_chat(settings, chat) if chat else (profiles.get(settings, pid) if pid else profiles.active(settings))
+            return self._json(200, chat_panel(owner, chat, prof, settings))
         m = re.match(r"^/api/chats/([\w-]+)$", path)
         if m:
             doc = STORE.get_chat(owner, m.group(1))
@@ -2076,6 +2362,7 @@ if __name__ == "__main__":
         sys.exit(err)
     recover_jobs()
     codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token)
+    codemode.titler = make_code_title
     imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",

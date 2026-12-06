@@ -207,7 +207,7 @@
       // Inter unless Serif was picked here. Serif is stored as "serif-reading": the old "serif" value was
       // the implicit default, so it can't tell a real choice apart and now reads as Inter (app.js).
       labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
-      labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
+      labelled("Reply text size", choice("size", [["xs", "Compact"], ["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
       sw("Show technical details", "Show generation speed (tokens/sec) below each reply.", d.techDetails === true, (v) => set("display", { techDetails: v })));
     main.append(appearance, agents);

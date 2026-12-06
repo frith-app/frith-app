@@ -21,7 +21,7 @@
   })();
 
   const visible = () => document.visibilityState === "visible";
-  const currentMode = () => (document.body.dataset.page === "settings" ? null : document.body.dataset.mode || "chat");
+  const currentMode = () => ((document.body.dataset.page === "settings" || document.body.dataset.page === "archive") ? null : document.body.dataset.mode || "chat");
   const kindOf = (key) => String(key).split(":")[0];
 
   // "waiting" | "running" | "done" | "error" (finished, not seen yet) | null
@@ -401,6 +401,14 @@
   window.Activity = {
     mark, summary, refresh,
     get: (key) => items.get(key) || null,
+    // "Mark as read": a finished item counts as seen now
+    markSeen(key) {
+      const it = items.get(key);
+      if (!it || it.seen || (it.state !== "done" && it.state !== "error")) return;
+      it.seen = true;
+      window.Api.req("POST", "/api/activity/seen", { key }).catch(() => {});
+      emit();
+    },
     // a page shows this item now (key null: nothing in particular)
     view(mode, key) { if (viewing[mode] === key) return; viewing[mode] = key; seeViewed(); emit(); },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },

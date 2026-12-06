@@ -1,0 +1,91 @@
+name: desktop-build
+on:
+  push:
+    paths:
+      - "desktop/**"
+      - "static/**"
+      - "install.sh"
+      - "install.ps1"
+      - "setup_*.py"
+      - "hwprobe.py"
+      - "catalog.json"
+      - "frithctl.py"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "static/**"
+      - "install.sh"
+      - "install.ps1"
+      - "setup_*.py"
+      - "hwprobe.py"
+      - "catalog.json"
+      - "frithctl.py"
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install Linux WebKitGTK & Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Run Rust unit & integration tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Install Tauri CLI and build release bundle (macOS)
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build --bundles app
+          mkdir -p src-tauri/target/release/bundle/dmg
+          STAGE="$(mktemp -d)"
+          cp -R src-tauri/target/release/bundle/macos/Frith.app "$STAGE/Frith.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "Frith" -srcfolder "$STAGE" -ov -format UDZO \
+            src-tauri/target/release/bundle/dmg/Frith_0.1.0_aarch64.dmg
+          rm -rf "$STAGE"
+
+      - name: Install Tauri CLI and build release bundle (Linux)
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build --bundles deb
+
+      - name: Upload test build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: frith-desktop-${{ matrix.platform }}
+          path: |
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/macos/*.app
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/rpm/*.rpm
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: warn

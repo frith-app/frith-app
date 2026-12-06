@@ -1,0 +1,118 @@
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopConfig {
+    /// Configured Frith server origin (e.g. "http://127.0.0.1:8090" or "https://chat.feng.works").
+    #[serde(default)]
+    pub server_url: String,
+    /// Last known authenticated account email ("local" when Cloudflare Access is off).
+    #[serde(default)]
+    pub account_email: Option<String>,
+    /// Persisted Cookie header value for remote auth (e.g. Cloudflare Access CF_Authorization).
+    #[serde(default)]
+    pub cookie_header: Option<String>,
+    /// Maximum local media/attachment cache size in MiB.
+    #[serde(default = "default_blob_cache_mb")]
+    pub blob_cache_mb: u64,
+    /// Background sync interval in seconds.
+    #[serde(default = "default_sync_interval_secs")]
+    pub sync_interval_secs: u64,
+    /// Epoch milliseconds of the last completed background sync.
+    #[serde(default)]
+    pub last_sync_at: Option<i64>,
+}
+
+fn default_blob_cache_mb() -> u64 {
+    2048
+}
+
+fn default_sync_interval_secs() -> u64 {
+    120
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            server_url: String::new(),
+            account_email: None,
+            cookie_header: None,
+            blob_cache_mb: default_blob_cache_mb(),
+            sync_interval_secs: default_sync_interval_secs(),
+            last_sync_at: None,
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn normalize_url(raw: &str) -> Result<String, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a server URL (for example http://127.0.0.1:8090 or https://chat.example.com).".into());
+        }
+        let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_string()
+        } else if trimmed.starts_with("127.0.0.1") || trimmed.starts_with("localhost") {
+            format!("http://{trimmed}")
+        } else {
+            format!("https://{trimmed}")
+        };
+        let parsed = url::Url::parse(&with_scheme).map_err(|_| "That doesn't look like a valid URL.".to_string())?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err("Server URL must start with http:// or https://.".into());
+        }
+        if parsed.host_str().is_none() {
+            return Err("Server URL is missing a hostname.".into());
+        }
+        Ok(parsed.origin().ascii_serialization())
+    }
+
+    pub fn namespace_key(&self) -> String {
+        let origin = if self.server_url.is_empty() {
+            "unconfigured"
+        } else {
+            self.server_url.as_str()
+        };
+        let account = self
+            .account_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_lowercase();
+        let mut hasher = Sha256::new();
+        hasher.update(origin.as_bytes());
+        hasher.update(b"|");
+        hasher.update(account.as_bytes());
+        hex::encode(hasher.finalize())[..16].to_string()
+    }
+
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join("desktop.json");
+        match fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, data_dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let path = data_dir.join("desktop.json");
+        let tmp = data_dir.join("desktop.json.tmp");
+        let body = serde_json::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
+        fs::write(&tmp, body).map_err(|e| format!("write config: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp, &path).map_err(|e| format!("commit config: {e}"))?;
+        Ok(())
+    }
+
+    pub fn mirror_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join("mirrors").join(self.namespace_key())
+    }
+}

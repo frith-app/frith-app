@@ -53,12 +53,87 @@ SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
+USE_SCRIPT_DIR=0
 if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/server.py" && -f "$SCRIPT_DIR/setup_server.py" ]]; then
   APP_DIR="$SCRIPT_DIR"
+  USE_SCRIPT_DIR=1
+fi
+APP_DIR="${APP_DIR%/}"
+
+# 1a. Serialize concurrent bootstraps of the same install dir. Frith Desktop starts one in the
+#     background while the Setup Wizard is already open; the wizard's "Prepare Frith runtime" step
+#     may start another. macOS has no `flock`, so take an atomic `mkdir` lock that records our PID.
+#     A lock whose PID is gone (or that never got a PID within 15 s) is stale and is removed.
+#     setup_apply.py reads the same files (keep the naming in sync with bootstrap_lock_paths()):
+#       <parent>/.<name>.bootstrap.lock/pid   present while a bootstrap runs
+#       <parent>/.<name>.bootstrap.status     "running <pid>" | "ok" | "fail <exit code>"
+mkdir -p "$(dirname "$APP_DIR")"
+LOCK_BASE="$(dirname "$APP_DIR")/.$(basename "$APP_DIR").bootstrap"
+LOCK_DIR="$LOCK_BASE.lock"
+STATUS_FILE="$LOCK_BASE.status"
+LOCK_HELD=0
+TMP_DIR=""
+
+lock_is_stale() {
+  local pid=""
+  [[ -f "$LOCK_DIR/pid" ]] && pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [[ -n "$pid" ]]; then
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+    return 0
+  fi
+  local now mtime
+  now="$(date +%s)"
+  mtime="$(stat -f %m "$LOCK_DIR" 2>/dev/null || stat -c %Y "$LOCK_DIR" 2>/dev/null || echo "$now")"
+  (( now - mtime > 15 ))
+}
+
+release_bootstrap_lock() {
+  if [[ "$LOCK_HELD" == "1" ]]; then
+    rm -rf "$LOCK_DIR"
+    LOCK_HELD=0
+  fi
+}
+
+on_exit() {
+  local code=$?
+  [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"
+  if [[ "$LOCK_HELD" == "1" ]]; then
+    if [[ "$code" != "0" ]]; then
+      printf 'fail %s\n' "$code" > "$STATUS_FILE" 2>/dev/null || true
+    fi
+    release_bootstrap_lock
+  fi
+}
+trap on_exit EXIT
+
+WAITED_FOR_OTHER=0
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  if lock_is_stale; then
+    rm -rf "$LOCK_DIR"
+    continue
+  fi
+  if [[ "$WAITED_FOR_OTHER" == "0" ]]; then
+    say "Waiting for another Frith setup step that is preparing $APP_DIR"
+    WAITED_FOR_OTHER=1
+  fi
+  sleep 0.5
+done
+echo "$$" > "$LOCK_DIR/pid"
+LOCK_HELD=1
+PREV_STATUS="$(cat "$STATUS_FILE" 2>/dev/null || true)"
+printf 'running %s\n' "$$" > "$STATUS_FILE"
+
+if [[ "$WAITED_FOR_OTHER" == "1" && "$BOOTSTRAP_ONLY" == "1" && "$PREV_STATUS" == "ok" && -x "$APP_DIR/venv/bin/python" ]]; then
+  echo "ok" > "$STATUS_FILE"
+  release_bootstrap_lock
+  note "Frith runtime was already prepared at $APP_DIR"
+  exit 0
+fi
+
+if [[ "$USE_SCRIPT_DIR" == "1" ]]; then
   say "Using Frith folder at $APP_DIR"
 else
   say "Downloading Frith into $APP_DIR"
-  mkdir -p "$(dirname "$APP_DIR")"
   # Avoid triggering macOS's Xcode Command Line Tools dialog on bare `git` stubs
   HAS_REAL_GIT=0
   if command -v git >/dev/null 2>&1; then
@@ -76,7 +151,6 @@ else
     command -v curl >/dev/null 2>&1 || fail "curl is required to download Frith."
     command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Frith."
     TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
     TAR_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
     note "Fetching $TAR_URL"
     curl -fsSL "$TAR_URL" -o "$TMP_DIR/frith.tar.gz" || fail "Could not download Frith from GitHub."
@@ -86,7 +160,7 @@ else
     mkdir -p "$APP_DIR"
     cp -R "$EXTRACTED"/. "$APP_DIR"/
     rm -rf "$TMP_DIR"
-    trap - EXIT
+    TMP_DIR=""
   fi
 fi
 
@@ -149,6 +223,9 @@ for rc in "$HOME/.zshrc" "$HOME/.bashrc"; do
     printf '\n# Frith CLI\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
   fi
 done
+
+echo "ok" > "$STATUS_FILE"
+release_bootstrap_lock
 
 if [[ "$BOOTSTRAP_ONLY" == "1" ]]; then
   note "Frith runtime ready at $APP_DIR"

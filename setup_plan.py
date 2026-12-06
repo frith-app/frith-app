@@ -8,6 +8,8 @@ Turns `(probe, choices, catalog)` into:
 Standard library only; no network calls or filesystem writes.
 """
 import copy
+import os
+import re
 import urllib.parse
 
 
@@ -30,15 +32,130 @@ def _find_model(model_id, choices, catalog):
             "display_name": custom.get("display_name") or custom.get("name") or "Custom model",
             "repo": custom.get("repo") or "",
             "fallback_repos": [],
-            "params": float(custom.get("params") or 8.0),
-            "moe": bool(custom.get("moe")),
+            "params": float(custom.get("params") or (custom.get("gguf") or {}).get("params") or 8.0),
+            "moe": bool(custom.get("moe") or (custom.get("gguf") or {}).get("moe")),
             "vision": bool(custom.get("vision")),
             "lora": False,
             "kvKB": float(custom.get("kvKB") or 64),
             "files": custom.get("files") or {},
+            # Exact facts read from the GGUF header (gguf_header.model_facts), when available.
+            "kv": custom.get("gguf") if isinstance(custom.get("gguf"), dict) else None,
+            "localPath": custom.get("localPath") or "",
+            "localBytes": int(custom.get("localBytes") or 0),
+            "localQuant": custom.get("localQuant") or "",
         }
     models = catalog.get("chat_models") or []
     return next((m for m in models if m["id"] == model_id), models[0])
+
+
+# ------------------------------------------------------------------ reuse of GGUF files already on disk
+
+_QUANT_NAMES = ("IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M",
+                "IQ4_XS", "IQ4_NL", "Q2_K", "Q2_K_L", "Q3_K_S", "Q3_K_M", "Q3_K_L", "Q3_K_XL", "Q4_0", "Q4_1",
+                "Q4_K_S", "Q4_K_M", "Q4_K_L", "Q4_K_XL", "Q5_0", "Q5_1", "Q5_K_S", "Q5_K_M", "Q5_K_L",
+                "Q6_K", "Q6_K_L", "Q8_0", "F16", "BF16", "F32")
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def quant_from_name(name):
+    """Best-effort quant tag in a GGUF filename or Ollama tag ('Qwen3-8B-Q4_K_M.gguf' -> 'Q4_K_M')."""
+    base = os.path.basename(str(name or ""))
+    for q in sorted(_QUANT_NAMES, key=len, reverse=True):
+        rx = re.escape(q).replace("_", "[_-]?")
+        if re.search(rf"(?:^|[-_.:]){rx}(?:[-_.]|$)", base, re.I):
+            return q
+    return ""
+
+
+def _repo_stem(repo):
+    stem = str(repo or "").rstrip("/").split("/")[-1]
+    return _norm(re.sub(r"[-_.]?gguf$", "", stem, flags=re.I))
+
+
+def local_gguf_entries(probe):
+    """The probe's list of GGUF files already on this computer (missing key -> empty list)."""
+    out = []
+    for e in (probe or {}).get("localGguf") or []:
+        if isinstance(e, dict) and e.get("path"):
+            out.append(e)
+    return out
+
+
+def _entry_quant(e):
+    return str(e.get("quant") or "").upper() or quant_from_name(e.get("file") or e.get("path")) or quant_from_name(e.get("name"))
+
+
+def match_local_gguf(probe, model, quant):
+    """Find a local GGUF that is the same file as `model` at `quant`, or None.
+
+    Matches, strongest first: the custom model's own local file; same HF repo and quant;
+    same filename as the HF file setup would download; a filename carrying the repo's model
+    name and the quant; an Ollama model whose name matches the repo and whose quant or size
+    agrees. Returns a dict {path, name, file, sizeBytes, source, quant, how, mmproj}.
+    """
+    if not model:
+        return None
+    quant = str(quant or "").upper()
+    if model.get("localPath"):
+        if not model.get("localQuant") or str(model["localQuant"]).upper() == quant:
+            return {"path": model["localPath"], "name": model.get("name") or "", "file": os.path.basename(model["localPath"]),
+                    "sizeBytes": int(model.get("localBytes") or 0), "source": "local", "quant": quant, "how": "picked", "mmproj": None}
+        return None
+    entries = local_gguf_entries(probe)
+    if not entries:
+        return None
+    repos = {r.lower() for r in [model.get("repo"), *(model.get("fallback_repos") or [])] if r}
+    finfo = (model.get("files") or {}).get(quant) or {}
+    want_files = {os.path.basename(str(f.get("path") or "")).lower() for f in finfo.get("files") or [] if f.get("path")}
+    want_bytes = int(finfo.get("bytes") or 0) or int(float(finfo.get("gb") or 0) * 1024 ** 3)
+    stems = {_repo_stem(r) for r in repos} - {""}
+
+    def size_ok(e, tol):
+        sz = int(e.get("sizeBytes") or 0)
+        if not sz or not want_bytes:
+            return None
+        return abs(sz - want_bytes) <= tol * want_bytes
+
+    best = None
+    for e in entries:
+        if e.get("isMmproj"):
+            continue
+        eq = _entry_quant(e)
+        fname = os.path.basename(str(e.get("file") or e.get("path") or "")).lower()
+        src = e.get("source") or ""
+        how = None
+        if e.get("repo") and str(e["repo"]).lower() in repos and eq == quant:
+            how, rank = "repo", 0
+        elif fname and fname in want_files and size_ok(e, 0.001) is not False:
+            how, rank = "file", 1
+        elif src != "ollama" and fname.endswith(".gguf") and eq == quant and any(st and st in _norm(fname) for st in stems)                 and size_ok(e, 0.02) is not False:
+            how, rank = "name", 2
+        elif src == "ollama" and stems:
+            nm = str(e.get("name") or "")
+            fam, _, tag = nm.partition(":")
+            tag = re.sub(r"[-_](instruct|it|chat|q\d.*|iq\d.*|f16|bf16|fp16)$", "", tag, flags=re.I)
+            fam_n, tag_n = _norm(fam), _norm(tag)
+            name_ok = any(st.startswith(fam_n) and (not tag_n or st[len(fam_n):].startswith(tag_n)) for st in stems) if fam_n else False
+            if name_ok:
+                sok = size_ok(e, 0.03)
+                if (eq and eq == quant and sok is not False) or (not eq and sok):
+                    how, rank = "ollama", 3
+        if how and (best is None or rank < best[0]):
+            best = (rank, e, how)
+    if not best:
+        return None
+    _, e, how = best
+    mm = None
+    edir = os.path.dirname(str(e["path"]))
+    for x in entries:
+        if x.get("isMmproj") and ((e.get("repo") and x.get("repo") == e.get("repo")) or os.path.dirname(str(x["path"])) == edir):
+            mm = {"path": x["path"], "sizeBytes": int(x.get("sizeBytes") or 0)}
+            break
+    return {"path": e["path"], "name": e.get("name") or "", "file": e.get("file") or os.path.basename(str(e["path"])),
+            "sizeBytes": int(e.get("sizeBytes") or 0), "source": e.get("source") or "", "quant": quant, "how": how, "mmproj": mm}
 
 
 def _image_variant(im, accel):
@@ -57,11 +174,76 @@ def selected_images(probe, choices, catalog):
     return out
 
 
-def llm_parts(model, quant, ctx, parallel, vision, lora, catalog):
+def llama_ctx_tokens(ctx, parallel):
+    """Total KV slots llama-server allocates: `-c` in build_plan's llama_run.
+
+    llama-server splits `-c` evenly across its `-np` slots, so each chat gets `ctx` K tokens,
+    as the wizard promises ("context per chat").
+    """
+    return int(ctx) * 1024 * max(1, int(parallel))
+
+
+def kv_cache_gb(model, ctx, parallel):
+    """KV cache + compute buffer estimate in GB.
+
+    With exact facts (`model["kv"]`, from catalog.json or a custom repo's GGUF header): f16
+    K+V bytes per token summed over the layers that cache keys, for the `-c` tokens
+    llama-server allocates (ctx per chat x chats); sliding-window layers only hold
+    min(all tokens, window * chats + ubatch). Otherwise ctx * parallel * kvKB (KiB per
+    token, f16) is used.
+    """
+    kv = model.get("kv")
+    if kv and kv.get("kvBytesPerToken") is not None:
+        tokens = llama_ctx_tokens(ctx, parallel)
+        b = tokens * float(kv.get("kvBytesPerToken") or 0)
+        win = int(kv.get("swaWindow") or 0)
+        if kv.get("swaBytesPerToken"):
+            swa_tokens = min(tokens, win * int(parallel) + 512) if win else tokens
+            b += swa_tokens * float(kv["swaBytesPerToken"])
+        return b / (1024.0 ** 3) + 1.2
+    return float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0 + 1.2
+
+
+def fit_context(probe, choices, catalog):
+    """Lower the default context (then chats at once) until a good quant fits without strain.
+
+    Tries the given ctx and smaller catalog sizes down to 32K with the given chats at once,
+    then the same with one chat, then smaller contexts. The first setting where the recommended quant is one of the
+    good ones (Q4_K_M or better) and fits ("ok", or experts in RAM) wins; failing that, the
+    first where anything fits at all; failing that, the smallest. Returns updated choices.
+    """
+    c = dict(choices)
+    if c.get("backend", "managed") != "managed":
+        return c
+    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])})
+    ctx0, par0 = int(c.get("ctx", 64)), int(c.get("parallel", 2))
+    ladder = sorted([x for x in sizes if x <= ctx0] or [sizes[0]], reverse=True)
+    roomy, short = [x for x in ladder if x >= 32] or ladder[:1], [x for x in ladder if x < 32]
+    pars = [par0, 1] if par0 > 1 else [par0]
+    # Keep at least 32K per chat by going to one chat at once before cutting context further.
+    cands = [(x, p) for p in pars for x in roomy] + [(x, p) for x in short for p in pars]
+    cands = [c for i, c in enumerate(cands) if c not in cands[:i]]
+    good = [x["q"] for x in (catalog.get("quants") or [])][:4]
+    fallback = None
+    for ctx, par in cands:
+        t = dict(c, ctx=ctx, parallel=par, quant=None)
+        q = recommend_quant(probe, t, catalog)
+        st = fit_of_quant(probe, t, catalog, q)
+        if q in good and st in ("ok", "offload"):
+            return dict(c, ctx=ctx, parallel=par)
+        if fallback is None and st != "no":
+            fallback = (ctx, par)
+    ctx, par = fallback or cands[-1]
+    return dict(c, ctx=ctx, parallel=par)
+
+
+def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
     quants = catalog.get("quants") or []
     q_info = next((x for x in quants if x["q"] == quant), quants[3] if len(quants) > 3 else {"bpw": 4.85})
     custom_files = model.get("files") or {}
-    if quant in custom_files and custom_files[quant].get("gb"):
+    if local and local.get("sizeBytes"):
+        file_gb = float(local["sizeBytes"]) / (1024 ** 3)
+    elif quant in custom_files and custom_files[quant].get("gb"):
         file_gb = float(custom_files[quant]["gb"])
     else:
         file_gb = float(model["params"]) * float(q_info["bpw"]) / 8.0
@@ -70,8 +252,28 @@ def llm_parts(model, quant, ctx, parallel, vision, lora, catalog):
         w += 0.9
     if lora and model.get("lora"):
         w += 0.35
-    ctx_gb = float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0 + 1.2
+    ctx_gb = kv_cache_gb(model, ctx, parallel)
     return {"w": round(w, 2), "file": round(file_gb, 2), "ctx": round(ctx_gb, 2)}
+
+
+def moe_split(model, w, budget_gb):
+    """Split MoE weights between GPU and RAM using exact expert counts.
+
+    `budget_gb` is what the GPU has left for weights (after system reserve and KV). Dense
+    weights (attention, shared experts, embeddings) stay on the GPU; whole layers of routed
+    experts go to RAM from the first layer on, which is what `--n-cpu-moe N` does.
+    Returns (gb_on_gpu, n_cpu_moe), or None without exact expert facts.
+    """
+    moe = (model.get("kv") or {}).get("moe") or {}
+    frac = moe.get("expertFrac")
+    n = int(moe.get("moeLayers") or 0)
+    if not frac or n <= 0:
+        return None
+    dense = w * (1.0 - float(frac))
+    per_layer = w * float(frac) / n
+    room = budget_gb - dense - 0.5
+    k = max(0, min(n, int(room // per_layer))) if per_layer > 0 and room > 0 else 0
+    return dense + k * per_layer, int(moe.get("leadingDense") or 0) + (n - k)
 
 
 def fit_layout(probe, choices, catalog, quant=None, with_images=True):
@@ -94,10 +296,12 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
     backend = choices.get("backend", "managed")
     mode = "ok"
     img_where = None
+    n_cpu_moe = None
     q = quant or choices.get("quant") or "Q4_K_M"
 
     if backend == "managed":
         model = _find_model(choices.get("model", "qwen4-35b-a3b"), choices, catalog)
+        local = match_local_gguf(probe, model, q) if choices.get("useLocal", True) else None
         parts = llm_parts(
             model, q,
             int(choices.get("ctx", 64)),
@@ -105,6 +309,7 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
             bool(choices.get("vision", True)),
             bool(choices.get("lora", False)),
             catalog,
+            local=local,
         )
         w, ctx_gb = parts["w"], parts["ctx"]
         if main:
@@ -114,7 +319,11 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
             add(gpu, "weights", w)
             add(gpu, "kv", ctx_gb)
         else:
-            on_gpu = w * 0.12 if model.get("moe") else max(0.0, gpu["gb"] - gpu["sys"] - ctx_gb - 1.0)
+            split = moe_split(model, w, gpu["gb"] - gpu["sys"] - ctx_gb) if model.get("moe") else None
+            if split is not None:
+                on_gpu, n_cpu_moe = split
+            else:
+                on_gpu = w * 0.12 if model.get("moe") else max(0.0, gpu["gb"] - gpu["sys"] - ctx_gb - 1.0)
             add(gpu, "weights", on_gpu)
             add(gpu, "kv", ctx_gb)
             add(ram, "weights", max(0.0, w - on_gpu))
@@ -149,7 +358,10 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
         else:
             p["state"] = "ok"
 
-    return {"pools": pools, "mode": mode, "imgWhere": img_where}
+    out = {"pools": pools, "mode": mode, "imgWhere": img_where}
+    if n_cpu_moe is not None:
+        out["nCpuMoe"] = n_cpu_moe
+    return out
 
 
 def fit_of_quant(probe, choices, catalog, quant):
@@ -163,12 +375,20 @@ def fit_of_quant(probe, choices, catalog, quant):
 
 
 def recommend_quant(probe, choices, catalog):
+    if choices.get("model") == "custom" and (choices.get("customModel") or {}).get("localQuant"):
+        return str(choices["customModel"]["localQuant"]).upper()
     quants = [x["q"] for x in (catalog.get("quants") or [])]
     if not quants:
         return "Q4_K_M"
     st = {q: fit_of_quant(probe, choices, catalog, q) for q in quants}
     good = quants[:4]
     low = quants[4:]
+    if choices.get("backend", "managed") == "managed" and choices.get("useLocal", True) and local_gguf_entries(probe):
+        # A good quant already on disk that fits beats a download.
+        model = _find_model(choices.get("model", "qwen4-35b-a3b"), choices, catalog)
+        for q in good:
+            if st[q] in ("ok", "tight") and match_local_gguf(probe, model, q):
+                return q
     for q in good:
         if st[q] == "ok":
             return q
@@ -236,6 +456,7 @@ def express_choices(probe, catalog, use_ollama=False):
         "cfAdmin": "",
     }
     if choices["backend"] == "managed":
+        choices.update(fit_context(probe, choices, catalog))
         choices["quant"] = recommend_quant(probe, choices, catalog)
         # If even the smallest quant doesn't fit on a tiny machine, step down to Qwen3 4B automatically.
         if fit_of_quant(probe, choices, catalog, choices["quant"]) == "no":
@@ -272,8 +493,9 @@ def validate_choices(probe, choices, catalog):
         if fit_of_quant(probe, choices, catalog, q) == "no":
             return "That quantization doesn't fit in memory. Pick a smaller one or reduce context."
         if choices.get("model") == "custom":
-            repo = ((choices.get("customModel") or {}).get("repo") or "").strip()
-            if "/" not in repo:
+            cm = choices.get("customModel") or {}
+            repo = (cm.get("repo") or "").strip()
+            if "/" not in repo and not cm.get("localPath"):
                 return "Enter a Hugging Face repository like owner/model-gguf."
 
     imgs = selected_images(probe, choices, catalog)
@@ -328,10 +550,11 @@ def build_plan(probe, choices, catalog):
         parallel = int(c.get("parallel", 2))
         vision = bool(c.get("vision", True)) and bool(model.get("vision"))
         lora = bool(c.get("lora", False)) and bool(model.get("lora"))
-        parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog)
+        local = match_local_gguf(probe, model, quant) if c.get("useLocal", True) else None
+        parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=local)
         llama_info = probe.get("llama") or {"build": probe.get("llamaTarget", "cpu"), "mb": 35}
         lay = fit_layout(probe, c, catalog, quant=quant, with_images=False)
-        n_cpu_moe = 12 if lay["mode"] == "offload" else 0
+        n_cpu_moe = (int(lay.get("nCpuMoe", 12)) if lay["mode"] == "offload" else 0)
         ngl = 0 if accel == "cpu" else (30 if lay["mode"] == "slow" else 999)
 
         actions.append({
@@ -342,33 +565,50 @@ def build_plan(probe, choices, catalog):
             "gb": round(float(llama_info["mb"]) / 1024.0, 3),
             "params": {"target": probe.get("llamaTarget", "linux-cpu")},
         })
-        actions.append({
-            "id": "model",
-            "kind": "model_download",
-            "what": f"Download {model['name']}, {quant}",
-            "detail": f"From {model['repo']} on Hugging Face",
-            "gb": parts["file"],
-            "params": {
+        model_params = {
+            "model_id": model["id"],
+            "repo": model["repo"],
+            "fallback_repos": model.get("fallback_repos") or [],
+            "quant": quant,
+            "hf_token": c.get("hfToken", ""),
+        }
+        if local:
+            model_params["local_path"] = local["path"]
+            src = {"ollama": "Ollama", "lmstudio": "LM Studio", "hf": "Hugging Face cache"}.get(local.get("source"), "this computer")
+            actions.append({
+                "id": "model",
+                "kind": "model_download",
+                "what": f"Use your existing {model['name']}, {quant}",
+                "detail": f"{local['path']} (from {src}), nothing to download",
+                "gb": 0.0,
+                "params": model_params,
+            })
+        else:
+            actions.append({
+                "id": "model",
+                "kind": "model_download",
+                "what": f"Download {model['name']}, {quant}",
+                "detail": f"From {model['repo']} on Hugging Face",
+                "gb": parts["file"],
+                "params": model_params,
+            })
+        local_mm = (local or {}).get("mmproj")
+        if vision and (model["repo"] or local_mm):
+            mm_params = {
                 "model_id": model["id"],
                 "repo": model["repo"],
                 "fallback_repos": model.get("fallback_repos") or [],
-                "quant": quant,
                 "hf_token": c.get("hfToken", ""),
-            },
-        })
-        if vision:
+            }
+            if local_mm:
+                mm_params["local_path"] = local_mm["path"]
             actions.append({
                 "id": "mmproj",
                 "kind": "mmproj_download",
-                "what": "Download the image reader",
-                "detail": "mmproj GGUF, lets the model see pictures you upload",
-                "gb": 0.9,
-                "params": {
-                    "model_id": model["id"],
-                    "repo": model["repo"],
-                    "fallback_repos": model.get("fallback_repos") or [],
-                    "hf_token": c.get("hfToken", ""),
-                },
+                "what": "Use your existing image reader" if local_mm else "Download the image reader",
+                "detail": local_mm["path"] if local_mm else "mmproj GGUF, lets the model see pictures you upload",
+                "gb": 0.0 if local_mm else 0.9,
+                "params": mm_params,
             })
         if lora:
             actions.append({
@@ -390,7 +630,7 @@ def build_plan(probe, choices, catalog):
         model_id = model["id"]
         model_name = model.get("display_name") or model["name"]
         upstream = "http://127.0.0.1:8080"
-        llama_run = {"ctx": ctx * 1024, "parallel": parallel, "ngl": ngl, "n_cpu_moe": n_cpu_moe, "vision": vision, "lora": lora}
+        llama_run = {"ctx": llama_ctx_tokens(ctx, parallel), "parallel": parallel, "ngl": ngl, "n_cpu_moe": n_cpu_moe, "vision": vision, "lora": lora}
     elif backend == "ollama":
         tag = c.get("ollamaTag") or ((probe.get("ollamaTags") or [{}])[0].get("tag") or "qwen3:8b")
         actions.append({

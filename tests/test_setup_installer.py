@@ -388,5 +388,244 @@ class TestSetupServer(unittest.TestCase):
                     proc.stderr.close()
 
 
+# ====================================================================================
+# Runtime handoff: wizard opens before Frith's venv exists (bundled wizard, FRITH_APP_DIR,
+# "Prepare Frith runtime" step, install.sh/install.ps1 bootstrap lock).
+# ====================================================================================
+
+def _make_runtime(app_dir, status="ok"):
+    os.makedirs(os.path.join(app_dir, "venv", "bin"), exist_ok=True)
+    open(os.path.join(app_dir, "venv", "bin", "python"), "w").close()
+    open(os.path.join(app_dir, "server.py"), "w").close()
+    if status is not None:
+        _, status_file, _ = setup_apply.bootstrap_lock_paths(app_dir)
+        with open(status_file, "w") as f:
+            f.write(status + "\n")
+
+
+def _dead_pid():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+class TestRuntimeHandoff(unittest.TestCase):
+    def test_lock_paths_match_install_scripts(self):
+        lock, status, log = setup_apply.bootstrap_lock_paths("/home/u/.local/share/frith-app/")
+        self.assertEqual(lock, "/home/u/.local/share/.frith-app.bootstrap.lock")
+        self.assertEqual(status, "/home/u/.local/share/.frith-app.bootstrap.status")
+        self.assertEqual(log, "/home/u/.local/share/.frith-app.bootstrap.log")
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
+            self.assertIn('LOCK_BASE="$(dirname "$APP_DIR")/.$(basename "$APP_DIR").bootstrap"', f.read())
+        with open(os.path.join(ROOT, "install.ps1"), encoding="utf-8") as f:
+            self.assertIn('("." + (Split-Path -Leaf $AppDir) + ".bootstrap")', f.read())
+
+    def test_runtime_ready_and_bootstrap_lock_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = os.path.join(td, "frith-app")
+            self.assertFalse(setup_apply.runtime_ready(app))          # nothing yet
+            _make_runtime(app, status=None)
+            self.assertTrue(setup_apply.runtime_ready(app))           # legacy install, no status file
+            _make_runtime(app, status="fail 1")
+            self.assertFalse(setup_apply.runtime_ready(app))
+            _make_runtime(app, status="running 123")
+            self.assertFalse(setup_apply.runtime_ready(app))          # crashed mid-bootstrap
+            _make_runtime(app, status="ok")
+            self.assertTrue(setup_apply.runtime_ready(app))
+
+            lock, _, _ = setup_apply.bootstrap_lock_paths(app)
+            os.mkdir(lock)
+            # Fresh lock without a PID yet -> in progress; an old one -> stale
+            self.assertTrue(setup_apply.bootstrap_in_progress(app))
+            self.assertFalse(setup_apply.bootstrap_in_progress(app, now=time.time() + 60))
+            with open(os.path.join(lock, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            self.assertTrue(setup_apply.bootstrap_in_progress(app))
+            self.assertFalse(setup_apply.runtime_ready(app))
+            with open(os.path.join(lock, "pid"), "w") as f:
+                f.write(str(_dead_pid()))
+            self.assertFalse(setup_apply.bootstrap_in_progress(app))
+
+    def test_prepare_runtime_waits_for_inflight_bootstrap(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = os.path.join(td, "frith-app")
+            lock, status_file, log_file = setup_apply.bootstrap_lock_paths(app)
+            os.mkdir(lock)
+            with open(os.path.join(lock, "pid"), "w") as f:
+                f.write(str(os.getpid()))
+            with open(log_file, "w") as f:
+                f.write("\x1b[1m==>\x1b[0m Setting up Frith's private Python environment\n")
+
+            def finish():
+                time.sleep(0.3)
+                _make_runtime(app, status="ok")
+                os.remove(os.path.join(lock, "pid"))
+                os.rmdir(lock)
+
+            threading.Thread(target=finish, daemon=True).start()
+            lines = []
+
+            def no_popen(*a, **k):
+                raise AssertionError("must not start a second bootstrap")
+
+            t0 = time.time()
+            setup_apply.prepare_runtime(app, "/nonexistent/install.sh", lines.append, popen=no_popen, poll_s=0.05)
+            self.assertGreaterEqual(time.time() - t0, 0.25)
+            self.assertTrue(any("Waiting for Frith Desktop" in ln for ln in lines))
+            self.assertTrue(any("Setting up Frith's private Python environment" in ln for ln in lines))
+            self.assertTrue(setup_apply.runtime_ready(app))
+
+    @unittest.skipIf(sys.platform == "win32", "bash script")
+    def test_prepare_runtime_runs_script_and_surfaces_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = os.path.join(td, "frith-app")
+            bad = os.path.join(td, "bad.sh")
+            with open(bad, "w") as f:
+                f.write('echo "==> Installing uv"\necho "uv: network unreachable" >&2\nexit 3\n')
+            lines = []
+            with self.assertRaises(RuntimeError) as cm:
+                setup_apply.prepare_runtime(app, bad, lines.append)
+            self.assertIn("exit 3", str(cm.exception))
+            self.assertIn("network unreachable", str(cm.exception))
+
+            good = os.path.join(td, "good.sh")
+            with open(good, "w") as f:
+                f.write(
+                    '[[ "$1" == "--bootstrap-only" && "$2" == "--app-dir" ]] || exit 9\n'
+                    'mkdir -p "$3/venv/bin" && touch "$3/venv/bin/python" "$3/server.py"\n'
+                    'echo ok > "$(dirname "$3")/.$(basename "$3").bootstrap.status"\n'
+                    'echo "==> Frith runtime ready"\n'
+                )
+            # A previous failure is retried, not trusted.
+            _, status_file, _ = setup_apply.bootstrap_lock_paths(app)
+            with open(status_file, "w") as f:
+                f.write("fail 3\n")
+            lines = []
+            setup_apply.prepare_runtime(app, good, lines.append)
+            self.assertTrue(setup_apply.runtime_ready(app))
+            self.assertTrue(any("trying again" in ln for ln in lines))
+
+    def test_install_job_runtime_step_runs_first_and_blocks_on_failure(self):
+        probe = _probe_mac_64()
+        plan = {"actions": [{"id": "next", "kind": "noop", "what": "Next step", "detail": "", "gb": 0.0, "params": {}}],
+                "access_url": "http://127.0.0.1:8090"}
+        with tempfile.TemporaryDirectory() as td:
+            paths = setup_apply.default_paths(app_dir=os.path.join(td, "app"), config_dir=os.path.join(td, "cfg"), home=td)
+            order = []
+
+            def failing(app_dir, script, log):
+                order.append(("runtime", app_dir))
+                raise RuntimeError("Preparing the Frith runtime failed (exit 1): no network")
+
+            job = setup_apply.InstallJob(plan, probe, CATALOG, paths=paths, runtime={"script": None, "prepare": failing})
+            self.assertEqual([i["kind"] for i in job.snapshot()["items"]], ["runtime", "noop"])
+            self.assertEqual(job.snapshot()["items"][0]["what"], "Prepare Frith runtime")
+            job.start()
+            for _ in range(100):
+                if not job.snapshot()["running"]:
+                    break
+                time.sleep(0.02)
+            snap = job.snapshot()
+            self.assertEqual(snap["items"][0]["state"], "fail")
+            self.assertIn("no network", snap["items"][0]["err"])
+            self.assertEqual(snap["items"][1]["state"], "wait")   # nothing ran past the runtime step
+            self.assertEqual(order, [("runtime", paths["app_dir"])])
+
+            job.runtime["prepare"] = lambda app_dir, script, log: order.append(("runtime-ok", app_dir))
+            self.assertTrue(job.retry(0))
+            for _ in range(100):
+                if not job.snapshot()["running"]:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(job.snapshot()["done"])
+
+            # Without `runtime`, plans are unchanged (existing installs / tests).
+            plain = setup_apply.InstallJob(plan, probe, CATALOG, paths=paths)
+            self.assertEqual([i["kind"] for i in plain.snapshot()["items"]], ["noop"])
+
+    def test_setup_state_adds_runtime_step_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as td:
+            app = os.path.join(td, "frith-app")
+            paths = setup_apply.default_paths(app_dir=app, config_dir=os.path.join(td, "cfg"), home=td)
+            st = setup_server.SetupState(paths=paths, catalog=CATALOG, probe_fn=_probe_mac_64, token="t",
+                                         async_probe=True, bootstrap_script="/x/install.sh")
+            plan = {"actions": [], "access_url": "http://127.0.0.1:8090"}
+            job = st.job_factory(plan, st.probe)
+            self.assertEqual(job.runtime, {"script": "/x/install.sh"})
+            payload_rt = st.runtime_payload()
+            self.assertFalse(payload_rt["ready"])
+            self.assertEqual(payload_rt["app_dir"], app)
+            _make_runtime(app)
+            self.assertIsNone(st.job_factory(plan, st.probe).runtime)
+
+    def test_resolve_app_dir_and_static_dir(self):
+        old = os.environ.pop("FRITH_APP_DIR", None)
+        try:
+            self.assertEqual(setup_server.resolve_app_dir("/tmp/x-app"), os.path.abspath("/tmp/x-app"))
+            os.environ["FRITH_APP_DIR"] = "/tmp/env-app"
+            self.assertEqual(setup_server.resolve_app_dir(), os.path.abspath("/tmp/env-app"))
+            self.assertEqual(setup_server.resolve_app_dir("/tmp/cli-app"), os.path.abspath("/tmp/cli-app"))
+            del os.environ["FRITH_APP_DIR"]
+            self.assertEqual(setup_server.resolve_app_dir(), ROOT)  # running from a checkout
+        finally:
+            os.environ.pop("FRITH_APP_DIR", None)
+            if old is not None:
+                os.environ["FRITH_APP_DIR"] = old
+        self.assertEqual(setup_server.resolve_static_dir(), os.path.join(ROOT, "static"))
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, "setup.html"), "w").close()
+            self.assertEqual(setup_server.resolve_static_dir(td), os.path.abspath(td))
+
+    def test_bundled_wizard_runs_with_frith_app_dir(self):
+        """Frith Desktop layout: <res>/wizard/*.py + <res>/static/, app dir not created yet."""
+        bundled = ["setup_server.py", "setup_apply.py", "setup_plan.py", "hwprobe.py", "hostos.py",
+                   "gguf_header.py", "catalog.json"]
+        with tempfile.TemporaryDirectory() as td:
+            res = os.path.join(td, "res")
+            os.makedirs(os.path.join(res, "wizard"))
+            os.makedirs(os.path.join(res, "static"))
+            for f in bundled:
+                with open(os.path.join(ROOT, f), "rb") as src, open(os.path.join(res, "wizard", f), "wb") as dst:
+                    dst.write(src.read())
+            with open(os.path.join(res, "static", "setup.html"), "w") as f:
+                f.write("<html>bundled wizard</html>")
+            app = os.path.join(td, "apps", "frith-app")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("FRITH_")}
+            env["FRITH_APP_DIR"] = app
+            t0 = time.time()
+            proc = subprocess.Popen(
+                [sys.executable, "-I", os.path.join(res, "wizard", "setup_server.py"), "--port", "0", "--json-ready",
+                 "--config-dir", os.path.join(td, "cfg")],
+                cwd=os.path.join(res, "wizard"), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                info = json.loads(proc.stdout.readline())
+                self.assertEqual(info["app_dir"], app)
+                self.assertLess(time.time() - t0, 5.0)
+                # static served from the bundled resources (../static), not from an app dir
+                conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=5)
+                conn.request("GET", f"/setup?t={info['token']}")
+                r = conn.getresponse()
+                r.read()
+                cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+                conn.request("GET", "/setup", headers={"Cookie": cookie})
+                r = conn.getresponse()
+                self.assertIn(b"bundled wizard", r.read())
+                conn.close()
+                req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/api/setup/state",
+                                             headers={"X-Setup-Token": info["token"]})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data["runtime"]["app_dir"], app)
+                self.assertFalse(data["runtime"]["ready"])
+                self.assertIn("accel", data["probe"])
+                self.assertFalse(os.path.exists(app))  # the wizard itself never creates the app dir
+            finally:
+                proc.kill()
+                proc.wait()
+                proc.stdout.close()
+                proc.stderr.close()
+
+
 if __name__ == "__main__":
     unittest.main()

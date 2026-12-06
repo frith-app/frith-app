@@ -6,6 +6,10 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:macos": "bash scripts/build-macos.sh",
+    "build:linux": "tauri build --bundles deb,appimage",
+    "build:windows": "tauri build --bundles msi,nsis",
+    "stage:static": "node scripts/stage-static.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {

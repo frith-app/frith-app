@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import code_agents  # noqa: E402
@@ -177,8 +178,11 @@ class SelfProject(Base):
     def test_saving_projects_keeps_it(self):
         run("PUT", "/api/code/self", body={"on": True})
         _, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj")]}, email="dev@x.com")
+        self.assertEqual(h.status, 403)      # "Qwen Code" is from before owners: only an admin removes it
+        _, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "Qwen Code"),
+                                                                   os.path.join(self.home, "proj")]}, email="dev@x.com")
         self.assertEqual(h.status, 200)
-        self.assertEqual(codemode.projects(), [os.path.join(self.home, "proj"), self.me])
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "Qwen Code"), os.path.join(self.home, "proj"), self.me])
 
 
 class Projects(Base):
@@ -393,14 +397,18 @@ class FakeDaemon:
 
     def __init__(self):
         self.made, self.prompts, self.votes, self.deleted = [], [], [], []
+        self.cwd = {}
 
     def call(self, method, path, body=None, timeout=15, headers=None):
         if path == "/session":
             sid = f"sess-{len(self.made) + 1:08d}"
             self.made.append(sid)
+            self.cwd[sid] = body["cwd"]
             return 200, {"sessionId": sid, "clientId": "c", "workspaceCwd": body["cwd"]}
         if path.startswith("/workspace/") and "/sessions?" in path:
-            return 200, {"sessions": [{"sessionId": i, "updatedAt": str(n)} for n, i in enumerate(self.made)]}
+            ws = urllib.parse.unquote(path[len("/workspace/"):].split("/sessions?")[0])
+            return 200, {"sessions": [{"sessionId": i, "updatedAt": str(n)} for n, i in enumerate(self.made)
+                                      if self.cwd[i] == ws]}
         if path.endswith("/prompt"):
             self.prompts.append((path.split("/")[2], body))
             return 202, {}
@@ -574,3 +582,110 @@ class ModeCeiling(Ownership):
         codemode.hub().get(sid).alive = False
         s = codemode.hub().open(sid, self.proj)
         self.assertEqual(s.prefs["mode"], "auto")
+
+
+class ProjectSharing(Ownership):
+    """Projects are private to the account that added them until shared; enforced on every route.
+    (Ownership's own tests run here again, with a second project present.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = os.path.join(self.home, "proj")
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.proj, self.mine]}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+
+    def paths(self, email):
+        _, h = run("GET", "/api/code/status", email=email)
+        return {p["path"]: p for p in h.body["projects"]}
+
+    def share(self, email, shared, path=None, **kw):
+        _, h = run("PUT", "/api/code/projects/access", body=dict({"path": path or self.mine, "shared": shared}, **kw),
+                   email=email)
+        return h
+
+    def test_new_project_is_private_to_its_creator(self):
+        self.assertEqual(self.paths(A)[self.mine]["who"], "Only you")
+        self.assertTrue(self.paths(A)[self.mine]["manage"])
+        self.assertNotIn(self.mine, self.paths(B))
+        self.assertIn(self.mine, self.paths(BOSS))                 # admins see every project
+        for method, path, query, body in [("POST", "/api/code/sessions", None, {"project": self.mine}),
+                                          ("GET", "/api/code/sessions", {"project": [self.mine]}, None)]:
+            _, h = run(method, path, query, body=body, email=B)
+            self.assertEqual(h.status, 400, (method, path))
+        self.assertEqual(self.share(B, "everyone").status, 404)   # can't even see it to share it
+
+    def test_share_with_a_person_then_take_it_back(self):
+        h = self.share(A, [B])
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(h.body["who"], "You and b@x.com")
+        self.assertIn(self.mine, self.paths(B))
+        self.assertFalse(self.paths(B)[self.mine]["manage"])
+        self.assertEqual(self.share(B, "everyone").status, 403)   # only owner or admin shares
+        _, h = run("POST", "/api/code/sessions", body={"project": self.mine}, email=B)
+        self.assertEqual(h.status, 200, h.body)
+        sid = h.body["id"]
+        self.assertEqual(self.share(A, "private").status, 200)
+        self.assertNotIn(sid, self.ids(B))
+        for method, path, body in [("GET", f"/api/code/sessions/{sid}/state", None),
+                                   ("POST", f"/api/code/sessions/{sid}/prompt", {"text": "hi", "project": self.mine}),
+                                   ("DELETE", f"/api/code/sessions/{sid}", None)]:
+            _, h = run(method, path, {"project": [self.mine]}, body=body, email=B)
+            self.assertIn(h.status, (400, 403), (method, path, h.body))
+        self.assertEqual(self.fake.prompts, [])
+
+    def test_shared_user_cannot_remove_it_and_unknown_people_refused(self):
+        self.share(A, [B])
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.proj]}, email=B)
+        self.assertEqual(h.status, 403)
+        self.assertIn(self.mine, codemode.projects())
+        self.assertEqual(self.share(A, ["stranger@x.com"]).status, 400)
+        self.assertEqual(self.share(A, "everyone", owner=B).status, 403)   # giving it away is for admins
+        # projects B can't see are kept when B saves its own list
+        self.share(A, "private")
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.proj]}, email=B)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertIn(self.mine, codemode.projects())
+
+    def test_legacy_projects_are_everyones_until_an_admin_assigns_them(self):
+        legacy = self.paths(B)[self.proj]
+        self.assertEqual((legacy["owner"], legacy["shared"], legacy["legacy"], legacy["who"]), (None, ["*"], True, "Everyone"))
+        self.assertFalse(legacy["manage"])
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.mine]}, email=A)
+        self.assertEqual(h.status, 403)                           # nobody owns it yet: an admin decides
+        self.assertEqual(self.share(BOSS, [B], path=self.proj, owner=A).status, 200)
+        self.assertIn(self.proj, self.paths(B))
+        self.assertTrue(self.paths(A)[self.proj]["manage"])
+        self.assertEqual(self.store.code_projects()[self.proj], {"owner": A, "shared": [B]})
+
+    def test_cloned_repo_is_private_to_who_asked(self):
+        def fake(cmd, **kw):
+            if "clone" in cmd:
+                os.makedirs(os.path.join(cmd[-1], ".git"))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        job = codemode.add_repo("octo/hi", run=fake, register=lambda p: None, owner=A)
+        self.assertTrue(wait(lambda: job["path"] in codemode.projects()))
+        self.assertIn(job["path"], self.paths(A))
+        self.assertNotIn(job["path"], self.paths(B))
+        _, h = run("DELETE", "/api/code/repos", {"path": [job["path"]]}, email=B)
+        self.assertEqual(h.status, 404)
+        self.assertTrue(os.path.isdir(job["path"]))
+
+    def test_sandbox_hides_every_other_project(self):
+        box = codemode.sandbox_box()
+        others = box.others(self.mine)
+        self.assertIn(self.proj, others)
+        import code_sandbox
+        plan = code_sandbox.plan(self.mine, self.root, self.root, box.settings, home=self.home, others=others,
+                                 protect=box.protect)
+        self.assertIn(os.path.realpath(self.proj), plan.deny)
+        self.assertNotIn(os.path.realpath(self.mine), plan.deny)
+        self.assertIn(os.path.realpath(self.store.root), plan.deny)
+
+    def test_session_state_says_shared_daemon_is_not_protected(self):
+        sid = self.new(A)["id"]
+        _, h = run("GET", f"/api/code/sessions/{sid}/state", email=A)
+        self.assertEqual(h.body["protection"]["label"], "Not protected")
+        _, h = run("GET", "/api/code/status", email=BOSS)
+        self.assertIn("mode", h.body["sandbox"])
+        _, h = run("GET", "/api/code/status", email=A)
+        self.assertIsNone(h.body["sandbox"])

@@ -97,7 +97,8 @@
     }
     if (opts.source && p.source_chat) {
       const src = el("p", "learn-src", "From ");
-      const a = el("a", null, p.source_title || "a chat");
+      // the chat's name as the sidebar has it now (it may have been named or renamed since this was loaded)
+      const a = el("a", null, window.appShell?.chatTitle?.(p.source_chat) || p.source_title || "a chat");
       a.href = "#c=" + encodeURIComponent(p.source_chat);
       src.append(a);
       box.append(src);

@@ -43,7 +43,7 @@ class Base(unittest.TestCase):
     LIMITS = None
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)   # a session may still be writing its journal
         root = os.path.realpath(self.tmp.name)
         self.P = os.path.join(root, "proj")
         os.makedirs(self.P)

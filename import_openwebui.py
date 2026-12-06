@@ -286,14 +286,13 @@ def source_steps(sources):
                 docs.setdefault(title, True)
     out = []
     if web:
-        out.append({"id": "sources-web", "name": "web_search", "ok": True,
-                    "output": f"Used {_n(len(web), 'web page')}",
+        out.append({"id": "sources-web", "name": "Web pages it used", "ok": True,
+                    "output": "\n".join(list(web.values())[:20]),
                     "sources": [{"title": t, "url": u} for u, t in list(web.items())[:20]]})
     if docs:
         names = list(docs)
-        out.append({"id": "sources-docs", "name": "knowledge", "ok": True,
-                    "output": f"Used {_n(len(names), 'document')}: " + ", ".join(names[:10])
-                    + ("…" if len(names) > 10 else "")})
+        out.append({"id": "sources-docs", "name": "Documents it used", "ok": True,
+                    "output": ", ".join(names[:10]) + ("…" if len(names) > 10 else "")})
     return out
 
 

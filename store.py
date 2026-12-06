@@ -183,6 +183,11 @@ class Store:
                 session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL,
                 agent TEXT NOT NULL DEFAULT 'qwen');
             CREATE INDEX IF NOT EXISTS code_sessions_owner ON code_sessions(owner);
+            -- Who may use a Code project (a folder in projects.json): its owner, and shared: a JSON
+            -- list of account emails, or ["*"] for everyone ("group:<name>" entries are reserved for
+            -- groups later). A project with no row is from before owners: everyone may use it.
+            CREATE TABLE IF NOT EXISTS code_projects (
+                path TEXT PRIMARY KEY, owner TEXT, shared TEXT NOT NULL DEFAULT '[]', created REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS chat_msgs (
                 rowid INTEGER PRIMARY KEY, owner TEXT NOT NULL, profile TEXT, chat_id TEXT NOT NULL,
                 msg_id TEXT, role TEXT NOT NULL, at REAL, body TEXT NOT NULL, path TEXT);
@@ -740,11 +745,39 @@ class Store:
                             "VALUES(?,?,?,?,?)", (sid, owner_key(owner), project, time.time(), agent or "qwen"))
             return self.code_session_owner(sid)
 
+    def code_session_project(self, sid):
+        with self.lock:
+            r = self.db.execute("SELECT project FROM code_sessions WHERE session_id=?", (sid,)).fetchone()
+        return r[0] if r else None
+
     def code_session_agent(self, sid):
         """The coding agent a session runs on ("qwen" for sessions from before agents were recorded), or None."""
         with self.lock:
             r = self.db.execute("SELECT agent FROM code_sessions WHERE session_id=?", (sid,)).fetchone()
         return r[0] if r else None
+
+    def code_projects(self):
+        """{path: {"owner": account or None, "shared": [emails] or ["*"]}} for projects with a row."""
+        with self.lock:
+            rows = self.db.execute("SELECT path, owner, shared FROM code_projects").fetchall()
+        out = {}
+        for path, owner, shared in rows:
+            try:
+                sh = json.loads(shared)
+            except ValueError:
+                sh = []
+            out[path] = {"owner": owner, "shared": [x for x in sh if isinstance(x, str)] if isinstance(sh, list) else []}
+        return out
+
+    def set_code_project(self, path, owner, shared):
+        with self.lock:
+            self.db.execute("INSERT INTO code_projects(path, owner, shared, created) VALUES(?,?,?,?) "
+                            "ON CONFLICT(path) DO UPDATE SET owner=excluded.owner, shared=excluded.shared",
+                            (path, owner_key(owner) if owner else None, json.dumps(list(shared)), time.time()))
+
+    def forget_code_project(self, path):
+        with self.lock:
+            self.db.execute("DELETE FROM code_projects WHERE path=?", (path,))
 
     def forget_code_session(self, sid):
         with self.lock:

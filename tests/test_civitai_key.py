@@ -10,6 +10,8 @@ import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import imagegen  # noqa: E402
 
 KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90"

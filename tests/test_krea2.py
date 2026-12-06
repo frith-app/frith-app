@@ -8,6 +8,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import imagegen  # noqa: E402
 import imageskill  # noqa: E402
 from imagegen import ImageError  # noqa: E402

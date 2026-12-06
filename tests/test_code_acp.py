@@ -8,6 +8,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import code_acp  # noqa: E402
 import code_agents  # noqa: E402
 import code_bridge as cb  # noqa: E402

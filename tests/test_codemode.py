@@ -7,6 +7,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import code_bridge  # noqa: E402
 import codemode  # noqa: E402
 import store  # noqa: E402
 
@@ -92,6 +93,7 @@ class Streams(Base):
         self.assertEqual(codemode.stream_start(S, 0, None), (0, False))
 
     def test_owner_recorded_for_install_log(self):
+        codemode._claim("abcdef123456", "me@x.com")
         run("POST", "/api/code/sessions/abcdef123456/answer", body={"requestId": "r", "allow": True})
         codemode._logged_install("abcdef123456", "npm install foo", "foo", "allowed")
         self.assertEqual([i["target"] for i in self.store.list_installs("me@x.com")], ["foo"])
@@ -314,3 +316,176 @@ def wait(pred, timeout=3.0):
             return True
         time.sleep(0.02)
     return False
+
+
+class FakeDaemon:
+    """An in-process `qwen serve`: makes sessions, records prompts and votes; no event stream."""
+
+    def __init__(self):
+        self.made, self.prompts, self.votes, self.deleted = [], [], [], []
+
+    def call(self, method, path, body=None, timeout=15, headers=None):
+        if path == "/session":
+            sid = f"sess-{len(self.made) + 1:08d}"
+            self.made.append(sid)
+            return 200, {"sessionId": sid, "clientId": "c", "workspaceCwd": body["cwd"]}
+        if path.startswith("/workspace/") and "/sessions?" in path:
+            return 200, {"sessions": [{"sessionId": i, "updatedAt": str(n)} for n, i in enumerate(self.made)]}
+        if path.endswith("/prompt"):
+            self.prompts.append((path.split("/")[2], body))
+            return 202, {}
+        if "/permission/" in path:
+            self.votes.append(path.rsplit("/", 1)[1])
+            return 200, {}
+        if path.endswith("/load"):
+            return 200, {"sessionId": path.split("/")[2]}
+        if path.endswith("/sessions/delete"):
+            self.deleted.extend(body["sessionIds"])
+            return 200, {"removed": body["sessionIds"]}
+        return 200, {}
+
+    def stream(self, path, last_id=None):
+        raise code_bridge.DaemonDown("no stream here")
+
+
+OPTS = [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]
+A, B, BOSS = "a@x.com", "b@x.com", "boss@x.com"
+
+
+class Ownership(Base):
+    """A Code session belongs to the account that created it."""
+
+    def setUp(self, **cfg):
+        super().setUp()
+        self.proj = os.path.join(self.home, "Qwen Code")
+        codemode.configure(dict({"code_users": [A, B, BOSS], "admins": [BOSS], "code_daemon": "http://127.0.0.1:9",
+                                 "code_home": self.code_home, "code_service": None, "require_access": True,
+                                 "code_containers": os.path.join(self.root, "containers")}, **cfg),
+                           self.store, home=self.home)
+        self.fake = FakeDaemon()
+        codemode._hub = code_bridge.Hub(self.fake, ceiling=codemode._session_ceiling)
+
+    def new(self, email, prefs=None):
+        _, h = run("POST", "/api/code/sessions", body={"project": self.proj, "prefs": prefs}, email=email)
+        self.assertEqual(h.status, 200, h.body)
+        return h.body
+
+    def ids(self, email, project="all"):
+        _, h = run("GET", "/api/code/sessions", {"project": [project]}, email=email)
+        self.assertEqual(h.status, 200, h.body)
+        return [s["id"] for s in h.body["sessions"]]
+
+    def test_list_shows_only_own_sessions(self):
+        a, b = self.new(A)["id"], self.new(B)["id"]
+        self.assertEqual(self.ids(A), [a])
+        self.assertEqual(self.ids(B), [b])
+        self.assertEqual(self.ids(B, self.proj), [b])
+        _, h = run("GET", "/api/code/sessions", {"project": ["all"]}, email=BOSS)
+        self.assertEqual({s["id"]: s["owner"] for s in h.body["sessions"]}, {a: A, b: B})
+
+    def test_other_user_cannot_open_prompt_answer_or_change(self):
+        sid = self.new(A)["id"]
+        codemode.hub().get(sid).pending["r1"] = {"options": OPTS, "toolCall": {}}
+        base = f"/api/code/sessions/{sid}"
+        for method, path, body in [("GET", base + "/events", None), ("GET", base + "/state", None),
+                                   ("POST", base + "/prompt", {"text": "hi", "project": self.proj}),
+                                   ("POST", base + "/answer", {"requestId": "r1", "allow": True}),
+                                   ("POST", base + "/settings", {"mode": "full"}),
+                                   ("POST", base + "/cancel", {}), ("POST", base + "/attachments", None),
+                                   ("DELETE", base, None)]:
+            _, h = run(method, path, {"project": [self.proj]}, body=body, email=B)
+            self.assertEqual(h.status, 403, (method, path, h.body))
+            self.assertIn("belongs to someone else", h.body["error"])
+        self.assertEqual((self.fake.prompts, self.fake.votes, self.fake.deleted), ([], [], []))
+        self.assertIn("r1", codemode.hub().get(sid).pending)
+        self.assertEqual(codemode.hub().get(sid).prefs["mode"], "manual")
+        # the owner still can
+        _, h = run("POST", base + "/answer", body={"requestId": "r1", "allow": True}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        _, h = run("POST", base + "/prompt", body={"text": "hi", "project": self.proj}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual([p[0] for p in self.fake.prompts], [sid])
+
+    def test_claim_never_steals(self):
+        sid = self.new(A)["id"]
+        run("POST", f"/api/code/sessions/{sid}/prompt", body={"text": "hi", "project": self.proj}, email=B)
+        self.assertEqual(codemode._claim(sid, B), A)
+        self.assertEqual(codemode._owner_of(sid), A)
+        self.assertEqual(store.Store(os.path.join(self.root, "data")).code_session_owner(sid), A)   # kept on disk
+
+    def test_admin_may_watch_but_not_work_in_someone_elses_session(self):
+        sid = self.new(A)["id"]
+        _, h = run("GET", f"/api/code/sessions/{sid}/state", email=BOSS)
+        self.assertEqual(h.status, 200)
+        _, h = run("POST", f"/api/code/sessions/{sid}/prompt", body={"text": "hi", "project": self.proj}, email=BOSS)
+        self.assertEqual(h.status, 403)
+        _, h = run("POST", f"/api/code/sessions/{sid}/owner", body={"owner": B}, email=BOSS)
+        self.assertEqual(h.status, 409)
+        self.assertEqual(codemode._owner_of(sid), A)
+
+    def test_sessions_with_no_owner(self):
+        old = codemode.hub().open_new(self.proj)        # from before owners were kept
+        self.assertNotIn(old.id, self.ids(A))
+        _, h = run("GET", f"/api/code/sessions/{old.id}/state", email=A)
+        self.assertEqual(h.status, 403)
+        self.assertIn("admin", h.body["error"])
+        _, h = run("POST", f"/api/code/sessions/{old.id}/owner", body={"owner": A}, email=B)
+        self.assertEqual(h.status, 403)
+        _, h = run("GET", "/api/code/sessions", {"project": ["all"]}, email=BOSS)
+        self.assertEqual([(s["id"], s["owner"]) for s in h.body["sessions"]], [(old.id, None)])
+        _, h = run("POST", f"/api/code/sessions/{old.id}/owner", body={"owner": "stranger@x.com"}, email=BOSS)
+        self.assertEqual(h.status, 400)
+        _, h = run("POST", f"/api/code/sessions/{old.id}/owner", body={"owner": A}, email=BOSS)
+        self.assertEqual(h.status, 200)
+        self.assertEqual(self.ids(A), [old.id])
+        # an admin who works in one with no owner adopts it
+        other = codemode.hub().open_new(self.proj)
+        _, h = run("POST", f"/api/code/sessions/{other.id}/prompt", body={"text": "hi", "project": self.proj},
+                   email=BOSS)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(codemode._owner_of(other.id), BOSS)
+
+    def test_owners_recorded_by_notifications_are_carried_over(self):
+        class N:
+            code_owners = {"legacy-session-1": A, "legacy-session-2": B}
+        self.store.claim_code_session("legacy-session-2", A)
+        codemode.configure({"code_users": [A, B], "code_home": self.code_home, "require_access": True},
+                           self.store, home=self.home, notifier=N())
+        self.assertEqual(codemode._owner_of("legacy-session-1"), A)
+        self.assertEqual(codemode._owner_of("legacy-session-2"), A)
+
+    def test_delete_forgets_owner(self):
+        sid = self.new(A)["id"]
+        _, h = run("DELETE", f"/api/code/sessions/{sid}", {"project": [self.proj]}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertIsNone(codemode._owner_of(sid))
+
+
+class ModeCeiling(Ownership):
+    """code_max_mode caps non-admins; the server holds to it whatever the page sends."""
+
+    def setUp(self):
+        super().setUp(code_max_mode="auto", code_user_max_mode={"A@x.com": "manual"})
+
+    def test_status_reports_the_ceiling(self):
+        for email, want in [(A, "manual"), (B, "auto"), (BOSS, "full")]:
+            _, h = run("GET", "/api/code/status", email=email)
+            self.assertEqual(h.body["max_mode"], want, email)
+
+    def test_new_session_settings_and_prompt_are_clamped(self):
+        got = self.new(B, {"mode": "full"})
+        self.assertEqual(got["prefs"]["mode"], "auto")
+        sid = got["id"]
+        _, h = run("POST", f"/api/code/sessions/{sid}/settings", body={"mode": "full"}, email=B)
+        self.assertEqual(h.body["prefs"]["mode"], "auto")
+        run("POST", f"/api/code/sessions/{sid}/prompt", body={"text": "x", "prefs": {"mode": "full"}}, email=B)
+        self.assertEqual(codemode.hub().get(sid).prefs["mode"], "auto")
+        self.assertEqual(self.new(A, {"mode": "full"})["prefs"]["mode"], "manual")
+        self.assertEqual(self.new(BOSS, {"mode": "full"})["prefs"]["mode"], "full")
+
+    def test_saved_full_mode_is_lowered_when_reopened(self):
+        sid = self.new(B)["id"]
+        codemode.hub().prefs.put(sid, {"mode": "full", "effort": "low", "unfiltered": False})
+        codemode.hub().get(sid).alive = False
+        s = codemode.hub().open(sid, self.proj)
+        self.assertEqual(s.prefs["mode"], "auto")

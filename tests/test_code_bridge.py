@@ -396,6 +396,23 @@ class Settings(Bridge):
             self.hub.prompt("s1", "x", ["never-uploaded.pdf"])
         self.hub.prompt("s1", "", ["notes.txt"])     # a file alone is a message too
 
+    def test_ceiling_clamps_every_way_in(self):
+        self.hub.ceiling = lambda sid: "auto"
+        self.assertEqual(self.hub.set_prefs("s1", {"mode": "full"})["mode"], "auto")
+        self.hub.prefs.put("s1", {"mode": "full"})          # saved before the cap
+        self.assertEqual(self.hub._load("s1", self.P).prefs["mode"], "auto")
+        self.hub.close_all()
+        self.assertEqual(self.hub.open_new(self.P, {"mode": "full"}, ceiling="manual").prefs["mode"], "manual")
+        self.assertEqual(cb.clean_prefs({"mode": "full"}, ceiling="auto")["mode"], "auto")
+        self.assertEqual(cb.clean_prefs({"mode": "manual"}, ceiling="auto")["mode"], "manual")
+
+    def test_clamped_session_does_not_run_commands_by_itself(self):
+        self.hub.ceiling = lambda sid: "manual"
+        self.hub.set_prefs("s1", {"mode": "full"})
+        self.fake.perm("r1", shell_call("npm install left-pad"))
+        self.assertTrue(wait_for(lambda: "r1" in self.s.pending))
+        self.assertEqual(self.fake.votes, [])
+
 
 class Reopen(unittest.TestCase):
     def test_open_seeds_history(self):

@@ -775,8 +775,11 @@
     const save = el("button", "btn-primary", "Save projects"); save.type = "button"; save.disabled = true;
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
+        const info = status.projects.find((x) => x.path === p);
         const li = el("li"); li.append(el("span", "code-set-path", p));
+        if (info?.who) li.append(el("span", "field-hint code-set-who", info.who));
         const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
+        if (info && !info.manage) { rm.disabled = true; rm.title = "Shared with you: only its owner or an admin can remove it."; }
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));
@@ -879,10 +882,17 @@
       li.title = i.command;
       log.append(li);
     }
+    // admins: whether coding agents run in the sandbox, and what it covers
+    const sb = status.sandbox;
+    const sbNote = sb ? el("p", "field-hint code-set-sandbox",
+      (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
+             : "Not sandboxed. ") + sb.detail +
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See MAINTENANCE.md, code_sandbox.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
+      ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
+      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. A folder you add is yours: only you can use it until you share it (the people button next to it in Code mode). What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
       projList, addRow, el("div", "btn-row", null),
       ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),

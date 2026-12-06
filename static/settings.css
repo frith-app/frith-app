@@ -190,6 +190,7 @@
 #view-settings .code-set-path { flex: 1; min-width: 0; font-size: var(--t-base); overflow-wrap: anywhere; }
 #view-settings .code-set-path:not(:has(strong)) { font-family: var(--mono); font-size: var(--t-sm); letter-spacing: 0; }
 #view-settings .code-set-path strong { font-weight: 500; }
+#view-settings .code-set-who { flex: none; margin: 0 var(--s2); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-settings .code-set-path .field-hint { display: inline; font-family: var(--mono); font-size: var(--t-xs); letter-spacing: 0; }
 #view-settings .code-set-list .btn-quiet.small, #view-settings .code-set-list .btn-danger.small { flex: none; }
 #view-settings .code-warn { display: block; margin: .2rem 0 0; color: var(--danger); font-size: var(--t-sm); font-weight: 500; }

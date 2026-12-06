@@ -53,6 +53,8 @@
     repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
     branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9.2 7.4"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
+    people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4c1.7.7 2.7 2.3 3 4.6"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
@@ -111,10 +113,18 @@
     els.headMode = h("span", { class: "tag code-session-mode" });
     els.headAgent = h("span", { class: "tag code-session-agent", hidden: true });
     els.headUnf = h("span", { class: "tag signal code-session-unf", text: "Unfiltered", hidden: true });
+    // the sandbox: "Protected" or "Not protected"; pressing it says what that means, in one line
+    els.headProt = h("button", { type: "button", class: "tag code-session-prot", hidden: true, "aria-expanded": "false" });
+    els.headProtWhy = h("p", { class: "code-session-why", hidden: true, id: "code-prot-why" });
+    els.headProt.setAttribute("aria-controls", "code-prot-why");
+    els.headProt.onclick = () => {
+      const open = els.headProtWhy.hidden; els.headProtWhy.hidden = !open; els.headProt.setAttribute("aria-expanded", String(open));
+    };
     els.head = h("header", { class: "code-session", hidden: true },
       h("div", { class: "code-session-in" },
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
-        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headAgent, els.headMode, els.headUnf)));
+        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headMode, els.headUnf)),
+      els.headProtWhy);
     els.emptyWhere = h("span", { class: "dim" });
     els.emptyText = h("p");
     els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
@@ -202,6 +212,7 @@
     try {
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
+      st.people = s.people || []; st.me = s.me || null;
       st.maxMode = s.max_mode || "full";
       st.agents = s.agents || [];
       const savedAgent = localStorage.getItem("code.agent");
@@ -294,6 +305,14 @@
     els.headAgent.hidden = st.agents.length < 2 || !a;
     els.headAgent.textContent = a?.label || "";
     els.headAgent.title = a ? `This session runs on ${a.label}` : "";
+    const pr = st.protection;
+    els.headProt.hidden = !pr;
+    if (pr) {
+      els.headProt.textContent = pr.on ? "Protected" : "Not protected";
+      els.headProt.classList.toggle("ok", !!pr.on); els.headProt.classList.toggle("signal", !pr.on);
+      els.headProt.title = pr.label;
+      els.headProtWhy.textContent = pr.detail;
+    } else els.headProtWhy.hidden = true;
   }
 
   // ---------------------------------------------------------------- session settings
@@ -428,7 +447,9 @@
     const q = els.search.value.trim().toLowerCase();
     const shown = st.list.filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
-    if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match." : "No sessions yet. Start one with New session; it will appear here." }));
+    if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match."
+      : !st.projects.length ? "No projects yet. Add a folder in Settings, under Code, or a GitHub repo from the repository menu. Projects others share with you appear here too."
+      : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
   }
   function byRepo(shown, q) {
@@ -447,6 +468,10 @@
       const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
       if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
+      // who can use it: a lock when it's only yours, people when others can too
+      const shared = p.self || (p.shared || []).length > 0;
+      toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
+        h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
       if (p.container) toggle.title = `GitHub repo in a container on the Mac: ${p.path}`;
       toggle.onclick = () => {
@@ -456,12 +481,72 @@
       };
       const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, title: `New session in ${repoLabel(p)}` });
       add.onclick = () => newSession(p.path);
-      out.push(h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle, add));
+      const row = h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle);
+      if (p.manage) {
+        const open = st.sharing === p.path;
+        const share = h("button", { type: "button", class: "code-repo-add code-repo-share", html: ICON.people,
+          "aria-label": `Share ${repoLabel(p)} (now: ${p.who})`, title: `Share: ${p.who}`, "aria-expanded": String(open) });
+        share.onclick = () => { st.sharing = open ? null : p.path; paintSessions(); if (!open) els.list.querySelector(".code-share [aria-checked=\"true\"]")?.focus(); };
+        row.append(share);
+      }
+      row.append(add);
+      out.push(row);
+      if (st.sharing === p.path && p.manage) out.push(sharePanel(p));
       if (closed) continue;
       if (!items.length) out.push(h("p", { class: "chat-none code-repo-none", text: "No sessions yet." }));
       for (const s of items) out.push(sessionRow(s, false));
     }
     return out;
+  }
+  // who may use a project: only me, everyone, or people I pick (inline, under the project's row)
+  function sharePanel(p) {
+    const name = `share-${Math.abs([...p.path].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7))}`;
+    const cur = (p.shared || []).includes("*") ? "everyone" : (p.shared || []).length ? "people" : "private";
+    const people = st.people || [];
+    const picked = new Set((p.shared || []).filter((x) => x !== "*"));
+    const box = h("div", { class: "code-share", role: "group", "aria-label": `Who can use ${repoLabel(p)}` });
+    const choice = h("div", { class: "segmented code-share-choice", role: "radiogroup", "aria-label": "Who can use it" });
+    const list = h("div", { class: "code-share-people" });
+    let mode = cur;
+    const paint = () => {
+      for (const b of choice.children) { const on = b.dataset.v === mode; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      list.hidden = mode !== "people";
+    };
+    for (const [v, t] of [["private", p.owner && p.owner !== st.me ? "Owner only" : "Only me"], ["everyone", "Everyone"], ["people", "People…"]]) {
+      const b = h("button", { type: "button", role: "radio", "data-v": v, text: t });
+      b.onclick = () => { mode = v; paint(); };
+      choice.append(b);
+    }
+    choice.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+      e.preventDefault();
+      const vs = ["private", "everyone", "people"], i = vs.indexOf(mode);
+      mode = vs[(i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 2)) % 3]; paint();
+      choice.querySelector('[aria-checked="true"]')?.focus();
+    });
+    if (!people.length) list.append(h("p", { class: "field-hint", text: "No one else uses Code mode yet. An admin adds people in Settings." }));
+    for (const who of people) {
+      const cb = h("input", { type: "checkbox" }); cb.checked = picked.has(who);
+      cb.onchange = () => { if (cb.checked) picked.add(who); else picked.delete(who); };
+      list.append(h("label", { class: "code-share-person" }, cb, h("span", { text: who })));
+    }
+    const save = h("button", { type: "button", class: "btn btn-primary small", text: "Save" });
+    const cancel = h("button", { type: "button", class: "btn btn-quiet small", text: "Cancel" });
+    cancel.onclick = () => { st.sharing = null; paintSessions(); };
+    save.onclick = async () => {
+      save.disabled = true;
+      const shared = mode === "people" ? [...picked] : mode;
+      try {
+        const r = await api("PUT", "/api/code/projects/access", { path: p.path, shared });
+        toast(`${repoLabel(p)}: ${r.who}.`);
+        st.sharing = null; await refreshStatus();
+      } catch (e) { toast(e.message, { error: true }); save.disabled = false; }
+    };
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel.click(); } });
+    box.append(choice, list, h("p", { class: "field-hint", text: "People you share with start their own sessions here. They never see yours." }),
+      h("div", { class: "btn-row" }, save, cancel));
+    paint();
+    return box;
   }
   function byDate(shown) {
     const now = Date.now(), day = 864e5;
@@ -511,7 +596,7 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.sessAgent = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    st.sid = null; st.sessAgent = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
   }
@@ -557,7 +642,8 @@
         // a different copy of the session on the server: redraw from the frames that follow
         if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
         st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
-        if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; paintHead(); }
+        if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; }
+        st.protection = s.protection || null; paintHead();
         if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
         paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
@@ -642,7 +728,7 @@
     let t = st.tools.get(id);
     if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", content: [] }; st.tools.set(id, t); st.items.push(t); }
     if (tc) {
-      for (const k of ["title", "kind", "name", "status", "command", "path", "description"]) if (tc[k]) t[k] = tc[k];
+      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked"]) if (tc[k]) t[k] = tc[k];
       if (Array.isArray(tc.content) && tc.content.length) t.content = tc.content;
       if (Array.isArray(tc.locations) && tc.locations.length) t.locations = tc.locations;
     }
@@ -732,12 +818,14 @@
       : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool;
     const sum = h("summary", { html: ico });
     sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
-    const meta = waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
+    const meta = t.blocked ? "blocked by the sandbox" : waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
       : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
     const detail = toolDetail(t);
-    if (detail) d.append(detail); else sum.classList.add("bare");
+    // the sandbox stopped this step: say so plainly above the raw output
+    if (t.blocked) d.append(h("p", { class: "code-blocked", text: t.blocked }));
+    if (detail) d.append(detail); else if (!t.blocked) sum.classList.add("bare");
     return d;
   }
   function textOf(content) {

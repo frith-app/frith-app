@@ -20,7 +20,7 @@ import urllib.request
 
 import tools
 
-UA = "qwen4-webui-mcp/1.0"
+UA = "frith-mcp/1.0"
 CLIENT_NAME = "Frith"
 _PLAIN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

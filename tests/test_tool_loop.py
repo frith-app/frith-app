@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import server  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
 import telemetry as _telemetry  # noqa: E402

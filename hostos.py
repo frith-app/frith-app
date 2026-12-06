@@ -1,8 +1,9 @@
-"""What differs between the operating systems the web UI runs on: macOS and Linux (x86-64).
+"""What differs between the operating systems Frith runs on: macOS and Linux (x86-64).
 
 Everything OS-specific goes through here, so the other modules don't test sys.platform themselves:
-- CONFIG_DIR: config and secrets. $QWEN4_CONFIG_DIR, else $XDG_CONFIG_HOME/qwen4 on Linux, else
-  ~/.config/qwen4 (macOS has always used that path).
+- CONFIG_DIR: config and secrets. $FRITH_CONFIG_DIR, else $XDG_CONFIG_HOME/frith on Linux, else
+  ~/.config/frith on macOS. An install from before the rename keeps its qwen4 folder (and its
+  QWEN4_* variables, and its qwen4 service names) until it is moved: see env() and LEGACY.
 - cache_dir(name): per-app cache folders (~/Library/Caches on macOS, $XDG_CACHE_HOME on Linux).
 - restart_service(name): restarts a background service by name with launchctl (launchd agents) or
   systemctl --user (systemd user units). Returns False where there's no service manager to ask.
@@ -26,12 +27,17 @@ def _xdg(var, default):
     return v if v and os.path.isabs(v) else os.path.join(HOME, default)
 
 
+def env(name, default=None):
+    """An environment override: FRITH_<name>, else QWEN4_<name> (the name before the rename), else default."""
+    return os.environ.get("FRITH_" + name) or os.environ.get("QWEN4_" + name) or default
+
+
 def config_dir():
-    if os.environ.get("QWEN4_CONFIG_DIR"):
-        return os.path.expanduser(os.environ["QWEN4_CONFIG_DIR"])
-    if IS_LINUX:
-        return os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "qwen4")
-    return os.path.join(HOME, ".config", "qwen4")
+    if env("CONFIG_DIR"):
+        return os.path.expanduser(env("CONFIG_DIR"))
+    base = _xdg("XDG_CONFIG_HOME", ".config") if IS_LINUX else os.path.join(HOME, ".config")
+    new, old = os.path.join(base, "frith"), os.path.join(base, "qwen4")
+    return old if not os.path.isdir(new) and os.path.isdir(old) else new
 
 
 CONFIG_DIR = config_dir()
@@ -51,9 +57,20 @@ def cache_dir(name):
 
 # Service names the docs and deploy/ files use, per service manager.
 SERVICE_NAMES = {
+    "code": {"launchd": "local.frith.code", "systemd": "frith-code"},
+    "webui": {"launchd": "local.frith.app", "systemd": "frith-app"},
+}
+# The names from before the rename, used while only they are installed.
+LEGACY = {
     "code": {"launchd": "local.qwen4.code", "systemd": "qwen4-code"},
     "webui": {"launchd": "local.qwen4.webui", "systemd": "qwen4-webui"},
 }
+
+
+def _installed(mgr, name):
+    if mgr == "launchd":
+        return os.path.exists(os.path.join(HOME, "Library", "LaunchAgents", name + ".plist"))
+    return os.path.exists(os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "systemd", "user", name + ".service"))
 
 
 def service_manager():
@@ -66,7 +83,9 @@ def service_manager():
 
 def default_service(role):
     """The default service name for a role ("code", "webui") on this OS, or None."""
-    return SERVICE_NAMES.get(role, {}).get(service_manager() or "")
+    mgr = service_manager() or ""
+    name, old = SERVICE_NAMES.get(role, {}).get(mgr), LEGACY.get(role, {}).get(mgr)
+    return old if old and not _installed(mgr, name) and _installed(mgr, old) else name
 
 
 def restart_service(name, run=subprocess.run):

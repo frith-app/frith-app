@@ -368,7 +368,7 @@ def get(path=None):
     global _instance
     with _instance_lock:
         if _instance is None:
-            _instance = Telemetry(path or os.environ.get("QWEN4_TELEMETRY_DB") or DEFAULT_PATH)
+            _instance = Telemetry(path or (os.environ.get("FRITH_TELEMETRY_DB") or os.environ.get("QWEN4_TELEMETRY_DB")) or DEFAULT_PATH)
         return _instance
 
 

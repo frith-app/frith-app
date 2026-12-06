@@ -6,7 +6,7 @@ a time: a job for the other architecture (or another model folder) drops the cur
 
 Why MLX and this memory plan (measured on the M1 Max 64 GB, next to llama-server's ~45-54 GB):
 - ComfyUI/PyTorch runs this model at 12.2 s/step in fp16 but needs ~26 GB (transformer 17 GB + Qwen3-8B encoder 8 GB),
-  which pushes Qwen out of memory and makes both crawl. fp8 storage computes in bf16 on MPS (19 s/step).
+  which pushes the chat model out of memory and makes both crawl. fp8 storage computes in bf16 on MPS (19 s/step).
 - mflux with the transformer requantized to 4 bits: 14 s/step, ~5 GB resident, same pictures as 8 bits.
 - The 8-bit Qwen3 text encoder is loaded only to encode a prompt (lazily, from the memory-mapped files) and dropped
   right after; embeddings are cached per prompt, so re-rolls of the same prompt don't load it at all.
@@ -25,7 +25,7 @@ API (one job at a time; JSON in, NDJSON out):
                  {"event":"done","png":<base64>,"seconds":s} | {"event":"cancelled"} | {"event":"error","message":...}
   POST /cancel  stops the running job after the current step
   POST /warm {arch?, model?}  loads the transformer ahead of the first job
-  POST /free    drops everything (the web UI calls it after a quiet spell, so Qwen keeps its memory)
+  POST /free    drops everything (the web UI calls it after a quiet spell, so the chat model keeps its memory)
 """
 import base64
 import collections

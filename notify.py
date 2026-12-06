@@ -12,7 +12,7 @@ Web Push (RFC 8030 / 8291 / 8292)
   an encrypted push, unless one of the account's pages was in use in the last PRESENCE_S
   seconds (the user is looking already). iPhone and iPad deliver pushes only to web apps added
   to the Home Screen (iOS/iPadOS 16.4+); Android and desktop browsers deliver to any tab's
-  service worker. Keys: ~/.config/qwen4/vapid.json (made on first use).
+  service worker. Keys: ~/.config/frith/vapid.json (made on first use).
 
 Routes (signed-in, same-origin):
   GET  /api/activity?v=N              {"v", "items": [...]} (waits for a change past v)
@@ -390,7 +390,7 @@ class Notifier:
     def _post(self, s, msg):
         key, pub = self.vapid()
         body = encrypt(json.dumps(msg, ensure_ascii=False).encode(), s["p256dh"], s["auth"])
-        subject = s.get("origin") if str(s.get("origin", "")).startswith("https://") else "mailto:qwen4-webui@invalid.example"
+        subject = s.get("origin") if str(s.get("origin", "")).startswith("https://") else "mailto:frith@invalid.example"
         req = urllib.request.Request(s["endpoint"], data=body, method="POST", headers={
             "TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm",
             "Content-Type": "application/octet-stream",

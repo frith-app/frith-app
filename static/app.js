@@ -359,7 +359,7 @@
       modelOnline = !!c.online;
       paintStatus();
       const tip = c.online ? "Model is running" : "Model server is not responding";
-      const name = c.model || "Qwen";
+      const name = c.model || "Frith";
       els.dot.title = tip;
       els.model.textContent = name;
       if (els.drawerDot) els.drawerDot.title = tip;
@@ -380,7 +380,7 @@
     // stays up with its own button: a Home Screen app has no browser reload button
     toast("You've been signed out.", { error: true, ms: Infinity, action: { label: "Sign in again", run: () => location.reload() } });
   }
-  addEventListener("qwen:signedout", noteSignedOut);
+  addEventListener("frith:signedout", noteSignedOut);
 
   // ================================================================ chat list
   function saveCache() {
@@ -988,7 +988,7 @@
   }
 
   const host = (u) => window.Media.host(u) || u;
-  // Qwen's image tools that show as an ordinary step row: [while running, done, failed]
+  // The model's image tools that show as an ordinary step row: [while running, done, failed]
   const IMAGE_LABELS = {
     image_queue: (a) => a.action === "cancel" ? ["Cancelling images…", "Cancelled images", "Couldn't cancel"]
       : ["Checking the image queue…", "Checked the image queue", "Couldn't check the image queue"],
@@ -1374,7 +1374,7 @@
     if (ev.tool_done) {
       const st = (m.steps || []).find((x) => x.id === ev.tool_done.id);
       if (st) { Object.assign(st, ev.tool_done); delete st.running; }
-      // Qwen changed the image settings: Image mode picks them up from here
+      // The model changed the image settings: Image mode picks them up from here
       if (ev.tool_done.image_settings && window.Api?.setSettings) window.Api.setSettings({ image: ev.tool_done.image_settings });
       if (st && ["remove_lora", "add_lora"].includes(st.name) && ev.tool_done.ok) window.refreshImageLoras?.();
     }
@@ -1512,7 +1512,7 @@
     const fullH = {};
     const full = () => fullH[orient()] || innerHeight;
     // how tall the keyboard was last time, per screen width, so the box can start rising with it
-    const gapKey = () => "qwen.kbgap." + innerWidth + orient();
+    const gapKey = () => "frith.kbgap." + innerWidth + orient();
     let target = null;     // the height the app is heading to (null: the full screen)
     let typing = false;    // a text field has focus, so an on-screen keyboard may be up (iOS)
     let hold = 0;          // until then, keep a height set ahead of the keyboard: its first readings lag

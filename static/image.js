@@ -47,8 +47,14 @@
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
     reuse: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0113.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 01-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>',
+    pin: '<svg viewBox="0 0 24 24"><path d="M12 17v4M8 3h8l-1 6 3 3v2H6v-2l3-3z"/></svg>',
+    stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>',
   };
-  const iconBtn = (svg, label, onclick, cls = "") => h("button", { type: "button", class: "ib " + cls, title: label, "aria-label": label, html: svg, onclick });
+  const iconBtn = (svg, label, onclick, cls = "") => h("button", { type: "button", class: "icon-btn " + cls, title: label, "aria-label": label, html: svg, onclick });
+  // a pill that reads on the black stage and in the lightbox
+  const stageBtn = (label, onclick, svg, extra = {}) => h("button", { type: "button", class: "stage-btn", onclick, ...extra },
+    svg ? h("span", { class: "stage-btn-ico", "aria-hidden": "true", html: svg }) : null, label);
 
   // ---------------------------------------------------------------- state
   let cfg = null;            // /api/image/config
@@ -92,6 +98,7 @@
     cleanLoras();
     save();
     api("POST", "/api/image/warm", { model: id }).catch(() => {});
+    setTimeout(() => checkEngine(), 900);   // after the settings have synced
     if (rebuild) { buildCreate(); if (tab === "loras") renderLoras(); }
   }
   let saveT = null;
@@ -105,17 +112,19 @@
 
   // ---------------------------------------------------------------- layout
   root.innerHTML = "";
-  const tabs = h("nav", { class: "img-tabs", "aria-label": "Image sections" },
+  // the section switch sits on the ground, a sibling of the mode switcher in the top strip
+  const tabs = h("nav", { class: "img-tabs segmented on-ground", "aria-label": "Image sections" },
     ["create", "gallery", "loras"].map((t) => h("button", { type: "button", "data-tab": t, onclick: () => go(t) },
       { create: "Create", gallery: "Gallery", loras: "LoRAs" }[t])));
+  const barMeta = h("p", { class: "img-bar-meta", hidden: true });
   const createEl = h("div", { class: "img-create", "data-panel": "create" });
   const galleryEl = h("div", { class: "img-gallery", "data-panel": "gallery", hidden: true });
   const lorasEl = h("div", { class: "img-loras", "data-panel": "loras", hidden: true });
   const lightbox = h("div", { class: "img-lightbox", hidden: true, role: "dialog", "aria-modal": "true", "aria-label": "Image" });
-  root.append(h("div", { class: "img-shell" }, tabs, createEl, galleryEl, lorasEl), lightbox);
+  root.append(h("div", { class: "img-shell" }, h("div", { class: "img-bar" }, tabs, barMeta), createEl, galleryEl, lorasEl), lightbox);
   createEl.append(h("p", { class: "img-loading", text: "Loading image settings…" }));
 
-  function go(t, sub) { location.hash = "image" + (t === "create" ? "" : "/" + t) + (sub ? "/" + sub : ""); }
+  function go(t, sub) { nav("image" + (t === "create" ? "" : "/" + t) + (sub ? "/" + sub : "")); }
 
   function route() {
     const hsh = location.hash;
@@ -131,6 +140,7 @@
     tab = t;
     for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.tab === t));
     createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras";
+    barMeta.hidden = t !== "gallery";
     if (t === "gallery") { if (gallery.loaded) renderGallery(); else loadGallery(true); }   // images may have finished while away
     if (t === "loras") renderLoras();
   }
@@ -144,8 +154,8 @@
     } catch (e) {
       started = false;
       createEl.innerHTML = "";
-      createEl.append(h("div", { class: "img-empty" }, h("h2", { text: "Image mode couldn't load." }), h("p", { text: e.message }),
-        h("button", { type: "button", class: "btn", onclick: () => start() }, "Try again")));
+      createEl.append(h("div", { class: "img-empty img-failed" }, h("h2", { class: "title", text: "Image mode couldn't load." }), h("p", { text: e.message }),
+        h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Try again")));
       return;
     }
     loadSettings();
@@ -176,19 +186,27 @@
     ctl = {};
     const m = mdl();
     const natural = m.prompt === "natural";
-    // stage: the live preview / last image
+    // stage: the live preview / last image, always on black
     const stage = h("section", { class: "stage", "aria-label": "Current image" },
-      h("div", { class: "stage-frame" },
-        h("img", { class: "stage-img", alt: "", hidden: true }),
-        h("div", { class: "stage-empty" }, h("p", { class: "stage-hint", text: "Your image appears here, sharpening with every step." })),
-        h("div", { class: "stage-bar", "aria-hidden": "true" }, h("span"))),
+      h("div", { class: "stage-body" },
+        h("div", { class: "stage-frame" },
+          h("img", { class: "stage-img", alt: "", hidden: true }),
+          h("div", { class: "stage-empty" },
+            h("span", { class: "door live stage-door", "aria-hidden": "true" }),
+            h("p", { class: "stage-hint", text: "Describe a picture and press Generate. It appears here, sharpening with every step." }),
+            h("div", { class: "stage-offline", role: "note" },
+              h("span", { class: "door off", "aria-hidden": "true" }),
+              h("p", { class: "stage-offline-title", text: "The image engine isn't reachable." }),
+              h("p", { class: "stage-offline-text", text: "New images can't start until it's running again. Your gallery and LoRAs work as usual." }),
+              h("button", { type: "button", class: "btn-ground", onclick: (e) => checkEngine(e.currentTarget) }, h("span", { text: "Check again" })))),
+          h("div", { class: "stage-bar", "aria-hidden": "true" }, h("span")))),
       h("div", { class: "stage-meta" },
         h("p", { class: "stage-status", role: "status" }),
         h("div", { class: "stage-actions" })));
     ctl.stage = stage;
 
-    // composer
-    const prompt = h("textarea", { class: "img-prompt", rows: 4, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
+    // prompt
+    const prompt = h("textarea", { class: "img-prompt", rows: 5, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
       placeholder: natural ? "A woman in a silver trench coat on a rainy city street at night, neon signs reflecting in puddles, cinematic photo"
         : "1girl, silver hair, trench coat, rainy city street at night, neon lights, looking at viewer" });
     prompt.value = s.prompt || "";
@@ -203,11 +221,13 @@
     ctl.prompt = prompt; ctl.count = count; ctl.gen = genBtn; ctl.eta = eta;
 
     // settings
-    const sizeChips = h("div", { class: "chips", role: "group", "aria-label": "Size" },
-      m.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "chip", "data-w": w, "data-h": hh,
+    // shapes drawn to scale: the longest side of the largest size fills the box
+    const maxSide = Math.max(...m.sizes.map(([, w, hh]) => Math.max(w, hh)));
+    const sizeChips = h("div", { class: "shapes", role: "group", "aria-label": "Shape" },
+      m.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "shape-opt", "data-w": w, "data-h": hh, "data-name": name,
         title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); } },
-        h("span", { class: "shape-box" }, h("span", { class: "shape", style: `aspect-ratio:${w}/${hh};${w > hh ? "width" : "height"}:100%` })),
-        h("span", { class: "chip-lbl", text: (name.match(/\d+:\d+/) || ["1:1"])[0] + ((name.match(/ ([SL])$/) || [])[1] ? " " + name.slice(-1) : "") }))));
+        h("span", { class: "shape-box", "aria-hidden": "true" },
+          h("span", { class: "shape", style: `width:${(100 * w / maxSide).toFixed(1)}%;height:${(100 * hh / maxSide).toFixed(1)}%` })))));
     const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => (s.width = v));
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => (s.height = v));
     const steps = slider("Steps", 1, m.max_steps || 60, 1, () => s.steps, (v) => (s.steps = v));
@@ -215,42 +235,49 @@
     const sampler = selectEl("Sampler", m.samplers || cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
       (v) => samplerName(v) + (cost(v) > 1 ? ` (${cost(v)}× slower)` : ""));
     const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
-    const seedIn = h("input", { type: "number", class: "seed-in", min: 0, max: 4294967295, "aria-label": "Seed" });
-    const seedFix = h("input", { type: "checkbox", "aria-label": "Use a fixed seed" });
+    const seedIn = h("input", { type: "number", class: "input num seed-in", min: 0, max: 4294967295, "aria-label": "Seed", inputmode: "numeric" });
+    const seedFix = h("input", { type: "checkbox", class: "switch", "aria-label": "Use a fixed seed" });
     seedIn.addEventListener("change", () => { s.seed = Math.max(0, Math.floor(+seedIn.value || 0)); s.fixedSeed = true; save(); syncControls(); });
     seedFix.addEventListener("change", () => { s.fixedSeed = seedFix.checked; if (s.fixedSeed && (s.seed ?? -1) < 0) s.seed = rand(); save(); syncControls(); });
-    const seedRow = h("div", { class: "field seed" }, h("span", { class: "lbl" }, "Seed"),
-      h("label", { class: "check" }, seedFix, "Fixed"), seedIn,
-      iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); }));
-    const neg = h("textarea", { class: "img-neg", rows: 2, "aria-label": "Negative prompt", spellcheck: "false" });
+    const seedRow = h("div", { class: "fld seed" },
+      h("div", { class: "fld-head" }, h("span", { class: "label", text: "Seed" }),
+        h("label", { class: "seed-fix" }, h("span", { text: "Fixed" }), seedFix)),
+      h("div", { class: "seed-line" }, seedIn,
+        iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); })));
+    const neg = h("textarea", { class: "img-neg input", rows: 3, "aria-label": "Negative prompt", spellcheck: "false",
+      placeholder: "What to keep out of the picture" });
     neg.value = s.negative || "";
-    neg.addEventListener("input", () => { s.negative = neg.value; save(); });
+    neg.addEventListener("input", () => { s.negative = neg.value; save(); syncNegSum(); });
     const qt = toggle("Add quality tags", `Appends “${cfg.quality_tags}”`, () => s.quality_tags, (v) => (s.quality_tags = v));
-    const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v));
+    const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v), "sfw-row");
     const reset = h("button", { type: "button", class: "link", onclick: () => {
       Object.assign(s, pick(m.defaults, PER_MODEL.filter((k) => k !== "loras")), { fixedSeed: false }); save(); syncControls(); toast(`Settings reset to ${m.name}’s defaults.`);
     } }, "Reset to defaults");
-    const negWrap = h("label", { class: "field neg-field" }, h("span", { class: "lbl" }, "Negative prompt",
-      m.negative_needs_cfg ? h("small", { class: "muted", text: " · used only when CFG is above 1" }) : null), neg);
-    ctl.negWrap = negWrap;
-    ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS;
+    // the negative prompt: a secondary field under the prompt, closed until needed
+    const negWrap = section("neg", "Negative prompt", false, neg,
+      m.negative_needs_cfg ? h("p", { class: "field-hint", text: "Used only when CFG is above 1." }) : null);
+    negWrap.classList.add("neg-field");
+    ctl.negWrap = negWrap; ctl.negSum = negWrap.querySelector(".sum");
+    const shapeName = h("span", { class: "fld-val" });
+    ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS; ctl.shapeName = shapeName;
     ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
 
-    const settings = section("settings", "Settings", matchMedia("(min-width: 1000px)").matches,
-      h("div", { class: "field" }, h("span", { class: "lbl" }, "Size"), sizeChips,
-        h("div", { class: "wh" }, wIn.el, h("span", { class: "times", text: "×" }), hIn.el, h("span", { class: "muted small mp" }))),
-      steps.el, cfgS.el,
+    const settings = section("settings", "Settings", matchMedia("(min-width: 861px)").matches,
+      h("div", { class: "fld shape-fld" },
+        h("div", { class: "fld-head" }, h("span", { class: "label", text: "Shape" }), shapeName),
+        sizeChips,
+        h("div", { class: "wh" }, wIn.el, h("span", { class: "times", "aria-hidden": "true", text: "×" }), hIn.el, h("span", { class: "mp" }))),
+      h("div", { class: "fld-group" }, steps.el, cfgS.el),
       m.scheduler ? h("div", { class: "pair" }, sampler.el, scheduler.el) : sampler.el,
       seedRow,
-      negWrap,
       m.quality_tags || m.sfw_filter ? h("div", { class: "toggles" }, m.quality_tags ? qt.el : null, m.sfw_filter ? sfw.el : null) : null,
-      reset);
+      h("div", { class: "reset-row" }, reset));
     ctl.settingsSum = settings.querySelector(".sum");
     ctl.mp = settings.querySelector(".mp");
 
     // LoRAs in use
     const loraList = h("div", { class: "lora-active" });
-    const loraPick = h("select", { class: "lora-pick", "aria-label": "Add a LoRA" });
+    const loraPick = h("select", { class: "lora-pick input", "aria-label": "Add a LoRA" });
     loraPick.addEventListener("change", () => {
       const name = loraPick.value; loraPick.value = "";
       if (!name || s.loras.some((l) => l.name === name)) return;
@@ -263,42 +290,50 @@
     ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
 
     // the model: a row that opens the list of installed models (just the row when there's only one)
-    const modelLabel = h("span", { class: "row-val" }, h("span", { class: "model-name", text: m.name }),
+    const modelLabel = h("span", { class: "row-val" }, h("span", { class: "img-model-name", text: m.name }),
       m.version ? h("span", { class: "model-ver", text: " " + m.version }) : null);
     let model;
     if ((cfg.models || []).length > 1) {
       const opts = h("div", { class: "model-list", role: "radiogroup", "aria-label": "Image model" },
         cfg.models.map((x) => h("button", { type: "button", class: "model-opt", role: "radio", "aria-checked": String(x.id === m.id),
           title: [x.file, x.family].filter(Boolean).join("\n"), onclick: () => switchModel(x.id) },
-          h("span", { class: "model-opt-top" }, h("span", { class: "model-name", text: x.name }),
-            x.version ? h("span", { class: "model-ver", text: " " + x.version }) : null, h("span", { class: "badge", text: x.base })),
-          x.about ? h("span", { class: "model-about", text: x.about }) : null,
-          x.license ? h("span", { class: "model-about muted", text: x.license }) : null)));
+          h("span", { class: "model-opt-text" },
+            h("span", { class: "model-opt-top" }, h("span", { class: "img-model-name", text: x.name }),
+              x.version ? h("span", { class: "model-ver", text: " " + x.version }) : null, h("span", { class: "tag", text: x.base })),
+            x.about ? h("span", { class: "model-about", text: x.about }) : null,
+            x.license ? h("span", { class: "model-about", text: x.license }) : null),
+          h("span", { class: "radio", "aria-hidden": "true" }))));
       model = section("model", "Model", false, opts);
       const sum = model.querySelector(".sum");
-      sum.replaceWith(h("span", { class: "sum model-sum" }, modelLabel, h("span", { class: "badge", text: m.base })));
+      sum.replaceWith(h("span", { class: "sum model-sum" }, modelLabel, h("span", { class: "tag", text: m.base })));
     } else {
-      model = h("div", { class: "setup-row model-row", title: [m.file, m.family && `${m.family} (${m.base})`].filter(Boolean).join("\n") },
-        h("span", { class: "row-lbl", text: "Model" }), modelLabel, h("span", { class: "badge", text: m.base }));
+      model = h("div", { class: "sec-row model-row", title: [m.file, m.family && `${m.family} (${m.base})`].filter(Boolean).join("\n") },
+        h("span", { class: "row-lbl", text: "Model" }), h("span", { class: "sum model-sum" }, modelLabel, h("span", { class: "tag", text: m.base })));
     }
-    const setup = h("section", { class: "setup", "aria-label": "Model and settings" }, model, settings, loras);
 
     // queue
+    const clearBtn = (label, body) => h("button", { type: "button", class: "btn small", onclick: () => api("POST", "/api/image/queue/clear", body).catch((e) => toast(e.message, { error: true })) }, label);
+    const cancelWaiting = clearBtn("Cancel waiting", {}), clearFinished = clearBtn("Clear finished", { finished: true });
     const queue = h("section", { class: "queue", "aria-label": "Render queue" },
-      h("div", { class: "queue-head" }, h("h2", { text: "Queue" }),
-        h("div", { class: "queue-tools" },
-          h("button", { type: "button", class: "link", onclick: () => api("POST", "/api/image/queue/clear", {}).catch((e) => toast(e.message, { error: true })) }, "Cancel waiting"),
-          h("button", { type: "button", class: "link", onclick: () => api("POST", "/api/image/queue/clear", { finished: true }).catch((e) => toast(e.message, { error: true })) }, "Clear finished"))),
-      h("ol", { class: "queue-list" }));
-    ctl.queue = queue;
+      h("div", { class: "queue-head" }, h("h2", { class: "queue-title", text: "Queue" }), h("span", { class: "queue-count" })),
+      h("ol", { class: "queue-list" }),
+      h("p", { class: "queue-empty", text: "Nothing waiting. Images you start here or in chat line up here." }),
+      h("div", { class: "queue-tools" }, cancelWaiting, clearFinished));
+    ctl.queue = queue; ctl.cancelWaiting = cancelWaiting; ctl.clearFinished = clearFinished;
 
-    const composer = h("section", { class: "composer-img", "aria-label": "Prompt" },
-      prompt, h("div", { class: "gen-row" }, count, genBtn), eta);
-    createEl.append(h("div", { class: "create-side" }, composer, setup),
-      h("div", { class: "create-main" }, stage, queue));
+    // the controls tile: prompt first, settings under it, Generate pinned to its foot
+    const controls = h("section", { class: "img-controls", "aria-label": "Prompt and settings" },
+      h("div", { class: "ctl-body" },
+        h("div", { class: "ctl-prompt" }, prompt),
+        negWrap, model, settings, loras),
+      h("div", { class: "ctl-foot" },
+        h("div", { class: "gen-row" }, h("span", { class: "count-wrap" }, count), genBtn),
+        eta));
+    createEl.append(controls, stage, queue);
     syncControls();
     renderActiveLoras();
     renderQueue();
+    renderStage();
   }
 
   const samplerName = (v) => ({ euler: "Euler", euler_ancestral: "Euler a", dpmpp_2m: "DPM++ 2M", dpmpp_2m_sde: "DPM++ 2M SDE",
@@ -307,40 +342,50 @@
   const rand = () => Math.floor(Math.random() * 4294967295);
 
   function numInput(label, min, max, step, get, set) {
-    const i = h("input", { type: "number", min, max, step, "aria-label": label, inputmode: "numeric" });
+    const i = h("input", { type: "number", class: "input num", min, max, step, "aria-label": label, inputmode: "numeric" });
     i.addEventListener("change", () => { let v = Math.round((+i.value || min) / step) * step; v = Math.min(max, Math.max(min, v)); set(v); save(); syncControls(); });
     return { el: i, sync: () => { i.value = get(); } };
   }
   function slider(label, min, max, step, get, set) {
     const r = h("input", { type: "range", min, max, step, "aria-label": label });
-    const n = h("input", { type: "number", min, max, step, class: "num", "aria-label": label });
+    const n = h("input", { type: "number", min, max, step, class: "input num", "aria-label": label, inputmode: "decimal" });
     const apply = (v) => { v = Math.min(max, Math.max(min, +v)); if (Number.isNaN(v)) return; set(v); save(); r.value = v; n.value = v; updateGenerate(); };
     r.addEventListener("input", () => apply(r.value));
     n.addEventListener("change", () => apply(n.value));
-    return { el: h("div", { class: "field slider" }, h("span", { class: "lbl" }, label), r, n), sync: () => { r.value = get(); n.value = get(); } };
+    return { el: h("div", { class: "slider-row" }, h("span", { class: "label", text: label }), r, n), sync: () => { r.value = get(); n.value = get(); } };
   }
   function selectEl(label, opts, get, set, name = (v) => v) {
-    const sel = h("select", { "aria-label": label }, opts.map((o) => h("option", { value: o }, name(o))));
+    const sel = h("select", { class: "input", "aria-label": label }, opts.map((o) => h("option", { value: o }, name(o))));
     sel.addEventListener("change", () => { set(sel.value); save(); updateGenerate(); });
-    return { el: h("label", { class: "field" }, h("span", { class: "lbl" }, label), sel), sync: () => { sel.value = get(); } };
+    return { el: h("label", { class: "fld" }, h("span", { class: "label", text: label }), sel), sync: () => { sel.value = get(); } };
   }
-  function toggle(label, hint, get, set) {
-    const c = h("input", { type: "checkbox" });
-    c.addEventListener("change", () => { set(c.checked); save(); });
-    return { el: h("label", { class: "field check-row" }, c, h("span", {}, label, h("small", { text: hint }))), sync: () => { c.checked = !!get(); } };
+  function toggle(label, hint, get, set, cls = "") {
+    const c = h("input", { type: "checkbox", class: "switch" });
+    const row = h("label", { class: "switch-row img-toggle " + cls },
+      h("span", { class: "switch-text" }, h("span", { class: "toggle-name", text: label }), h("span", { class: "field-hint", text: hint })), c);
+    const mark = () => row.classList.toggle("off", !c.checked);
+    c.addEventListener("change", () => { set(c.checked); save(); mark(); });
+    return { el: row, sync: () => { c.checked = !!get(); mark(); } };
   }
 
-  // a collapsible row of the setup card; remembers whether it was open
+  // a collapsible group of the controls tile; remembers whether it was open
   function section(key, title, openByDefault, ...body) {
     let open = openByDefault;
     try { const v = localStorage.getItem(`qwen.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
     const d = h("details", { class: `setup-sec sec-${key}`, open: open || null },
-      h("summary", {}, h("span", { class: "setup-row" },
+      h("summary", {}, h("span", { class: "sec-row" },
         h("span", { class: "row-lbl", text: title }), h("span", { class: "sum" }),
         h("span", { class: "chev", "aria-hidden": "true", html: ICON.right }))),
       h("div", { class: "sec-body" }, ...body));
     d.addEventListener("toggle", () => { try { localStorage.setItem(`qwen.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
     return d;
+  }
+
+  function syncNegSum() {
+    if (!ctl.negSum) return;
+    const t = (s.negative || "").trim();
+    ctl.negSum.textContent = t || "None";
+    ctl.negSum.title = t;
   }
 
   function syncControls() {
@@ -349,7 +394,13 @@
     if (document.activeElement !== ctl.neg) ctl.neg.value = s.negative || "";
     ctl.count.value = s.count || 1;
     for (const x of [ctl.wIn, ctl.hIn, ctl.steps, ctl.cfgS, ctl.sampler, ctl.scheduler, ctl.qt, ctl.sfw]) x.sync();
-    for (const b of ctl.sizeChips.children) b.setAttribute("aria-pressed", String(+b.dataset.w === s.width && +b.dataset.h === s.height));
+    let shape = "Custom";
+    for (const b of ctl.sizeChips.children) {
+      const on = +b.dataset.w === s.width && +b.dataset.h === s.height;
+      b.setAttribute("aria-pressed", String(on));
+      if (on) shape = b.dataset.name;
+    }
+    ctl.shapeName.textContent = shape;
     ctl.seedFix.checked = !!s.fixedSeed;
     ctl.seedIn.disabled = !s.fixedSeed;
     ctl.seedIn.value = s.fixedSeed && s.seed >= 0 ? s.seed : "";
@@ -358,6 +409,7 @@
     ctl.negWrap?.classList.toggle("dim", !!mdl().negative_needs_cfg && s.cfg <= 1);
     ctl.settingsSum.title = ctl.settingsSum.textContent;
     ctl.mp.textContent = `${((s.width * s.height) / 1e6).toFixed(1)} MP`;
+    syncNegSum();
     renderActiveLoras();
     updateGenerate();
   }
@@ -367,19 +419,25 @@
     ctl.loraList.innerHTML = "";
     for (const l of s.loras) {
       const info = fitLoras().find((x) => x.name === l.name) || {};
-      const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": `${loraLabel(l.name)} weight` });
-      const n = h("output", { class: "w", text: (+l.weight).toFixed(2) });
-      r.addEventListener("input", () => { l.weight = +r.value; n.textContent = l.weight.toFixed(2); save(); });
-      const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "trig", title: "Add to prompt",
-        onclick: () => addToPrompt(t) }, t));
+      const label = `${loraLabel(l.name)} weight`;
+      const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": label });
+      const n = h("input", { type: "number", class: "input num w", min: -2, max: 2, step: 0.05, value: (+l.weight).toFixed(2), "aria-label": label, inputmode: "decimal" });
+      const apply = (v, from) => {
+        v = Math.min(2, Math.max(-2, +v)); if (Number.isNaN(v)) return;
+        l.weight = v; if (from !== r) r.value = v; if (from !== n) n.value = v.toFixed(2); save();
+      };
+      r.addEventListener("input", () => apply(r.value, r));
+      n.addEventListener("change", () => apply(n.value, null));
+      const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "chip trig", title: "Add to prompt",
+        "aria-label": `Add “${t}” to the prompt`, onclick: () => addToPrompt(t) }, h("span", { class: "trig-plus", "aria-hidden": "true", html: ICON.plus }), t));
       ctl.loraList.append(h("div", { class: "lora-row" },
         h("div", { class: "lora-top" }, h("span", { class: "lora-name", text: info.title || loraLabel(l.name), title: l.name }),
-          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); })),
+          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); }, "lora-x")),
         h("div", { class: "lora-weight" }, r, n),
         trig.length ? h("div", { class: "trigs" }, trig) : null));
     }
     const fit = fitLoras(), fam = mdl().lora_label || "this model";
-    if (!s.loras.length) ctl.loraList.append(h("p", { class: "muted small", text: fit.length ? "None in use." : cfg.loras.length ? `None of your LoRAs are for ${fam}.` : "No LoRAs installed yet." }));
+    if (!s.loras.length) ctl.loraList.append(h("p", { class: "lora-none", text: fit.length ? "None in use." : cfg.loras.length ? `None of your LoRAs are for ${fam}.` : "No LoRAs installed yet." }));
     ctl.loraPick.innerHTML = "";
     ctl.loraPick.append(h("option", { value: "" }, fit.length ? "Add a LoRA…" : `No ${fam} LoRAs installed`));
     for (const l of fit) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
@@ -418,7 +476,7 @@
     ctl.gen.disabled = !(s.prompt || "").trim();
     ctl.gen.textContent = n > 1 ? `Generate ${n}` : "Generate";
     const one = estimate(s), wait = queueSeconds();
-    ctl.eta.textContent = `About ${fmtSecs(one * n)}${n > 1 ? ` for ${n}` : ""}` + (wait > 1 ? `, after ${fmtSecs(wait)} of queued work` : "") +
+    ctl.eta.textContent = cfg.online === false ? "The image engine isn't reachable right now." : `About ${fmtSecs(one * n)}${n > 1 ? ` for ${n}` : ""}` + (wait > 1 ? `, after ${fmtSecs(wait)} of queued work` : "") +
       (matchMedia("(pointer: coarse)").matches ? "." : ". ⌘↵ to generate.");
   }
 
@@ -501,10 +559,17 @@
     const img = $(".stage-img", ctl.stage), empty = $(".stage-empty", ctl.stage), bar = $(".stage-bar span", ctl.stage);
     const status = $(".stage-status", ctl.stage), actions = $(".stage-actions", ctl.stage);
     const frame = $(".stage-frame", ctl.stage);
+    // the status line: plain text, or the lit doorway and a sweeping label while Frith is drawing
+    const say = (t, live) => status.replaceChildren(...(live
+      ? [h("span", { class: "door live sm", "aria-hidden": "true" }), h("span", { class: "live-text on-stage", text: t })]
+      : t ? [t] : []));
+    ctl.stage.classList.toggle("is-empty", !j);
+    ctl.stage.classList.toggle("offline", !j && cfg.online === false);
     if (!j) {
       img.hidden = true; empty.hidden = false; bar.style.width = "0"; frame.classList.remove("live");
       frame.style.aspectRatio = `${s.width} / ${s.height}`; frame.style.setProperty("--fr", s.width / s.height);
-      status.textContent = snap.loaded === false ? "The model loads when you generate (about 10 s the first time)." : "";
+      say(snap.loaded === false && cfg.online !== false ? "The model loads when you generate (about 10 s the first time)." : "");
+      status.classList.remove("error");
       actions.innerHTML = ""; lastStage = null;
       return;
     }
@@ -519,26 +584,28 @@
       const frac = j.phase === "sampling" ? j.step / j.steps : j.phase === "decoding" || j.phase === "saving" ? 1 : 0;
       bar.style.width = `${(frac * 100).toFixed(1)}%`;
       const left = Math.max(0, j.steps - j.step) * jobStepS(j) + 2;
-      status.textContent = {
+      say({
         loading: "Loading the model…",
         sampling: `Step ${j.step} of ${j.steps} · about ${fmtSecs(left)} left`,
         decoding: "Finishing…", saving: "Saving…",
-      }[j.phase] || "Starting…";
+      }[j.phase] || "Starting…", true);
       actions.innerHTML = "";
-      actions.append(h("button", { type: "button", class: "btn", onclick: () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })) }, "Cancel"));
+      actions.append(stageBtn("Cancel", () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })), ICON.stop));
     } else {
       frame.classList.remove("live");
       bar.style.width = "0";
       if (j.status === "done" && j.image) {
         const key = `img:${j.image.id}`;
         if (img.dataset.n !== key) swapImg(img, `/api/image/files/${j.image.id}.png`, key);
-        status.textContent = `${j.width}×${j.height} · seed ${j.seed}` + (j.finished && j.started ? ` · ${fmtSecs(j.finished - j.started)}` : "");
+        say([modelOf(j.model)?.name, `${j.width}×${j.height}`, `seed ${j.seed}`, j.finished && j.started ? fmtSecs(j.finished - j.started) : ""].filter(Boolean).join(" · "));
         actions.innerHTML = "";
         actions.append(
-          h("button", { type: "button", class: "btn", onclick: () => go("view", j.image.id) }, "Open"),
-          h("button", { type: "button", class: "btn", title: "Keep this seed for the next image", onclick: () => { s.seed = j.seed; s.fixedSeed = true; save(); syncControls(); toast(`Seed ${j.seed} kept.`); } }, "Keep seed"));
+          stageBtn("Open", () => go("view", j.image.id), ICON.open),
+          stageBtn("Keep seed", () => { s.seed = j.seed; s.fixedSeed = true; save(); syncControls(); toast(`Seed ${j.seed} kept.`); }, ICON.pin, { title: "Keep this seed for the next image" }),
+          h("a", { class: "stage-btn icon-only", href: `/api/image/files/${j.image.id}.png?download=1`, download: `${j.image.id}.png`, title: "Download", "aria-label": "Download" },
+            h("span", { class: "stage-btn-ico", "aria-hidden": "true", html: ICON.down })));
       } else {
-        status.textContent = j.status === "error" ? (j.error || "The image failed.") : "Cancelled.";
+        say(j.status === "error" ? (j.error || "The image failed.") : "Cancelled.");
         status.classList.toggle("error", j.status === "error");
         actions.innerHTML = "";
         if (!j.preview_n) { img.hidden = true; empty.hidden = false; }
@@ -555,29 +622,47 @@
     img.dataset.n = key;  // don't request the same frame twice
   }
 
+  // the engine was unreachable when the config loaded: look again (a GET, it starts nothing)
+  async function checkEngine(btn) {
+    if (btn) { btn.disabled = true; btn.lastChild.textContent = "Checking…"; }
+    try { const d = await api("GET", "/api/image/config"); cfg.online = d.online; }
+    catch (e) { toast(e.message, { error: true }); }
+    if (btn?.isConnected) { btn.disabled = false; btn.lastChild.textContent = "Check again"; }
+    if (cfg.online === false && btn) toast("Still not reachable.");
+    renderStage(); updateGenerate();
+  }
+
   function renderQueue() {
     if (!ctl.queue) return;
     const list = $(".queue-list", ctl.queue);
     const jobs = [...snap.jobs].reverse();
     list.innerHTML = "";
-    ctl.queue.hidden = !jobs.length && !snap.others;
+    ctl.queue.classList.toggle("is-empty", !jobs.length && !snap.others);
+    const waiting = jobs.filter((j) => j.status === "queued").length, active = jobs.some((j) => j.status === "running");
+    $(".queue-count", ctl.queue).textContent = waiting ? `${waiting} waiting` : active ? "Running" : "";
+    ctl.cancelWaiting.hidden = !waiting;
+    ctl.clearFinished.hidden = !jobs.some((j) => ["done", "error", "cancelled"].includes(j.status));
     if (snap.others) list.append(h("li", { class: "q other" }, h("span", { class: "q-text", text: `${snap.others} image${snap.others > 1 ? "s" : ""} from another account ahead in line` })));
     for (const j of jobs) {
       const thumb = j.image ? h("img", { src: `/api/image/files/${j.image.id}.webp`, alt: "", loading: "lazy" })
         : j.status === "running" && j.preview_n ? h("img", { src: `/api/image/jobs/${j.id}/preview?n=${j.preview_n}`, alt: "" })
-        : h("span", { class: "q-ph", style: `aspect-ratio:${j.width}/${j.height}` });
+        : h("span", { class: "q-ph", style: `aspect-ratio:${j.width}/${j.height};${j.width >= j.height ? "width" : "height"}:56%` });
       const state = {
         queued: `Waiting · #${j.position}`, running: j.phase === "sampling" ? `Step ${j.step}/${j.steps}` : "Starting",
         done: "Done", error: "Failed", cancelled: "Cancelled",
       }[j.status];
+      const stateText = j.status === "error" ? `Failed: ${j.error}` : `${state} · ${j.width}×${j.height}${j.source === "chat" ? " · from chat" : ""}`;
       const li = h("li", { class: `q ${j.status}` },
         h("button", { type: "button", class: "q-thumb", "aria-label": j.image ? "Open image" : "Image not ready", disabled: !j.image || null,
-          onclick: () => j.image && go("view", j.image.id) }, thumb),
+          onclick: () => j.image && go("view", j.image.id) }, thumb,
+          j.status === "running" && j.steps ? h("span", { class: "q-bar", "aria-hidden": "true" },
+            h("span", { style: `width:${(100 * (j.phase === "sampling" ? j.step / j.steps : j.phase === "decoding" || j.phase === "saving" ? 1 : 0)).toFixed(1)}%` })) : null),
         h("div", { class: "q-text" },
           h("p", { class: "q-prompt", text: j.prompt, title: j.prompt }),
-          h("p", { class: "q-state" + (j.status === "error" ? " error" : ""), text: j.status === "error" ? `Failed: ${j.error}` : `${state} · ${j.width}×${j.height}${j.source === "chat" ? " · from chat" : ""}` })),
+          h("p", { class: "q-state" + (j.status === "error" ? " error" : ""), title: stateText },
+            j.status === "running" ? h("span", { class: "door live sm", "aria-hidden": "true" }) : null, stateText)),
         j.status === "queued" || j.status === "running"
-          ? iconBtn(ICON.x, "Cancel", () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })))
+          ? iconBtn(ICON.x, "Cancel", () => api("POST", `/api/image/jobs/${j.id}/cancel`, {}).catch((e) => toast(e.message, { error: true })), "q-x")
           : null);
       list.append(li);
     }
@@ -608,22 +693,27 @@
 
   function renderGallery() {
     galleryEl.innerHTML = "";
-    galleryEl.append(h("div", { class: "gal-head" },
-      h("p", { class: "muted", text: gallery.loaded ? `${gallery.total} image${gallery.total === 1 ? "" : "s"}${gallery.free != null ? ` · ${gallery.free} GB free on disk` : ""}` : "Loading…" })));
+    barMeta.replaceChildren(gallery.loaded ? `${gallery.total} image${gallery.total === 1 ? "" : "s"}` : "Loading…",
+      gallery.loaded && gallery.free != null ? h("span", { class: "img-bar-disk", text: ` · ${gallery.free} GB free on disk` }) : "");
     if (gallery.loaded && !gallery.items.length) {
-      galleryEl.append(h("div", { class: "img-empty" }, h("h2", { text: "No images yet." }),
-        h("p", { text: "Everything you generate, here or in chat, is kept here." }),
-        h("button", { type: "button", class: "btn primary", onclick: () => go("create") }, "Create an image")));
+      galleryEl.append(h("div", { class: "img-empty gal-empty" },
+        h("p", { class: "gal-empty-line" }, "No images yet. ", h("span", { class: "dim", text: "Everything you generate, here or in chat, is kept here." })),
+        h("button", { type: "button", class: "btn-ground", onclick: () => go("create") }, "Create an image")));
       return;
     }
+    // justified rows: every picture in a row shares one height and keeps its own shape
     const grid = h("div", { class: "gal-grid" });
     for (const it of gallery.items) {
-      grid.append(h("button", { type: "button", class: "gal-item", style: `aspect-ratio:${it.width}/${it.height}`,
+      const meta = [it.model_name, it.width && `${it.width}×${it.height}`, it.source === "chat" ? "from chat" : ""].filter(Boolean).join(" · ");
+      grid.append(h("button", { type: "button", class: "gal-item", style: `--ar:${(it.width / it.height).toFixed(4)}`,
         "aria-label": `Open: ${it.prompt}`, onclick: () => go("view", it.id) },
-        h("img", { src: `/api/image/files/${it.id}.webp`, alt: "", loading: "lazy", decoding: "async" })));
+        h("img", { src: `/api/image/files/${it.id}.webp`, alt: "", loading: "lazy", decoding: "async" }),
+        h("span", { class: "gal-cap", "aria-hidden": "true" },
+          h("span", { class: "gal-prompt", text: it.prompt || "" }),
+          meta ? h("span", { class: "gal-meta", text: meta }) : null)));
     }
     galleryEl.append(grid);
-    if (gallery.more) galleryEl.append(h("div", { class: "gal-more" }, h("button", { type: "button", class: "btn", onclick: () => loadGallery(false) }, "Load more")));
+    if (gallery.more) galleryEl.append(h("div", { class: "gal-more" }, h("button", { type: "button", class: "btn-ground-quiet", onclick: (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = "Loading…"; loadGallery(false); } }, "Load more")));
   }
 
   async function openViewer(id) {
@@ -637,28 +727,39 @@
     else delete it._pending;
     const idx = gallery.items.findIndex((x) => x.id === id);
     const prev = idx > 0 ? gallery.items[idx - 1] : null, next = idx >= 0 && idx < gallery.items.length - 1 ? gallery.items[idx + 1] : null;
-    const loras = (it.loras || []).map((l) => `${loraLabel(l.name)} ${l.weight}`).join(", ");
-    const rows = [["Model", it.model_name || modelOf(it.model || "wai-illustrious-17")?.name || ""], ["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg],
+    const itModel = cfg ? modelOf(it.model || "wai-illustrious-17") : null;   // the deep link can arrive before the config
+    const rows = [["Model", it.model_name || itModel?.name || ""], ["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg],
       ["Sampler", ["flux2", "krea2"].includes(it.scheduler) ? samplerName(it.sampler) : `${samplerName(it.sampler)} · ${it.scheduler}`],
-      ["Seed", it.seed], ["LoRAs", loras || "None"], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
+      ["Seed", it.seed], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
+    // made with the explicit-content filter off: say so, in the attention colour
+    const unfiltered = it.sfw === false && itModel?.sfw_filter;
+    const copyBtn = h("button", { type: "button", class: "btn", onclick: async () => { await copyText(it.prompt); copyBtn.textContent = "Copied"; } }, "Copy prompt");
     lightbox.innerHTML = "";
     lightbox.append(
       h("div", { class: "lb-scrim", onclick: () => closeViewer() }),
-      h("figure", { class: "lb-figure" },
-        h("img", { src: `/api/image/files/${it.id}.png`, alt: it.prompt || "", style: `aspect-ratio:${it.width}/${it.height}` }),
-        prev ? iconBtn(ICON.left, "Previous image", () => go("view", prev.id), "lb-prev") : null,
-        next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-next") : null),
-      h("aside", { class: "lb-info" },
-        h("div", { class: "lb-top" }, iconBtn(ICON.x, "Close", () => closeViewer(), "lb-close")),
+      h("div", { class: "lb-main" },
+        h("figure", { class: "lb-figure" },
+          h("img", { src: `/api/image/files/${it.id}.png`, alt: it.prompt || "", style: `aspect-ratio:${it.width}/${it.height}` })),
+        prev ? iconBtn(ICON.left, "Previous image", () => go("view", prev.id), "lb-btn lb-prev") : null,
+        next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-btn lb-next") : null,
+        iconBtn(ICON.x, "Close", () => closeViewer(), "lb-btn lb-close")),
+      h("aside", { class: "lb-info", "aria-label": "Image details" },
         h("p", { class: "lb-prompt", text: it.prompt }),
-        it.negative ? h("p", { class: "lb-neg" }, h("span", { class: "muted", text: "Negative: " }), it.negative) : null,
-        h("dl", { class: "lb-params" }, rows.filter((r) => r[1] !== "" && r[1] != null).flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: String(v) })])),
+        unfiltered ? h("p", { class: "lb-flags" }, h("span", { class: "tag signal", text: "Explicit filter off" })) : null,
+        it.negative ? h("div", { class: "lb-block" }, h("p", { class: "label", text: "Negative prompt" }), h("p", { class: "lb-neg", text: it.negative })) : null,
+        h("dl", { class: "lb-params" }, rows.filter((r) => r[1] !== "" && r[1] != null).map(([k, v]) => h("div", { class: "lb-param" }, h("dt", { text: k }), h("dd", { text: String(v) })))),
+        h("div", { class: "lb-block" }, h("p", { class: "label", text: (it.loras || []).length > 1 ? "LoRAs" : "LoRA" }),
+          (it.loras || []).length
+            ? h("div", { class: "lb-loras" }, it.loras.map((l) => h("span", { class: "chip lb-lora", title: l.name },
+              h("span", { class: "lb-lora-name", text: cfg?.loras?.find((x) => x.name === l.name)?.title || l.title || loraLabel(l.name) }), h("span", { class: "lb-lora-w", text: String(l.weight) }))))
+            : h("p", { class: "lb-none", text: "None" })),
         h("div", { class: "lb-actions" },
-          h("button", { type: "button", class: "btn primary", onclick: () => reuse(it, true) }, "Use these settings"),
-          h("button", { type: "button", class: "btn", onclick: () => reuse(it, false) }, "Use prompt only"),
-          h("a", { class: "btn", href: `/api/image/files/${it.id}.png?download=1`, download: `${it.id}.png` }, h("span", { html: ICON.down }), "Download"),
-          h("button", { type: "button", class: "btn", onclick: async (e) => { await copyText(it.prompt); e.target.closest("button").textContent = "Copied"; } }, "Copy prompt"),
-          h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete"))));
+          h("button", { type: "button", class: "btn primary lb-use", onclick: () => reuse(it, true) }, "Use these settings"),
+          h("div", { class: "btn-row" },
+            h("button", { type: "button", class: "btn", onclick: () => reuse(it, false) }, "Use prompt only"),
+            copyBtn,
+            h("a", { class: "btn", href: `/api/image/files/${it.id}.png?download=1`, download: `${it.id}.png` }, h("span", { html: ICON.down, class: "btn-ico", "aria-hidden": "true" }), "Download"),
+            h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete")))));
     lightbox.hidden = false;
     document.body.classList.add("img-lb-open");
     $(".lb-close", lightbox)?.focus({ preventScroll: true });
@@ -724,7 +825,7 @@
   function renderLoras() {
     if (!cfg) return;
     lorasEl.innerHTML = "";
-    const src = h("input", { type: "text", class: "civ-src", placeholder: "civitai.com/models/… link or model id", "aria-label": "Civitai link or model id" });
+    const src = h("input", { type: "text", class: "input civ-src", placeholder: "civitai.com/models/… link or model id", "aria-label": "Civitai link or model id" });
     const addBtn = h("button", { type: "submit", class: "btn primary" }, "Add LoRA");
     const addForm = h("form", { class: "civ-add", onsubmit: async (e) => {
       e.preventDefault();
@@ -734,51 +835,70 @@
       catch (err) { toast(err.message, { error: true }); }
       addBtn.disabled = false;
     } }, src, addBtn);
-    const q = h("input", { type: "search", placeholder: "Search Civitai for a character, style or concept", "aria-label": "Search Civitai", value: civ.q });
-    const nsfw = h("label", { class: "check" }, h("input", { type: "checkbox", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
-    const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, nsfw, h("button", { type: "submit", class: "btn" }, "Search"));
+    const q = h("input", { type: "search", class: "input", placeholder: "Search Civitai for a character, style or concept", "aria-label": "Search Civitai", value: civ.q });
+    const nsfw = h("label", { class: "civ-nsfw" }, h("input", { type: "checkbox", class: "switch", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
+    const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, h("button", { type: "submit", class: "btn" }, "Search"), nsfw);
     const installed = h("ul", { class: "lora-installed" });
     const fam = mdl().lora_family, famLabel = mdl().lora_label || "";
     for (const l of cfg.loras) {
       const fits = !fam || l.family === fam;
       const forLabel = cfg.lora_families?.[l.family] || l.base_model || "another model";
+      const inUse = s.loras.some((x) => x.name === l.name);
       installed.append(h("li", { class: fits ? "" : "other-family" },
-        l.preview ? h("img", { src: `/api/image/loras/${encodeURIComponent(l.name)}/preview`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" }),
+        l.preview ? h("img", { class: "li-thumb", src: `/api/image/loras/${encodeURIComponent(l.name)}/preview`, alt: "", loading: "lazy" }) : h("span", { class: "li-thumb lora-ph" }),
         h("div", { class: "li-text" },
           h("p", { class: "li-title" }, l.url ? h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", text: l.title }) : l.title),
-          h("p", { class: "muted small", text: [l.base_model, fmtSize(l.size), l.trigger_words.length ? `Triggers: ${l.trigger_words.slice(0, 5).join(", ")}` : "No trigger words"].filter(Boolean).join(" · ") })),
+          h("p", { class: "li-meta", text: [l.base_model, fmtSize(l.size)].filter(Boolean).join(" · ") }),
+          l.trigger_words.length
+            ? h("p", { class: "li-trigs" }, l.trigger_words.slice(0, 5).map((t) => h("span", { class: "tag", text: t })))
+            : h("p", { class: "li-meta", text: "No trigger words" })),
         h("div", { class: "li-actions" },
-          fits ? h("button", { type: "button", class: "btn", disabled: s.loras.some((x) => x.name === l.name) || null, onclick: () => {
+          fits ? h("button", { type: "button", class: "btn small", disabled: inUse || null, onclick: () => {
             s.loras.push({ name: l.name, weight: l.weight ?? 1 }); save(); renderActiveLoras(); go("create"); toast(`${l.title} added to your settings.`);
-          } }, s.loras.some((x) => x.name === l.name) ? "In use" : "Use")
-            : h("span", { class: "muted small for-other", text: `For ${forLabel}` }),
+          } }, inUse ? "In use" : "Use")
+            : h("span", { class: "for-other", text: `For ${forLabel}` }),
           iconBtn(ICON.trash, `Remove ${l.title}`, async () => {
             if (!confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`)) return;
             try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
             catch (e) { toast(e.message, { error: true }); }
           }))));
     }
-    lorasEl.append(
-      h("section", { class: "lora-sec" }, h("h2", { text: "Add from Civitai" }),
-        h("p", { class: "muted", text: `Paste a model link or id. ${Object.values(cfg.lora_families || { sdxl: "SDXL" }).join(", ")} LoRAs work, each with its own kind of model; search finds ${famLabel || "SDXL"} LoRAs for ${mdl().name}. Files are checked against Civitai’s checksum.` + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
-        addForm, h("div", { class: "downloads" }), searchForm, h("div", { class: "civ-results" })),
-      h("section", { class: "lora-sec" }, h("h2", { text: `Installed (${cfg.loras.length})` }),
-        cfg.loras.length ? installed : h("p", { class: "muted", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." })));
+    lorasEl.append(h("div", { class: "loras-page" },
+      h("section", { class: "lora-sec" },
+        h("h2", { class: "title" }, "Add from Civitai"),
+        h("p", { class: "lora-lead", text: `Paste a model link or id. ${Object.values(cfg.lora_families || { sdxl: "SDXL" }).join(", ")} LoRAs work, each with its own kind of model; search finds ${famLabel || "SDXL"} LoRAs for ${mdl().name}. Files are checked against Civitai’s checksum.` + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
+        addForm, h("div", { class: "downloads", "aria-live": "polite" }), searchForm, h("div", { class: "civ-results" })),
+      h("section", { class: "lora-sec" },
+        h("h2", { class: "title" }, "Installed ", h("span", { class: "dim", text: String(cfg.loras.length) })),
+        cfg.loras.length ? installed : h("p", { class: "lora-lead", text: "Nothing yet. Add a LoRA above to change style or draw a specific character." }))));
     renderDownloads();
     renderCivitai();
   }
 
+  const dlBar = (pct, label) => h("progress", { class: "img-progress", max: 100, value: pct.toFixed(0), "aria-label": label });
   function renderDownloads() {
     const box = $(".downloads", lorasEl);
     if (!box) return;
     box.innerHTML = "";
     for (const d of snap.downloads || []) {
       const pct = d.size ? Math.min(100, (100 * d.done_bytes) / d.size) : 0;
-      box.append(h("div", { class: `dl ${d.status}` },
-        h("div", { class: "dl-text" }, h("span", { text: d.title }),
-          h("span", { class: "muted small", text: d.status === "downloading" ? `${fmtSize(d.done_bytes)} of ${fmtSize(d.size)}` : d.status === "done" ? "Installed" : d.error })),
-        d.status === "downloading" ? h("progress", { max: 100, value: pct.toFixed(0) }) :
+      box.append(h("div", { class: `dl-row ${d.status}` },
+        h("div", { class: "dl-text" }, h("span", { class: "dl-title", text: d.title }),
+          h("span", { class: "dl-meta", text: d.status === "downloading" ? `${Math.round(pct)}% · ${fmtSize(d.done_bytes)} of ${fmtSize(d.size)}` : d.status === "done" ? "Installed" : d.error })),
+        d.status === "downloading" ? dlBar(pct, `Downloading ${d.title}`) :
           iconBtn(ICON.x, "Dismiss", () => api("DELETE", `/api/image/downloads/${d.id}`).catch(() => {}))));
+    }
+    // a search result that is downloading shows its progress on its card
+    for (const card of lorasEl.querySelectorAll(".civ-card[data-url]")) {
+      const d = (snap.downloads || []).find((x) => x.url === card.dataset.url && x.status === "downloading");
+      const slot = card.querySelector(".civ-progress");
+      slot.innerHTML = "";
+      slot.hidden = !d;
+      if (d) {
+        const pct = d.size ? Math.min(100, (100 * d.done_bytes) / d.size) : 0;
+        slot.append(dlBar(pct, `Downloading ${d.title}`));
+        const b = card.querySelector(".civ-act .btn"); b.disabled = true; b.textContent = `Downloading · ${Math.round(pct)}%`;
+      }
     }
   }
 
@@ -793,23 +913,27 @@
     const box = $(".civ-results", lorasEl);
     if (!box) return;
     box.innerHTML = "";
-    if (civ.loading) { box.append(h("p", { class: "muted", text: "Searching Civitai…" })); return; }
+    if (civ.loading) { box.append(h("p", { class: "civ-note" }, h("span", { class: "live-text", text: "Searching Civitai…" }))); return; }
     if (!civ.items) return;
-    if (!civ.items.length) { box.append(h("p", { class: "muted", text: `No ${mdl().lora_label || "compatible"} LoRAs found for “${civ.q}”.` })); return; }
+    if (!civ.items.length) { box.append(h("p", { class: "civ-note", text: `No ${mdl().lora_label || "compatible"} LoRAs found for “${civ.q}”.` })); return; }
     const installed = new Set(cfg.loras.map((l) => l.url));
     for (const r of civ.items) {
       const img = r.thumb ? h("img", { src: `/api/image/civitai/thumb?u=${encodeURIComponent(r.thumb)}`, alt: "", loading: "lazy" }) : h("span", { class: "lora-ph" });
       const have = installed.has(r.url);
-      box.append(h("article", { class: "civ-card" }, img,
+      box.append(h("article", { class: "civ-card", "data-url": r.url },
+        h("div", { class: "civ-thumb" }, img, r.nsfw ? h("span", { class: "tag signal civ-flag", text: "NSFW" }) : null,
+          h("div", { class: "civ-progress", hidden: true })),
         h("div", { class: "civ-text" },
           h("p", { class: "li-title" }, h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", text: r.name })),
-          h("p", { class: "muted small", text: [r.base_model, r.version, r.downloads != null ? `${r.downloads.toLocaleString()} downloads` : ""].filter(Boolean).join(" · ") }),
-          r.trigger_words.length ? h("p", { class: "small", text: `Triggers: ${r.trigger_words.slice(0, 4).join(", ")}` }) : null),
-        h("button", { type: "button", class: "btn" + (have ? "" : " primary"), disabled: have || null, onclick: async (e) => {
-          e.target.disabled = true;
-          try { await api("POST", "/api/image/loras", { source: r.url }); } catch (err) { toast(err.message, { error: true }); e.target.disabled = false; }
-        } }, have ? "Installed" : "Add")));
+          h("p", { class: "li-meta", text: [r.base_model, r.version, r.downloads != null ? `${r.downloads.toLocaleString()} downloads` : ""].filter(Boolean).join(" · ") }),
+          r.trigger_words.length ? h("p", { class: "li-trigs" }, r.trigger_words.slice(0, 4).map((t) => h("span", { class: "tag", text: t }))) : null),
+        h("div", { class: "civ-act" },
+          h("button", { type: "button", class: "btn small" + (have ? "" : " primary"), disabled: have || null, onclick: async (e) => {
+            e.target.disabled = true;
+            try { await api("POST", "/api/image/loras", { source: r.url }); } catch (err) { toast(err.message, { error: true }); e.target.disabled = false; }
+          } }, have ? "Installed" : "Add"))));
     }
+    renderDownloads();
   }
 
   // ---------------------------------------------------------------- chat: Qwen's generate_image steps
@@ -824,7 +948,7 @@
     if (st.changes?.length) notes.push(h("p", { class: "tag-step-note" }, "Corrected to Danbooru's names: ",
       st.changes.map((c) => `${c.from} → ${c.to}`).join(", ")));
     if (st.unknown?.length) notes.push(h("p", { class: "tag-step-note" }, "Not Danbooru tags: ", st.unknown.join(", ")));
-    const copyBtn = h("button", { type: "button", class: "btn", onclick: async () => {
+    const copyBtn = h("button", { type: "button", class: "btn small", onclick: async () => {
       try { await navigator.clipboard.writeText(st.prompt); copyBtn.textContent = "Copied"; setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500); }
       catch { toast("Couldn't copy.", { error: true }); }
     } }, "Copy");
@@ -832,7 +956,7 @@
       h("div", { class: "tag-step-head" }, h("span", { text: "Danbooru tags" }), h("span", { class: "tag-step-meta", text: st.summary || "" })),
       h("p", { class: "tag-step-text", text: st.prompt }), ...notes,
       h("div", { class: "tag-step-actions" }, copyBtn,
-        h("button", { type: "button", class: "btn", onclick: () => usePrompt(st.prompt) }, "Use in Image mode")));
+        h("button", { type: "button", class: "btn small", onclick: () => usePrompt(st.prompt) }, "Use in Image mode")));
   }
 
   function usePrompt(prompt) {
@@ -842,7 +966,7 @@
       const img = window.Api?.settings?.image;
       if (img && window.Api.setSettings) window.Api.setSettings({ image: { ...img, prompt } });
     }
-    location.hash = "image";
+    nav("image");
   }
 
   // queue_images: a tile per queued picture, live from the queue stream; pictures the queue has

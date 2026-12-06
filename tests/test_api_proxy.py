@@ -13,7 +13,7 @@ import api_proxy  # noqa: E402
 
 MODELS = {
     "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
-    "qwen4-35b-a3b-uncensored": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]},
+    "qwen4-35b-a3b-unfiltered": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]},
 }
 LISTING = {"models": [{"name": "qwen4-35b-a3b", "model": "qwen4-35b-a3b", "type": "model"}],
            "object": "list",
@@ -104,7 +104,7 @@ class ApiProxy(unittest.TestCase):
         return FakeLlama.seen[-1][1]
 
     def test_alias_becomes_base_model_with_adapter_on(self):
-        st, _, _ = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-uncensored", "messages": []})
+        st, _, _ = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-unfiltered", "messages": []})
         self.assertEqual(st, 200)
         self.assertEqual(self.sent()["model"], "qwen4-35b-a3b")
         self.assertEqual(self.sent()["lora"], [{"id": 0, "scale": 1.0}])
@@ -115,7 +115,7 @@ class ApiProxy(unittest.TestCase):
 
     def test_anthropic_api_refuses_names_that_need_an_adapter(self):
         # llama-server's /v1/messages ignores a per-request "lora", so the reply would silently be the base model
-        st, _, body = self.call("POST", "/v1/messages", {"model": "qwen4-35b-a3b-uncensored", "max_tokens": 5, "messages": []},
+        st, _, body = self.call("POST", "/v1/messages", {"model": "qwen4-35b-a3b-unfiltered", "max_tokens": 5, "messages": []},
                                 headers={"Authorization": "", "x-api-key": "k"})
         self.assertEqual(st, 400)
         err = json.loads(body)
@@ -129,13 +129,13 @@ class ApiProxy(unittest.TestCase):
         self.assertEqual(self.sent(), {"model": "qwen4-35b-a3b", "max_tokens": 5, "messages": []})
 
     def test_anthropic_token_count_maps_name(self):
-        self.call("POST", "/v1/messages/count_tokens", {"model": "qwen4-35b-a3b-uncensored", "messages": []},
+        self.call("POST", "/v1/messages/count_tokens", {"model": "qwen4-35b-a3b-unfiltered", "messages": []},
                   headers={"Authorization": "", "x-api-key": "k"})
         self.assertEqual(self.sent(), {"model": "qwen4-35b-a3b", "messages": []})
 
     def test_request_that_sets_lora_itself_keeps_it(self):
         mine = [{"id": 0, "scale": 0.4}]
-        self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-uncensored", "lora": mine, "messages": []})
+        self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-unfiltered", "lora": mine, "messages": []})
         self.assertEqual(self.sent()["lora"], mine)
 
     def test_unknown_model_passes_through_untouched(self):
@@ -146,18 +146,18 @@ class ApiProxy(unittest.TestCase):
         st, _, body = self.call("GET", "/v1/models")
         listing = json.loads(body)
         self.assertEqual(st, 200)
-        self.assertEqual([m["id"] for m in listing["data"]], ["qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"])
-        self.assertEqual([m["name"] for m in listing["models"]], ["qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"])
+        self.assertEqual([m["id"] for m in listing["data"]], ["qwen4-35b-a3b", "qwen4-35b-a3b-unfiltered"])
+        self.assertEqual([m["name"] for m in listing["models"]], ["qwen4-35b-a3b", "qwen4-35b-a3b-unfiltered"])
 
     def test_missing_key_is_still_refused_by_llama_server(self):
         st, _, body = self.call("GET", "/v1/models", headers={"Authorization": ""})
         self.assertEqual(st, 401)
-        self.assertNotIn(b"uncensored", body)
-        st, _, _ = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-uncensored"}, headers={"Authorization": ""})
+        self.assertNotIn(b"unfiltered", body)
+        st, _, _ = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-unfiltered"}, headers={"Authorization": ""})
         self.assertEqual(st, 401)
 
     def test_streaming_passes_through(self):
-        st, ctype, body = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-uncensored", "stream": True})
+        st, ctype, body = self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b-unfiltered", "stream": True})
         self.assertEqual((st, ctype), (200, "text/event-stream"))
         self.assertEqual(body, b'data: {"c":"a"}\n\ndata: {"c":"b"}\n\ndata: [DONE]\n\n')
 

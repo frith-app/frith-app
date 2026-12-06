@@ -51,13 +51,13 @@
   // The profile shown in the sidebar: its chats are listed, and new chats start in it.
   const modeId = () => profileById(S().defaults?.profile).id;
   // The profile a chat uses. A new chat takes the one picked next to the message box; older chats
-  // (from before profiles) count as Uncensored if their latest reply used it (as the server decides).
+  // (from before profiles) count as Unfiltered if their latest reply used it (as the server decides).
   function chatProfile(chat) {
     if (!chat?.messages?.length) return profileById(chat?.profile || S().defaults?.profile);
     let id = chat.profile;
     if (id == null) {
       const replies = chat.messages.filter((m) => m.role === "assistant" && !m.streaming);
-      if (replies.at(-1)?.lora && profilesList().some((p) => p.id === "uncensored")) id = "uncensored";
+      if (replies.at(-1)?.lora && profilesList().some((p) => p.id === "unfiltered")) id = "unfiltered";
     }
     return profileById(id);
   }
@@ -71,9 +71,11 @@
     const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
     const was = root.dataset.resolvedTheme;
     root.dataset.resolvedTheme = dark ? "dark" : "light";
-    root.dataset.font = d.font === "sans" ? "sans" : "serif";
+    // Inter by default; serif only when picked in Settings since the redesign ("serif-reading": the old
+    // "serif" value was the implicit default, so it stays Inter)
+    root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
     root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
-    for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#1D1B19" : "#F4F1EC";
+    for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#000000" : "#0A0A0B";   // the ground
     if (was && was !== root.dataset.resolvedTheme && current) renderThread(); // diagrams follow the theme
   }
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyDisplay);
@@ -93,16 +95,33 @@
     if (vp && !/maximum-scale/.test(vp.content)) vp.content += ", maximum-scale=1";
   }
 
+  // The active mode's pill slides from one mode to the next. It sits under the active button; when the
+  // strip's size changes (fonts load, the Code tab appears, a resize) it jumps there without sliding.
+  const modesNav = $(".modes"), modePill = $(".modes .mode-pill");
+  let pillPlaced = false;
+  function placeModePill() {
+    const b = modesNav?.querySelector('[data-mode][aria-current="true"]:not([hidden])');
+    if (!modePill || !b || !b.offsetWidth) return;
+    if (!pillPlaced) modePill.style.transition = "none";
+    modePill.style.width = b.offsetWidth + "px";
+    modePill.style.transform = `translateX(${b.offsetLeft}px)`;
+    modePill.style.opacity = "1";
+    modesNav.classList.add("ready");
+    if (!pillPlaced) { modePill.getBoundingClientRect(); modePill.style.transition = ""; pillPlaced = true; }
+  }
+  if (modesNav && window.ResizeObserver) new ResizeObserver(() => { pillPlaced = false; placeModePill(); }).observe(modesNav);
+
   let mode = null;
   function setMode(m, { fromRoute = false } = {}) {
     m = m === "image" || m === "code" ? m : "chat";
     if (!fromRoute) {
-      if (m === "image" && !location.hash.startsWith("#image")) location.hash = "image";
-      if (m === "code" && !location.hash.startsWith("#code")) location.hash = "code";
-      if (m === "chat" && /^#(image|code)/.test(location.hash)) location.hash = current ? "c=" + current.id : "";
+      if (m === "image" && !location.hash.startsWith("#image")) nav("image");
+      if (m === "code" && !location.hash.startsWith("#code")) nav("code");
+      if (m === "chat" && /^#(image|code|settings)/.test(location.hash)) nav(current ? "c=" + current.id : "");
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
+    placeModePill();
     if (mode === m) return;
     mode = m;
     document.body.dataset.mode = m;
@@ -116,7 +135,7 @@
     closeDrawer();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
   }
-  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => (location.hash = "settings"),
+  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
                       openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
@@ -128,6 +147,15 @@
 
   function route() {
     const h = location.hash;
+    if (h === "#connectors") {   // a link to the Connectors window: open it over the chat that was open
+      history.replaceState(null, "", current?.id ? "#c=" + current.id : location.pathname + location.search);
+      const openCx = () => window.Connectors?.open();
+      if (window.Connectors) setTimeout(openCx);
+      else addEventListener("DOMContentLoaded", openCx, { once: true });
+      if (document.body.dataset.page === "settings") showSettings(false);
+      if (!mode) setMode("chat", { fromRoute: true });
+      return;
+    }
     if (h === "#settings") { showSettings(true); return; }
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
@@ -156,18 +184,33 @@
   }
 
   // ================================================================ server status
+  // The strip's lit doorway: lit while the model answers, dawn-animated while a reply is being
+  // written here, an outline (and "Offline") when the model server isn't responding.
+  let modelOnline = null;   // null: not known yet
+  function paintStatus() {
+    const off = modelOnline === false;
+    els.dot.className = "door" + (modelOnline == null ? " unknown" : off ? " off" : chatBusy(current) ? " live" : "");
+    els.dot.closest(".model")?.classList.toggle("off", off);
+    const label = $("#modelOff");
+    if (label) label.hidden = !off;
+  }
   async function refreshConfig() {
     try {
       const c = await window.Api.req("GET", "/api/config");
-      els.dot.className = "status-dot " + (c.online ? "on" : "off");
+      modelOnline = !!c.online;
+      paintStatus();
       els.dot.title = c.online ? "Model is running" : "Model server is not responding";
       els.model.textContent = c.model || "Qwen";
+      const blurb = $("#modelBlurb"), host = $("#hostBlurb");
+      if (blurb && c.model) blurb.textContent = c.model;
+      if (host && c.host) host.textContent = c.host === "mac" ? "your Mac" : "this server";
       loraAvailable = !!c.lora_available;
       paintControls();
-      els.userLine.textContent = c.user || "This Mac";
+      els.userLine.textContent = c.user || (c.host === "server" ? "This server" : "This Mac");
       els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
     } catch (e) {
-      els.dot.className = "status-dot off";
+      modelOnline = false;
+      paintStatus();
       if (e.signedOut) noteSignedOut();
     }
   }
@@ -221,6 +264,16 @@
     }
   }
 
+  const MORE_ICON = '<svg viewBox="0 0 24 24"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>';
+  function closeRowTools() {
+    for (const r of document.querySelectorAll(".chat-item.tools-open")) {
+      r.classList.remove("tools-open");
+      r.querySelector(".chat-more")?.setAttribute("aria-expanded", "false");
+    }
+  }
+  // a tap anywhere else puts a row's tools away again
+  addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".chat-item.tools-open")) closeRowTools(); }, true);
+
   function chatRow(c) {
     const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
     const a = el("a", null, c.title || "New chat");
@@ -231,7 +284,16 @@
     pin.classList.toggle("on", !!c.pinned);
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
-    tools.append(pin, ren, del);
+    // touch screens have no hover: a "more" button stays on each row and opens its tools in place
+    const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
+      const open = !row.classList.contains("tools-open");
+      closeRowTools();
+      row.classList.toggle("tools-open", open);
+      more.setAttribute("aria-expanded", String(open));
+    });
+    more.className = "chat-more";
+    more.setAttribute("aria-expanded", "false");
+    tools.append(pin, ren, del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
     if (m) row.append(actMark(m, "chat"));
@@ -301,7 +363,7 @@
         fn(chat);
         if (attempt === 0) { upsertMeta(chat); renderList(); }
         const r = await window.Api.putChat(chat);
-        if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Qwen"; return; }
+        if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Frith"; return; }
         chat = adopt(r.conflict);
         if (chat === current) { renderThread(); followAll(chat); updateBusy(); }
       }
@@ -362,7 +424,7 @@
       if (location.hash !== "#c=" + id) return;
       current = d;
       followMode(d);
-      document.title = d.title || "Qwen";
+      document.title = d.title || "Frith";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
     } catch (e) {
@@ -414,7 +476,7 @@
 
   function newChat({ keepHash = false } = {}) {
     current = null;
-    document.title = "Qwen";
+    document.title = "Frith";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
     if (!coarse) els.input.focus({ preventScroll: true });
@@ -458,7 +520,13 @@
         for (const src of m.images) { const b = el("span", "mf-img"); const im = new Image(); im.src = src; im.alt = "Attached image"; b.append(im); imgs.append(b); }
         wrap.append(imgs);
       }
-      if (m.text) wrap.append(el("div", "bubble", m.text));
+      if (m.text) {
+        const bubble = el("div", "bubble");
+        const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(m.text);   // a /skill or /app the user picked
+        if (slash) bubble.append(el("span", "slash-tok", slash[0]), m.text.slice(slash[0].length));
+        else bubble.textContent = m.text;
+        wrap.append(bubble);
+      }
       const a = el("div", "actions user-actions");
       a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
       if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
@@ -489,24 +557,28 @@
       let d = p.thinking.firstChild;
       if (!d) {
         d = el("details", "thinking");
-        d.innerHTML = `<summary>${icon.chevron}<span></span></summary>`;
+        // one quiet row: the doorway (lit while thinking), what happened, a chevron
+        d.innerHTML = `<summary><span class="door sm" aria-hidden="true"></span><span class="think-label"></span>${icon.chevron}</summary>`;
         d.append(el("div", "thoughts"));
         d.ontoggle = () => { m.thinkingOpen = d.open; };
         if (m.thinkingOpen) d.open = true;
         p.thinking.append(d);
       }
       d.className = "thinking" + (m.thinkingLive ? " live" : "");
+      d.querySelector("summary .door").className = "door sm" + (m.thinkingLive ? " live" : " off");
       const secs = m.thinkMs ? Math.max(1, Math.round(m.thinkMs / 1000)) : 0;
-      d.querySelector("summary span").textContent = m.thinkingLive ? "Thinking" : secs ? `Thought for ${secs}s` : "Thoughts";
+      const lab = d.querySelector(".think-label");
+      lab.className = "think-label" + (m.thinkingLive ? " live-text" : "");
+      lab.textContent = m.thinkingLive ? "Thinking…" : secs ? `Thought for ${secs}s` : "Thoughts";
       const t = d.querySelector(".thoughts");
       if (t.textContent.length !== m.reasoning.trim().length) t.textContent = m.reasoning.trim();
     } else p.thinking.innerHTML = "";
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task]));
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision]));
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
-      p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps)] : []));
+      p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
       p.results.replaceChildren(...renderResults(m.steps || []));
     }
 
@@ -521,8 +593,20 @@
     // status
     p.status.replaceChildren();
     if (m.reconnecting) p.status.append(el("p", "note", m.reconnecting));
-    if (m.error) p.status.append(el("p", "error", m.error));
-    if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Qwen to continue."));
+    if (m.error) {
+      // what happened, and (on the latest reply) a way to try again
+      const e = el("div", "error");
+      e.setAttribute("role", "alert");
+      e.append(el("span", "error-text", m.error));
+      if (isLast && !m.streaming && current?.messages.includes(m)) {
+        const again = el("button", "btn-retry", "Try again");
+        again.type = "button";
+        again.onclick = () => regenerate();
+        e.append(again);
+      }
+      p.status.append(e);
+    }
+    if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Frith to continue."));
 
     // footer: sources + actions
     if (full || !m.streaming) {
@@ -573,7 +657,7 @@
     if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
     if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
-    if (m.lora) a.append(el("span", "tag", "Uncensored"));
+    if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
     return a;
   }
@@ -597,7 +681,7 @@
   };
 
   const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
-  function renderSteps(steps) {
+  function renderSteps(steps, m) {
     const box = el("div", "steps");
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
@@ -605,7 +689,7 @@
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;
-      d.ontoggle = () => { if (d.open) openSteps.add(st.id); else openSteps.delete(st.id); };
+      d.ontoggle = () => { if (d._auto) { d._auto = false; return; } if (d.open) openSteps.add(st.id); else openSteps.delete(st.id); };
       const sum = el("summary");
       const label = el("span", "step-label");
       const kind = st.args?.type;
@@ -628,8 +712,13 @@
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
         label.textContent = st.running ? going : st.ok === false ? failed : done;
+      } else if (window.Connectors?.isStep(st.name)) {
+        const r = window.Connectors.stepLabel(st);
+        ico = r.icon || icon.tool; label.textContent = r.label;
       } else { ico = icon.tool; label.textContent = st.name.replace(/_/g, " "); }
-      sum.innerHTML = st.ok === false ? icon.warn : ico;
+      // running: the lit doorway in the icon's place, and the label being worked on
+      sum.innerHTML = st.ok === false ? icon.warn : st.running ? '<span class="door sm live" aria-hidden="true"></span>' : ico;
+      if (st.running) label.classList.add("live-text");
       sum.append(label);
       const quiet = ["read_file", "remember", "forget"].includes(st.name);
       if (st.ok === false) {
@@ -640,6 +729,8 @@
         if (meta.textContent) sum.append(meta);
       }
       d.append(sum);
+      const extra = window.Connectors?.isStep(st.name) ? window.Connectors.stepBody(st, m) : null;
+      if (extra) { d.append(extra); if (st.approval) { d.open = true; d._auto = true; } }   // opened for the question only
       if (st.sources?.length) {
         const ul = el("ul", "sources");
         for (const src of st.sources) {
@@ -651,7 +742,7 @@
           ul.append(li);
         }
         d.append(ul);
-      } else sum.classList.add("bare");
+      } else if (!extra) sum.classList.add("bare");
       box.append(d);
     }
     return box;
@@ -685,7 +776,7 @@
     }
     if (b) {
       const old = b.innerHTML;
-      b.innerHTML = b.dataset.copy !== undefined ? "Copied" : icon.check;
+      b.innerHTML = b.dataset.copy !== undefined ? icon.check + "Copied" : icon.check;
       setTimeout(() => { b.innerHTML = old; }, 1400);
     }
   }
@@ -1007,19 +1098,115 @@
   addEventListener("online", () => { reconnectAll(); refreshList(); });
   addEventListener("pageshow", (e) => { if (e.persisted) reconnectAll(); });
 
-  // iOS keeps the layout the full screen height while the keyboard is up and slides the page
-  // under it, pushing the top bar off screen. Size the app to the part above the keyboard instead.
+  // The on-screen keyboard, like a native app: the top bar and the page stay where they are, and the
+  // message box rides up with the keyboard while the thread above it gives way.
+  // Android already does this (interactive-widget=resizes-content in the viewport meta). iOS keeps the
+  // layout the full screen height and slides the whole page up instead, so there the app sizes itself
+  // to the part above the keyboard, in step with it, and keeps the page from being pushed.
   const vv = window.visualViewport;
   if (vv) {
     const root = document.documentElement;
+    const shell = document.querySelector(".shell");
+    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    const inComposer = (el) => !!el?.matches?.(".composer textarea, .composer input[type=text]");
+    const isField = (el) => !!el?.matches?.("textarea, select, [contenteditable]:not([contenteditable=false]), input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=file], [type=range], [type=color])");
+    const orient = () => (screen.orientation?.type ? (screen.orientation.type.startsWith("landscape") ? "L" : "P") : (innerWidth > innerHeight ? "L" : "P"));
+    // The app's height with no keyboard up, per orientation. Not innerHeight: on iOS (a Home Screen web
+    // app, and Safari tabs on some versions) innerHeight shrinks along with the keyboard, so measured
+    // against it the keyboard seemed to vanish halfway up and the message box dropped back behind it.
+    // Taken from the shell whenever nothing sizes it and no field is in use.
+    const fullH = {};
+    const full = () => fullH[orient()] || innerHeight;
+    // how tall the keyboard was last time, per screen width, so the box can start rising with it
+    const gapKey = () => "qwen.kbgap." + innerWidth + orient();
+    let target = null;     // the height the app is heading to (null: the full screen)
+    let typing = false;    // a text field has focus, so an on-screen keyboard may be up (iOS)
+    let hold = 0;          // until then, keep a height set ahead of the keyboard: its first readings lag
+    let closing = 0;       // and after the box lets go, don't follow the keyboard's last readings back up
+    let frame = 0;
+    const remember = () => {
+      if (target != null || typing || performance.now() < closing) return;
+      const h = Math.round(shell.getBoundingClientRect().height);
+      if (h > 0) fullH[orient()] = h;
+    };
+
+    // the open view's thread keeps its bottom where it is while the app grows or shrinks
+    // (and while the message box's padding eases, see .kb-open .composer)
+    const thread = () => document.querySelector(".main > .view:not([hidden]) .thread");
+    let anchor = null;   // { sc, fromBottom }
+    function apply(h) {
+      if (h == null) root.style.removeProperty("--app-h"); else root.style.setProperty("--app-h", h + "px");
+      if (anchor) { const { sc, fromBottom } = anchor; sc.scrollTop = sc.scrollHeight - sc.clientHeight - fromBottom; }
+    }
+    function goTo(h) {
+      h = h == null ? null : Math.round(h);
+      if (h === target) return;
+      const to = h ?? full();
+      target = h;
+      root.classList.toggle("kb-open", h != null);
+      if (window.scrollY) window.scrollTo(0, 0);
+      cancelAnimationFrame(frame);
+      const sc = thread();
+      if (!anchor || anchor.sc !== sc) anchor = sc ? { sc, fromBottom: Math.max(0, sc.scrollHeight - sc.scrollTop - sc.clientHeight) } : null;
+      const from = shell.getBoundingClientRect().height;
+      const done = () => { anchor = null; };
+      if (still.matches || Math.abs(to - from) < 4 || document.hidden) { apply(h); done(); return; }
+      const t0 = performance.now(), dur = 300;
+      const step = (now) => {
+        const p = Math.max(0, Math.min(1, (now - t0) / dur)), e = 1 - Math.pow(1 - p, 3);   // eases out, like the keyboard
+        apply(p < 1 ? from + (to - from) * e : h);
+        if (now - t0 < dur + 80) frame = requestAnimationFrame(step);   // a few more frames: the padding settles too
+        else done();
+      };
+      frame = requestAnimationFrame(step);
+    }
     const fitViewport = () => {
-      const kb = window.innerHeight - vv.height > 80;   // an on-screen keyboard, not just browser bars
-      root.classList.toggle("kb-open", kb);
-      if (kb) { root.style.setProperty("--app-h", vv.height + "px"); if (window.scrollY) window.scrollTo(0, 0); }
-      else root.style.removeProperty("--app-h");
+      if (window.scrollY) window.scrollTo(0, 0);
+      if (!isIOS) {   // Android resizes the page itself; this only covers browsers that don't
+        if (innerHeight - vv.height > 80) goTo(vv.height); else goTo(null);
+        return;
+      }
+      // iOS: no field in use, no keyboard. Letting go is focusout's job, so the readings of a keyboard
+      // on its way down can't pull the box back up.
+      if (!typing) { remember(); return; }
+      const gap = full() - vv.height;
+      if (gap > 80) { hold = 0; try { localStorage.setItem(gapKey(), String(Math.round(gap))); } catch {} goTo(vv.height); }
+      else if (performance.now() > hold) goTo(null);   // a hardware keyboard (an iPad's): the full height
     };
     vv.addEventListener("resize", fitViewport);
     vv.addEventListener("scroll", fitViewport);
+
+    if (isIOS) {
+      remember();
+      addEventListener("resize", fitViewport);   // turning the phone: learn that orientation's height
+      // iOS may still scroll the page to the box as the keyboard comes up (the visual viewport doesn't
+      // report that one): put it back at once, or the whole app jumps up and down
+      addEventListener("scroll", () => { if (window.scrollY) window.scrollTo(0, 0); }, { passive: true });
+      document.addEventListener("focusin", (e) => {
+        if (!isField(e.target)) return;
+        typing = true; closing = 0;
+        if (!inComposer(e.target)) return;
+        // iOS scrolls the page to show a field the keyboard would cover. Hidden for that moment, the
+        // message box isn't scrolled to; it's lifted above the keyboard here instead.
+        const t = e.target;
+        t.style.opacity = "0";
+        setTimeout(() => { t.style.opacity = ""; }, 0);
+        if (target == null) {
+          const gap = +localStorage.getItem(gapKey()) || 0;
+          // no keyboard after all (a hardware one on an iPad): back to the full height
+          if (gap > 80) { hold = performance.now() + 900; goTo(full() - gap); setTimeout(fitViewport, 950); }
+        }
+      });
+      document.addEventListener("focusout", (e) => {
+        if (!isField(e.target)) return;
+        // going down: follow the keyboard right away rather than when iOS reports it gone
+        setTimeout(() => {
+          if (isField(document.activeElement)) return;   // on to another field: the keyboard stays up
+          typing = false; hold = 0; closing = performance.now() + 700; goTo(null);
+        }, 0);
+      });
+    }
   }
   addEventListener("focus", () => refreshList());
 
@@ -1028,6 +1215,7 @@
     els.send.classList.toggle("busy", b);
     els.send.setAttribute("aria-label", b ? "Stop" : "Send");
     updateSend();
+    paintStatus();
   }
   function updateSend() {
     const uploading = pending.some((a) => a.state === "uploading");
@@ -1069,9 +1257,24 @@
     els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
       : "Profile for this chat: its instructions, knowledge and memory";
     fitSelect(els.effort); fitSelect(els.profile);
+    rowEnds();
   }
+  // On phones a composer's pill row scrolls sideways and fades at the right while it continues;
+  // .at-end lifts the fade. Chat's row and Code's (code.js builds the same .composer .tools).
+  const rowSeen = new WeakSet();
+  const rowWatch = window.ResizeObserver ? new ResizeObserver(() => rowEnds()) : null;
+  function rowEnds() {
+    for (const t of document.querySelectorAll(".composer .tools")) {
+      if (rowWatch && !rowSeen.has(t)) { rowSeen.add(t); rowWatch.observe(t); for (const c of t.children) rowWatch.observe(c); }
+      t.classList.toggle("scrolled", t.scrollLeft > 2);
+      t.classList.toggle("at-end", t.scrollWidth - t.clientWidth - t.scrollLeft < 2);
+    }
+  }
+  addEventListener("scroll", (e) => { if (e.target.matches?.(".composer .tools")) rowEnds(); }, true);
+  addEventListener("modechange", () => requestAnimationFrame(rowEnds));
+  document.fonts?.ready.then(rowEnds);
   // A native <select> is as wide as its longest option; size it to the option shown instead,
-  // so the pill around it grows and shrinks with the text ("Normal" vs "Uncensored").
+  // so the pill around it grows and shrinks with the text ("Normal" vs "Unfiltered").
   const measureCtx = document.createElement("canvas").getContext("2d");
   function fitSelect(sel) {
     const text = sel.selectedOptions[0]?.textContent || "";
@@ -1213,12 +1416,89 @@
   $("#openDrawer").onclick = openDrawer;
   $("#closeDrawer").onclick = closeDrawer;
   els.scrim.onclick = closeDrawer;
+
+  // Installed app on a phone: a swipe in from the left edge pulls the sidebar out under the finger,
+  // and a swipe left on the open sidebar (or its scrim) puts it away. In a browser tab the edge swipe
+  // belongs to the browser's back gesture, so this is left off there.
+  (function edgeSwipe() {
+    if (!window.nav?.standalone) return;
+    const narrow = matchMedia("(max-width: 860px)");
+    const EDGE = 28;
+    let g = null;   // the gesture in progress
+    const width = () => els.drawer.getBoundingClientRect().width || 1;
+    const usable = () => narrow.matches && getComputedStyle(els.drawer).display !== "none"
+      && !document.querySelector("dialog[open], .img-lightbox:not([hidden])");
+    addEventListener("touchstart", (e) => {
+      g = null;
+      if (e.touches.length !== 1 || !usable()) return;
+      const t = e.touches[0], open = els.drawer.classList.contains("open");
+      if (settling) return;   // let it land first
+      if (!open && t.clientX > EDGE) return;
+      g = { x0: t.clientX, y0: t.clientY, open, dx: 0, t0: e.timeStamp, live: false };
+    }, { passive: true });
+    addEventListener("touchmove", (e) => {
+      if (!g) return;
+      const t = e.touches[0], dx = t.clientX - g.x0, dy = t.clientY - g.y0;
+      if (!g.live) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        // vertical first, or the wrong way: it's a scroll, not ours
+        if (Math.abs(dy) > Math.abs(dx) || (g.open ? dx > 0 : dx < 0)) { g = null; return; }
+        g.live = true; g.w = width();
+        els.drawer.style.transition = "none";
+        els.scrim.hidden = false; els.scrim.style.transition = "none";
+      }
+      e.preventDefault();
+      g.dx = dx;
+      const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, (dx + g.x0) / g.w));
+      g.shown = shown;
+      els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
+      els.scrim.style.opacity = shown;
+    }, { passive: false });
+    const end = (e) => {
+      if (!g) return;
+      const gg = g; g = null;
+      if (!gg.live) return;
+      const v = gg.dx / Math.max(1, e.timeStamp - gg.t0);   // px per ms
+      const open = gg.open ? !(v < -0.4 || gg.shown < 0.6) : (v > 0.4 || gg.shown > 0.4);
+      settle(open, gg.shown ?? (gg.open ? 1 : 0));
+      // put the keyboard away only once the sidebar has settled: dropping it mid-drag resizes the
+      // whole app (see fitViewport) under the finger
+      if (open && document.activeElement?.matches?.("input, textarea, [contenteditable]"))
+        setTimeout(() => { if (els.drawer.classList.contains("open")) document.activeElement?.blur?.(); }, 240);
+    };
+    // The rest of the way, frame by frame like the drag itself. Handing over to the CSS transition
+    // instead made iOS skip drawing the sidebar for the whole slide in Code mode: the page dimmed,
+    // and the sidebar only showed up once it was all the way out.
+    let settling = 0;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    function settle(open, from) {
+      cancelAnimationFrame(settling);
+      const to = open ? 1 : 0;
+      const dur = still.matches ? 0 : 80 + 160 * Math.abs(to - from);
+      const t0 = performance.now();
+      const step = (now) => {
+        const p = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
+        const shown = from + (to - from) * (1 - Math.pow(1 - p, 3));
+        els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
+        els.scrim.style.opacity = shown;
+        if (p < 1) { settling = requestAnimationFrame(step); return; }
+        settling = 0;
+        open ? openDrawer() : closeDrawer();
+        els.drawer.style.transform = ""; els.scrim.style.opacity = "";
+        els.drawer.getBoundingClientRect();   // land on the class's position with transitions still off
+        els.drawer.style.transition = els.scrim.style.transition = "";
+      };
+      settling = requestAnimationFrame(step);
+    }
+    addEventListener("touchend", end);
+    addEventListener("touchcancel", end);
+  })();
   $("#newChatTop").onclick = () => { if (mode === "code" && window.CodeView) { window.CodeView.newSession(); return; } setMode("chat"); newChat(); };
-  $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") location.hash = ""; newChat(); };
+  $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") nav(""); newChat(); };
   els.search.addEventListener("input", renderList);
   addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeDrawer();
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); location.hash = ""; newChat(); }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); nav(""); newChat(); }
   });
 
   // ================================================================ start

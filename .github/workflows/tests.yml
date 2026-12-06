@@ -1,0 +1,22 @@
+name: tests
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover tests -v
+      - name: Shell scripts parse
+        run: bash -n deploy/qwen4-code.sh
+      - name: systemd units are valid
+        run: systemd-analyze --user verify deploy/systemd/*.service || true

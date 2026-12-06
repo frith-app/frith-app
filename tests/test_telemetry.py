@@ -21,7 +21,7 @@ class Helpers(unittest.TestCase):
         cases = {
             "/api/chats/abcdEF": "/api/chats/:id",
             "/api/jobs/Xyz_abc-12/events": "/api/jobs/:id/events",
-            "/api/profiles/uncensored/memories/m12": "/api/profiles/:id/memories/:id",
+            "/api/profiles/unfiltered/memories/m12": "/api/profiles/:id/memories/:id",
             "/api/image/files/rAbc.png": "/api/image/files/:id.png",
             "/api/image/loras/foo bar.safetensors/preview": "/api/image/loras/:name/preview",
             "/api/code/sessions/abc-123/prompt": "/api/code/sessions/:id/prompt",
@@ -80,7 +80,7 @@ class Store(unittest.TestCase):
         t.request("a@x.com", sid, "GET", "/api/chats/def456", 500, 30)
         t.activity("a@x.com", "chat.reply", {"completion": 5}, sid)
         t.usage("a@x.com", "chat", "qwen4-35b-a3b", 100, 80, 20)
-        t.usage(None, "api", "qwen4-35b-a3b-uncensored", 50, 0, 10)
+        t.usage(None, "api", "qwen4-35b-a3b-unfiltered", 50, 0, 10)
         t.usage("a@x.com", "chat", "m", 0, 0, 0)    # empty calls are not stored
         t.flush()
         online = t.online()
@@ -163,12 +163,12 @@ class ProxyMetering(unittest.TestCase):
 
     def test_json_and_stream_replies_are_counted(self):
         self.post({"model": "qwen4-35b-a3b", "messages": []}, {"Cf-Ray": "abc"})
-        self.post({"model": "qwen4-35b-a3b-uncensored", "stream": True, "messages": []})
+        self.post({"model": "qwen4-35b-a3b-unfiltered", "stream": True, "messages": []})
         rows = {r["key"]: r for r in self.proxy.tele.usage_by("source", 0)}
         self.assertEqual((rows["api"]["prompt"], rows["api"]["completion"]), (9, 4))
         self.assertEqual((rows["code"]["prompt"], rows["code"]["cached"], rows["code"]["completion"]), (10, 3, 2))
         models = {r["key"] for r in self.proxy.tele.usage_by("model", 0)}
-        self.assertEqual(models, {"qwen4-35b-a3b", "qwen4-35b-a3b-uncensored"})
+        self.assertEqual(models, {"qwen4-35b-a3b", "qwen4-35b-a3b-unfiltered"})
 
 
 if __name__ == "__main__":

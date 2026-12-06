@@ -115,6 +115,7 @@
       im.src = img(it.thumbnail_p || it.image_p, it.thumbnail_p ? null : 480);
       im.addEventListener("error", () => {
         if (it.thumbnail_p && it.image_p && !im.dataset.retry) { im.dataset.retry = "1"; im.src = img(it.image_p, 480); return; }
+        if (b.classList.contains("gal-more")) expand();   // the "+N" tile can't go: show the rest instead
         b.remove(); // drop photos that can't be shown
       });
       // search thumbnails are often tiny: swap in a sharper copy once it has loaded
@@ -131,11 +132,24 @@
     });
     tiles.forEach((t, i) => { if (i >= max) t.hidden = true; grid.append(t); });
     wrap.append(grid);
+    // more than fit: the last tile shown stands for the rest ("+N") and shows them all
+    let more = null;
+    function expand() {
+      if (!more) return;
+      const { tile, plus, label, open } = more;
+      more = null;
+      tiles.forEach((t) => (t.hidden = false));
+      plus.remove(); tile.classList.remove("gal-more");
+      tile.setAttribute("aria-label", label); tile.onclick = open;
+    }
     if (items.length > max) {
-      const more = el("button", "gal-more", `Show all ${items.length}`);
-      more.type = "button";
-      more.onclick = () => { tiles.forEach((t) => (t.hidden = false)); more.remove(); };
-      wrap.append(more);
+      const tile = tiles[max - 1];
+      const plus = el("span", "gal-plus", `+${items.length - max + 1}`);
+      plus.setAttribute("aria-hidden", "true");
+      more = { tile, plus, label: tile.getAttribute("aria-label"), open: tile.onclick };
+      tile.classList.add("gal-more"); tile.append(plus);
+      tile.setAttribute("aria-label", `Show all ${items.length} photos`);
+      tile.onclick = expand;
     }
     return wrap;
   }
@@ -208,7 +222,7 @@
     });
     chips.forEach((c, i) => { if (i >= max) c.hidden = true; wrap.append(c); });
     if (uniq.length > max) {
-      const more = el("button", "chip more", `${uniq.length - max} more`);
+      const more = el("button", "chip more", `+${uniq.length - max} more`);
       more.type = "button";
       more.onclick = () => { chips.forEach((c) => (c.hidden = false)); more.remove(); };
       wrap.append(more);

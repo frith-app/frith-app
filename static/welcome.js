@@ -1,5 +1,5 @@
 // A short welcome for an account's first visit: a card (not a full page) listing what the app can
-// do beyond plain chat. It lists only what this account can use (Uncensored if it has that profile,
+// do beyond plain chat. It lists only what this account can use (Unfiltered if it has that profile,
 // Code and API keys if the server lets it), and shows once per account: closing it stores
 // "welcomed" in the account's settings. window.Welcome.show() opens it again.
 (() => {
@@ -30,10 +30,10 @@
     const ps = Array.isArray(settings.profiles) ? settings.profiles : [];
     const spicy = ps.find((p) => p.lora > 0);
     if (spicy) list.push({
-      icon: "unlock", title: "Uncensored mode",
-      text: `Pick ${spicy.name || "Uncensored"} in the sidebar or next to the message box. Replies come without the usual refusals, web search turns SafeSearch off, and image prompts aren't filtered.`,
+      icon: "unlock", title: "Unfiltered mode",
+      text: `Pick ${spicy.name || "Unfiltered"} in the sidebar or next to the message box. Replies come without the usual refusals, web search turns SafeSearch off, and image prompts aren't filtered.`,
       // the sidebar's profile switch does the rest (a new chat if the open one is in another profile)
-      actions: [[`Switch to ${spicy.name || "Uncensored"}`, () => {
+      actions: [[`Switch to ${spicy.name || "Unfiltered"}`, () => {
         window.appShell?.setMode("chat");
         document.querySelector(`#profileModes [data-id="${CSS.escape(spicy.id)}"]`)?.click();
       }]],
@@ -66,9 +66,12 @@
     const close = () => dlg.close();
     const items = features(cfg || {}, settings || {});
     dlg = h("dialog", { class: "welcome", "aria-labelledby": "welcomeTitle", "aria-describedby": "welcomeLead" },
-      h("h2", { id: "welcomeTitle" }, name ? `Welcome, ${name}.` : "Welcome to Qwen."),
+      ...["light", "dark"].map((t) => h("img", { class: `welcome-mark brand-${t}`, src: `frith-mark-${t}.svg`, alt: "", width: "216", height: "216" })),
+      // two-tone: the greeting quiet, the name in ink ("Welcome to Frith." / "Welcome, Sam.")
+      h("h2", { id: "welcomeTitle", class: "display" },
+        h("span", { class: "dim" }, name ? "Welcome," : "Welcome to"), " ", name ? `${name}.` : "Frith."),
       h("p", { class: "welcome-lead", id: "welcomeLead" },
-        `Chat with ${cfg?.model || "Qwen"}, running privately on a Mac. It can search the web and read what you attach. A few more things it does:`),
+        `Chat with Frith, running ${cfg?.model || "Qwen 4"} privately on a Mac. It can search the web and read what you attach. A few more things it does:`),
       h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
         h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
         h("div", { class: "welcome-text" },

@@ -16,14 +16,21 @@ import urllib.parse
 
 import code_bridge
 import code_policy
+import hostos
+import telemetry
 
 DEFAULT_DAEMON = "http://127.0.0.1:4170"
-SERVICE = "local.qwen4.code"
+SERVICE = hostos.default_service("code")   # local.qwen4.code (launchd) or qwen4-code (systemd)
 PING_S = 15
-# GitHub repos are cloned here, one throwaway folder each, never into the user's own folders
-CONTAINERS = "~/Library/Caches/Qwen Code/containers"
+# GitHub repos are cloned here, one throwaway folder each, never into the user's own folders:
+# ~/Library/Caches/Qwen Code/containers on macOS, ~/.cache/qwen-code/containers on Linux
+CONTAINERS = os.path.join(hostos.cache_dir("Qwen Code"), "containers")
 MAX_ATTACH = 8 * 1024 * 1024          # qwen serve takes up to 8 MiB per attachment
 _clones = {}                          # "owner/name" -> {"repo", "path", "state": cloning|error, "error"}
+# The web UI's own folder (this checkout). Admins may add it as a Code project to work on the
+# web UI itself; it's hidden (~/.local/share), so it never passes check_project, and other
+# Code users never see it or its sessions.
+SELF_DIR = os.path.dirname(os.path.realpath(__file__))
 
 _cfg = {}
 _store = None
@@ -100,7 +107,7 @@ def _token():
 
 
 class FilePrefs:
-    """Each session's permission mode, effort and uncensored switch, kept across restarts."""
+    """Each session's permission mode, effort and unfiltered switch, kept across restarts."""
     LIMIT = 1000
 
     def __init__(self, path):
@@ -137,6 +144,13 @@ class FilePrefs:
                 pass
 
 
+def code_models(cfg):
+    """Model names Qwen Code is pointed at per profile: model_id, and model_id-unfiltered (an api_proxy.py
+    name that turns the adapter on). code_models in webui.json overrides either."""
+    mid = cfg.get("model_id") or "qwen4-35b-a3b"
+    return dict({"normal": mid, "unfiltered": mid + "-unfiltered"}, **(cfg.get("code_models") or {}))
+
+
 def hub():
     global _hub
     with _lock:
@@ -144,7 +158,7 @@ def hub():
             daemon = code_bridge.Daemon(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token())
             _hub = code_bridge.Hub(daemon, on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
-                                   models=_cfg.get("code_models"))
+                                   models=code_models(_cfg))
         return _hub
 
 
@@ -174,7 +188,7 @@ def _activity(s, state, detail):
     if state == "waiting":
         text = f"Needs your OK. {text}".strip()
     elif state == "done":
-        text = text or "Qwen Code finished."
+        text = text or "Frith finished."
     push = "waiting" if state == "waiting" else "done" if state in ("done", "error") else None
     _notifier.update(owner, key, state, title=title, url=f"/#code={s.id}", body=text if state != "running" else None,
                      push=push)
@@ -232,25 +246,61 @@ def _save_projects(paths):
 
 
 def _restart_service():
-    if _cfg.get("code_service", SERVICE) is None:
+    name = _cfg.get("code_service", SERVICE)
+    if name is None:
         return
     shutdown()
-    try:
-        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{_cfg.get('code_service', SERVICE)}"],
-                       timeout=20, check=False, capture_output=True)
-    except (subprocess.TimeoutExpired, OSError):
-        pass
+    hostos.restart_service(name)
 
 
-def _project_arg(p):
-    """The registered project matching p, or None."""
+def _project_arg(p, admin=True):
+    """The registered project matching p, or None (the web UI's own folder only for admins)."""
     if not isinstance(p, str):
         return None
     real = os.path.realpath(os.path.expanduser(p))
-    for q in projects():
+    for q in visible_projects(admin):
         if os.path.realpath(q) == real:
             return q
     return None
+
+
+def self_dir():
+    return os.path.realpath(_cfg.get("code_self_dir") or SELF_DIR)
+
+
+def is_self(path):
+    return os.path.realpath(path) == self_dir()
+
+
+def visible_projects(admin):
+    return [p for p in projects() if admin or not is_self(p)]
+
+
+def set_self(on):
+    """Adds or removes the web UI's own folder as a Code project. Returns the new state."""
+    me = self_dir()
+    with _lock:
+        cur = projects()
+        has = any(is_self(p) for p in cur)
+        if on == has:
+            return on
+        if on:
+            _save_projects(cur + [me])
+        else:
+            _save_projects([p for p in cur if not is_self(p)] or [os.path.join(_home, "Qwen Code")])
+    if on:
+        _register(me)
+        return True
+    h = hub()
+    with h.lock:
+        for s in h.sessions.values():
+            if is_self(s.project):
+                s.closed = True
+    try:
+        h.daemon.call("DELETE", "/workspaces/" + urllib.parse.quote(me, safe=""), timeout=30)
+    except code_bridge.DaemonDown:
+        pass
+    return False
 
 
 _REMOTE = re.compile(r"(?:github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -299,14 +349,14 @@ def is_container(path):
 
 
 def _tool(name):
-    for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"):
+    for d in hostos.tool_dirs():
         if os.access(os.path.join(d, name), os.X_OK):
             return os.path.join(d, name)
     return shutil.which(name)
 
 
 def _env():
-    return dict(os.environ, PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    return dict(os.environ, PATH=hostos.tool_path(),
                 GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
 
 
@@ -447,11 +497,11 @@ def _list_sessions(project):
     return out
 
 
-def _session(sid, project):
+def _session(sid, project, admin=True):
     s = hub().get(sid)
     if s and s.alive:
         return s
-    p = _project_arg(project)
+    p = _project_arg(project, admin)
     if not p:
         return None
     return hub().open(sid, p)
@@ -492,11 +542,11 @@ def _state(s):
             "prefs": s.prefs}
 
 
-def _attach(h, sid):
+def _attach(h, sid, admin=True):
     s = hub().get(sid)
     if not s or not s.alive:
         project = urllib.parse.unquote(h.headers.get("X-Code-Project") or "")
-        s = _session(sid, project) if project else None
+        s = _session(sid, project, admin) if project else None
     if not s or not s.alive:
         return h._json(404, {"error": "Open the session before attaching files."})
     try:
@@ -527,6 +577,7 @@ def handle(h, method, path, query, email, owner, read_json):
         h._json(403, {"error": "Code mode isn't available for this account."})
         return True
     sub = path[len("/api/code/"):]
+    admin = telemetry.is_admin(email, _cfg)
     q1 = lambda k: (query.get(k) or [None])[0]  # noqa: E731
 
     def body_obj():
@@ -537,12 +588,12 @@ def handle(h, method, path, query, email, owner, read_json):
         return b
     try:
         if method == "GET" and sub == "status":
-            return _status(h) or True
+            return _status(h, admin) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
             hub().daemon.call("GET", "/health", timeout=3)   # raises DaemonDown -> 503 when it's down
-            return h._json(200, {"sessions": list_all(projects(), _list_sessions)}) or True
+            return h._json(200, {"sessions": list_all(visible_projects(admin), _list_sessions)}) or True
         if method == "GET" and sub == "sessions":
-            p = _project_arg(q1("project"))
+            p = _project_arg(q1("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             return h._json(200, {"sessions": _list_sessions(p)}) or True
@@ -550,7 +601,7 @@ def handle(h, method, path, query, email, owner, read_json):
             body = body_obj()
             if body is None:
                 return True
-            p = _project_arg(body.get("project"))
+            p = _project_arg(body.get("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             s = hub().open_new(p, body.get("prefs"))
@@ -558,7 +609,7 @@ def handle(h, method, path, query, email, owner, read_json):
             return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":
-            p = _project_arg(q1("project"))
+            p = _project_arg(q1("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
             ok = hub().delete(m.group(1), p)
@@ -567,11 +618,15 @@ def handle(h, method, path, query, email, owner, read_json):
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments)", sub)
         if m:
             sid, action = m.groups()
+            if not admin:
+                open_s = hub().get(sid)
+                if open_s and is_self(open_s.project):
+                    return h._json(404, {"error": "No such Code session."}) or True
             _claim(sid, owner)
             if method == "POST" and action == "attachments":
-                return _attach(h, sid) or True
+                return _attach(h, sid, admin) or True
             if method == "GET" and action == "events":
-                s = _session(sid, q1("project"))
+                s = _session(sid, q1("project"), admin)
                 if not s:
                     return h._json(404, {"error": "No such Code session."}) or True
                 try:
@@ -593,14 +648,14 @@ def handle(h, method, path, query, email, owner, read_json):
                         return h._json(400, {"error": "Attach up to 20 files."}) or True
                     if not text and not files:
                         return h._json(400, {"error": "Write a message first."}) or True
-                    if not _session(sid, body.get("project")):
+                    if not _session(sid, body.get("project"), admin):
                         return h._json(404, {"error": "No such Code session."}) or True
                     if body.get("prefs"):
                         hub().set_prefs(sid, body["prefs"])
                     return h._json(200, hub().prompt(sid, text[:100000], files)) or True
                 if action == "settings":
                     if body.get("project"):
-                        _session(sid, body["project"])
+                        _session(sid, body["project"], admin)
                     return h._json(200, {"prefs": hub().set_prefs(sid, body)}) or True
                 if action == "cancel":
                     return h._json(200, {"ok": hub().cancel(sid)}) or True
@@ -632,6 +687,13 @@ def handle(h, method, path, query, email, owner, read_json):
             if not remove_repo(q1("path") or ""):
                 return h._json(404, {"error": "That isn't a GitHub repo added to Code mode."}) or True
             return h._json(200, {"ok": True}) or True
+        if method == "PUT" and sub == "self":
+            if not admin:
+                return h._json(403, {"error": "Only admins can work in Frith's own folder."}) or True
+            body = body_obj()
+            if body is None:
+                return True
+            return h._json(200, {"on": set_self(bool(body.get("on"))), "path": self_dir()}) or True
         if method == "PUT" and sub == "projects":
             body = body_obj()
             if body is None:
@@ -644,7 +706,7 @@ def handle(h, method, path, query, email, owner, read_json):
         return h._json(502, {"error": f"Qwen Code refused: {e}"}) or True
 
 
-def _status(h):
+def _status(h, admin=True):
     up, version = False, None
     try:
         st, r = hub().daemon.call("GET", "/health", timeout=3)
@@ -656,8 +718,10 @@ def _status(h):
         pass
     h._json(200, {"up": up, "version": version,
                   "projects": [dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p,
-                                     "container": is_container(p)}, **repo_info(p)) for p in projects()],
-                  "cloning": [dict(j) for j in _clones.values()]})
+                                     "container": is_container(p), "self": is_self(p)}, **repo_info(p))
+                               for p in visible_projects(admin)],
+                  "cloning": [dict(j) for j in _clones.values()],
+                  "admin": admin, "self_dir": self_dir() if admin else None})
 
 
 def _put_projects(h, paths):
@@ -665,8 +729,8 @@ def _put_projects(h, paths):
         return h._json(400, {"error": "Keep between 1 and 20 projects."})
     clean = []
     for p in paths:
-        if isinstance(p, str) and is_container(p):
-            continue       # GitHub repos are added and removed on their own
+        if isinstance(p, str) and (is_container(p) or is_self(p)):
+            continue       # GitHub repos and the web UI's own folder are added and removed on their own
         err = code_policy.check_project(p, _home)
         if err:
             return h._json(400, {"error": f"{p}: {err}"})
@@ -677,7 +741,7 @@ def _put_projects(h, paths):
         for b in clean:
             if a != b and os.path.commonpath([a, b]) == a:
                 return h._json(400, {"error": f"{b} is inside {a}. Projects can't be inside each other."})
-    clean += [os.path.realpath(p) for p in projects() if is_container(p) and os.path.isdir(p)]
+    clean += [os.path.realpath(p) for p in projects() if (is_container(p) or is_self(p)) and os.path.isdir(p)]
     if not clean:
         return h._json(400, {"error": "Keep between 1 and 20 projects."})
     _save_projects(clean)

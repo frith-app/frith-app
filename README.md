@@ -17,7 +17,7 @@ is plain HTML, CSS and JS in `static/`.
 - You can upload images, PDFs, Word files and text. Remote images are loaded through the server, so the
   page's CSP stays `img-src 'self'`.
 - Markdown, code highlighting, KaTeX and Mermaid render in the page.
-- Profiles (such as *Normal* and *Uncensored*) each have their own instructions, knowledge and memories.
+- Profiles (such as *Normal* and *Unfiltered*) each have their own instructions, knowledge and memories.
   A profile can also switch on a LoRA adapter in llama-server.
 - Chats, settings and files are stored per account on the server, so they show up on every device. Edits
   carry a revision number, so one device can't silently overwrite another's changes.
@@ -27,6 +27,20 @@ is plain HTML, CSS and JS in `static/`.
 - Push notifications (per device, turned on in Settings) when a Code session needs your OK or a reply,
   Code task or batch of images finishes, unless you're using the app at that moment. On iPhone and
   iPad they need the app added to the Home Screen (iOS 16.4+); Android and desktop browsers work in a tab.
+
+**Connectors: apps, skills and plugins** (per account)
+- A Connectors window (the plug button by the message box, `/connectors`, or Settings) to add and remove
+  remote MCP servers, skills and Claude plugins. Each account picks its own; nobody else sees them.
+- Directories: a list of popular remote MCP servers, search of the official
+  [MCP Registry](https://registry.modelcontextprotocol.io), skills from [skills.sh](https://skills.sh) and
+  `anthropics/skills`, and the Claude plugin marketplaces (`anthropics/claude-plugins-official`). Any GitHub
+  skill folder, a pasted `SKILL.md`, or an MCP server address works too.
+- Sign-in by OAuth (dynamic client registration and PKCE, as the MCP spec describes) or with a key or token.
+  Tokens stay on the server.
+- Type `/` in the message box for a menu of your skills, plugin commands, apps and their prompts.
+- Read-only tools run on their own. Others ask first in the reply (Allow once, Always allow, Deny), and you
+  can set each tool to Auto, Ask or Off. Past 30 tools Qwen looks tools up instead of getting all of them.
+- Servers that run on the Mac (stdio, such as `npx` packages) and private-network addresses are admin-only.
 
 **Image mode** (optional)
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
@@ -44,7 +58,7 @@ is plain HTML, CSS and JS in `static/`.
   outside the folder wait for you to tap Allow, even with no browser open.
 
 **Model API for coding agents** (optional)
-- `api_proxy.py` exposes the model under names such as `qwen4-35b-a3b` and `qwen4-35b-a3b-uncensored`.
+- `api_proxy.py` exposes the model under names such as `qwen4-35b-a3b` and `qwen4-35b-a3b-unfiltered`.
   The second name switches the LoRA on, which agents normally can't do because they can't send
   llama-server's per-request `lora` field.
 - Each account gets its own API key from Settings. The proxy swaps it for llama-server's key and limits it
@@ -71,10 +85,10 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
 ## Requirements
 
-- **macOS on Apple Silicon** for the setup as written. Services run under launchd, Code mode restarts its
-  daemon with `launchctl`, and the MLX engine needs Apple Silicon. Chat alone has no macOS dependency.
-  **On Linux**, see [docs/linux.md](docs/linux.md): systemd units, AMD/ROCm notes, image models through
-  ComfyUI, and the Code mode changes.
+- **macOS on Apple Silicon** or **Linux x86-64**. On macOS, services run under launchd and the MLX engine
+  serves FLUX.2 and Krea 2. **On Linux**, see [docs/linux.md](docs/linux.md): systemd user units ship in
+  `deploy/systemd/`, image models run through ComfyUI, and there are AMD/ROCm notes. `hostos.py` holds
+  the few places where the two differ.
 - Python 3.11+
 - A `llama-server` build and a GGUF model. Add an `--mmproj` file if you want image input.
 - Enough memory for your model. Image models need roughly 10–14 GB on top of that.
@@ -94,7 +108,7 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
    Optional extras:
    - `--mmproj` for image input.
-   - `--lora-scaled /path/adapter.gguf:0` loads an adapter switched off. The *Uncensored* profile then turns
+   - `--lora-scaled /path/adapter.gguf:0` loads an adapter switched off. The *Unfiltered* profile then turns
      on adapter id 0 per request.
 
 2. **Install the web UI:**
@@ -121,8 +135,8 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
 ## Configuration
 
-All config and secrets live outside the repo, in `~/.config/qwen4/`. Every file is optional except
-`api-key`.
+All config and secrets live outside the repo, in `~/.config/qwen4/` (on Linux `$XDG_CONFIG_HOME/qwen4`;
+`QWEN4_CONFIG_DIR` overrides both). Every file is optional except `api-key`.
 
 | File | Used by | What it holds |
 |---|---|---|
@@ -165,7 +179,10 @@ All config and secrets live outside the repo, in `~/.config/qwen4/`. Every file 
 | `api_key_viewers` | Emails shown llama-server's own key. |
 | `api_users` | `"*"` or a list of emails. Matching accounts get a key of their own from Settings. **At startup, keys of accounts no longer listed are deleted.** |
 | `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names. |
+| `model_id`, `model_name` | The model's name on llama-server (`--alias`) and the name the page shows. |
 | `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `codemode.py`. |
+| `connectors_stdio_users`, `connectors_local_users` | `"*"` or a list of emails, besides admins, that may add MCP servers that run on this machine, or that live at private-network addresses. |
+| `public_url` | This app's public address, used as the OAuth redirect for connector sign-ins. Without it, the address comes from the request (`Host` and Cloudflare's scheme header). |
 
 ## Optional components
 
@@ -175,7 +192,7 @@ All config and secrets live outside the repo, in `~/.config/qwen4/`. Every file 
 2. The Brave Search API, if `brave-api-key` exists.
 3. Keyless `ddgs`.
 
-SafeSearch is set by the server, never by the model. It turns off only while the Uncensored adapter is on.
+SafeSearch is set by the server, never by the model. It turns off only while the Unfiltered adapter is on.
 
 ### Image generation
 Models live in one shared folder, `~/ComfyUI-Shared` by default (the `shared` key in `imagegen.json`):
@@ -268,12 +285,12 @@ launchctl kickstart -k gui/$(id -u)/local.qwen4.webui
 
 Things that are specific to the original setup, and where to find them:
 
-- **Model name.** `qwen4-35b-a3b` is hard-coded in `server.py`, `code_bridge.py` and `static/admin.js`.
-  The display name "Qwen4 35B" is in `server.py` and `static/index.html`. The easiest fix is to start
-  llama-server with `--alias qwen4-35b-a3b`. Otherwise, search for the name and replace it.
+- **Model name.** Set `model_id` (the name sent to llama-server, i.e. its `--alias`) and `model_name` (what
+  the page shows) in `webui.json`. They default to `qwen4-35b-a3b` and "Qwen4 35B". Code mode uses
+  `model_id` and `model_id-unfiltered`; rename the entries in `api-proxy.json` to match.
 - **Branding.** The page title, PWA name and icons are in `static/index.html`, `static/admin.html`,
   `static/manifest.webmanifest` and `static/icon*`. The welcome card is in `static/welcome.js`.
-- **The Uncensored profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no
+- **The Unfiltered profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no
   adapter loaded, the switch stays hidden.
 - **Ports and service names** are defaults in each module, and most can be set in config.
 - **Memory tuning.** `MAX_RUNNING` in `server.py`, the idle timeout in `imagegen.json`, and the bit depth
@@ -316,9 +333,11 @@ imagegen.py      Image mode: models, queue, gallery, ComfyUI/MLX clients, Civita
 imageskill.py    the chat model's image tools (Danbooru prompts, queue, settings)
 mlx_engine.py    standalone MLX image engine (own venv)
 codemode.py      Code mode routes;  code_bridge.py  daemon bridge;  code_policy.py  approval rules
+hostos.py        what differs between macOS and Linux (config dir, caches, service restarts)
 api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
 telemetry.py     usage and activity recording;  admin.py  dashboard routes
 notify.py        activity marks (running / needs your OK / finished) and Web Push
+deploy/          systemd user units and the Qwen Code launcher for Linux
 static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 tests/           unittest suite
 docs/            design specs and plans

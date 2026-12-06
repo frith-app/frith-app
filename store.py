@@ -22,16 +22,17 @@ MAX_CHAT_BYTES = 24 * 1024 * 1024
 MAX_SETTINGS_BYTES = 256 * 1024
 MEMORY_CHARS = 300
 MAX_MEMORIES = 200
+OLD_UNFILTERED_ID = "uncensored"   # the Unfiltered profile's id before the rename; Store moves it once
 
 
 def chat_profile(doc):
-    """The profile id a chat belongs to. Chats from before profiles had a per-reply Uncensored
-    switch: they count as "uncensored" if their latest finished reply used it, else the first profile (None)."""
+    """The profile id a chat belongs to. Chats from before profiles had a per-reply Unfiltered
+    switch: they count as "unfiltered" if their latest finished reply used it, else the first profile (None)."""
     if isinstance(doc.get("profile"), str):
         return doc["profile"]
     replies = [m for m in doc.get("messages") or [] if isinstance(m, dict) and m.get("role") == "assistant"
                and not m.get("streaming")]
-    return "uncensored" if replies and replies[-1].get("lora") else None
+    return "unfiltered" if replies and replies[-1].get("lora") else None
 
 
 class Conflict(Exception):
@@ -81,6 +82,36 @@ class Store:
                 continue
             if pid:
                 self.db.execute("UPDATE chats SET profile=? WHERE owner=? AND id=?", (pid, owner, cid))
+        self._rename_profile(OLD_UNFILTERED_ID, "unfiltered")
+
+    def _rename_profile(self, old, new):
+        """Moves settings, chats and memories filed under profile id old to new (once; then a no-op)."""
+        with self.lock:
+            for owner, raw in self.db.execute("SELECT owner, doc FROM settings WHERE doc LIKE ?",
+                                              (f'%"{old}"%',)).fetchall():
+                try:
+                    doc = json.loads(raw)
+                except ValueError:
+                    continue
+                for p in doc.get("profiles") or []:
+                    if isinstance(p, dict) and p.get("id") == old:
+                        p["id"] = new
+                        if p.get("name") == old.capitalize():
+                            p["name"] = new.capitalize()
+                d = doc.get("defaults")
+                if isinstance(d, dict) and d.get("profile") == old:
+                    d["profile"] = new
+                self.db.execute("UPDATE settings SET doc=? WHERE owner=?", (json.dumps(doc, ensure_ascii=False), owner))
+            for owner, cid, raw in self.db.execute("SELECT owner, id, doc FROM chats WHERE profile=?", (old,)).fetchall():
+                try:
+                    doc = json.loads(raw)
+                except ValueError:
+                    doc = None
+                if isinstance(doc, dict) and doc.get("profile") == old:
+                    doc["profile"] = new
+                    raw = json.dumps(doc, ensure_ascii=False)
+                self.db.execute("UPDATE chats SET profile=?, doc=? WHERE owner=? AND id=?", (new, raw, owner, cid))
+            self.db.execute("UPDATE memories SET profile=? WHERE profile=?", (new, old))
 
     # ------------------------------------------------------------ settings
     def get_settings(self, owner):

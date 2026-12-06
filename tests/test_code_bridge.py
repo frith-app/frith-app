@@ -331,18 +331,23 @@ class Bridge(unittest.TestCase):
 
 
 class Settings(Bridge):
-    """Permission mode, effort and the uncensored switch, per session."""
+    """Permission mode, effort and the unfiltered switch, per session."""
 
     def test_new_session_tells_daemon_model_and_effort(self):
         self.assertEqual(self.fake.settings, [("model", "qwen4-35b-a3b"), ("reasoning_effort", "xhigh")])
         self.hub.prompt("s1", "hi")
         self.assertEqual(len(self.fake.settings), 2)   # nothing changed, nothing re-sent
 
-    def test_uncensored_switches_model_then_effort(self):
+    def test_prefs_saved_before_the_rename_still_apply(self):
+        self.assertEqual(cb.clean_prefs(None, {"mode": "auto", "effort": "low", "uncensored": True}),
+                         {"mode": "auto", "effort": "low", "unfiltered": True})
+        self.assertEqual(cb.clean_prefs({"uncensored": True})["unfiltered"], True)
+
+    def test_unfiltered_switches_model_then_effort(self):
         self.fake.settings.clear()
-        prefs = self.hub.set_prefs("s1", {"uncensored": True, "effort": "low", "mode": "bogus"})
-        self.assertEqual(prefs, {"mode": "manual", "effort": "low", "uncensored": True})
-        self.assertEqual(self.fake.settings, [("model", "qwen4-35b-a3b-uncensored"), ("reasoning_effort", "low")])
+        prefs = self.hub.set_prefs("s1", {"unfiltered": True, "effort": "low", "mode": "bogus"})
+        self.assertEqual(prefs, {"mode": "manual", "effort": "low", "unfiltered": True})
+        self.assertEqual(self.fake.settings, [("model", "qwen4-35b-a3b-unfiltered"), ("reasoning_effort", "low")])
         self.assertIn("prefs", self.types())
 
     def test_open_new_with_prefs(self):
@@ -375,11 +380,11 @@ class Settings(Bridge):
         self.assertEqual([v[0] for v in self.fake.votes], ["r1", "r2"])
 
     def test_prefs_survive_a_new_copy(self):
-        self.hub.set_prefs("s1", {"mode": "auto", "uncensored": True})
+        self.hub.set_prefs("s1", {"mode": "auto", "unfiltered": True})
         self.fake.settings.clear()
         s2 = self.hub._load("s1", self.P)
         self.assertEqual(s2.prefs["mode"], "auto")
-        self.assertIn(("model", "qwen4-35b-a3b-uncensored"), self.fake.settings)
+        self.assertIn(("model", "qwen4-35b-a3b-unfiltered"), self.fake.settings)
 
     def test_attachments_go_with_the_prompt(self):
         ref = self.hub.attach("s1", b"hello", "text/plain", "notes.txt")

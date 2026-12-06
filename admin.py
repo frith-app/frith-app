@@ -235,6 +235,7 @@ def handle(h, method, path, q, email, ctx):
             "by_owner": tele.usage_by("owner", since, owner),
             "by_source": tele.usage_by("source", since, owner),
             "by_model": tele.usage_by("model", since, owner),
+            "model_id": ctx["cfg"].get("model_id") or "",
             "totals": tele.usage_totals(since, owner=owner),
         })
         return True

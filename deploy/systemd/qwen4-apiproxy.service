@@ -1,0 +1,15 @@
+# The model API proxy (api_proxy.py) on 127.0.0.1:8081, for coding agents. Optional.
+# Needs ~/.config/qwen4/api-proxy.json (example at the top of api_proxy.py).
+[Unit]
+Description=Qwen4 model API proxy
+Wants=qwen4-server.service
+After=network-online.target qwen4-server.service
+
+[Service]
+WorkingDirectory=%h
+ExecStart=%h/.local/share/qwen4-webui/venv/bin/python -I %h/.local/share/qwen4-webui/api_proxy.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

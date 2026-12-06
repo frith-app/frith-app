@@ -1,0 +1,451 @@
+/* Connectors: the panel (what you have, the directories, an app's details, add your own), the
+   composer's slash menu, the "needs your OK" prompt and app steps in replies, and the page a sign-in
+   window lands on. Built on frith.css tokens and shared components.
+
+   The panel is a TILE that takes the chat tile's place on a wide screen (the drawer and the strip stay
+   in view under a black scrim), and a full-height tile inset by the gutter on a phone. Inside it, one
+   column: title, tabs, then rows with hairlines. The directory of popular apps is the one grid. */
+
+/* ======================================================================== the panel */
+.cx {
+  --cx-col: 54rem;
+  --cx-pad: max(var(--s8), calc((100% - var(--cx-col)) / 2));
+  --cx-row-x: var(--s3);                     /* rows reach this far past the column for their hover fill */
+  position: fixed; z-index: 70;
+  inset: calc(env(safe-area-inset-top) + var(--bar-h)) calc(env(safe-area-inset-right) + var(--gap))
+         calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap) * 2 + var(--drawer));
+  width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0;
+  border: 0; border-radius: var(--r-tile);
+  background: var(--tile); color: var(--ink);
+  display: none; flex-direction: column; overflow: hidden;
+}
+.cx[open] { display: flex; animation: cx-in var(--dur-2) var(--ease); }
+.cx::backdrop { background: var(--scrim); animation: cx-fade var(--dur-2) var(--ease); }
+/* Image mode has no drawer: the work area is the whole width */
+@media (min-width: 861px) { body[data-mode="image"] .cx { left: calc(env(safe-area-inset-left) + var(--gap)); } }
+@keyframes cx-in { from { opacity: 0; transform: translateY(.5rem); } }
+@keyframes cx-fade { from { opacity: 0; } }
+
+/* head: the title (the tab as its quieter second voice), what this is, close */
+.cx-head {
+  flex: none; display: flex; align-items: flex-start; gap: var(--s4);
+  padding: var(--s8) var(--cx-pad) 0;
+}
+.cx-heading { flex: 1; min-width: 0; }
+.cx-head .title { overflow-wrap: anywhere; }
+.cx-sub { margin: var(--s2) 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.45; }
+.cx-close { margin: -.25rem -.5rem 0 0; }
+
+/* tabs: the shared segmented look, one line that scrolls (and fades, .scroll-x) on a narrow screen */
+.cx-tabs {
+  position: relative;
+  flex: none; flex-wrap: nowrap; max-width: calc(100% - 2 * var(--cx-pad));
+  margin: var(--s5) var(--cx-pad) var(--s2);
+}
+.cx-tabs button { flex: none; }
+.cx-tabs button:focus-visible { outline-offset: -2px; border-radius: var(--r-pill); }
+.cx.in-detail .cx-tabs, .cx.in-detail .cx-sub { display: none; }
+.cx.in-detail .cx-head { padding-bottom: var(--s2); }
+
+.cx-body {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--s2) var(--cx-pad) calc(var(--s12) + env(safe-area-inset-bottom));
+}
+/* the search stays put while results scroll under it */
+.cx-top { position: sticky; top: calc(-1 * var(--s2)); z-index: 10; margin: calc(-1 * var(--s2)) 0 0; padding: var(--s4) 0 var(--s2); background: var(--tile); }
+
+.cx-search {
+  display: flex; align-items: center; gap: .5rem;
+  min-height: 2.5rem; padding: 0 .75rem;
+  border-radius: var(--r-ctl); background: var(--fill-1); color: var(--muted);
+  cursor: text;
+  transition: background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.cx-search:hover { background: var(--fill-2); }
+.cx-search:focus-within { background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.cx-search svg { width: 1.125rem; height: 1.125rem; }
+.cx-search input {
+  flex: 1; min-width: 0; padding: .5rem 0; border: 0; background: none; outline: none;
+  color: var(--ink); font-size: var(--t-base);
+}
+.cx-search input::-webkit-search-cancel-button { display: none; }
+.cx-search input:focus-visible { outline: none; }
+
+/* group headings in a list: Inter, the count beside them */
+.cx-h {
+  display: flex; align-items: baseline; gap: .45rem;
+  margin: var(--s10) 0 var(--s2); font: 600 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body); color: var(--ink);
+}
+.cx-body > .cx-h:first-child, .cx-results > .cx-h:first-child { margin-top: var(--s5); }
+.cx-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+.cx-hint { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
+.cx-lead { margin: var(--s4) 0 var(--s2); }
+.cx-foot { margin: var(--s6) 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
+.cx-loading { margin: var(--s6) 0; color: var(--muted); font-size: var(--t-sm); }
+
+/* empty and error states: one or two sentences, then what to do */
+.cx-empty { padding: var(--s6) 0 var(--s2); }
+.cx-empty-title {
+  margin: var(--s8) 0 0; color: var(--ink);
+  font: 600 var(--t-2xl)/1.04 var(--font-display); letter-spacing: var(--track-display);
+}
+.cx-empty-text { margin: var(--s3) 0 0; max-width: 34rem; color: var(--muted); font-size: var(--t-base); line-height: 1.5; }
+.cx-empty-title + .cx-empty-text { color: var(--ink-2); font-size: var(--t-md); letter-spacing: var(--track-md); }
+.cx-empty .btn-row { margin-top: var(--s5); }
+
+/* ---------------------------------------------------------------- rows */
+/* rows, not cards: hairlines between them, a quiet fill on hover */
+.cx-list { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--cx-row-x)); }
+.cx-row {
+  position: relative; display: flex; align-items: center; gap: var(--s3);
+  min-width: 0; min-height: 3.5rem; padding: .625rem var(--cx-row-x);
+  border-radius: var(--r-ctl);
+  transition: background var(--dur-1) var(--ease);
+}
+.cx-list > .cx-row + .cx-row::before {
+  content: ""; position: absolute; top: 0; left: var(--cx-row-x); right: var(--cx-row-x);
+  border-top: 1px solid var(--line); transition: opacity var(--dur-1) var(--ease);
+}
+.cx-row:hover { background: var(--fill-1); }
+.cx-list > .cx-row:hover::before, .cx-list > .cx-row:hover + .cx-row::before { opacity: 0; }
+.cx-row.is-link { cursor: pointer; }
+.cx-row:has(> .cx-form) { flex-wrap: wrap; background: none; }
+
+.cx-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
+.cx-title {
+  color: var(--ink); font-size: var(--t-base); font-weight: 500; line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cx-meta {
+  color: var(--muted); font-size: var(--t-sm); line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cx-meta.clamp { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.cx-state { flex: none; color: var(--muted); font-size: var(--t-sm); }
+.cx-tag, .cx-kind { flex: none; }
+.cx-row > .btn-primary, .cx-row > .btn-quiet, .cx-row > .btn, .cx-row > .switch { flex: none; }
+.cx-row .icon-btn { width: 2rem; height: 2rem; margin-right: -.25rem; }
+.cx-more svg, .cx-rm svg { width: 1rem; height: 1rem; }
+.cx-row.is-link:hover .cx-more { color: var(--ink); }
+
+/* icon tiles: a site's icon, its first letter, or a glyph for skills, commands and plugins */
+.cx-ico, .slash-ico, .approve-ico {
+  flex: none; display: grid; place-items: center; overflow: hidden;
+  width: 2rem; height: 2rem; border-radius: var(--r-ctl);
+  background: var(--fill-1); color: var(--muted);
+}
+.cx-ico img { width: 1.25rem; height: 1.25rem; object-fit: contain; }
+.cx-ico.letter, .slash-ico.letter, .approve-ico.letter {
+  background: var(--fill-2); color: var(--ink-2);
+  font: 600 var(--t-sm)/1 var(--font); letter-spacing: 0;
+}
+.cx-ico svg { width: 1.125rem; height: 1.125rem; }
+.cx-ico.big { width: 3.5rem; height: 3.5rem; border-radius: var(--r-card); }
+.cx-ico.big img { width: 2rem; height: 2rem; }
+.cx-ico.big.letter { font: 600 var(--t-lg)/1 var(--font-display); letter-spacing: var(--track-lg); }
+
+/* ---------------------------------------------------------------- the directory grid */
+/* a catalogue: the one place a grid of same-size things is right */
+.cx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--s2); }
+.cx-card {
+  display: flex; flex-direction: column; gap: var(--s4); min-width: 0;
+  padding: var(--s4); border-radius: var(--r-card); background: var(--fill-1);
+  transition: background var(--dur-1) var(--ease);
+}
+.cx-card:hover { background: var(--fill-2); }
+.cx-card.has-form { grid-column: 1 / -1; background: var(--fill-1); }
+.cx-card-head { flex: 1; display: flex; gap: var(--s3); min-width: 0; }
+.cx-card-head .cx-text { gap: .25rem; padding-top: .0625rem; }
+.cx-card-head .cx-meta { color: var(--muted); }
+.cx-card-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+.cx-card .cx-card-foot { justify-content: space-between; }
+.cx-card .cx-card-foot:not(:has(.tag)) { justify-content: flex-end; }
+/* what kind of sign-in it takes: a label, drawn so it never reads as a button */
+.cx-kind { background: none; box-shadow: inset 0 0 0 1px var(--line-2); color: var(--muted); }
+.cx-dir .cx-card-foot { flex: none; }
+.cx-dir > .cx-form { flex-basis: 100%; }
+
+/* ---------------------------------------------------------------- an app's details */
+.cx-detail { padding-top: var(--s2); }
+.cx-back { margin: 0 0 var(--s6) -.625rem; padding-left: .375rem; gap: .2rem; background: none; color: var(--muted); }
+.cx-back:hover { color: var(--ink); }
+.cx-back svg { width: 1rem; height: 1rem; }
+.cx-ident { display: flex; align-items: flex-start; gap: var(--s5); }
+.cx-ident-text { flex: 1; min-width: 0; padding-top: .125rem; }
+.cx-name { overflow-wrap: anywhere; }
+.cx-desc { margin: var(--s2) 0 0; max-width: 60ch; color: var(--ink-2); font-size: var(--t-base); line-height: 1.5; }
+.cx-status {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .25rem var(--s3);
+  margin: var(--s3) 0 0; color: var(--muted); font-size: var(--t-sm);
+}
+.cx-status .mono { font-size: var(--t-xs); color: var(--muted); }
+.cx-actbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s4);
+  margin: var(--s6) 0 0; padding-left: calc(3.5rem + var(--s5));
+}
+.cx-on { flex: none; gap: var(--s3); font-size: var(--t-sm); font-weight: 500; color: var(--ink-2); }
+.cx-detail > .cx-warn { margin: var(--s6) 0 0; }
+
+/* sections: space and a hairline, a heading, then the rows */
+.cx-sec { margin-top: var(--s10); padding-top: var(--s8); border-top: 1px solid var(--line); }
+.cx-sec > .heading { margin-bottom: var(--s2); }
+.cx-sec > .heading .dim { color: var(--muted); }
+.cx-sec > .heading + .cx-hint { margin-bottom: var(--s4); }
+.cx-sec > .cx-copy { margin: var(--s4) 0 var(--s3); max-width: 44rem; }
+.cx-sec > .cx-hint + .btn { margin-top: var(--s4); }
+.cx-sec > .cx-form { margin-top: var(--s4); }
+.cx-danger > .btn-danger { margin-top: var(--s4); }
+.cx-copy .copy-value { white-space: pre-wrap; }
+
+/* tools: the name in mono, what it does, and when Frith may use it */
+.cx-tools { display: flex; flex-direction: column; }
+.cx-tool { position: relative; display: flex; align-items: center; gap: var(--s5); padding: var(--s3) 0; }
+.cx-tool + .cx-tool { border-top: 1px solid var(--line); }
+.cx-tool .cx-text { gap: .25rem; }
+.cx-tool-name { font: 500 var(--t-sm)/1.35 var(--mono); letter-spacing: 0; color: var(--ink); overflow-wrap: anywhere; }
+.cx-tool .cx-meta { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+/* the policy: a compact segmented; Never carries the danger colour once chosen */
+.cx-policy { flex: none; flex-wrap: nowrap; align-self: center; }
+.cx-policy button { min-height: 1.75rem; padding: .3rem .75rem; font-size: var(--t-xs); }
+.cx-policy button:focus-visible { outline-offset: -2px; border-radius: var(--r-pill); }
+.cx-policy button[data-v="off"][aria-checked="true"] { color: var(--danger); }
+
+/* ---------------------------------------------------------------- warnings */
+.cx-warn {
+  display: flex; align-items: flex-start; gap: var(--s3);
+  padding: .75rem 1rem; border-radius: var(--r-ctl);
+  background: var(--signal-soft); color: var(--ink);
+}
+.cx-warn svg { width: 1.125rem; height: 1.125rem; margin-top: .0625rem; color: var(--signal-text); }
+.cx-warn p { margin: 0; font-size: var(--t-sm); line-height: 1.5; max-width: 68ch; }
+.cx-warn.danger { background: var(--danger-soft); }
+.cx-warn.danger svg { color: var(--danger); }
+
+/* ---------------------------------------------------------------- forms */
+.cx-form { display: flex; flex-direction: column; gap: var(--s5); max-width: 36rem; }
+.cx-form > .cx-hint { margin-bottom: calc(-1 * var(--s2)); }
+.cx-field .field-hint { margin-top: -.125rem; }
+.cx-field .cx-textarea { font-family: var(--mono); font-size: var(--t-sm); letter-spacing: 0; max-height: 40vh; }
+.cx-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--s3); }
+.cx-err { color: var(--danger); font-size: var(--t-sm); line-height: 1.4; }
+.cx-err[hidden] { display: none; }
+.cx-form-err {
+  margin: 0; padding: .625rem .875rem; border-radius: var(--r-ctl);
+  background: var(--danger-soft); color: var(--danger); font-size: var(--t-sm); line-height: 1.45; overflow-wrap: anywhere;
+}
+.cx-form-acts { justify-content: flex-end; }
+/* in a directory row or card: below its head, the full width */
+.cx-card .cx-form, .cx-dir .cx-form { max-width: none; padding: var(--s4) 0 var(--s1); border-top: 1px solid var(--line); }
+.cx-dir .cx-form { margin: var(--s2) 0 0; }
+.cx-card .cx-form .field input { background: var(--fill-1); }
+.cx-card .cx-form .field input:focus { background: var(--raised); }
+
+/* add your own: three forms, a section each */
+.cx-custom:first-child { margin-top: var(--s5); padding-top: 0; border-top: 0; }
+.cx-sec-head { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s5); }
+.cx-sec-head .cx-warn { margin-top: var(--s2); max-width: 36rem; }
+
+/* ---------------------------------------------------------------- phones */
+@media (max-width: 860px) {
+  .cx {
+    --cx-pad: var(--s5);
+    --cx-row-x: var(--s2);
+    inset: calc(env(safe-area-inset-top) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap))
+           calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
+  }
+  .cx-head { padding-top: var(--s4); align-items: center; }
+  .cx-head .title { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
+  .cx-sub { display: none; }
+  .cx-close { width: 2.5rem; height: 2.5rem; margin: 0 -.5rem 0 0; }
+  .cx-tabs { margin-top: var(--s3); }
+  .cx-tabs button { min-height: 2.375rem; padding: .55rem .9rem; }
+  .cx-body { padding-bottom: calc(var(--s8) + env(safe-area-inset-bottom)); }
+  .cx-h { margin-top: var(--s8); }
+
+  /* no room for state tags: what needs you is said by the line under the name, in its colour */
+  .cx-row { gap: var(--s3); }
+  .cx-row .cx-tag, .cx-dir .cx-kind { display: none; }
+  .cx-meta.warn.signal { color: var(--signal-text); }
+  .cx-meta.warn.danger { color: var(--danger); }
+  .cx-row .icon-btn { width: 2.5rem; height: 2.5rem; margin-right: -.5rem; }
+  .cx-grid { grid-template-columns: minmax(0, 1fr); }
+
+  .cx-ident { gap: var(--s4); }
+  .cx-ico.big { width: 3rem; height: 3rem; }
+  .cx-actbar { padding-left: 0; }
+  .cx-tool { flex-direction: column; align-items: stretch; gap: var(--s3); }
+  .cx-policy { display: flex; align-self: stretch; }
+  .cx-policy button { flex: 1; min-height: 2.25rem; }
+  .cx-pair { grid-template-columns: minmax(0, 1fr); }
+  .cx-form-acts > * { flex: 1; }
+}
+@media (pointer: coarse) {
+  .cx .btn.small, .cx .btn-primary.small, .cx .btn-quiet.small, .cx .btn-danger.small { min-height: 2.5rem; padding: 0 1rem; }
+  .cx .btn, .cx .btn-primary, .cx .btn-quiet, .cx .btn-danger { min-height: 2.5rem; }
+  .cx-search { min-height: 2.75rem; }
+  .cx-search input { font-size: 1rem; }
+  .cx-field .cx-textarea { font-size: 1rem; }
+}
+
+/* ======================================================================== composer */
+/* the connectors button: a signal mark when an app you turned on needs you */
+.connectors-btn { position: relative; }
+.connectors-btn.attn::after {
+  content: ""; position: absolute; top: .3rem; right: .3rem;
+  width: .4375rem; height: .4375rem; border-radius: 50%;
+  background: var(--signal); box-shadow: 0 0 0 2px var(--raised);
+}
+
+/* ---------------------------------------------------------------- slash menu */
+/* a popover over the message box, grouped by kind; keyboard and pointer share one active row */
+.slash-menu {
+  position: absolute; z-index: 50; left: 0; bottom: calc(100% + var(--s2));
+  width: min(30rem, 100%); max-height: min(22rem, 46vh);
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: .375rem;
+  font-family: var(--font);
+}
+.slash-menu[hidden] { display: none; }
+.slash-group + .slash-group { margin-top: .25rem; padding-top: .25rem; border-top: 1px solid var(--line); }
+.slash-kind { padding: .5rem .625rem .25rem; color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); }
+.slash-item {
+  display: flex; align-items: center; gap: .625rem; min-width: 0;
+  min-height: 2.75rem; padding: .375rem .625rem .375rem .375rem;
+  border-radius: calc(var(--r-card) - .375rem);
+  cursor: pointer;
+}
+.slash-item.active { background: var(--fill-2); }
+.slash-ico { width: 1.875rem; height: 1.875rem; border-radius: var(--r-sm); }
+.slash-ico img { width: 1.125rem; height: 1.125rem; object-fit: contain; }
+.slash-ico svg { width: 1rem; height: 1rem; }
+.slash-ico.letter { font-size: var(--t-xs); }
+.slash-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .0625rem; }
+.slash-name {
+  color: var(--ink); font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.slash-item .slash-tok { color: var(--accent-text); }
+.slash-desc { color: var(--muted); font-size: var(--t-xs); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-hint {
+  flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font: 400 var(--t-xs)/1 var(--mono); letter-spacing: 0;
+}
+.slash-none { padding: .75rem .75rem .875rem; }
+.slash-none p { margin: 0; color: var(--ink); font-size: var(--t-sm); font-weight: 500; }
+.slash-none .slash-none-hint { margin-top: .25rem; color: var(--muted); font-weight: 400; font-size: var(--t-xs); line-height: 1.45; }
+/* phones: the composer is its own tile; the menu spans it and sits above it, across the gutter */
+@media (max-width: 860px) {
+  .slash-menu { left: -.5rem; right: -.5rem; width: auto; bottom: calc(100% + .5rem + var(--gap)); max-height: min(22rem, 42vh); }
+  .slash-hint { display: none; }
+}
+
+/* the /name a sent message starts with */
+.bubble .slash-tok {
+  padding: .05em .35em; border-radius: var(--r-sm);
+  background: var(--accent-soft); color: var(--accent-text);
+  font-family: var(--mono); font-size: .88em; letter-spacing: 0;
+}
+
+/* ======================================================================== steps in replies */
+/* the app's icon in a step row: a small tile in the same 1rem column as the other step icons */
+.step summary .step-app {
+  flex: none; width: 1rem; height: 1rem; border-radius: 4px;
+  background: var(--fill-2); object-fit: cover;
+}
+.step summary span.step-app {
+  display: grid; place-items: center;
+  color: var(--ink-2); font: 600 .5625rem/1 var(--font); letter-spacing: 0;
+}
+
+/* what was sent and what came back: under the label, past the icon column */
+.step-app-body { margin: .125rem 0 var(--s3) 1.5rem; min-width: 0; }
+.step-cap { margin: var(--s2) 0 var(--s1); color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); letter-spacing: 0; }
+.step-cap:first-child { margin-top: var(--s1); }
+.step-cap.denied { color: var(--ink-2); font-weight: 400; font-size: var(--t-sm); }
+.step-args {
+  margin: 0; max-height: 18rem; overflow: auto;
+  padding: .625rem .75rem; border-radius: var(--r-ctl);
+  background: var(--sunk); color: var(--ink-2);
+  font: 400 var(--t-xs)/1.6 var(--mono); letter-spacing: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.step-args-wrap { position: relative; }
+.step-args-wrap.folded .step-args {
+  max-height: 8.5rem; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent);
+          mask-image: linear-gradient(to bottom, black 55%, transparent);
+}
+.step-more {
+  display: inline-flex; align-items: center; min-height: 1.75rem; margin: .125rem 0 0 -.5rem; padding: 0 .5rem;
+  border: 0; border-radius: var(--r-pill); background: none; color: var(--accent-text);
+  font: 500 var(--t-xs)/1 var(--font); cursor: pointer;
+  transition: background var(--dur-1) var(--ease);
+}
+.step-more:hover { background: var(--accent-soft); }
+
+/* ---------------------------------------------------------------- needs your OK */
+/* the reply is waiting on you: one raised block, full width of the reading column; the step row
+   that would repeat its question steps aside while it asks */
+.step:has(> .step-app-body.asking) > summary { display: none; }
+.step-app-body.asking { margin: var(--s2) 0 var(--s4); }
+.approve {
+  display: flex; flex-direction: column; gap: var(--s3);
+  padding: var(--s4) var(--s4) var(--s4) var(--s5);
+  border-radius: var(--r-card); background: var(--raised); box-shadow: var(--shadow-raise);
+}
+.approve-head { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.approve-dot {
+  flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--signal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  animation: cx-halo 1.8s ease-out infinite;
+}
+.approve-label { color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); }
+.approve-app {
+  display: inline-flex; align-items: center; gap: .4rem; min-width: 0; margin-left: auto;
+  color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font);
+}
+.approve-app > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approve-ico { width: 1.25rem; height: 1.25rem; border-radius: var(--r-sm); }
+.approve-ico img { width: .875rem; height: .875rem; object-fit: contain; }
+.approve-ico.letter { font-size: .625rem; }
+.approve-q { margin: 0; color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md); overflow-wrap: anywhere; }
+.approve .step-args { background: var(--fill-1); color: var(--ink-2); }
+.approve-acts { margin-top: var(--s1); }
+.approve-acts .approve-deny:hover { color: var(--danger); background: var(--danger-soft); }
+.approve-done { margin: 0; color: var(--muted); font-size: var(--t-sm); }
+.approve.answered .approve-dot { background: var(--faint); animation: none; box-shadow: none; }
+.approve.answered .approve-label { color: var(--muted); }
+@keyframes cx-halo {
+  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--signal) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 0%, transparent); }
+}
+@media (pointer: coarse) {
+  .approve-acts .btn-primary.small, .approve-acts .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }
+  .step-more { min-height: 2.5rem; }
+}
+
+/* ======================================================================== sign-in finished */
+/* the window a sign-in lands in: black ground, one small tile, the doorway, a line, a sentence */
+.oauth-done {
+  min-height: 100dvh; display: grid; place-items: center;
+  padding: calc(env(safe-area-inset-top) + var(--gap)) var(--gap) calc(env(safe-area-inset-bottom) + var(--gap));
+}
+.oauth-card {
+  width: min(23rem, 100%);
+  padding: var(--s8) var(--s8) var(--s10);
+  border-radius: var(--r-tile); background: var(--tile); color: var(--ink);
+  text-align: center;
+}
+/* the mark's frame spans 27–189 of its 216-unit square: the margins put the frame's edges on the rhythm */
+.oauth-mark { display: block; width: 6rem; height: 6rem; margin: calc(6rem * -27 / 216) auto calc(var(--s5) - 6rem * 27 / 216); }
+.oauth-card .title { margin: 0; }
+.oauth-card p { margin: var(--s2) auto 0; max-width: 26rem; color: var(--muted); font-size: var(--t-base); line-height: 1.5; }
+.oauth-card p:empty { display: none; }
+.oauth-card .btn-primary { margin-top: var(--s6); }
+
+/* ======================================================================== motion */
+@media (prefers-reduced-motion: reduce) {
+  .cx[open], .cx::backdrop { animation: none; }
+  .approve-dot { animation: none; }
+}

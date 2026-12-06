@@ -86,9 +86,11 @@
       const m = b.dataset.mode === mode ? null : summary(b.dataset.mode);
       setDot(b, m, { chat: "chat", code: "Code session", image: "render" }[b.dataset.mode] || b.dataset.mode);
     }
-    // narrow screens: the list is behind the menu button
+    // narrow screens: the list is behind the menu button (Code sessions in Code mode, chats otherwise,
+    // Image mode included)
     const open = document.getElementById("openDrawer");
-    if (open && mode) setDot(open, summary(mode, { except: viewing[mode] }), mode === "code" ? "Code session" : "chat");
+    const list = mode === "code" ? "code" : "chat";
+    if (open && mode) setDot(open, summary(list, { except: viewing[list] }), list === "code" ? "Code session" : "chat");
   }
 
   const LABEL = { waiting: "needs your OK", running: "is working", done: "has finished", error: "stopped with an error" };
@@ -175,18 +177,26 @@
     const kind = kindOf(it.key);
     const title = it.title || (kind === "chat" ? "A chat" : kind === "image" ? "Image" : "A Code session");
     const ask = it.state === "waiting" ? String(it.body || "").replace(/^Needs your OK\.\s*/, "") : String(it.body || "");
+    // a small mark in the state's colour, then what it is and what happened, then Open and close
+    const lead = document.createElement("span");
+    lead.className = "notice-mark";
+    lead.setAttribute("aria-hidden", "true");
     const open = document.createElement("button");
     open.type = "button";
     open.className = "notice-go";
-    open.innerHTML = svg("M7 17L17 7M9 7h8v8");
+    open.textContent = "Open";
     open.setAttribute("aria-label", `Open ${title}`);
-    open.title = "Open";
     const text = document.createElement("p");
     text.className = "notice-text";
     const strong = document.createElement("strong");
+    strong.className = "notice-title";
     strong.textContent = title;
-    text.append(strong, ` ${LABEL[it.state] || ""}`);
-    if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; text.append(s); }
+    const sub = document.createElement("span");
+    sub.className = "notice-sub";
+    const said = LABEL[it.state] || "";
+    sub.append(said.charAt(0).toUpperCase() + said.slice(1));    // its own line, so a sentence
+    if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; sub.append(s); }
+    text.append(strong, " ", sub);
     const x = document.createElement("button");
     x.type = "button";
     x.className = "notice-x";
@@ -200,7 +210,7 @@
     text.addEventListener("click", open_);
     x.addEventListener("click", () => dismiss(card, it));
     swipeUp(card, () => dismiss(card, it), (d) => { dragged = d; });
-    card.append(x, text, open);
+    card.append(lead, text, open, x);
     return card;
   }
 
@@ -305,18 +315,22 @@
     const card = document.createElement("div");
     card.className = "notice notice-offer";
     card.dataset.key = ASK_KEY;
+    const lead = document.createElement("span");
+    lead.className = "notice-mark door";      // Frith's own doorway: the offer comes from the app itself
+    lead.setAttribute("aria-hidden", "true");
     const text = document.createElement("p");
     text.className = "notice-text";
     const strong = document.createElement("strong");
+    strong.className = "notice-title";
     strong.textContent = "Turn on notifications?";
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    sub.textContent = "Hear when Qwen needs your OK or finishes, even with the app closed.";
+    sub.textContent = "Hear when Frith needs your OK or finishes, even with the app closed.";
     text.append(strong, " ", sub);
     const later = document.createElement("button");
-    later.type = "button"; later.className = "btn-quiet"; later.textContent = "Not now";
+    later.type = "button"; later.className = "notice-btn"; later.textContent = "Not now";
     const yes = document.createElement("button");
-    yes.type = "button"; yes.className = "btn-primary"; yes.textContent = "Turn on";
+    yes.type = "button"; yes.className = "notice-btn primary"; yes.textContent = "Turn on";
     const acts = document.createElement("div");
     acts.className = "notice-actions";
     acts.append(later, yes);
@@ -329,7 +343,7 @@
       catch (e) { done(e.message, { error: true, ms: 7000 }); }
     });
     swipeUp(card, notNow, () => {});
-    card.append(text, acts);
+    card.append(lead, text, acts);
     return card;
   }
   wide.addEventListener("change", place);
@@ -404,7 +418,7 @@
     const os = isIOS ? (/iPad/.test(ua) || !/iPhone|iPod/.test(ua) ? "iPad" : "iPhone") : /Android/.test(ua) ? "Android" :
       /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "this device";
     const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
-    return `${standalone ? "Qwen app" : br} on ${os}`;
+    return `${standalone ? "Frith app" : br} on ${os}`;
   }
   const prefs = () => allPrefs().system;
   const keyBytes = (k) => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));

@@ -1,0 +1,15 @@
+# llama-server for the web UI, on 127.0.0.1:8080. Paths and sizes come from
+# ~/.config/qwen4/llama-server.env (copy llama-server.env.example from this folder).
+[Unit]
+Description=llama-server (Qwen4 web UI model)
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/qwen4/llama-server.env
+# ${VAR} stays one argument; $EXTRA_ARGS is split on spaces.
+ExecStart=${LLAMA_SERVER} -m ${MODEL} --alias ${MODEL_ALIAS} --host 127.0.0.1 --port 8080 --api-key-file %h/.config/qwen4/api-key --jinja -fa on -ngl ${GPU_LAYERS} -c ${CTX} -np ${PARALLEL} $EXTRA_ARGS
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

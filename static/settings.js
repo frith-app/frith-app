@@ -46,21 +46,30 @@
     return row;
   }
 
+  const h2 = (title) => el("h2", "heading", title);
   function section(title, ...children) {
     const s = el("section", "set-section");
-    s.append(el("h2", null, title), ...children);
+    s.append(h2(title), ...children);
     return s;
   }
 
   // ------------------------------------------------------------ section nav
-  // A list beside the sections on wide screens, a strip above them on narrow ones. It follows
-  // the scroll, and hides entries for sections that are hidden (Code and Coding agents show
-  // only for some accounts).
-  function sectionNav(entries) {
+  // A rail beside the sections on wide screens, a strip of pills above them on narrow ones. It
+  // follows the scroll (of the settings tile, `scroller`), names the current section in the title
+  // (onCurrent), and hides entries for sections that are hidden (Code and Coding agents show only
+  // for some accounts).
+  let scroller = root;
+  function sectionNav(entries, onCurrent) {
     const nav = el("nav", "set-nav");
     nav.setAttribute("aria-label", "Settings sections");
-    const list = el("ul");
+    const list = el("ul", "scroll-x");   // narrow: a strip that fades at the edge it continues past
     nav.append(list);
+    const atEnd = () => {   // fade only the edges the strip continues past (within the end padding counts as there)
+      list.classList.toggle("scrolled", list.scrollLeft > 24);
+      list.classList.toggle("at-end", list.scrollLeft + list.clientWidth >= list.scrollWidth - 24);
+    };
+    list.addEventListener("scroll", atEnd, { passive: true });
+    new ResizeObserver(atEnd).observe(list);
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
     let clicked = null;   // the entry just picked: stays current until the page is scrolled by hand
     const items = entries.map(([label, sec]) => {
@@ -73,43 +82,48 @@
       });
       const li = el("li"); li.append(b);
       list.append(li);
-      return { sec, li, b };
+      return { sec, li, b, label };
     });
 
     function mark(sec) {
       for (const it of items) {
         const on = it.sec === sec;
+        if (on) onCurrent?.(it.label, it.sec);
         if (on) it.b.setAttribute("aria-current", "true"); else it.b.removeAttribute("aria-current");
-        if (on && list.scrollWidth > list.clientWidth) {   // narrow strip: keep the current one in view
-          const l = it.li.offsetLeft, r = l + it.li.offsetWidth;
-          if (l < list.scrollLeft) list.scrollLeft = l - 12;
-          else if (r > list.scrollLeft + list.clientWidth) list.scrollLeft = r - list.clientWidth + 12;
+        if (on && list.scrollWidth > list.clientWidth) {   // narrow strip: keep the current pill centred, clear of edge fades
+          list.scrollLeft = Math.max(0, it.li.offsetLeft - (list.clientWidth - it.li.offsetWidth) / 2);
         }
       }
+      atEnd();
     }
     function spy() {
       const shown = items.filter((it) => !it.sec.hidden);
       if (!shown.length) return;
       if (clicked && !clicked.hidden) { mark(clicked); return; }
       clicked = null;
-      const box = root.getBoundingClientRect();
+      const box = scroller.getBoundingClientRect();
       let cur = shown[0].sec;
-      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2) cur = shown[shown.length - 1].sec;
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) cur = shown[shown.length - 1].sec;
       else {
-        const line = box.top + Math.min(160, root.clientHeight / 3);
+        const line = box.top + Math.min(160, scroller.clientHeight / 3);
         for (const it of shown) if (it.sec.getBoundingClientRect().top <= line) cur = it.sec;
       }
       mark(cur);
     }
     let frame = 0;
-    const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; spy(); }); };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0; spy();
+        scroller.classList.toggle("scrolled", scroller.scrollTop > 2);   // a hairline under the sticky header
+      });
+    };
     // scrolling by hand lets go of the picked entry
     const release = () => { clicked = null; };
     nav.attach = () => {
-      root.onscroll = onScroll;
-      root.onwheel = root.ontouchstart = release;
-      root.onkeydown = (e) => { if (!nav.contains(e.target)) release(); };
-      root.onpointerdown = (e) => { if (e.target === root) release(); };   // the scrollbar
+      scroller.onscroll = onScroll;
+      scroller.onwheel = scroller.ontouchstart = release;
+      scroller.onkeydown = (e) => { if (!nav.contains(e.target)) release(); };
+      scroller.onpointerdown = (e) => { if (e.target === scroller) release(); };   // the scrollbar
       sync();
     };
     function sync() {
@@ -121,28 +135,38 @@
     return nav;
   }
 
+  // The view draws one tile (.settings), which scrolls. Inside: the section rail (or, narrow, a strip
+  // of pills) and a column with a sticky header ("Settings" + the current section) and the sections.
+  let builtFrom = 0;   // the settings' save time when the page was built (0: not loaded from the server yet)
   function build() {
     const s = S();
+    builtFrom = s._updated || 0;
     root.replaceChildren();
     const page = el("div", "settings");
+    scroller = page;
+    const layout = el("div", "set-layout");
+    const col = el("div", "set-col");
     const main = el("div", "set-main");
 
     const head = el("header", "set-head");
     const back = el("a", "icon-btn set-back");
     back.href = "#"; back.setAttribute("aria-label", "Back to chat");
     back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
-    back.addEventListener("click", (e) => { e.preventDefault(); history.length > 1 ? history.back() : (location.hash = ""); });
-    const h1 = el("h1", null, "Settings");
+    back.addEventListener("click", (e) => { e.preventDefault(); window.nav.back(""); });
+    const h1 = el("h1", "title", "Settings");
+    const where = el("span", "dim");   // the section in view: a visual echo of the rail, so not read out
+    where.setAttribute("aria-hidden", "true");
+    h1.append(" ", where);
     const status = el("p", "set-status"); status.setAttribute("role", "status");
     head.append(back, h1, status);
-    page.append(head);
+    col.append(head, main);
     main.append(el("p", "set-intro", "These follow your account to every device you sign in on."));
 
     // you
     const name = el("input"); name.type = "text"; name.maxLength = 80; name.autocomplete = "given-name";
     name.value = s.profile?.name || "";
     name.addEventListener("input", () => set("profile", { name: name.value }));
-    const you = section("You", field("What should Qwen call you?", null, name));
+    const you = section("You", field("What should Frith call you?", null, name));
     const profiles = profilesSection();
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
     main.append(you, profiles, codeSec);
@@ -161,16 +185,25 @@
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     const replies = section("Replies",
-      field("Thinking", "How long Qwen thinks before answering. You can also change this next to the message box.", effort),
+      field("Thinking", "How long Frith thinks before answering. You can also change this next to the message box.", effort),
       sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
     const notes = notificationsSection();
-    main.append(replies, notes);
+    const openCx = el("button", "btn-quiet", "Open Connectors");
+    openCx.type = "button";
+    openCx.addEventListener("click", () => window.Connectors?.open());
+    const cxRow = el("div", "btn-row"); cxRow.append(openCx);
+    const connectorsSec = section("Connectors",
+      el("p", "field-hint", "Apps (MCP servers), skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
+      cxRow);
+    main.append(replies, connectorsSec, notes);
 
     // appearance
     const d = s.display || {};
     const appearance = section("Appearance",
       labelled("Theme", choice("theme", [["system", "Match device"], ["light", "Light"], ["dark", "Dark"]], d.theme || "system", (v) => set("display", { theme: v }))),
-      labelled("Reply text", choice("font", [["serif", "Serif"], ["sans", "Sans serif"]], d.font || "serif", (v) => set("display", { font: v }))),
+      // Inter unless Serif was picked here. Serif is stored as "serif-reading": the old "serif" value was
+      // the implicit default, so it can't tell a real choice apart and now reads as Inter (app.js).
+      labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })));
     main.append(appearance, agents);
@@ -198,8 +231,15 @@
     main.append(image, data);
 
     const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]]);
-    page.append(nav, main);
+      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Your data", data]],
+    // the title names the section only once its own heading has gone under the header
+    (label, sec) => {
+      const h = sec.querySelector("h2");
+      const gone = h && h.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom;
+      where.textContent = gone ? label : "";
+    });
+    layout.append(nav, col);
+    page.append(layout);
     root.append(page);
     nav.attach();
     function paintAccount() { acct.textContent = account ? `Signed in as ${account}.` : "Signed in on this Mac without an account (Cloudflare Access is off)."; }
@@ -208,8 +248,15 @@
     statusEl = status;
   }
   let statusEl = null;
-  window.Api.onSettings((_, st) => {
+  window.Api.onSettings((cur, st) => {
     if (!statusEl) return;
+    // opened before the account's settings had loaded (a fresh browser landing on #settings):
+    // build again once they arrive, unless something was already changed here
+    if (!builtFrom && cur._updated && !root.hidden && st.state === "idle") {
+      const top = scroller.scrollTop;
+      build(); scroller.scrollTop = top;
+      return;
+    }
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
     statusEl.classList.toggle("error", st.state === "error");
   });
@@ -237,6 +284,7 @@
     const grid = el("table", "notify-grid");
     const head = el("tr");
     head.append(el("th", null, "Notify me about"), el("th", null, "In app"), el("th", null, "System"));
+    for (const th of head.children) th.scope = "col";
     grid.append(el("thead"));
     grid.firstChild.append(head);
     const body = el("tbody");
@@ -256,14 +304,14 @@
     };
     for (const [key, label, hint] of EVENTS) {
       const tr = el("tr");
-      const name = el("td");
+      const name = el("td", "notify-event");
       name.append(el("span", "field-label", label), el("span", "field-hint", hint));
       tr.append(name, swCell("inapp", key, label), swCell("system", key, label));
       body.append(tr);
     }
     grid.append(body);
     const gridNote = el("p", "field-hint");
-    sec.append(el("h2", null, "Notifications"),
+    sec.append(h2("Notifications"),
       el("p", "field-hint", "In app, a card shows what needs you or just finished. System notifications reach this device while you're away from the app, even when it's closed. Each device is set up separately."),
       state, steps, btns, grid, gridNote);
 
@@ -282,27 +330,28 @@
       test.hidden = true; toggle.hidden = false; toggle.disabled = false;
       systemColumn(false, "Turn on system notifications above to choose which ones this device gets.");
       if (!P || (!P.supported && !P.needsInstall)) {
-        state.textContent = "This browser can't show notifications from websites.";
+        state.textContent = "This browser can't show notifications from websites."; state.dataset.state = "off";
         systemColumn(false, "System notifications aren't available in this browser.");
         toggle.hidden = true; return;
       }
       if (P.needsInstall) {
-        state.textContent = "On iPhone and iPad, notifications work in the Qwen app on your Home Screen (iOS 16.4 or later).";
+        state.textContent = "On iPhone and iPad, notifications work in the Frith app on your Home Screen (iOS 16.4 or later)."; state.dataset.state = "attention";
         stepsFor(["In Safari, tap the Share button.", "Choose Add to Home Screen, then Add.",
-          "Open Qwen from your Home Screen and come back here to turn notifications on."]);
+          "Open Frith from your Home Screen and come back here to turn notifications on."]);
         systemColumn(false, "System notifications need the Home Screen app.");
         toggle.hidden = true; return;
       }
       const st = await P.status();
       if (st.permission === "denied") {
-        state.textContent = "Notifications are blocked for this site.";
-        stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Qwen, and allow notifications."
+        state.textContent = "Notifications are blocked for this site."; state.dataset.state = "attention";
+        stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Frith, and allow notifications."
           : "Allow notifications for this site in your browser's site settings, then reload the page."]);
         systemColumn(false, "System notifications are blocked for this site.");
         toggle.hidden = true; return;
       }
       isOn = st.on;
       state.textContent = st.on ? "System notifications are on for this device." : "System notifications are off for this device.";
+      state.dataset.state = st.on ? "on" : "off";
       toggle.textContent = st.on ? "Turn off" : "Turn on notifications";
       toggle.className = st.on ? "btn-quiet" : "btn-primary";
       test.hidden = !st.on;
@@ -361,8 +410,8 @@
     const sec = el("section", "set-section");
     sec.hidden = true;
     const body = el("div", "agent-fields");
-    const intro = el("p", "field-hint", "Use Qwen from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private.");
-    sec.append(el("h2", null, "Coding agents"), intro, body);
+    const intro = el("p", "field-hint", "Use the model from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private.");
+    sec.append(h2("Coding agents"), intro, body);
     let loaded = false;
     sec.load = async () => {
       if (loaded) return;
@@ -374,7 +423,7 @@
       paint(info);
     };
     function paint(info) {
-      if (info.own) intro.textContent = "Use Qwen from Claude Code, Cursor and other coding tools. This key is yours alone: anyone who has it can use the model as you, so keep it private, and make a new one if it gets out.";
+      if (info.own) intro.textContent = "Use the model from Claude Code, Cursor and other coding tools. This key is yours alone: anyone who has it can use the model as you, so keep it private, and make a new one if it gets out.";
       const fields = [];
       if (info.url) fields.push(copyField("Address", `Tools that speak the OpenAI API need ${info.url}/v1. Tools that speak the Anthropic API use it as is.`, info.url));
       fields.push(copyField("API key", "Send it as a bearer token, or as x-api-key for the Anthropic API.", info.key, true));
@@ -383,7 +432,7 @@
       else if (models.length > 1) {
         const box = el("div", "field");
         box.append(el("span", "field-label", "Models"),
-          el("p", "field-hint", "The same model under different names: pick one in your tool. Names that turn on an adapter, like -uncensored, work with OpenAI-API tools such as Qwen Code, Cursor and Cline, not with Claude Code."));
+          el("p", "field-hint", "The same model under different names: pick one in your tool. Names that turn on an adapter, like -unfiltered, work with OpenAI-API tools such as Qwen Code, Cursor and Cline, not with Claude Code."));
         for (const m of models) {
           const row = el("div", "copy-row");
           const c = el("button", "btn-quiet", "Copy"); c.type = "button"; c.setAttribute("aria-label", `Copy ${m}`);
@@ -482,7 +531,7 @@
 
   function profilesSection() {
     const sec = el("section", "set-section");
-    sec.append(el("h2", null, "Profiles"),
+    sec.append(h2("Profiles"),
       el("p", "field-hint", "Each profile has its own chats, instructions, knowledge and memory. Switch between them at the top of the chat list; a chat keeps the profile it started with."));
     const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
     sec.append(tabs, editor);
@@ -492,6 +541,8 @@
       if (!ps.some((p) => p.id === editing)) editing = ps[0]?.id || null;
       const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
       g.setAttribute("aria-label", "Profile to edit");
+      // an Unfiltered profile (one with the adapter on) carries the signal colour
+      g.querySelectorAll("label").forEach((lab, i) => lab.classList.toggle("spicy", ps[i]?.lora > 0));
       const add = el("button", "btn-quiet", "New profile"); add.type = "button";
       add.hidden = ps.length >= MAX_PROFILES;
       add.onclick = () => {
@@ -511,7 +562,7 @@
 
       const nm = el("input"); nm.type = "text"; nm.maxLength = 40; nm.value = p.name || "";
       nm.addEventListener("input", () => { setProfile(id, { name: nm.value }); clearTimeout(nm.t); nm.t = setTimeout(paintTabs, 300); });
-      const lora = sw("Uncensored adapter", "Applies the uncensored adapter to replies, turns SafeSearch off for web searches, and allows uncensored image prompts.",
+      const lora = sw("Unfiltered adapter", "Applies the unfiltered adapter to replies, turns SafeSearch off for web searches, and allows unfiltered image prompts.",
         p.lora > 0, (v) => setProfile(id, { lora: v ? 1 : 0 }));
       lora.classList.add("adapter-row"); lora.hidden = !loraAvailable;
       editor.append(el("h3", null, "Profile"), field("Name", null, nm), lora);
@@ -523,8 +574,8 @@
       instr.placeholder = "For example: Keep answers short. Use metric units. When I ask about code, show the full function.";
       instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
       editor.append(
-        field("What should Qwen know about you?", "Qwen reads this at the start of every chat with this profile.", about),
-        field("Instructions", "Tone, length, format, anything Qwen should always or never do.", instr));
+        field("What should Frith know about you?", "Frith reads this at the start of every chat with this profile.", about),
+        field("Instructions", "Tone, length, format, anything Frith should always or never do.", instr));
 
       editor.append(el("h3", null, "Knowledge"), ...knowledgeFields(p));
       editor.append(el("h3", null, "Memory"), ...memoryFields(p));
@@ -546,7 +597,7 @@
     function knowledgeFields(p) {
       const id = p.id;
       const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000; notes.value = p.notes || "";
-      notes.placeholder = "Facts, references or context Qwen should have in every chat with this profile.";
+      notes.placeholder = "Facts, references or context Frith should have in every chat with this profile.";
       notes.addEventListener("input", () => setProfile(id, { notes: notes.value }));
 
       const box = el("div", "field");
@@ -572,8 +623,8 @@
         }));
         const total = fs.reduce((n, f) => n + (f.chars || 0), 0);
         hint.textContent = total > KNOWLEDGE_CHARS
-          ? `Qwen sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
-          : "PDF, Word and text files. Qwen has them in every chat with this profile, so long ones make each chat shorter.";
+          ? `Frith sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
+          : "PDF, Word and text files. Frith has them in every chat with this profile, so long ones make each chat shorter.";
         addBtn.hidden = fs.length >= 10;
       }
       pick.addEventListener("change", async () => {
@@ -600,7 +651,7 @@
       const box = el("div", "memory-box");
       const list = el("ul", "mem-list");
       const count = el("p", "field-hint");
-      const input = el("input"); input.type = "text"; input.maxLength = 300; input.placeholder = "Add something for Qwen to remember";
+      const input = el("input", "input"); input.type = "text"; input.maxLength = 300; input.placeholder = "Add something for Frith to remember";
       input.setAttribute("aria-label", "New memory");
       const add = el("button", "btn-quiet", "Add"); add.type = "button";
       const clear = el("button", "btn-danger", "Forget everything"); clear.type = "button";
@@ -617,8 +668,8 @@
           li.append(el("span", null, m.text), rm);
           return li;
         }));
-        count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Qwen reads them at the start of every chat with this profile.`
-          : "Nothing yet. Tell Qwen something about yourself, or ask it to remember something.";
+        count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Frith reads them at the start of every chat with this profile.`
+          : "Nothing remembered yet. Memories are short notes about you that Frith reads at the start of every chat with this profile: tell it something in a chat, ask it to remember, or add one here.";
         clear.hidden = !mems.length;
       }
       async function submit() {
@@ -640,7 +691,7 @@
       const tools = el("div", "btn-row"); tools.append(clear);
       box.append(count, list, addRow, tools);
       box.hidden = p.memory === false;
-      const toggle = sw("Remember across chats", "Qwen saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
+      const toggle = sw("Remember across chats", "Frith saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
         p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
       count.textContent = "Loading…";
       window.Api.listMemories(id).then((r) => { mems = r; paint(); }).catch((e) => { count.textContent = `Couldn't load memories: ${e.message}`; });
@@ -656,9 +707,9 @@
     const api = window.Api.req;
     let status, plug;
     try { [status, plug] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/plugins")]); }
-    catch (e) { sec.hidden = false; sec.replaceChildren(el("h2", null, "Code"), el("p", "field-hint", e.message)); return; }
+    catch (e) { sec.hidden = false; sec.replaceChildren(h2("Code"), el("p", "field-hint", e.message)); return; }
     sec.hidden = false;
-    let paths = status.projects.filter((p) => !p.container).map((p) => p.path);
+    let paths = status.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
     const projList = el("ul", "code-set-list");
     const addIn = el("input"); addIn.type = "text"; addIn.placeholder = "~/Projects/my-app"; addIn.autocapitalize = "off"; addIn.spellcheck = false;
     const addBtn = el("button", "btn-quiet", "Add"); addBtn.type = "button";
@@ -666,7 +717,7 @@
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
         const li = el("li"); li.append(el("span", "code-set-path", p));
-        const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container);
+        const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));
@@ -728,16 +779,31 @@
     paintRepos(status.cloning || []);
     const repoRow = el("div", "code-set-add field"); repoRow.append(repoIn, repoBtn);
 
+    // Admins only: the web UI's own folder as a project, to have Qwen Code work on this app
+    let selfRow = null;
+    if (status.admin && status.self_dir) {
+      selfRow = sw("Work in Frith's own folder",
+        `Adds ${status.self_dir} as a project, so Frith can change this app itself in Code mode. Only admins see it. Changes to its code take effect when Frith restarts.`,
+        status.projects.some((p) => p.self), async (v) => {
+          const input = selfRow.querySelector("input"); input.disabled = true;
+          try {
+            await api("PUT", "/api/code/self", { on: v });
+            window.appShell.toast(v ? "Added. Pick “qwen4-webui (this app)” in Code mode." : "Removed Frith's folder from Code mode.");
+          } catch (e) { input.checked = !v; window.appShell.toast(e.message, { error: true }); }
+          finally { input.disabled = false; }
+        });
+    }
+
     const plugList = el("ul", "code-set-list");
     const paintPlugins = (items) => {
-      if (!items.length) { plugList.replaceChildren(el("li", "field-hint", "None yet. Ask Qwen in Code mode to find one for something it can't do.")); return; }
+      if (!items.length) { plugList.replaceChildren(el("li", "field-hint", "None yet. Ask Frith in Code mode to find one for something it can't do.")); return; }
       plugList.replaceChildren(...items.map((p) => {
         const li = el("li");
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.name), el("span", "field-hint", ` ${[p.command, ...(p.args || [])].join(" ")}`));
         if (p.trust) t.append(el("span", "code-warn", " Trusted: its tools run without asking you."));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!confirm(`Remove the plugin “${p.name}”? Qwen Code stops using it right away.`)) return;
+          if (!confirm(`Remove the plugin “${p.name}”? Code mode stops using it right away.`)) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/plugins/" + encodeURIComponent(p.name)); paintPlugins(items.filter((x) => x !== p)); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
@@ -754,16 +820,17 @@
       li.title = i.command;
       log.append(li);
     }
-    sec.replaceChildren(el("h2", null, "Code"),
+    sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Folders on your Mac Qwen Code can work in. What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
+      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
       projList, addRow, el("div", "btn-row", null),
+      ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),
-      el("p", "field-hint", "Repos Qwen Code works on as if on a cloud machine: each is cloned into its own throwaway container on the Mac (in Library/Caches), never into your folders. Pushes use the Mac's GitHub sign-in. Removing one deletes its container."),
+      el("p", "field-hint", "Repos Frith works on in Code mode as if on a cloud machine: each is cloned into its own throwaway container on the Mac (in Library/Caches), never into your folders. Pushes use the Mac's GitHub sign-in. Removing one deletes its container."),
       repoList, repoRow,
       el("h3", null, "Plugins"),
-      el("p", "field-hint", "Abilities Qwen Code installed with your approval."), plugList,
+      el("p", "field-hint", "Abilities Frith installed in Code mode with your approval."), plugList,
       ...(log.childNodes.length ? [el("h3", null, "Recent installs"), log] : []));
     sec.querySelector(".btn-row").append(save);
   }

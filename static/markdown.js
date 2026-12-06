@@ -9,6 +9,7 @@
   "use strict";
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const SLOT = "\u0000";
+  const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>';
   const MAX_DEPTH = 6;
 
   // ---------------------------------------------------------------- urls & embeds
@@ -321,7 +322,7 @@
         } else if ((lang === "math" || lang === "latex") && closed) {
           out.push(`<div class="math-block">${math(code, true)}</div>`);
         } else {
-          out.push(`<div class="code"><div class="code-head"><span>${esc(lang || "code")}</span><button type="button" data-copy>Copy</button></div><pre><code class="hljs">${highlight(code, lang)}</code></pre></div>`);
+          out.push(`<div class="code"><div class="code-head"><span class="code-lang">${esc(lang || "code")}</span><button type="button" data-copy aria-label="Copy code">${COPY_ICON}Copy</button></div><pre><code class="hljs">${highlight(code, lang)}</code></pre></div>`);
         }
         continue;
       }
@@ -441,11 +442,12 @@
           const mm = await loadMermaid();
           const dark = themeKey() === "d";
           mm.initialize({
-            startOnLoad: false, securityLevel: "strict", theme: "base", fontFamily: cssVar("--sans"),
+            startOnLoad: false, securityLevel: "strict", theme: "base", fontFamily: cssVar("--font"),
+            // hex tokens only: mermaid derives its other colours from these
             themeVariables: {
-              darkMode: dark, background: cssVar("--paper"), primaryColor: cssVar("--raised"), primaryBorderColor: cssVar("--muted"),
-              primaryTextColor: cssVar("--ink"), lineColor: cssVar("--muted"), secondaryColor: cssVar("--sunk"),
-              tertiaryColor: cssVar("--code-bg"), fontSize: "14px",
+              darkMode: dark, background: cssVar("--tile"), primaryColor: cssVar("--raised"), primaryBorderColor: cssVar("--faint"),
+              primaryTextColor: cssVar("--ink"), lineColor: cssVar("--muted"), secondaryColor: cssVar("--tile-2"),
+              tertiaryColor: cssVar("--sunk"), edgeLabelBackground: cssVar("--tile"), clusterBkg: cssVar("--tile-2"), fontSize: "14px",
             },
           });
           ({ svg } = await mm.render(`mmd${++mermaidN}`, src));

@@ -1,0 +1,13 @@
+# Qwen Code's daemon (qwen serve) on 127.0.0.1:4170, for Code mode. Optional.
+# The web UI restarts this unit with `systemctl --user restart qwen4-code` after projects change.
+[Unit]
+Description=Qwen Code daemon for the Qwen4 web UI
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/qwen4-webui/deploy/qwen4-code.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

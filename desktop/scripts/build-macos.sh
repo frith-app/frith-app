@@ -34,21 +34,34 @@ npx tauri build --bundles app "$@"
 [ -d "$APP" ] || { echo "error: $APP not found" >&2; exit 1; }
 
 # Cargo's `strip = "symbols"` needs a working strip; if it silently did not run
-# (e.g. a toolchain without rust-objcopy), fall back to Apple's strip. -x keeps
-# the global symbols the dynamic linker needs. Re-sign afterwards, since
-# modifying the binary invalidates the ad-hoc/linker signature.
+# (seen when the release binary was last linked by `cargo test --release`), fall
+# back to Apple's strip. A plain strip on an executable is what strip="symbols"
+# does (dyld only needs the dynamic symbol table, which strip keeps); -x alone
+# left ~6 MB of global symbols.
 BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
-if nm "$BIN" 2>/dev/null | grep -q ' t '; then
-  echo "==> binary still has local symbols; running strip -x"
+# Count first: with pipefail, `nm | grep -q` reports failure (nm gets SIGPIPE when grep
+# exits on the first match), which silently skipped this fallback.
+LOCAL_SYMS=$(nm "$BIN" 2>/dev/null | grep -c ' t ' || true)
+if [ "${LOCAL_SYMS:-0}" -gt 0 ]; then
+  echo "==> binary still has local symbols; running strip"
   before=$(stat -f%z "$BIN")
-  strip -x "$BIN"
+  /usr/bin/strip "$BIN"
   after=$(stat -f%z "$BIN")
   echo "    $before -> $after bytes"
+fi
+
+# Without a signing identity Tauri leaves only the linker's ad-hoc signature on
+# the executable, which `codesign -v` rejects for the bundle (and Gatekeeper
+# reports as "damaged" once quarantined). Give the bundle a proper ad-hoc
+# signature; a real identity (APPLE_SIGNING_IDENTITY) is applied by Tauri itself.
+if ! codesign -v "$APP" 2>/dev/null; then
   if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
   else
+    echo "==> ad-hoc signing $APP"
     codesign --force --sign - "$APP"
   fi
+  codesign -v "$APP"
 fi
 
 echo "==> creating $DMG"

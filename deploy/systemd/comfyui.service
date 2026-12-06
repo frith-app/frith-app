@@ -1,7 +1,7 @@
 # ComfyUI on 127.0.0.1:8188, for Image mode. Optional. Assumes ComfyUI in ~/ComfyUI with its own venv;
 # point its extra_model_paths.yaml at ~/ComfyUI-Shared/models (see the README).
 [Unit]
-Description=ComfyUI image engine for the Qwen4 web UI
+Description=ComfyUI image engine for Frith
 After=network-online.target
 
 [Service]

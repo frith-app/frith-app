@@ -1,0 +1,13 @@
+# Qwen Code's daemon (qwen serve) on 127.0.0.1:4170, for Code mode. Optional.
+# Frith restarts this unit with `systemctl --user restart frith-code` after projects change.
+[Unit]
+Description=Qwen Code daemon for Frith
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/frith-app/deploy/frith-code.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

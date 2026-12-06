@@ -1,4 +1,4 @@
-"""Per-account storage for the Qwen web UI: settings, chats, uploaded files and memories.
+"""Per-account storage for Frith: settings, chats, uploaded files and memories.
 
 An account is the Cloudflare Access email of the request ("local" when Access is off).
 Everything lives under ./data: app.db (sqlite) and files/<account-hash>/<file-id>.

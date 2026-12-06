@@ -1,27 +1,27 @@
-"""Image mode for the Qwen web UI: local image models through a ComfyUI engine.
+"""Image mode for Frith: local image models through a ComfyUI engine.
 
 - Models: WAI-Illustrious (SDXL, Danbooru tags), FLUX.2 [klein] 9B and Krea 2 Turbo (plain-language prompts) are
   built in; any
   other SDXL or SD 1.5 checkpoint dropped into models/checkpoints shows up too. Each account picks one; its
   settings are kept per model.
-- A render queue (one image at a time) that both Image mode and Qwen's generate_image tool feed.
+- A render queue (one image at a time) that both Image mode and the chat model's generate_image tool feed.
   While an image renders, ComfyUI streams a TAESD preview after every step; the browser shows it.
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
   A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5, FLUX.2 klein 9B or Krea 2).
-- Tools for Qwen: generate_image, list_loras, and with internet on, civitai_search and add_lora.
+- Tools for the chat model: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
 On macOS, Draw Things is the default: models with a Draw Things copy (files["drawthings"]: all three built-ins)
 render through draw-things-cli, one process per image, when the CLI is installed and the sampler maps. LoRA jobs
 and anything the CLI can't load go to the model's own engine: ComfyUI for SDXL, the MLX engine (mlx_engine.py,
 :8190) for FLUX.2 klein and Krea 2. A model with only its Draw Things copy installed is listed without LoRAs.
-After a while with nothing to render, the models are freed so Qwen keeps its memory.
+After a while with nothing to render, the models are freed so the chat model keeps its memory.
 
-Config (optional): ~/.config/qwen4/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
+Config (optional): ~/.config/frith/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
 overrides fields of the built-in ones (same shape as BUILTIN_MODELS); "default_model" picks new accounts' model.
-Civitai API key (optional, needed for some downloads): ~/.config/qwen4/civitai-api-key, set in Settings
+Civitai API key (optional, needed for some downloads): ~/.config/frith/civitai-api-key, set in Settings
 """
 import base64
 import hashlib
@@ -205,7 +205,9 @@ def _load_cfg():
 CFG = _load_cfg()
 SHARED = CFG["shared"]
 LORA_DIR = os.path.join(SHARED, "models", "loras")
-GALLERY = os.path.join(SHARED, "output", "qwen-webui")
+GALLERY = os.path.join(SHARED, "output", "frith")
+if not os.path.isdir(GALLERY) and os.path.isdir(os.path.join(SHARED, "output", "qwen-webui")):
+    GALLERY = os.path.join(SHARED, "output", "qwen-webui")   # the folder's name before the rename
 COMFY_TEMP = os.path.join(SHARED, "temp")
 os.makedirs(LORA_DIR, exist_ok=True)
 os.makedirs(GALLERY, mode=0o700, exist_ok=True)
@@ -422,7 +424,7 @@ def _custom_loras(update):
     except FileNotFoundError:
         items = []
     items = update(items)
-    tmp = path + ".qwen4.tmp"
+    tmp = path + ".frith.tmp"
     with open(tmp, "w") as f:
         json.dump(items, f, indent=2)
     os.replace(tmp, path)
@@ -437,7 +439,7 @@ def convert_lora_dt(name):
     version = DT_LORA_VERSION.get(lora_family(meta.get("base_model")))
     if not version:
         raise ImageError("Draw Things has no LoRA format for this model family here.")
-    title = "qwen4 " + name[:-len(".safetensors")]
+    title = "frith " + name[:-len(".safetensors")]
     try:
         r = subprocess.run([conv, "-f", os.path.join(LORA_DIR, name), "-n", title, "--version", version,
                             "-o", models_dir], capture_output=True, text=True, timeout=1800, stdin=subprocess.DEVNULL)
@@ -1058,7 +1060,7 @@ class RenderJob:
         self.id = "r" + secrets.token_urlsafe(9)
         self.owner = owner
         self.params = params
-        self.source = source           # "image" (Image mode) or "chat" (Qwen's tool)
+        self.source = source           # "image" (Image mode) or "chat" (the model's tool)
         self.status = "queued"         # queued | running | done | error | cancelled
         self.created = time.time()
         self.started = self.finished = None
@@ -1451,7 +1453,7 @@ class Service:
                 while reader.is_alive() or seen < len(lines):
                     if seen >= len(lines):
                         reader.join(0.2)
-                        if time.time() - last > 300:   # a cold load beside a busy Qwen is slow, not this slow
+                        if time.time() - last > 300:   # a cold load beside a busy chat model is slow, not this slow
                             _dt_stop()
                             raise ImageError("Draw Things stopped responding.")
                         continue
@@ -1510,7 +1512,7 @@ class Service:
         req = urllib.request.Request(CFG["mlx"] + "/generate", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
         try:
-            r = urllib.request.urlopen(req, timeout=300)   # per read: a step can take 30 s while Qwen is busy
+            r = urllib.request.urlopen(req, timeout=300)   # per read: a step can take 30 s while the chat model is busy
         except (urllib.error.URLError, OSError):
             raise ImageError("The MLX image engine isn't running. It restarts by itself; try again in a minute.")
         png, t_steps = None, []
@@ -1556,7 +1558,7 @@ class Service:
         self._changed()
         j.image = save_image(j, png)
 
-    # -- memory: free the models after a quiet spell so Qwen keeps its memory
+    # -- memory: free the models after a quiet spell so the chat model keeps its memory
     def _idle(self):
         while True:
             time.sleep(30)
@@ -1749,7 +1751,7 @@ def delete_image(owner, img_id):
 
 # ---------------------------------------------------------------- Civitai
 CIVITAI = "https://civitai.com/api/v1"
-UA = "qwen4-webui-image/1.0"
+UA = "frith-image/1.0"
 LORA_TYPES = {"LORA", "LoCon", "DoRA"}
 
 
@@ -2083,7 +2085,7 @@ def _save_lora_preview(name, urls):
             continue
 
 
-# ---------------------------------------------------------------- Qwen tools
+# ---------------------------------------------------------------- the chat model's tools
 TOOL_NAMES = {"generate_image", "list_loras", "civitai_search", "add_lora"}
 _GEN_DESC = ("Generate an image with the local SDXL model WAI-Illustrious (anime/illustration style) and show "
              "it to the user. Use it when the user asks for a picture, drawing or illustration. Write the prompt "
@@ -2174,7 +2176,7 @@ def _build_tools(owner, settings=None):
 
 
 def tools_for(web, owner=None, settings=None):
-    """Qwen's image tools for the account's current model; generate_image lists its LoRAs for that model.
+    """The chat model's image tools for the account's current model; generate_image lists its LoRAs for that model.
     Empty while no image model is installed (they describe the model, and there's nothing to render with)."""
     if not models():
         return []
@@ -2201,7 +2203,7 @@ def system_prompt(settings=None):
 
 def _lora_ref_allowed(ref, links):
     """add_lora may only fetch a model the user linked in this chat or that civitai_search just returned,
-    so text on a web page can't make Qwen install things on its own."""
+    so text on a web page can't make the model install things on its own."""
     if links is None:
         return True
     try:
@@ -2346,7 +2348,7 @@ def fetch_tool_loras(acct, items, family, links=None, web=True, emit=None, shoul
 
 
 def with_trigger_words(prompt, items, owner):
-    """The prompt plus the first trigger word of each LoRA just downloaded for it (Qwen couldn't know them)."""
+    """The prompt plus the first trigger word of each LoRA just downloaded for it (the model couldn't know them)."""
     trig = {l["name"]: l["trigger_words"] for l in list_loras(owner)}
     add = [trig[i["name"]][0] for i in items or [] if isinstance(i, dict) and i.get("fetched") and trig.get(i["name"])]
     add = [t for t in dict.fromkeys(add) if t.lower() not in str(prompt).lower()]

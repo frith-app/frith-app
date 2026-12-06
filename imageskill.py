@@ -1,4 +1,4 @@
-"""Qwen's image skill in chat: more than one picture at a time, the image settings, and prompts.
+"""The chat model's image skill in chat: more than one picture at a time, the image settings, and prompts.
 
 Tools (beside imagegen's generate_image / list_loras / civitai_search / add_lora):
 - danbooru_prompt: a plain description -> a Danbooru-tag prompt for the Illustrious model. A short, focused model
@@ -148,7 +148,7 @@ TOOLS = [
 
 # ---------------------------------------------------------------- Danbooru
 DANBOORU = "https://danbooru.donmai.us"
-UA = "qwen4-webui-tags/1.0"
+UA = "frith-tags/1.0"
 CATEGORY = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 QUALITY = {"masterpiece", "best_quality", "amazing_quality", "high_quality", "highest_quality", "very_aesthetic",
            "good_quality", "normal_quality", "low_quality", "worst_quality", "bad_quality"}

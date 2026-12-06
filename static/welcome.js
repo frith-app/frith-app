@@ -4,7 +4,7 @@
 // "welcomed" in the account's settings. window.Welcome.show() opens it again.
 (() => {
   "use strict";
-  const LOCAL = "qwen.welcomed";   // per-browser copy (per account), in case saving to the account fails
+  const LOCAL = "frith.welcomed";   // per-browser copy (per account), in case saving to the account fails
   const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
   const ICONS = {
     unlock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.7-1.5"/>'),

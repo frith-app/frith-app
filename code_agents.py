@@ -281,7 +281,7 @@ class _Live:
 
 
 class QwenAdapter:
-    """Qwen Code's daemon (`qwen serve`, HTTP + SSE), one per Frith; see deploy/qwen4-code.sh."""
+    """Qwen Code's daemon (`qwen serve`, HTTP + SSE), one per Frith; see deploy/frith-code.sh."""
     name = "qwen"
     label = "Qwen Code"
     description = "The standard helper, always on and shared by everyone here."

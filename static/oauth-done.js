@@ -4,7 +4,7 @@
   const q = new URLSearchParams(location.search);
   const ok = q.get("ok") === "1", error = q.get("error") || "", id = q.get("id") || "";
   try {
-    const t = localStorage.getItem("qwen.cache.v2") && JSON.parse(localStorage.getItem("qwen.cache.v2"))?.settings?.display?.theme;
+    const t = localStorage.getItem("frith.cache.v2") && JSON.parse(localStorage.getItem("frith.cache.v2"))?.settings?.display?.theme;
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch {}
   document.getElementById("title").textContent = ok ? "You're connected." : "Not connected.";
@@ -13,7 +13,7 @@
   let told = false;
   try {
     if (window.opener && window.opener.location.origin === location.origin) {
-      window.opener.postMessage({ type: "qwen-connector-auth", id, ok, error }, location.origin);
+      window.opener.postMessage({ type: "frith-connector-auth", id, ok, error }, location.origin);
       told = true;
     }
   } catch {}

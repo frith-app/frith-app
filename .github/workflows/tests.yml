@@ -21,6 +21,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: python -m unittest discover tests -v
       - name: Shell scripts parse
-        run: bash -n deploy/qwen4-code.sh
+        run: bash -n deploy/frith-code.sh
       - name: systemd units are valid
         run: systemd-analyze --user verify deploy/systemd/*.service || true

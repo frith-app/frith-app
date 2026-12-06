@@ -1,7 +1,7 @@
 // Image mode: the installed image models (WAI-Illustrious SDXL, FLUX.2 klein, Krea 2 Turbo, drop-in checkpoints) through the
 // server's render queue. Each model keeps its own settings (settings.image.per_model).
 // Create (model, prompt, settings, LoRAs, live preview, queue) · Gallery · LoRAs (installed + Civitai).
-// Also provides window.renderImageStep(step) so chat shows Qwen's generate_image calls inline.
+// Also provides window.renderImageStep(step) so chat shows the model's generate_image calls inline.
 (() => {
   "use strict";
   const root = document.getElementById("view-image");
@@ -75,7 +75,7 @@
   function loadSettings() {
     const fromServer = window.Api?.settings?.image;
     let local = {};
-    try { local = JSON.parse(localStorage.getItem("qwen.image.v1")) || {}; } catch {}
+    try { local = JSON.parse(localStorage.getItem("frith.image.v1")) || {}; } catch {}
     // cfg.settings: the server's view of the current model's values (over its defaults)
     s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {}, cfg.settings || {});
     if (!cfg.models?.some((m) => m.id === s.model)) s.model = cfg.model.id;
@@ -105,7 +105,7 @@
   function save() {
     const out = {};
     for (const k of SYNC_KEYS) out[k] = s[k];
-    try { localStorage.setItem("qwen.image.v1", JSON.stringify(out)); } catch {}
+    try { localStorage.setItem("frith.image.v1", JSON.stringify(out)); } catch {}
     clearTimeout(saveT);
     saveT = setTimeout(() => { try { window.Api?.setSettings?.({ image: out }); } catch {} }, 600);
   }
@@ -375,13 +375,13 @@
   // a collapsible group of the controls tile; remembers whether it was open
   function section(key, title, openByDefault, ...body) {
     let open = openByDefault;
-    try { const v = localStorage.getItem(`qwen.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
+    try { const v = localStorage.getItem(`frith.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
     const d = h("details", { class: `setup-sec sec-${key}`, open: open || null },
       h("summary", {}, h("span", { class: "sec-row" },
         h("span", { class: "row-lbl", text: title }), h("span", { class: "sum" }),
         h("span", { class: "chev", "aria-hidden": "true", html: ICON.right }))),
       h("div", { class: "sec-body" }, ...body));
-    d.addEventListener("toggle", () => { try { localStorage.setItem(`qwen.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
+    d.addEventListener("toggle", () => { try { localStorage.setItem(`frith.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
     return d;
   }
 
@@ -940,11 +940,11 @@
     renderDownloads();
   }
 
-  // ---------------------------------------------------------------- chat: Qwen's generate_image steps
+  // ---------------------------------------------------------------- chat: the model's generate_image steps
   window.renderImageStep = (st) => st.name === "queue_images" ? renderQueueStep(st)
     : st.name === "danbooru_prompt" ? renderPromptStep(st) : renderGenerateStep(st);
 
-  // ---------------------------------------------------------------- Qwen's image skill in chat
+  // ---------------------------------------------------------------- the model's image skill in chat
   // danbooru_prompt: the tags, ready to copy or to take to Image mode.
   function renderPromptStep(st) {
     if (st.running || st.ok === false || !st.prompt) return null;   // the plain step row says what's happening
@@ -966,7 +966,7 @@
   function usePrompt(prompt) {
     if (s) { s.prompt = prompt; save(); syncControls(); }
     else {
-      try { const l = JSON.parse(localStorage.getItem("qwen.image.v1")) || {}; l.prompt = prompt; localStorage.setItem("qwen.image.v1", JSON.stringify(l)); } catch {}
+      try { const l = JSON.parse(localStorage.getItem("frith.image.v1")) || {}; l.prompt = prompt; localStorage.setItem("frith.image.v1", JSON.stringify(l)); } catch {}
       const img = window.Api?.settings?.image;
       if (img && window.Api.setSettings) window.Api.setSettings({ image: { ...img, prompt } });
     }

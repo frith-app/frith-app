@@ -20,7 +20,7 @@ import urllib.request
 
 import tools
 
-UA = "qwen4-webui-connectors/1.0"
+UA = "frith-connectors/1.0"
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"
 SKILLS_SEARCH = "https://skills.sh/api/search"
 MARKETPLACES = [
@@ -28,7 +28,7 @@ MARKETPLACES = [
      "title": "Claude plugins (official directory)"},
     {"id": "anthropic-agent-skills", "repo": "anthropics/skills", "ref": "main", "title": "Anthropic skills"},
 ]
-GITHUB_TOKEN = os.environ.get("QWEN4_GITHUB_TOKEN") or ""
+GITHUB_TOKEN = (os.environ.get("FRITH_GITHUB_TOKEN") or os.environ.get("QWEN4_GITHUB_TOKEN")) or ""
 
 # Remote MCP servers people use most, each answered an MCP initialize on 2026-12-05.
 # auth: "none" works as is; "oauth" signs in from the window; "token" needs a key or token in a header.

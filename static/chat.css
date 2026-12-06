@@ -907,3 +907,15 @@
   .gal-tile:hover { transform: none; }
   .gal-tile:hover img, .body .md-play:hover img, .vcard-thumb:hover img { scale: none; }
 }
+
+/* an imported skill or command waiting for the OK (learning.js), and the note on an imported chat */
+.learn-skill .learn-text { font-family: var(--mono); font-variant-ligatures: none; font-size: var(--t-base); }
+.learn-desc { margin: 0; color: var(--ink-2); font: 400 var(--t-sm)/1.45 var(--font); overflow-wrap: anywhere; }
+.learn-more > summary { cursor: pointer; color: var(--accent-text); font: 500 var(--t-sm)/1.4 var(--font); min-height: 1.75rem; display: flex; align-items: center; }
+.learn-more[open] { display: flex; flex-direction: column; gap: var(--s2); }
+.learn-body {
+  max-height: 18rem; margin: 0; padding: var(--s3); overflow: auto; border-radius: var(--r-ctl);
+  background: var(--sunk); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--mono); font-size: var(--t-xs); line-height: 1.55; font-variant-ligatures: none;
+}
+.import-note { align-self: stretch; margin: 0 0 var(--s3); color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); text-align: center; }

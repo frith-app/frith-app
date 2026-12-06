@@ -62,11 +62,15 @@
     const r = await window.Api.approveProposal(p.id, text);
     drop(p.id);
     answered.set(p.id, { status: "approved", kind: p.kind });
+    // the reply's step line now says what was kept (app.js)
+    if (r?.chat) window.appShell?.proposalAnswered?.(r.chat, p.id);
     return r;
   }
   async function dismiss(p) {
-    try { await window.Api.dismissProposal(p.id); }
+    let r = null;
+    try { r = await window.Api.dismissProposal(p.id); }
     catch (e) { if (e.status !== 404) throw e; }   // already answered somewhere else
+    if (r?.chat) window.appShell?.proposalAnswered?.(r.chat, p.id);
     drop(p.id);
     answered.set(p.id, { status: "dismissed", kind: p.kind });
   }

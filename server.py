@@ -356,6 +356,39 @@ def public_proposal(p):
     return {k: v for k, v in p.items() if k != "owner"}
 
 
+def mark_proposal_step(owner, p, status):
+    """Writes the user's answer ("approved" | "dismissed") into the remember/forget step of the reply that
+    offered it, so its line says what was kept (the edited words, if the user changed them), in any version
+    of the chat. Returns the saved chat, or None if that step isn't there any more."""
+    if not p or not p.get("source_chat"):
+        return None
+    found = []
+
+    def walk(o):
+        if isinstance(o, list):
+            for x in o:
+                walk(x)
+        elif isinstance(o, dict):
+            for st in o.get("steps") if isinstance(o.get("steps"), list) else []:
+                if isinstance(st, dict) and isinstance(st.get("proposal"), dict) and st["proposal"].get("id") == p["id"]:
+                    st["decided"] = status
+                    if status == "approved" and p.get("text"):
+                        st["summary"] = p["text"]
+                    found.append(st)
+            for k, v in o.items():
+                if k != "steps" and isinstance(v, (list, dict)):
+                    walk(v)
+
+    def apply(doc):
+        walk(doc.get("messages"))
+        return bool(found)
+    try:
+        doc = STORE.update_chat(owner, p["source_chat"], apply)
+    except ValueError:   # the chat is too large to save again
+        return None
+    return doc if found else None
+
+
 # ---------------------------------------------------------------- prompt + model input
 def _clean(s, limit):
     return re.sub(r"\s+\n", "\n", str(s or "")).strip()[:limit]
@@ -1634,9 +1667,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = body if isinstance(body, dict) else {}
         if action == "dismiss":
+            p = STORE.get_proposal(owner, pid)
             if not STORE.dismiss_proposal(owner, pid):
                 return self._json(404, {"error": "That suggestion isn't waiting any more."})
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "chat": mark_proposal_step(owner, p, "dismissed")})
         text = body.get("text")
         if text is not None and not isinstance(text, str):
             return self._json(400, {"error": "The note must be text."})
@@ -1646,7 +1680,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": str(e)})
         except ValueError as e:
             return self._json(400, {"error": str(e)})
-        return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result})
+        return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result,
+                                "chat": mark_proposal_step(owner, p, "approved")})
 
     # -- static files
     def _static(self, path, url, admin_page=False):

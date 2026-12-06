@@ -142,7 +142,9 @@
   const refreshNext = new Set();
   window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
                       openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(),
-                      useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); } };
+                      useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
+                      proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
+                      chatTitle: (id) => list.find((c) => c.id === id)?.title };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -349,6 +351,38 @@
     d._loaded = true;
     adopt(d);
     return docs.get(id);
+  }
+
+  // The remember/forget steps (in any version of a chat) that offered proposal pid.
+  function proposalSteps(o, pid, out = []) {
+    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pid, out);
+    else if (o && typeof o === "object") {
+      for (const st of Array.isArray(o.steps) ? o.steps : []) if (st?.proposal?.id === pid) out.push(st);
+      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pid, out);
+    }
+    return out;
+  }
+
+  // A note under a reply was answered (learning.js): the server wrote the answer into the step that offered
+  // it (doc: the saved chat). If ours is the copy just before, make the same change here and carry on from
+  // the server's revision; otherwise take the server's copy.
+  function proposalAnswered(doc, pid) {
+    const local = doc && docs.get(doc.id);
+    const theirs = doc && proposalSteps(doc.messages, pid)[0];
+    if (!local?._loaded || !theirs) return;
+    if (local.rev === doc.rev - 1) {
+      for (const st of proposalSteps(local.messages, pid)) { st.decided = theirs.decided; st.summary = theirs.summary; }
+      local.rev = doc.rev;
+      if (local !== current) return;
+      current.messages.forEach((m, i) => {
+        if (m.role !== "assistant" || !proposalSteps([m], pid).length) return;
+        const w = [...els.messages.children].find((x) => x.dataset.id === m.id);
+        if (w?._parts) updateAssistant(w, m, i === current.messages.length - 1);
+      });
+    } else {
+      adopt(doc);
+      if (local === current) { renderThread(); followAll(current); updateBusy(); }
+    }
   }
 
   // Replaces our copy of a chat with the server's, keeping the same object (others hold references).
@@ -644,7 +678,7 @@
     } else p.thinking.innerHTML = "";
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision]));
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary]));
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
       p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
@@ -815,8 +849,10 @@
         ico = icon.memory;
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
         const what = st.summary || st.args?.text || "";
-        // queued for your OK (the card under the reply asks)
-        if (st.pending) verb[1] = st.name === "remember" ? "Asked you before remembering" : "Asked you before forgetting";
+        // queued for your OK (the card under the reply asks), then what you answered (the edited words, if changed)
+        if (st.pending) verb[1] = st.name === "remember"
+          ? { approved: "Remembered", dismissed: "Not saved" }[st.decided] || "Asked you before remembering"
+          : { approved: "Forgot", dismissed: "Kept" }[st.decided] || "Asked you before forgetting";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
       } else if (st.name === "search_chat") {
         ico = icon.search;

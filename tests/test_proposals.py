@@ -218,6 +218,28 @@ class Routes(Base):
         self.assertEqual(code, 400)
         self.assertIn("at most 300", out["error"])
 
+    def test_answer_is_written_into_the_step_that_offered_it(self):
+        _, ui = self.remember("Has a dog")
+        _, ui2 = self.remember("Has a cat")
+        step = lambda u: {"id": "t", "name": "remember", "args": {"text": u["proposal"]["text"]}, "ok": True,
+                          "summary": u["proposal"]["text"], "pending": True, "proposal": u["proposal"]}
+        # the second note's reply sits in an earlier version of an edited message (alts[].tail)
+        self.st.put_chat(ME, {"id": "chat1", "title": "Pets", "messages": [
+            {"id": "u1", "role": "user", "text": "now", "alts": [{"n": 1, "text": "before", "tail": [
+                {"id": "a0", "role": "assistant", "content": "ok", "steps": [step(ui2)]}]}]},
+            {"id": "a1", "role": "assistant", "content": "ok", "steps": [step(ui)]}]}, 0)
+        code, out = self.decide(ui["proposal"]["id"], "approve", {"text": "Has a dog called Rex"})
+        st = self.st.get_chat(ME, "chat1")["messages"][1]["steps"][0]
+        self.assertEqual((st["decided"], st["summary"]), ("approved", "Has a dog called Rex"))
+        self.assertEqual(out["chat"]["rev"], 2)
+        code, out = self.decide(ui2["proposal"]["id"], "dismiss")
+        st = self.st.get_chat(ME, "chat1")["messages"][0]["alts"][0]["tail"][0]["steps"][0]
+        self.assertEqual((st["decided"], st["summary"]), ("dismissed", "Has a cat"))
+        # a chat that's gone, or a step that isn't there: the answer still counts, nothing else changes
+        _, ui3 = self.remember("Has a fish", chat="gone")
+        code, out = self.decide(ui3["proposal"]["id"], "approve")
+        self.assertEqual((code, out["chat"]), (200, None))
+
     def test_proposal_carries_source_title(self):
         self.st.put_chat(ME, {"id": "chat1", "title": "Dogs", "messages": []}, 0)
         self.remember("Has a dog")

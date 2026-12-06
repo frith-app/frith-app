@@ -16,6 +16,7 @@ import queue
 import secrets
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -512,6 +513,15 @@ def make_handler(state):
 class SetupServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self):
+        # HTTPServer.server_bind() calls socket.getfqdn() (reverse DNS) only to fill in
+        # server_name, which we never use. On Macs with slow/broken DNS (and GitHub's macOS
+        # runners) that lookup blocked startup for 30 s+.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
 
 def start_server(listen="127.0.0.1", port=8099, state=None):

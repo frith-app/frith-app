@@ -378,11 +378,10 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 .code-where-pill { max-width: min(60%, 16rem); }
 .code-where-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
 .code-agent-pill { max-width: min(50%, 14rem); }
-/* Full access and Unfiltered speak in the signal colour */
-#view-code .code-mode-pill.spicy, #view-code .code-unf.spicy { background: var(--signal-soft); color: var(--signal-text); }
+/* Full access speaks in the signal colour */
+#view-code .code-mode-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
 #view-code .code-mode-pill.spicy .ico, #view-code .code-mode-pill.spicy .menu-chev { color: var(--signal-text); }
-#view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"],
-#view-code .code-unf.spicy:hover { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
+#view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
 
 /* ======================================================================== phones */
 @media (max-width: 860px) {

@@ -500,6 +500,53 @@ class SaveAsSkill(Base):
         self.assertEqual(k["description"], long)
 
 
+class GithubAccount(Base):
+    def put_github(self, owner, secret):
+        self.c._save_server(owner, {"id": "github", "title": "GitHub", "url": "https://api.githubcopilot.com/mcp/",
+                                    "status": "ok", "enabled": True}, secret)
+
+    def test_no_github_connection_lists_nothing(self):
+        self.assertIsNone(self.c.github_token("u@x"))
+        self.assertEqual(self.c.github_repos("u@x"), {"connected": False, "repos": []})
+
+    def test_token_comes_from_the_saved_header_and_is_per_account(self):
+        self.put_github("u@x", {"headers": {"Authorization": "Bearer ghp_abc"}})
+        self.assertEqual(self.c.github_token("u@x"), "ghp_abc")
+        self.assertIsNone(self.c.github_token("other@x"))
+
+    def test_other_servers_are_not_mistaken_for_github(self):
+        self.c._save_server("u@x", {"id": "fake", "title": "Fake", "url": self.url, "status": "ok"},
+                            {"headers": {"Authorization": "Bearer nope"}})
+        self.assertIsNone(self.c.github_token("u@x"))
+
+    def test_repos_are_listed_filtered_and_skip_archived(self):
+        self.put_github("u@x", {"headers": {"Authorization": "Bearer ghp_abc"}})
+        rows = [{"full_name": "me/app", "private": True, "description": "My app", "language": "Go", "pushed_at": "2026-12-01T00:00:00Z"},
+                {"full_name": "org/old", "archived": True},
+                {"full_name": "org/tool", "description": "A CLI"}]
+        seen = {}
+        def fake(url, **kw):
+            seen.update(url=url, headers=kw.get("headers"))
+            return rows
+        with mock.patch.object(connectors.directory, "_json", fake):
+            out = self.c.github_repos("u@x")
+            only = self.c.github_repos("u@x", "cli")
+        self.assertEqual([r["name"] for r in out["repos"]], ["me/app", "org/tool"])
+        self.assertTrue(out["repos"][0]["private"])
+        self.assertEqual([r["name"] for r in only["repos"]], ["org/tool"])
+        self.assertEqual(seen["headers"], {"Authorization": "Bearer ghp_abc"})
+        self.assertNotIn("ghp_abc", json.dumps(out))
+
+    def test_a_rejected_token_says_how_to_fix_it(self):
+        self.put_github("u@x", {"headers": {"Authorization": "Bearer bad"}})
+        def boom(url, **kw):
+            raise connectors.directory.DirectoryError("api.github.com returned 401")
+        with mock.patch.object(connectors.directory, "_json", boom):
+            with self.assertRaises(connectors.ConnectorError) as cm:
+                self.c.github_repos("u@x")
+        self.assertIn("Replace", str(cm.exception))
+
+
 class Helpers(unittest.TestCase):
     def test_frontmatter(self):
         f, body = connectors.frontmatter("---\nname: x\ndescription: >\n  long\n  text\n---\nBody")

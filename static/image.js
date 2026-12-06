@@ -755,7 +755,7 @@
         iconBtn(ICON.x, "Close", () => closeViewer(), "lb-btn lb-close")),
       h("aside", { class: "lb-info", "aria-label": "Image details" },
         h("p", { class: "lb-prompt", text: it.prompt }),
-        unfiltered ? h("p", { class: "lb-flags" }, h("span", { class: "tag signal", text: "Explicit filter off" })) : null,
+        unfiltered ? h("p", { class: "lb-flags" }, h("span", { class: "tag", text: "Explicit filter off" })) : null,
         it.negative ? h("div", { class: "lb-block" }, h("p", { class: "label", text: "Negative prompt" }), h("p", { class: "lb-neg", text: it.negative })) : null,
         h("dl", { class: "lb-params" }, rows.filter((r) => r[1] !== "" && r[1] != null).map(([k, v]) => h("div", { class: "lb-param" }, h("dt", { text: k }), h("dd", { text: String(v) })))),
         h("div", { class: "lb-block" }, h("p", { class: "label", text: (it.loras || []).length > 1 ? "LoRAs" : "LoRA" }),
@@ -804,7 +804,7 @@
     save(); buildCreate(); go("create");
   }
   async function del(it) {
-    if (!confirm("Delete this image? This can't be undone.")) return;
+    if (!await Dialog.confirm("Delete this image? This can't be undone.", { ok: "Delete", danger: true })) return;
     try {
       await api("DELETE", `/api/image/gallery/${encodeURIComponent(it.id)}`);
       const i = gallery.items.findIndex((x) => x.id === it.id);
@@ -868,7 +868,7 @@
           } }, inUse ? "In use" : "Use")
             : h("span", { class: "for-other", text: `For ${forLabel}` }),
           iconBtn(ICON.trash, `Remove ${l.title}`, async () => {
-            if (!confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`)) return;
+            if (!await Dialog.confirm(`Remove the LoRA “${l.title}” from your list? You can add it again later.`, { ok: "Remove", danger: true })) return;
             try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
             catch (e) { toast(e.message, { error: true }); }
           }))));

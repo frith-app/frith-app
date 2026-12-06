@@ -751,7 +751,7 @@
             const delBtn = el("button", "btn-danger small", "Delete");
             delBtn.type = "button";
             delBtn.addEventListener("click", async () => {
-              if (!confirm(`Delete account ${u.email}? Their sign-in access and sessions will be removed immediately.`)) return;
+              if (!await Dialog.confirm(`Delete account ${u.email}? Their sign-in access and sessions will be removed immediately.`, { ok: "Delete", danger: true })) return;
               delBtn.disabled = true;
               try {
                 await authReq("DELETE", `users/${encodeURIComponent(u.id)}`);

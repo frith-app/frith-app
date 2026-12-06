@@ -125,12 +125,6 @@
 
 /* ----------------------------------------------------------- profiles */
 #view-settings .profile-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
-/* the Unfiltered profile: signal orange when picked, a small signal mark always */
-#view-settings .profile-tabs label.spicy span { display: flex; align-items: center; gap: .4rem; }
-#view-settings .profile-tabs label.spicy span::before {
-  content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: var(--signal); flex: none;
-}
-#view-settings .profile-tabs label.spicy input:checked + span { background: var(--signal-soft); color: var(--signal-text); box-shadow: none; }
 
 /* the editor for the picked profile continues in the tile itself: no box, groups split by hairlines */
 #view-settings .profile-editor {

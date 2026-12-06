@@ -24,8 +24,8 @@ API (JSON, per account):
   PUT    /api/connectors/servers/<id>             {enabled?, policy?: {tool: auto|ask|off}, headers?, title?}
   DELETE /api/connectors/servers/<id>
   POST   /api/connectors/servers/<id>/refresh     reconnect, list tools and prompts again
-  POST   /api/connectors/servers/<id>/auth        {"url": authorize address} for a sign-in window
-  GET    /api/connectors/oauth/callback           the sign-in window comes back here
+  POST   /api/connectors/servers/<id>/auth        {"url": authorize address}; the page navigates there (no popup)
+  GET    /api/connectors/oauth/callback           the provider comes back here; /oauth-done.html returns to the app
   POST   /api/connectors/skills                   {source, skill} | {url} | {content, distilled?: {chat_id}}
   PUT    /api/connectors/skills/<id>              {enabled}
   DELETE /api/connectors/skills/<id>
@@ -372,6 +372,48 @@ class Connectors:
 
     def can_private(self, email):
         return self.is_admin(email) or self._listed(email, "connectors_local_users")
+
+    # ------------------------------------------------------------ GitHub (the connected account)
+    def github_token(self, owner):
+        """The access token of this account's GitHub connector (the personal access token they
+        entered in the app, or an OAuth token), or None when GitHub isn't connected."""
+        for doc in self._servers(owner):
+            if (urllib.parse.urlsplit(doc.get("url") or "").hostname or "") != "api.githubcopilot.com":
+                continue
+            _, secret = self._server(owner, doc["id"], with_secret=True)
+            secret = secret or {}
+            auth = (secret.get("headers") or {}).get("Authorization") or ""
+            tok = re.sub(r"^\s*(?:bearer|token)\s+", "", auth, flags=re.I).strip()
+            tok = tok or (((secret.get("oauth") or {}).get("tokens") or {}).get("access_token") or "")
+            if tok:
+                return tok
+        return None
+
+    def github_repos(self, owner, query=""):
+        """Repositories the connected GitHub account can open, most recently pushed first."""
+        tok = self.github_token(owner)
+        if not tok:
+            return {"connected": False, "repos": []}
+        try:
+            rows = directory._json(
+                "https://api.github.com/user/repos?per_page=100&sort=pushed"
+                "&affiliation=owner,collaborator,organization_member",
+                accept="application/vnd.github+json", headers={"Authorization": f"Bearer {tok}"})
+        except directory.DirectoryError as e:
+            if "401" in str(e):
+                raise ConnectorError("GitHub didn't accept the saved token. Replace it under Connectors → GitHub.")
+            raise ConnectorError(f"Couldn't list your GitHub repositories: {e}.")
+        q = (query or "").strip().lower()
+        out = []
+        for r in rows if isinstance(rows, list) else []:
+            name = str(r.get("full_name") or "")
+            if not name or r.get("archived") or r.get("disabled"):
+                continue
+            if q and q not in name.lower() and q not in str(r.get("description") or "").lower():
+                continue
+            out.append({"name": name, "private": bool(r.get("private")), "description": str(r.get("description") or "")[:200],
+                        "language": r.get("language") or "", "pushed_at": r.get("pushed_at") or "", "fork": bool(r.get("fork"))})
+        return {"connected": True, "repos": out}
 
     # ------------------------------------------------------------ rows
     def _servers(self, owner):
@@ -1414,6 +1456,12 @@ class Connectors:
             h.send_header("Cache-Control", "no-store")
             h.end_headers()
             return True
+        if method == "GET" and path == "/api/connectors/github/repos":
+            try:
+                h._json(200, self.github_repos(owner, q("q")))
+            except ConnectorError as e:
+                h._json(502, {"error": str(e)})
+            return True
         if method == "GET" and path == "/api/connectors/directory/mcp":
             stdio = self.can_stdio(email)
             featured = directory.featured_mcp(q("q"))
@@ -1544,7 +1592,7 @@ def public_origin(h, cfg):
         return str(cfg["public_url"]).rstrip("/")
     host = (h.headers.get("X-Forwarded-Host") or h.headers.get("Host") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?|\[[0-9a-fA-F:]+\](:\d+)?", host):
-        raise ConnectorError("Can't tell this app's address for the sign-in window.")
+        raise ConnectorError("Can't tell this app's address for the sign-in.")
     proto = (h.headers.get("X-Forwarded-Proto") or "").lower()
     if not proto:
         visitor = h.headers.get("Cf-Visitor") or ""

@@ -327,6 +327,22 @@ class GitHubRepos(Base):
         self.assertEqual(registered, [dest])
         self.assertNotIn("octo/hello", codemode._clones)
 
+    def test_clone_with_the_connected_token_keeps_it_out_of_argv_and_config(self):
+        envs, cmds = [], []
+        def run(cmd, **kw):
+            cmds.append(cmd); envs.append(kw.get("env") or {})
+            if cmd[:2] == ["git", "clone"]:
+                os.makedirs(os.path.join(cmd[-1], ".git"))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        registered = []
+        job = codemode.add_repo("octo/private", run=run, register=registered.append, token="ghp_secret")
+        self.assertTrue(wait(lambda: registered))
+        self.assertEqual(cmds[0][:2], ["git", "clone"])
+        self.assertNotIn("ghp_secret", " ".join(cmds[0]))
+        self.assertEqual(envs[0]["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraheader")
+        self.assertIn("Authorization: Basic ", envs[0]["GIT_CONFIG_VALUE_0"])
+        self.assertNotIn("token", {k for j in [job] for k in j})
+
     def test_failed_clone_reports_and_cleans_up(self):
         fake, _ = self.fake_git(fail=True)
         job = codemode.add_repo("octo/missing", run=fake, register=lambda p: None)

@@ -547,7 +547,7 @@
 .versions .vmodel { margin-left: var(--s1); color: var(--ink-2); font-size: var(--t-sm); max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .actions .stat { margin-left: var(--s2); font-weight: 400; font-variant-numeric: tabular-nums; }
 :root:not([data-details="on"]) .actions .speed { display: none; }
-.actions .tag { margin-left: var(--s2); background: var(--signal-soft); color: var(--signal-text); }
+.actions .tag { margin-left: var(--s2); }
 /* desktop: the tools show on hover (always on the last reply); what they report stays visible */
 @media (hover: hover) and (pointer: fine) {
   .msg .actions > button { opacity: 0; }
@@ -664,14 +664,10 @@
 .pill.toggle[aria-pressed="false"]:hover { color: var(--ink); }
 .toggle .knob { flex: none; width: .5rem; height: .5rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
 .toggle[aria-pressed="true"] .knob { background: currentColor; }
-/* profile: Unfiltered is the signal colour; a chat's profile is fixed once it has messages */
+/* profile: a chat's profile is fixed once it has messages */
 .profile-pill .ico { color: var(--muted); }
-.profile-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
-.profile-pill.spicy:hover, .profile-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
-.profile-pill.spicy .ico, .profile-pill.spicy .menu-chev { color: var(--signal-text); }
 .profile-pill.locked { cursor: default; }
-.profile-pill.locked:not(.spicy):hover { background: var(--fill-1); color: var(--ink-2); }
-.profile-pill.locked.spicy:hover { background: var(--signal-soft); }
+.profile-pill.locked:hover { background: var(--fill-1); color: var(--ink-2); }
 
 /* send: the primary action, the inverse of the tile; stop while a reply is being written */
 .send {

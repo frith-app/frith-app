@@ -1,4 +1,5 @@
-// The sign-in window lands here: tell the page that opened it, then close (or offer a way back).
+// The provider's sign-in lands here (via the server's callback). Everything happens in the one window:
+// show how it went for a moment, then go straight back to the Connectors panel in the app.
 (() => {
   "use strict";
   const q = new URLSearchParams(location.search);
@@ -8,19 +9,10 @@
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch {}
   document.getElementById("title").textContent = ok ? "Connected" : "Connection failed";
-  document.getElementById("text").textContent = ok ? "You can close this window and go back to your chat." : error;
+  document.getElementById("text").textContent = ok ? "Taking you back to Frith…" : error;
   const back = document.getElementById("back");
-  let told = false;
-  try {
-    if (window.opener && window.opener.location.origin === location.origin) {
-      window.opener.postMessage({ type: "frith-connector-auth", id, ok, error }, location.origin);
-      told = true;
-    }
-  } catch {}
-  // a popup closes itself; a sign-in that happened in this window (no popups) needs the way back
-  if (told) {
-    const wait = ok ? 700 : 4000;
-    setTimeout(() => window.close(), wait);
-    setTimeout(() => { back.hidden = false; }, wait + 600);   // still open: the browser wouldn't close it
-  } else back.hidden = false;
+  const dest = "/?" + new URLSearchParams({ cx_auth: ok ? "ok" : "error", cx_id: id, ...(error ? { cx_error: error } : {}) }) + "#connectors";
+  back.href = dest;
+  setTimeout(() => location.replace(dest), ok ? 600 : 3500);
+  setTimeout(() => { back.hidden = false; }, ok ? 1500 : 0);   // the way back, if the redirect is slow or blocked
 })();

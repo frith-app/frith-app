@@ -71,7 +71,7 @@
                  ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
   const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
-  const ADD_REPO = "__add_repo__";
+  const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
   // a folder on the Mac, shortened the way a terminal would show it
@@ -106,7 +106,7 @@
     els.headEnded = h("span", { class: "tag code-session-ended", text: "Ended", hidden: true });
     els.headMode = h("span", { class: "tag code-session-mode" });
     els.headAgent = h("span", { class: "tag code-session-agent", hidden: true });
-    els.headUnf = h("span", { class: "tag signal code-session-unf", text: "Unfiltered", hidden: true });
+    els.headUnf = h("span", { class: "tag code-session-unf", text: "Unfiltered", hidden: true });
     // the sandbox: "Protected" or "Not protected"; pressing it says what that means, in one line
     els.headProt = h("button", { type: "button", class: "tag code-session-prot", hidden: true, "aria-expanded": "false" });
     els.headProtWhy = h("p", { class: "code-session-why", hidden: true, id: "code-prot-why" });
@@ -141,6 +141,7 @@
       value: "",
       onSelect: (v) => {
         if (v === ADD_REPO) { addRepo(); return; }
+        if (v === ADD_FOLDER) { addFolder(); return; }
         st.project = v; localStorage.setItem("code.project", st.project); paintWhere();
       },
     });
@@ -227,7 +228,7 @@
   async function refreshStatus() {
     try {
       const s = await api("GET", "/api/code/status");
-      st.up = s.up; st.projects = s.projects; st.cloning = s.cloning || [];
+      st.up = s.up; st.host = s.host; st.projects = s.projects; st.cloning = s.cloning || [];
       st.people = s.people || []; st.me = s.me || null;
       st.maxMode = s.max_mode || "full";
       st.agents = s.agents || [];
@@ -272,6 +273,8 @@
       h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
   }
 
+  // Frith Desktop's script is added after this one: once it has loaded, the menu can offer "Add local folder…"
+  addEventListener("load", () => { if (window.FrithDesktop?.pickFolder && els.whereMenu) paintWhere(); });
   const projectOf = (path) => st.projects.find((p) => p.path === path);
   const repoLabel = (p) => p ? (p.self ? `${p.name} (this app)` : (p.repo || p.name)) : "";
   function paintGroup() {
@@ -290,7 +293,10 @@
     const opts = st.projects.length
       ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), desc: tidyPath(p.path), title: p.path }))
       : [{ value: "", label: "No repository", disabled: true }];
-    if (!st.sid) opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
+    if (!st.sid) {
+      opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
+      if (window.FrithDesktop?.pickFolder) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
+    }
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
     els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
@@ -351,7 +357,6 @@
     els.effortPill.hidden = !!caps && !caps.options?.effort;
     els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
-    els.unf.classList.toggle("spicy", !!p.unfiltered);
     paintHead(); paintRowEnd();
   }
   async function setPrefs(patch) {
@@ -367,13 +372,112 @@
   }
 
   // ---------------------------------------------------------------- GitHub repos
+  const REPO_RE = /^(?:https?:\/\/(?:www\.)?github\.com\/)?[\w.-]+\/[\w.-]+/i;
+  // The repo picker: the repositories of the connected GitHub account, searchable, with a typed
+  // owner/name (or github.com link) as the way in for anything else. Resolves to the repo or null.
+  function pickRepo() {
+    return new Promise((resolve) => {
+      const have = new Set(st.projects.filter((p) => p.container).map((p) => (p.repo || "").toLowerCase()));
+      const d = h("dialog", { class: "dlg dlg-pick", "aria-label": "Add GitHub repo" });
+      const search = h("input", { type: "text", placeholder: "Search your repositories, or enter owner/name", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Search repositories" });
+      const list = h("ul", { class: "dlg-list", role: "listbox", "aria-label": "Repositories" });
+      const note = h("p", { class: "dlg-msg dlg-note" });
+      const cancel = h("button", { type: "button", class: "btn-quiet", text: "Cancel" });
+      const connect = h("button", { type: "button", class: "btn", text: "Connect GitHub", hidden: true });
+      d.append(h("form", { class: "dlg-card", method: "dialog" },
+        h("h2", { class: "dlg-title", text: "Add GitHub repo" }),
+        h("p", { class: "dlg-msg", text: "Cloned into a temporary container, not into your local folders." }),
+        h("label", { class: "field" }, search), note, list,
+        h("div", { class: "btn-row dlg-acts" }, connect, cancel)));
+      let repos = [], done = false;
+      const finish = (v) => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
+      const rel = (iso) => { const t = Date.parse(iso); if (!t) return ""; const days = Math.floor((Date.now() - t) / 864e5);
+        return days < 1 ? "today" : days < 31 ? `${days}d ago` : days < 365 ? `${Math.floor(days / 30)}mo ago` : `${Math.floor(days / 365)}y ago`; };
+      function paint() {
+        const q = search.value.trim().toLowerCase();
+        const rows = repos.filter((r) => !q || r.name.toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
+        const items = rows.map((r) => {
+          const added = have.has(r.name.toLowerCase());
+          const li = h("li", { role: "option", class: "dlg-item" + (added ? " off" : ""), "aria-disabled": String(added), tabindex: added ? "-1" : "0" },
+            h("span", { class: "dlg-item-main" },
+              h("span", { class: "dlg-item-name", text: r.name }),
+              r.private ? h("span", { class: "tag", text: "Private" }) : null,
+              added ? h("span", { class: "tag", text: "Added" }) : null),
+            h("span", { class: "dlg-item-meta", text: [r.description, r.language, rel(r.pushed_at)].filter(Boolean).join(" · ") }));
+          if (!added) { const pick = () => finish(r.name); li.onclick = pick; li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } }; }
+          return li;
+        });
+        const typed = search.value.trim();
+        if (typed && REPO_RE.test(typed) && !rows.some((r) => r.name.toLowerCase() === typed.toLowerCase())) {
+          const li = h("li", { role: "option", class: "dlg-item", tabindex: "0" },
+            h("span", { class: "dlg-item-main" }, h("span", { class: "dlg-item-name", text: `Clone ${typed}` })),
+            h("span", { class: "dlg-item-meta", text: "Not in your list: a public repository, or one you type in full" }));
+          const pick = () => finish(typed); li.onclick = pick; li.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); pick(); } };
+          items.push(li);
+        }
+        list.replaceChildren(...items);
+        list.hidden = !items.length;
+      }
+      search.addEventListener("input", paint);
+      search.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); list.querySelector('.dlg-item:not(.off)')?.click(); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); list.querySelector('.dlg-item:not(.off)')?.focus(); }
+      });
+      list.addEventListener("keydown", (e) => {
+        const cur = document.activeElement.closest?.(".dlg-item"); if (!cur) return;
+        const next = e.key === "ArrowDown" ? cur.nextElementSibling : e.key === "ArrowUp" ? cur.previousElementSibling : null;
+        if (e.key === "ArrowUp" && !next) { e.preventDefault(); search.focus(); }
+        else if (next) { e.preventDefault(); next.focus(); }
+      });
+      cancel.onclick = () => finish(null);
+      connect.onclick = () => { finish(null); window.Connectors?.open("apps"); };
+      d.addEventListener("cancel", (e) => { e.preventDefault(); finish(null); });
+      d.addEventListener("mousedown", (e) => { if (e.target === d) finish(null); });
+      document.body.append(d); d.showModal(); search.focus();
+      note.textContent = "Loading your repositories…";
+      api("GET", "/api/connectors/github/repos").then((r) => {
+        if (done) return;
+        repos = r.repos || [];
+        if (!r.connected) { note.textContent = "Connect GitHub to pick from your repositories. You can still enter owner/name above."; connect.hidden = false; }
+        else note.textContent = repos.length ? "" : "No repositories found on this GitHub account.";
+        paint();
+      }).catch((e) => { if (!done) { note.textContent = e.message; paint(); } });
+    });
+  }
+
   async function addRepo() {
-    const repo = prompt("GitHub repository (owner/name or github.com URL). Cloned into a temporary container, not into your local folders.");
-    if (!repo || !repo.trim()) return;
+    const repo = await pickRepo();
+    if (!repo) return;
     try {
-      const r = await api("POST", "/api/code/repos", { repo: repo.trim() });
+      const r = await api("POST", "/api/code/repos", { repo });
       toast(`Cloning ${r.repo}…`);
       watchClones(r.repo);
+    } catch (e) { toast(e.message, { error: true }); }
+  }
+
+  // Frith Desktop only: choose a folder on this computer for Code mode to work in.
+  async function addFolder() {
+    let pick;
+    try { pick = await window.FrithDesktop.pickFolder(); }
+    catch (e) { toast(e.message, { error: true }); return; }
+    if (!pick) return;
+    const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
+    if (!pick.loopback && st.host && pick.hostname && host(st.host) !== host(pick.hostname)) {
+      const ok = await Dialog.confirm(`Code mode runs on ${st.host}, not on this computer, so it can't open ${pick.path} unless that folder exists there too. Add it anyway?`,
+        { title: "Folder is on this computer", ok: "Add anyway" });
+      if (!ok) return;
+    }
+    const cur = st.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
+    if (cur.includes(pick.path)) { st.project = pick.path; localStorage.setItem("code.project", pick.path); paintWhere(); toast("That folder is already added."); return; }
+    try {
+      const r = await api("PUT", "/api/code/projects", { projects: [...cur, pick.path] });
+      const s = await api("GET", "/api/code/status");
+      st.projects = s.projects; st.cloning = s.cloning || [];
+      const added = (r.projects || []).find((p) => !cur.includes(p)) || pick.path;
+      const p = st.projects.find((x) => x.path === added) || st.projects.find((x) => x.path === pick.path);
+      if (p) { st.project = p.path; localStorage.setItem("code.project", p.path); }
+      paintWhere(); paintSessions();
+      toast(`${p ? repoLabel(p) : "Folder"} is added.`);
     } catch (e) { toast(e.message, { error: true }); }
   }
   async function watchClones(want) {
@@ -603,7 +707,7 @@
     return row;
   }
   async function deleteSession(s) {
-    if (!confirm(`Delete “${s.title || "New session"}”? Its session history will be deleted. Modified files remain unchanged.`)) return;
+    if (!await Dialog.confirm(`Delete “${s.title || "New session"}”? Its session history will be deleted. Modified files remain unchanged.`, { ok: "Delete", danger: true })) return;
     try {
       await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
       st.list = st.list.filter((x) => x.id !== s.id);

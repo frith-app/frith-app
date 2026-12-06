@@ -2075,7 +2075,7 @@ if __name__ == "__main__":
     if err:
         sys.exit(err)
     recover_jobs()
-    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY)
+    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token)
     imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {
         "count": len(jobs), "source": source, "size": f"{jobs[0].params.get('width')}×{jobs[0].params.get('height')}",

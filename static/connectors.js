@@ -250,7 +250,7 @@
         row.append(glyph(ICON.box), rowText(p.name, [p.skills.length && `${p.skills.length} skill${p.skills.length === 1 ? "" : "s"} and commands`,
           p.servers.length && `${p.servers.length} app${p.servers.length === 1 ? "" : "s"}`].filter(Boolean).join(" · ") || "Installed"));
         const rm = button("btn-quiet small", "Remove", async () => {
-          if (!confirm(`Remove the ${p.name} plugin and everything it added?`)) return;
+          if (!await Dialog.confirm(`Remove the ${p.name} plugin and everything it added?`, { ok: "Remove", danger: true })) return;
           await req("DELETE", `/api/connectors/plugins/${encodeURIComponent(p.id)}`);
           await load(); toast(`Removed ${p.name}.`);
         });
@@ -306,7 +306,7 @@
     const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`);
     rm.dataset.fk = `rmk-${k.id}`;
     rm.onclick = async () => {
-      if (!confirm(`Remove ${k.name}?`)) return;
+      if (!await Dialog.confirm(`Remove ${k.name}?`, { ok: "Remove", danger: true })) return;
       try { await req("DELETE", `/api/connectors/skills/${k.id}`); await load(); } catch (e) { toast(e.message, { error: true }); }
     };
     row.append(rm);
@@ -448,7 +448,7 @@
 
     const danger = section("Remove", null, el("p", "cx-hint", `Frith stops using ${s.title} and its sign-in is deleted.`));
     const rm = button("btn-danger", `Remove ${s.title}`, async () => {
-      if (!confirm(`Remove ${s.title}? Its sign-in is deleted too.`)) return;
+      if (!await Dialog.confirm(`Remove ${s.title}? Its sign-in is deleted too.`, { ok: "Remove", danger: true })) return;
       await req("DELETE", `/api/connectors/servers/${s.id}`); detailId = null; await load(); toast(`Removed ${s.title}.`);
       setTab("yours");
     });
@@ -580,31 +580,28 @@
     return f;
   }
 
-  // ------------------------------------------------------------ OAuth sign-in window
-  let popup = null, popupTimer = 0;
+  // ------------------------------------------------------------ OAuth sign-in
+  // No popup window: the provider's own consent page replaces this one (it can't be typed into from
+  // here), and /oauth-done.html brings the person straight back to the Connectors panel.
   async function signIn(id) {
-    // Opened right away (before the request) so popup blockers see the click.
-    popup = window.open("", "frith-connector-signin", "popup,width=520,height=720");
-    try {
-      const { url } = await req("POST", `/api/connectors/servers/${id}/auth`, {});
-      if (popup && !popup.closed) popup.location.href = url;
-      else location.href = url;   // no popups (e.g. some installed apps): sign in here, come back after
-      clearInterval(popupTimer);
-      popupTimer = setInterval(() => { if (!popup || popup.closed) { clearInterval(popupTimer); load(); } }, 800);
-    } catch (e) {
-      popup?.close();
-      throw e;
-    }
+    const { url } = await req("POST", `/api/connectors/servers/${id}/auth`, {});
+    try { sessionStorage.setItem("frith.cx.auth", id); } catch {}
+    location.assign(url);
   }
-  addEventListener("message", (e) => {
-    if (e.origin !== location.origin || e.data?.type !== "frith-connector-auth") return;
+  // back from a sign-in that happened in this window: say how it went
+  function finishReturn() {
+    const q = new URLSearchParams(location.search);
+    if (!q.has("cx_auth")) return;
+    const ok = q.get("cx_auth") === "ok", error = q.get("cx_error") || "", id = q.get("cx_id") || "";
+    history.replaceState(null, "", location.pathname + location.hash);
     load().then(() => {
-      const s = serverById(e.data.id);
-      if (e.data.ok) toast(`${s?.title || "The app"} is connected.`);
-      else toast(e.data.error || "The sign-in didn't finish.", { error: true, ms: 7000 });
-      if (dlg?.open) { if (detailId && detailId === e.data.id) renderDetail(); else setTab("yours"); }
+      const s = serverById(id);
+      if (ok) toast(`${s?.title || "The app"} is connected.`);
+      else toast(error || "The sign-in didn't finish.", { error: true, ms: 7000 });
+      if (dlg?.open) { if (detailId && detailId === id) renderDetail(); else setTab("yours"); }
     });
-  });
+  }
+  setTimeout(finishReturn, 0);
 
   // ------------------------------------------------------------ Apps directory
   let appsQuery = "";
@@ -678,7 +675,7 @@
     await load();
     if (b) { b.textContent = "Added"; b.className = "btn-quiet small"; }
     if (s.status === "needs_auth" && s.auth === "oauth") {
-      toast(`Sign in to ${s.title} in the window that opens.`);
+      toast(`Taking you to ${s.title} to sign in…`);
       await signIn(s.id);
     } else if (s.status === "ok") toast(`${s.title} is connected: ${s.tools.length} tools.`);
     else toast(`${s.title}: ${s.error || "couldn't connect"}`, { error: true, ms: 7000 });
@@ -830,7 +827,7 @@
         } catch (err) { formError(f, err.message || "Request failed. Try again."); }
         finally { go.disabled = false; }
       };
-      out.push(customSection("Remote MCP server", "URL of a remote MCP server (Streamable HTTP or SSE). Servers using OAuth will open a sign-in window.", f));
+      out.push(customSection("Remote MCP server", "URL of a remote MCP server (Streamable HTTP or SSE). Servers that use OAuth take you to their sign-in page, then bring you back here.", f));
     }
     // a skill
     {
@@ -1149,8 +1146,8 @@
     sk.dlg = d;
   }
 
-  function closeDraft() {
-    if (sk.dirty && !confirm("Discard this draft? It hasn't been saved.")) return;
+  async function closeDraft() {
+    if (sk.dirty && !await Dialog.confirm("Discard this draft? It hasn't been saved.", { ok: "Discard", danger: true })) return;
     sk.dirty = false;
     sk.dlg.close();
   }

@@ -195,7 +195,8 @@ class ModeAtStart(Base):
     def test_refuses_an_agent_that_wont_ask(self):
         with self.assertRaises(RuntimeError):
             self.hub.open_new(self.P, owner="u1")
-        self.assertEqual(self.pool.count(), 0)
+        # the slot is freed when the stopped process exits, a moment after open_new raises
+        self.assertTrue(wait_for(lambda: self.pool.count() == 0))
         self.assertEqual(self.agent.list(self.P), [])
 
 

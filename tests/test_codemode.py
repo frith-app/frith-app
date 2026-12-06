@@ -236,6 +236,56 @@ class Plugins(Base):
         self.assertEqual(h.status, 404)
 
 
+class AgentPicker(Base):
+    """Which agents are on (webui.json code_agents), who may pick which, and a session on an ACP agent."""
+
+    def configure(self, **agents_cfg):
+        import api_keys
+        import sys as _sys
+        self._keys, api_keys.PATH = api_keys.PATH, os.path.join(self.root, "api-keys.json")
+        fake = {"id": "fake-acp", "label": "Fake", "description": "A test agent.", "verified": True,
+                "command": _sys.executable, "args": ["-I", os.path.join(os.path.dirname(__file__), "fixtures", "fake_acp_agent.py")],
+                "env": {"FAKE_KEY": "{api_key}"}}
+        codemode.configure({"code_users": ["me@x.com", "dev@x.com"], "admins": ["boss@x.com"],
+                            "code_daemon": "http://127.0.0.1:9", "code_home": self.code_home, "code_service": None,
+                            "require_access": True, "code_agents_dir": os.path.join(self.root, "agents"),
+                            "code_agents": dict({"definitions": [fake]}, **agents_cfg)}, self.store, home=self.home)
+
+    def tearDown(self):
+        import api_keys
+        if hasattr(self, "_keys"):
+            api_keys.PATH = self._keys
+        super().tearDown()
+
+    def test_nothing_configured_keeps_qwen_only(self):
+        self.assertEqual(codemode.enabled_agents()[1], ["qwen"])
+        self.assertEqual(list(codemode.hub().agents), ["qwen"])
+
+    def test_unverified_stays_off(self):
+        self.configure(enabled=["qwen", "opencode"])
+        self.assertEqual(codemode.enabled_agents()[1], ["qwen"])
+        self.configure(enabled=["qwen", "opencode"], allow_unverified=True)
+        self.assertEqual(codemode.enabled_agents()[1], ["qwen", "opencode"])
+
+    def test_default_and_access(self):
+        self.configure(enabled=["qwen", "fake-acp"], default="fake-acp",
+                       access={"*": ["qwen"], "me@x.com": ["qwen", "fake-acp"]})
+        self.assertEqual(codemode.agents_for("me@x.com", False), ["fake-acp", "qwen"])
+        self.assertEqual(codemode.agents_for("dev@x.com", False), ["qwen"])
+        self.assertEqual(codemode.agents_for("boss@x.com", True), ["fake-acp", "qwen"])
+        p = os.path.join(self.home, "Qwen Code")
+        _, h = run("POST", "/api/code/sessions", body={"project": p, "agent": "fake-acp"}, email="dev@x.com")
+        self.assertEqual(h.status, 400)
+        self.assertIn("isn't available for your account", h.body["error"])
+        _, h = run("POST", "/api/code/sessions", body={"project": p}, email="me@x.com")    # the default
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(h.body["agent"], "fake-acp")
+        self.assertEqual(self.store.code_session_agent(h.body["id"]), "fake-acp")
+        self.assertEqual(self.store.code_session_owner(h.body["id"]), "me@x.com")
+        _, h2 = run("GET", "/api/code/sessions/%s/state" % h.body["id"], email="me@x.com")
+        self.assertEqual(h2.body["agent"], "fake-acp")
+
+
 if __name__ == "__main__":
     unittest.main()
 

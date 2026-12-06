@@ -70,6 +70,7 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import socket
 import sys
 import threading
@@ -86,7 +87,7 @@ import store  # noqa: E402
 import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
-import codemode  # noqa: E402  (Code mode: Qwen Code via qwen serve, approvals)
+import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
 import api_keys  # noqa: E402  (per-account model API keys)
@@ -1978,6 +1979,8 @@ if __name__ == "__main__":
     except (OSError, RuntimeError) as e:
         print(f"api keys: {e}", flush=True)
     srv = Server((CFG["listen"], int(CFG["port"])), Handler)
+    # launchd/systemd stop the server with SIGTERM: exit normally, so Code mode's agent processes are stopped too
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"
     print(f"qwen4-webui on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
     srv.serve_forever()

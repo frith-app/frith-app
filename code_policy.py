@@ -24,6 +24,13 @@ GUARDED_FILES = {"opencode.json", "opencode.jsonc", ".mcp.json"}
 # guarded folder (.qwen/QWEN.md, .claude/CLAUDE.md, .gemini/GEMINI.md) are guarded with it.
 _GUARDED = GUARDED_DIRS | GUARDED_FILES
 
+
+def guard(names):
+    """Adds an agent definition's config folders or files (single names, like ".qwen") to the guarded set."""
+    global _GUARDED
+    extra = {n.casefold() for n in names or () if isinstance(n, str) and n.strip(".") and "/" not in n}
+    _GUARDED = _GUARDED | extra
+
 # What an agent wants to do. read/edit/delete/move touch files, execute runs a shell command,
 # fetch reads the web, search/think look around; anything else (plugin tools, mode switches) is other.
 KINDS = ("read", "edit", "delete", "move", "execute", "fetch", "search", "think", "other")

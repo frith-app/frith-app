@@ -1,7 +1,7 @@
 # Frith one-click bootstrap installer for Windows (PowerShell).
 #
 # Usage (one-line install, no administrator rights required):
-#   irm https://raw.githubusercontent.com/TigerFeng37/frith-app/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
 #
 # Flags:
 #   -BootstrapOnly   Install uv/Python/repo/venv and the `frith` command, then exit (used by Frith Desktop)
@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoOwner  = if ($env:FRITH_REPO_OWNER)  { $env:FRITH_REPO_OWNER }  else { "TigerFeng37" }
+$RepoOwner  = if ($env:FRITH_REPO_OWNER)  { $env:FRITH_REPO_OWNER }  else { "frith-app" }
 $RepoName   = if ($env:FRITH_REPO_NAME)   { $env:FRITH_REPO_NAME }   else { "frith-app" }
 $RepoBranch = if ($env:FRITH_REPO_BRANCH) { $env:FRITH_REPO_BRANCH } else { "main" }
 

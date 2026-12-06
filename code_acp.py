@@ -201,12 +201,14 @@ class Rpc:
         self.why = None            # set when Frith stops it: "idle" | "delete" | "shutdown" | "mode"
         self.dead = False
         self.proc = None
+        self.err_reader = None
 
     def start(self):
         self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env=self.env, cwd=self.cwd, start_new_session=True, bufsize=0)
+        self.err_reader = threading.Thread(target=self._read_err, daemon=True, name="acp-err")
         threading.Thread(target=self._read, daemon=True, name="acp-out").start()
-        threading.Thread(target=self._read_err, daemon=True, name="acp-err").start()
+        self.err_reader.start()
 
     @property
     def alive(self):
@@ -228,7 +230,7 @@ class Rpc:
         """Sends a request; callback(result, error) runs on the reader thread (error: an exception)."""
         with self.lock:
             if self.dead:
-                callback(None, AgentDown("The agent isn't running."))
+                callback(None, AgentDown(self.stderr_tail() or "The agent isn't running."))
                 return
             self.next_id += 1
             rid = self.next_id
@@ -343,6 +345,9 @@ class Rpc:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self._kill()
+        if self.err_reader:
+            # its last words (e.g. the sandbox's plain reason it couldn't start) before they're reported
+            self.err_reader.join(1)
         code = self.proc.poll()
         self._close(self.proc.stdout)
         self._close(self.proc.stdin)
@@ -656,7 +661,9 @@ class AcpAdapter:
         self.pool.reserve(key, owner)
         try:
             home = self.home(owner)
-            ctx = {"home": home, "project": project, "base_url": str(creds.get("base_url") or ""),
+            # the model's URL as seen from inside the sandbox (bwrap moves a port below 1024)
+            ctx = {"home": home, "project": project,
+                   "base_url": self.sandbox.model_url_inside(str(creds.get("base_url") or "")),
                    "model": str(creds.get("model") or ""), "api_key": str(creds["api_key"])}
             files_ctx = dict(ctx, api_key="")       # the key goes in the environment, never on disk
             for rel, content in (self.defn.get("files") or {}).items():

@@ -11,7 +11,10 @@ Backends (detected once, at first use)
           can't change the profile.
   Linux   bwrap (bubblewrap) when installed: a fresh mount, PID, IPC and UTS namespace with the home
           folder hidden, and its own network namespace unless the network tier is "all"; "model"
-          reaches Frith's model proxy through a relay (a unix socket bound into the sandbox).
+          reaches Frith's model proxy through a relay (a unix socket bound into the sandbox). The
+          in-sandbox end runs with every capability dropped, so it can't listen below port 1024: a
+          model on a low port (http://127.0.0.1/v1, https on 443) is reached at sandbox_port() inside
+          and the agent is given that URL (Box.model_url_inside). Nothing gains a capability.
   other   none: agents run unprotected, said so to admins and on the session, unless the admin
           requires a sandbox (then they don't start).
 
@@ -176,6 +179,29 @@ def model_ports(url):
     return [port] if (u.hostname or "") in ("127.0.0.1", "localhost", "::1") else []
 
 
+UNPRIVILEGED_PORT = 1024           # a new network namespace's net.ipv4.ip_unprivileged_port_start
+LOW_PORT_OFFSET = 10000            # where a low model port is moved to inside the sandbox (80 -> 10080)
+
+
+def sandbox_port(port):
+    """The port bwrap's in-sandbox model relay listens on for the model's port: the same one, or
+    LOW_PORT_OFFSET + it below UNPRIVILEGED_PORT (the relay has no CAP_NET_BIND_SERVICE). The
+    sandbox has its own empty network namespace, so the moved port is always free."""
+    port = int(port)
+    return port if port >= UNPRIVILEGED_PORT else LOW_PORT_OFFSET + port
+
+
+def _with_port(url, port):
+    """url with its port set to port (scheme, credentials, host, path and query kept)."""
+    u = urllib.parse.urlsplit(url)
+    host = u.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    userinfo = u.netloc.rpartition("@")[0]
+    netloc = (userinfo + "@" if "@" in u.netloc else "") + f"{host}:{int(port)}"
+    return urllib.parse.urlunsplit(u._replace(netloc=netloc))
+
+
 def user_temp_root():
     """macOS: the account's own /private/var/folders/xx/yyy (TMPDIR's parent), else None."""
     t = os.path.realpath(tempfile.gettempdir())
@@ -330,10 +356,12 @@ def bwrap_args(p, relay_script=None):
 
 
 def relay_prefix(p):
-    """Inside bwrap ("model"): a relay from 127.0.0.1:<model port> to the bound unix socket, then the agent."""
+    """Inside bwrap ("model"): a relay from 127.0.0.1:<sandbox_port(model port)> to the bound unix
+    socket, then the agent."""
     if p.network != "model" or not p.relay or not p.ports:
         return []
-    return [sys.executable, "-I", "/run/frith/relay.py", "relay", str(p.ports[0]), "/run/frith/model.sock", "--"]
+    return [sys.executable, "-I", "/run/frith/relay.py", "relay", str(sandbox_port(p.ports[0])),
+            "/run/frith/model.sock", "--"]
 
 
 class HostRelay:
@@ -388,12 +416,26 @@ def _pipe(a, b):
     threading.Thread(target=one, args=(b, a), daemon=True).start()
 
 
+RELAY_FAILED = 75                  # the in-sandbox relay's exit code when it can't listen (the agent never ran)
+
+
+def relay_failed_message(port, why):
+    """One line (the agent's start error shows the last line of its stderr)."""
+    return (f"The sandbox couldn't open its connection to the model (port {port} inside the sandbox: {why}), "
+            "so the agent didn't start. Ask an admin to check the model address and the sandbox settings.")
+
+
 def _relay_main(port, path, argv):
     """In the sandbox: listen on 127.0.0.1:port, forward each connection to the unix socket, run argv."""
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", int(port)))
-    srv.listen(16)
+    try:
+        srv.bind(("127.0.0.1", int(port)))
+        srv.listen(16)
+    except (OSError, ValueError, OverflowError) as e:
+        sys.stderr.write(relay_failed_message(port, getattr(e, "strerror", None) or e) + "\n")
+        sys.stderr.flush()
+        sys.exit(RELAY_FAILED)
 
     def serve():
         while True:
@@ -449,6 +491,21 @@ class Box:
 
     def describe(self):
         return describe(self.settings, self.have)
+
+    def model_url_inside(self, url):
+        """url as the agent must use it inside the sandbox: under bwrap with network "model", the
+        model's URL on a port below 1024 moves to sandbox_port() (where the relay listens); any
+        other URL, and everything on macOS, is unchanged."""
+        url = str(url or "")
+        if not (self.active and self.have == "bwrap" and self.settings["network"] == "model" and self.ports):
+            return url
+        ports = model_ports(url)
+        if ports != self.ports[:1] or sandbox_port(ports[0]) == ports[0]:
+            return url
+        try:
+            return _with_port(url, sandbox_port(ports[0]))
+        except ValueError:
+            return url
 
     def check(self):
         """Raises Refused when the admin requires a sandbox and this computer has none."""

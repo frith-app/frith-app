@@ -721,6 +721,16 @@
     if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
     if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
+    // the finished chat's last reply: write down how this was done, for next time (connectors.js)
+    if (isLast && (m.content || m.steps?.length) && current?.messages.includes(m) && window.Connectors?.draftSkillFromChat) {
+      const chatId = current.id;
+      const s = btn(icon.skill, "", () => window.Connectors.draftSkillFromChat(chatId));
+      s.classList.add("act-label");
+      s.removeAttribute("aria-label");   // named by its text
+      s.title = "Write down how this chat's task was done, so Frith can do it the same way next time";
+      s.append(el("span", null, "Save as skill"));
+      a.append(s);
+    }
     if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));

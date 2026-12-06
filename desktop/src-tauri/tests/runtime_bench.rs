@@ -146,10 +146,20 @@ async fn setup_proxy_overhead() {
 
     let t0 = Instant::now();
     state.setup.prewarm();
+    let mut left_starting = false;
     while state.setup.snapshot().phase != SetupPhase::Ready {
         let snap = state.setup.snapshot();
         assert_ne!(snap.phase, SetupPhase::Error, "{snap:?}");
-        assert!(t0.elapsed() < Duration::from_secs(30), "setup server never became ready");
+        // Pre-warm drops back to Idle (no error) when it finds no wizard files or no Python 3.11+.
+        if snap.phase == SetupPhase::Idle && (left_starting || t0.elapsed() > Duration::from_secs(2)) {
+            panic!(
+                "pre-warm went idle without starting the wizard: plan={:?} snapshot={snap:?} PATH={:?}",
+                state.setup.plan_launch().map(|p| p.wizard_dir),
+                std::env::var("PATH").unwrap_or_default()
+            );
+        }
+        left_starting |= snap.phase == SetupPhase::Starting;
+        assert!(t0.elapsed() < Duration::from_secs(30), "setup server never became ready: {snap:?}");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let ready_ms = t0.elapsed().as_secs_f64() * 1000.0;

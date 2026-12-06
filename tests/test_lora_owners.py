@@ -6,9 +6,16 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import imagegen  # noqa: E402
 
 A, B = "a@example.com", "b@example.com"
+
+
+def fake_models():
+    """The built-in models, as if their files were installed (CI has none)."""
+    return {k: dict(v, id=k) for k, v in imagegen.BUILTIN_MODELS.items()}
 
 
 class LoraOwners(unittest.TestCase):
@@ -20,7 +27,8 @@ class LoraOwners(unittest.TestCase):
         os.makedirs(self.gallery)
         self.patches = [mock.patch.object(imagegen, "LORA_DIR", self.loras),
                         mock.patch.object(imagegen, "GALLERY", self.gallery),
-                        mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.gallery, "lora-owners.json"))]
+                        mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.gallery, "lora-owners.json")),
+                        mock.patch.object(imagegen, "models", return_value=fake_models())]
         for p in self.patches:
             p.start()
 

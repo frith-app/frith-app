@@ -10,6 +10,8 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import code_acp  # noqa: E402
 import code_sandbox as cs  # noqa: E402
 
@@ -225,16 +227,22 @@ class RealEnforcement(unittest.TestCase):
     def test_write_outside_the_project_fails(self):
         target = os.path.join(self.r, "outside.txt")
         home_target = os.path.expanduser("~/frith-sandbox-test-should-not-exist.txt")
-        r = self.sh(f'echo x > "{target}"; echo x > "{home_target}"; echo x > /tmp/frith-sbx-$$; echo done')
+        root_target = "/frith-sandbox-test-should-not-exist.txt"
+        # bwrap puts fresh tmpfs over /tmp and the home folder, so writes there land in a throwaway copy without an
+        # error; the read-only root gives the error classify() reads on both backends
+        r = self.sh(f'echo x > "{target}"; echo x > "{home_target}"; echo x > /tmp/frith-sbx-$$; '
+                    f'echo x > "{root_target}"; echo done')
         try:
             self.assertFalse(os.path.exists(target))
             self.assertFalse(os.path.exists(home_target))
+            self.assertFalse(os.path.exists(root_target))
             self.assertIn("done", r.stdout)
             self.assertIn("ermitted" if HAVE == "seatbelt" else "", r.stderr)
             self.assertEqual(cs.classify(r.stderr), "Blocked: outside this project")
         finally:
-            if os.path.exists(home_target):
-                os.unlink(home_target)
+            for p in (home_target, root_target):
+                if os.path.exists(p):
+                    os.unlink(p)
 
     def test_secrets_data_and_other_projects_are_unreadable(self):
         home = os.path.realpath(os.path.expanduser("~"))
@@ -291,7 +299,8 @@ class RealEnforcement(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "end")
 
     def test_required_mode_with_backend_runs(self):
-        box = cs.Box(cs.settings({"code_sandbox": {"mode": "required"}}), model_url="http://127.0.0.1:9/v1")
+        # an unprivileged port: bwrap's in-sandbox model relay listens on it with every capability dropped
+        box = cs.Box(cs.settings({"code_sandbox": {"mode": "required"}}), model_url=f"http://127.0.0.1:{self.model.port}/v1")
         self.assertEqual(self.sh("echo ok", box).stdout.strip(), "ok")
 
 

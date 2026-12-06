@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
 import code_agents  # noqa: E402
 import code_policy as cp  # noqa: E402
 import store  # noqa: E402
@@ -325,6 +327,18 @@ class DecideIntents(unittest.TestCase):
             self.assertFalse(cp.guarded_write(w, P), rel)
         self.assertFalse(cp.guarded_write(I(kind="read", paths=[P + "/.claude/x"]), P))
         self.assertFalse(cp.guarded_write(I(kind="edit", paths=["/etc/.claude/x"]), P))   # outside: asks anyway
+
+    def test_project_under_tmp_keeps_its_guards(self):
+        # /tmp paths are free in commands, but not the project's guarded folders when the project is in /tmp
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            P = os.path.realpath(d)
+            ex = lambda c: cp.decide(cp.Intent(kind="execute", command=c), P, "auto")  # noqa: E731
+            self.assertFalse(ex(f"cat {P}/.claude/settings.json"))
+            self.assertFalse(ex(f"cp x {P}/.git/hooks/pre-commit"))
+            self.assertFalse(ex(f"cat {d}/.git/config"))        # /tmp spelled without /private on macOS
+            self.assertFalse(ex("cat /tmp/../etc/passwd"))
+            self.assertTrue(ex(f"cat {P}/src/a.py"))
+            self.assertTrue(ex(f"ls {P} /tmp/elsewhere > /dev/null"))
 
     def test_other_agents_plugin_installs(self):
         for c in ("claude mcp add gh -- npx -y gh", "gemini mcp add gh npx gh", "codex mcp add gh -- npx gh",

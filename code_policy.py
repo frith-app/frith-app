@@ -299,13 +299,23 @@ _SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
 _SAFE_ABS = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp", "/private/tmp")
 
 
+def _safe_abs(part, project):
+    """True for a path under _SAFE_ABS that stays there: no "." or ".." parts (/tmp/../etc), and not reaching
+    the project, which can itself be under /tmp; its paths get inside()'s guarded-folder check instead."""
+    if not any(part == s or part.startswith(s + "/") for s in _SAFE_ABS):
+        return False
+    if any(p in (".", "..") for p in part.split("/")):
+        return False
+    return not _in_scope(part, project) and _resolve(part) != os.path.realpath(project)
+
+
 def _word_inside(word, project):
     """False if a command word names a place outside the project."""
     if "$(" in word or "`" in word or "$HOME" in word or "${HOME" in word or word.startswith("~"):
         return False
     for part in re.split(r"[<>=&]+", word):   # a>/x, --prefix=/x, 2>&1
         if part.startswith("/"):
-            if any(part == s or part.startswith(s + "/") for s in _SAFE_ABS):
+            if _safe_abs(part, project):
                 continue
             if not inside(part.rstrip("/") or "/", project) and os.path.realpath(part) != os.path.realpath(project):
                 return False

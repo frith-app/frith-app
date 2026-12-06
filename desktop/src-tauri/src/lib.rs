@@ -31,6 +31,31 @@ fn resolve_static_dir(app: &AppHandle) -> PathBuf {
     PathBuf::from("static")
 }
 
+/// Not connected to any Frith server yet (first run): the Welcome screen's main action is
+/// "Set up this computer". Start the stdlib-only wizard server in the background now so that click
+/// lands on a ready wizard. Cheap and idle-safe: one Python process listening on loopback, no
+/// downloads (the runtime bootstrap only starts on the user's click), and nothing when the app is
+/// already configured. Opt out with FRITH_DESKTOP_NO_PREWARM=1.
+pub fn should_prewarm_setup(cfg: &crate::config::DesktopConfig) -> bool {
+    cfg.server_url.trim().is_empty()
+        && std::env::var("FRITH_DESKTOP_NO_PREWARM")
+            .map(|v| v.trim().is_empty() || v == "0")
+            .unwrap_or(true)
+}
+
+fn maybe_prewarm_setup(state: Arc<AppState>) {
+    if !should_prewarm_setup(&state.current_config()) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        // Let the first window paint before spawning Python.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if should_prewarm_setup(&state.current_config()) {
+            state.setup.prewarm();
+        }
+    });
+}
+
 fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -247,6 +272,7 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
+                        maybe_prewarm_setup(state_for_server.clone());
                     }
                     Err(e) => {
                         tracing::error!("Failed to start local gateway: {e}");
@@ -276,4 +302,20 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Frith Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prewarm_only_when_unconfigured() {
+        if std::env::var("FRITH_DESKTOP_NO_PREWARM").map(|v| !v.trim().is_empty() && v != "0").unwrap_or(false) {
+            return;
+        }
+        let mut cfg = crate::config::DesktopConfig::default();
+        assert!(should_prewarm_setup(&cfg));
+        cfg.server_url = "http://127.0.0.1:8090".into();
+        assert!(!should_prewarm_setup(&cfg));
+    }
 }

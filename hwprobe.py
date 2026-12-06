@@ -3,7 +3,13 @@
 Standard library only. Works on macOS (Apple Silicon and Intel), Linux (NVIDIA, AMD, CPU),
 and Windows (NVIDIA, Vulkan/AMD, CPU). Every external command has a short timeout and fails
 softly so the probe never blocks or crashes when a tool or network service is absent.
+
+Independent probes (sysctl/ioreg, node -v, docker, tailscale, loopback HTTP pings, the GGUF cache
+scan) run concurrently on a small thread pool; results are merged in a fixed order so the payload
+is identical to a sequential run.
 """
+import concurrent.futures
+import hashlib
 import json
 import os
 import platform
@@ -241,7 +247,8 @@ def _disk_free(path=None):
     return free_gb, label
 
 
-def _os_and_cpu():
+def _os_kind_arch():
+    """(os_kind, arch) from the interpreter alone: no subprocesses, safe to call first."""
     arch = platform.machine().lower()
     if arch in ("x86_64", "amd64"):
         arch_norm = "x64"
@@ -249,33 +256,51 @@ def _os_and_cpu():
         arch_norm = "arm64"
     else:
         arch_norm = arch
+    os_kind = "mac" if sys.platform == "darwin" else ("windows" if sys.platform == "win32" else "linux")
+    return os_kind, arch_norm
+
+
+def _os_and_cpu():
+    _, arch_norm = _os_kind_arch()
 
     cores = os.cpu_count() or 1
-    cpu = platform.processor() or platform.machine()
+    # platform.processor() shells out to `uname -p` on macOS and Linux; only fall back to it when the
+    # platform-specific source below finds nothing.
+    cpu = ""
     host = socket.gethostname().split(".")[0] or "localhost"
 
     if sys.platform == "darwin":
         os_kind = "mac"
         ver = platform.mac_ver()[0] or ""
         os_name = f"macOS {ver}".strip()
-        _, brand, _ = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
-        if brand:
-            cpu = brand
-        _, mem_s, _ = _run(["sysctl", "-n", "hw.memsize"])
-        ram_gb = round(int(mem_s) / (1024 ** 3), 1) if mem_s.isdigit() else 16.0
+        # One sysctl for both keys (an unknown key is skipped, the other still prints).
+        _, out, _ = _run(["sysctl", "-n", "machdep.cpu.brand_string", "hw.memsize"])
+        mem_s = ""
+        for line in out.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                mem_s = mem_s or line
+            elif line and not cpu:
+                cpu = line
+        ram_gb = round(int(mem_s) / (1024 ** 3), 1) if mem_s else 16.0
     elif sys.platform == "win32":
         os_kind = "windows"
         os_name = f"Windows {platform.release()}"
-        rc, out, _ = _run([
-            "powershell", "-NoProfile", "-Command",
-            "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"
-        ], timeout=4)
+        # PowerShell starts slowly; run the two queries side by side.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_cpu = pool.submit(_run, [
+                "powershell", "-NoProfile", "-Command",
+                "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"
+            ], timeout=4)
+            f_mem = pool.submit(_run, [
+                "powershell", "-NoProfile", "-Command",
+                "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"
+            ], timeout=4)
+            rc, out, _ = f_cpu.result()
+            rc_mem, mem_out, _ = f_mem.result()
         if rc == 0 and out:
             cpu = out.splitlines()[0].strip()
-        rc, mem_out, _ = _run([
-            "powershell", "-NoProfile", "-Command",
-            "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"
-        ], timeout=4)
+        rc = rc_mem
         ram_gb = round(int(mem_out.strip()) / (1024 ** 3), 1) if rc == 0 and mem_out.strip().isdigit() else 16.0
     else:
         os_kind = "linux"
@@ -300,6 +325,8 @@ def _os_and_cpu():
         except OSError:
             ram_gb = 16.0
 
+    if not cpu:
+        cpu = platform.processor() or platform.machine()
     return {
         "os_kind": os_kind,
         "os_name": os_name,
@@ -312,15 +339,17 @@ def _os_and_cpu():
 
 
 def _probe_gpu(sysinfo):
+    """Detect the accelerator. `sysinfo["ram_gb"]` is read only after the GPU commands have run, so
+    probe_machine() can pass a lazy sysinfo and overlap this with the slower CPU/RAM probe."""
     os_kind = sysinfo["os_kind"]
     arch = sysinfo["arch"]
-    ram_gb = sysinfo["ram_gb"]
 
     # 1. Apple Silicon
     if os_kind == "mac" and arch == "arm64":
         _, ioreg_out, _ = _run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])
         g = parse_ioreg_gpu_info(ioreg_out) or {"vendor": "apple", "name": "Apple GPU", "cores": None}
         desc = f"{g['cores']}-core GPU (Metal)" if g.get("cores") else "Apple GPU (Metal)"
+        ram_gb = sysinfo["ram_gb"]
         sys_res = round(min(8.0, max(3.5, ram_gb * 0.14)), 1)
         return {
             "accel": "mac",
@@ -336,10 +365,17 @@ def _probe_gpu(sysinfo):
     # 2. NVIDIA (Linux or Windows)
     nv = _which("nvidia-smi")
     if nv:
-        rc, out, _ = _run([nv, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"])
-        gpus = parse_nvidia_smi(out) if rc == 0 else []
+        # The plain `nvidia-smi` banner (for the CUDA version) is only needed when the query finds a
+        # GPU, which is nearly always the case once nvidia-smi exists, so run both at once.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_query = pool.submit(_run, [nv, "--query-gpu=name,memory.total,driver_version",
+                                         "--format=csv,noheader,nounits"])
+            f_full = pool.submit(_run, [nv])
+            rc, out, _ = f_query.result()
+            gpus = parse_nvidia_smi(out) if rc == 0 else []
+            full_out = f_full.result()[1] if gpus else ""
         if gpus:
-            _, full_out, _ = _run([nv])
+            ram_gb = sysinfo["ram_gb"]
             cuda = parse_cuda_version(full_out)
             best = max(gpus, key=lambda x: x["vram_gb"])
             extra = []
@@ -407,6 +443,7 @@ def _probe_gpu(sysinfo):
                 rocm_ver = "6.2"
 
         if amd_vram_gb >= 4.0:
+            ram_gb = sysinfo["ram_gb"]
             gpu_name = vk_name or "AMD Radeon GPU"
             backend_tag = f"ROCm {rocm_ver}" if rocm_ver else "Vulkan"
             sys_ram = round(min(6.0, max(3.0, ram_gb * 0.12)), 1)
@@ -434,6 +471,7 @@ def _probe_gpu(sysinfo):
             wgpus = [g for g in parse_windows_wmi_gpus(out) if g["vendor"] == "amd" and g["vram_gb"] >= 4.0]
             if wgpus:
                 best = max(wgpus, key=lambda x: x["vram_gb"])
+                ram_gb = sysinfo["ram_gb"]
                 sys_ram = round(min(6.0, max(3.0, ram_gb * 0.12)), 1)
                 return {
                     "accel": "cpu",
@@ -451,6 +489,7 @@ def _probe_gpu(sysinfo):
 
     # 5. CPU fallback (Intel Mac, Linux CPU, Windows CPU)
     target = "mac-x64" if os_kind == "mac" else ("win-cpu" if os_kind == "windows" else "linux-cpu")
+    ram_gb = sysinfo["ram_gb"]
     sys_ram = round(min(5.0, max(3.0, ram_gb * 0.2)), 1)
     return {
         "accel": "cpu",
@@ -464,62 +503,91 @@ def _probe_gpu(sysinfo):
     }
 
 
-def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version=""):
-    """Probe already-installed tools and local services."""
-    home = os.path.expanduser("~")
-    has = {}
-    details = {}
-    found = []
+# ------------------------------------------------------------------ installed tools and services
+#
+# Each _tool_* function probes one tool and returns (has, details, found) fragments. probe_tools()
+# runs them concurrently and merges the fragments in _TOOL_ORDER, so the result is identical to the
+# old sequential probe (same keys, same dict insertion order, same found[] order).
 
-    # Ollama
-    ollama_data = _http_json("http://127.0.0.1:11434/api/tags", timeout=1.0)
+# Loopback services answer in a couple of milliseconds or refuse at once; a short timeout keeps a
+# wedged port from stalling the whole probe.
+_LOOPBACK_TIMEOUT = 0.3
+_MAX_WORKERS = 8
+
+
+class _SerialExecutor:
+    """Executor stand-in that runs each task at submit() time (sequential reference mode)."""
+
+    def submit(self, fn, *args, **kwargs):
+        fut = concurrent.futures.Future()
+        try:
+            fut.set_result(fn(*args, **kwargs))
+        except BaseException as e:  # noqa: BLE001 - re-raised by .result(), like a real executor
+            fut.set_exception(e)
+        return fut
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        pass
+
+
+def _executor(sequential=False, workers=_MAX_WORKERS):
+    if sequential:
+        return _SerialExecutor()
+    return concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hwprobe")
+
+
+def _tool_ollama():
+    ollama_data = _http_json("http://127.0.0.1:11434/api/tags", timeout=_LOOPBACK_TIMEOUT)
     ollama_tags = parse_ollama_tags(ollama_data)
-    if ollama_data is not None:
-        has["ollama"] = True
-        details["ollama_tags"] = ollama_tags
-        n = len(ollama_tags)
-        found.append({
-            "ok": True,
-            "k": "ollama",
-            "t": "Ollama is running",
-            "d": f"Port 11434, with {n} model{'s' if n != 1 else ''}" if n else "Port 11434, no models pulled yet",
-        })
-    else:
-        details["ollama_tags"] = []
+    if ollama_data is None:
+        return {}, {"ollama_tags": []}, []
+    n = len(ollama_tags)
+    return {"ollama": True}, {"ollama_tags": ollama_tags}, [{
+        "ok": True,
+        "k": "ollama",
+        "t": "Ollama is running",
+        "d": f"Port 11434, with {n} model{'s' if n != 1 else ''}" if n else "Port 11434, no models pulled yet",
+    }]
 
-    # Existing llama-server
+
+def _tool_llama():
     llama_bin = _which("llama-server")
-    llama_live = _http_json("http://127.0.0.1:8080/health", timeout=0.8) is not None
+    llama_live = _http_json("http://127.0.0.1:8080/health", timeout=_LOOPBACK_TIMEOUT) is not None
     if llama_bin or llama_live:
-        has["llama"] = True
-        details["llama_bin"] = llama_bin or ""
-        found.append({
+        return {"llama": True}, {"llama_bin": llama_bin or ""}, [{
             "ok": True,
             "k": "llama",
             "t": "llama-server found",
             "d": "Running on port 8080" if llama_live else llama_bin,
-        })
-    else:
-        found.append({"ok": False, "t": "No llama.cpp yet", "d": "Setup downloads it for you"})
+        }]
+    return {}, {}, [{"ok": False, "t": "No llama.cpp yet", "d": "Setup downloads it for you"}]
 
-    # ComfyUI
-    comfy_stats = _http_json("http://127.0.0.1:8188/system_stats", timeout=0.8)
-    comfy_dir = os.path.join(home, "ComfyUI")
+
+def _tool_comfy():
+    comfy_stats = _http_json("http://127.0.0.1:8188/system_stats", timeout=_LOOPBACK_TIMEOUT)
+    comfy_dir = os.path.join(os.path.expanduser("~"), "ComfyUI")
     comfy_exists = os.path.isfile(os.path.join(comfy_dir, "main.py"))
     if comfy_stats is not None:
-        has["comfy"] = True
-        details["comfy_url"] = "http://127.0.0.1:8188"
-        found.append({
+        return {"comfy": True}, {"comfy_url": "http://127.0.0.1:8188"}, [{
             "ok": True,
             "k": "comfy",
             "t": "ComfyUI is running",
             "d": f"Port 8188{', installed in ~/ComfyUI' if comfy_exists else ''}",
-        })
-    elif comfy_exists:
-        details["comfy_dir"] = comfy_dir
+        }]
+    if comfy_exists:
+        return {}, {"comfy_dir": comfy_dir}, []
+    return {}, {}, []
 
-    # Draw Things CLI (macOS Apple Silicon)
-    if os_kind == "mac" and accel == "mac":
+
+def _tool_drawthings():
+    """Draw Things CLI and Xcode/Swift (macOS Apple Silicon only); the two checks run side by side."""
+    has, details, found = {}, {}, []
+
+    def xcode():
+        return bool(_which("swift")) and _run(["xcode-select", "-p"])[0] == 0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        f_xcode = pool.submit(xcode)
         dt_bin = _which("draw-things-cli")
         if dt_bin:
             _, dt_v, _ = _run([dt_bin, "--version"])
@@ -539,35 +607,12 @@ def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="")
                 "t": "No Draw Things CLI",
                 "d": "Setup can install it for images",
             })
+        if f_xcode.result():
+            has["xcode"] = True
+    return has, details, found
 
-        # Xcode / Swift (for optional Draw Things LoRA converter)
-        swift_bin = _which("swift")
-        if swift_bin:
-            rc, _, _ = _run(["xcode-select", "-p"])
-            if rc == 0:
-                has["xcode"] = True
 
-    # ROCm (Linux AMD)
-    if accel == "rocm":
-        if rocm_found:
-            has["rocm"] = True
-            found.append({
-                "ok": True,
-                "k": "rocm",
-                "t": f"ROCm {rocm_version}",
-                "d": "Image generation can use the GPU",
-            })
-        else:
-            found.append({
-                "ok": False,
-                "k": "rocm",
-                "t": "No ROCm",
-                "d": "Image generation on this GPU needs it",
-                "fixT": "ROCm",
-                "fixD": "Image generation can use the GPU",
-            })
-
-    # Node.js
+def _tool_node():
     node_bin = _which("node")
     node_info = None
     if node_bin:
@@ -575,25 +620,23 @@ def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="")
         if rc == 0:
             node_info = parse_node_version(out)
     if node_info and node_info["ok"]:
-        has["node"] = True
-        details["node_version"] = node_info["version"]
-        found.append({
+        return {"node": True}, {"node_version": node_info["version"]}, [{
             "ok": True,
             "k": "node",
             "t": f"Node.js {node_info['version']}",
             "d": "Ready for Code mode",
-        })
-    else:
-        found.append({
-            "ok": False,
-            "k": "node",
-            "t": f"Node.js {node_info['version']} (too old)" if node_info else "No Node.js",
-            "d": "Code mode needs Node.js 20 or newer",
-            "fixT": "Node.js 22",
-            "fixD": "Ready for Code mode",
-        })
+        }]
+    return {}, {}, [{
+        "ok": False,
+        "k": "node",
+        "t": f"Node.js {node_info['version']} (too old)" if node_info else "No Node.js",
+        "d": "Code mode needs Node.js 20 or newer",
+        "fixT": "Node.js 22",
+        "fixD": "Ready for Code mode",
+    }]
 
-    # Tailscale
+
+def _tool_tailscale():
     ts_bin = _which("tailscale", ["/Applications/Tailscale.app/Contents/MacOS"])
     ts_info = {"installed": False, "logged_in": False, "dns_name": ""}
     if ts_bin:
@@ -603,49 +646,458 @@ def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="")
                 ts_info = parse_tailscale_status(json.loads(out))
             except ValueError:
                 pass
-    details["tailscale"] = ts_info
     if ts_info["logged_in"]:
-        has["tailscale"] = True
-        found.append({
+        return {"tailscale": True}, {"tailscale": ts_info}, [{
             "ok": True,
             "k": "tailscale",
             "t": "Tailscale",
             "d": f"Signed in as {ts_info['dns_name']}",
-        })
+        }]
+    return {}, {"tailscale": ts_info}, []
 
-    # Docker
+
+def _docker_unix_socket():
+    """The unix socket the `docker` CLI would talk to, resolved the way the CLI does (DOCKER_HOST,
+    then DOCKER_CONTEXT / config.json currentContext, then /var/run/docker.sock). None when it
+    can't be decided cheaply (Windows named pipes, tcp:// or ssh:// endpoints, unreadable config):
+    the caller then falls back to `docker info`."""
+    if sys.platform == "win32" or not hasattr(socket, "AF_UNIX"):
+        return None
+    host = os.environ.get("DOCKER_HOST", "").strip()
+    if host:
+        return host[len("unix://"):] if host.startswith("unix://") else None
+    cfg_dir = os.environ.get("DOCKER_CONFIG") or os.path.join(os.path.expanduser("~"), ".docker")
+    ctx = os.environ.get("DOCKER_CONTEXT", "").strip()
+    if not ctx:
+        try:
+            with open(os.path.join(cfg_dir, "config.json"), encoding="utf-8") as f:
+                ctx = str(json.load(f).get("currentContext") or "")
+        except FileNotFoundError:
+            ctx = ""
+        except (OSError, ValueError, AttributeError):
+            return None
+    if ctx and ctx != "default":
+        meta = os.path.join(cfg_dir, "contexts", "meta", hashlib.sha256(ctx.encode()).hexdigest(), "meta.json")
+        try:
+            with open(meta, encoding="utf-8") as f:
+                endpoint = json.load(f)["Endpoints"]["docker"]["Host"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return endpoint[len("unix://"):] if isinstance(endpoint, str) and endpoint.startswith("unix://") else None
+    return "/var/run/docker.sock"
+
+
+def _docker_socket_version(timeout=2.0):
+    """Ask the Docker daemon for its version straight over its unix socket (a few ms, versus
+    ~300-400 ms for `docker info` on Docker Desktop). Returns the version string, "" when the daemon
+    is definitely not reachable, or None when undecided (use the CLI)."""
+    path = _docker_unix_socket()
+    if path is None:
+        return None
+    if not os.path.exists(path):
+        return ""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(path)
+        s.sendall(b"GET /version HTTP/1.0\r\nHost: docker\r\n\r\n")
+        chunks = []
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            chunks.append(b)
+    except OSError:
+        return ""
+    finally:
+        s.close()
+    head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    status = head.split(b"\r\n", 1)[0].split()
+    if len(status) < 2 or status[1] != b"200":
+        return ""
+    try:
+        ver = json.loads(body.decode("utf-8", errors="replace")).get("Version")
+    except (ValueError, AttributeError):
+        return None
+    return ver.strip() if isinstance(ver, str) and ver.strip() else None
+
+
+def _tool_docker():
     docker_bin = _which("docker")
     docker_ok = False
     docker_ver = ""
     if docker_bin:
-        rc, out, _ = _run([docker_bin, "info", "--format", "{{.ServerVersion}}"], timeout=2)
-        if rc == 0 and out:
+        sock_ver = _docker_socket_version()
+        if sock_ver is None:
+            rc, out, _ = _run([docker_bin, "info", "--format", "{{.ServerVersion}}"], timeout=2)
+            if rc == 0 and out:
+                docker_ok = True
+                docker_ver = out.splitlines()[0].strip()
+        elif sock_ver:
             docker_ok = True
-            docker_ver = out.splitlines()[0].strip()
+            docker_ver = sock_ver
     if docker_ok:
-        has["docker"] = True
-        details["docker_version"] = docker_ver
-        found.append({
+        return {"docker": True}, {"docker_version": docker_ver}, [{
             "ok": True,
             "k": "docker",
             "t": f"Docker {docker_ver}",
             "d": "Setup can run SearXNG search in it",
-        })
-    else:
-        found.append({
-            "ok": False,
-            "k": "docker",
-            "t": "No Docker",
-            "d": "Only needed to run SearXNG web search here",
-            "fixT": "Docker",
-            "fixD": "Setup can run SearXNG search in it",
-        })
+        }]
+    return {}, {}, [{
+        "ok": False,
+        "k": "docker",
+        "t": "No Docker",
+        "d": "Only needed to run SearXNG web search here",
+        "fixT": "Docker",
+        "fixD": "Setup can run SearXNG search in it",
+    }]
+
+
+_TOOL_FNS = {
+    "ollama": _tool_ollama,
+    "llama": _tool_llama,
+    "comfy": _tool_comfy,
+    "drawthings": _tool_drawthings,
+    "node": _tool_node,
+    "tailscale": _tool_tailscale,
+    "docker": _tool_docker,
+}
+# Merge order (matches the original sequential probe). "rocm" is computed inline, without I/O.
+_TOOL_ORDER = ("ollama", "llama", "comfy", "drawthings", "rocm", "node", "tailscale", "docker")
+# Submission order: slowest first so they start before the quick loopback pings.
+_TOOL_SUBMIT_ORDER = ("docker", "node", "drawthings", "tailscale", "comfy", "ollama", "llama")
+
+
+def _wants_drawthings(accel, os_kind):
+    return os_kind == "mac" and accel == "mac"
+
+
+def _start_tool_probes(pool, with_drawthings):
+    """Submit the I/O-bound tool probes to `pool`; returns {name: Future}."""
+    futs = {}
+    for name in _TOOL_SUBMIT_ORDER:
+        if name == "drawthings" and not with_drawthings:
+            continue
+        futs[name] = pool.submit(lambda n=name: _TOOL_FNS[n]())
+    return futs
+
+
+def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="", _prefetched=None,
+                _sequential=False):
+    """Probe already-installed tools and local services.
+
+    `_prefetched` maps tool names to Futures already started by probe_machine(); anything missing is
+    probed here, concurrently unless `_sequential`."""
+    futs = dict(_prefetched or {})
+    want_dt = _wants_drawthings(accel, os_kind)
+    missing = [n for n in _TOOL_SUBMIT_ORDER if n not in futs and (n != "drawthings" or want_dt)]
+    pool = _executor(_sequential, workers=max(1, len(missing))) if missing else None
+    try:
+        if pool is not None:
+            for n in missing:
+                futs[n] = pool.submit(lambda n=n: _TOOL_FNS[n]())
+
+        has, details, found = {}, {}, []
+        for name in _TOOL_ORDER:
+            if name == "rocm":
+                if accel != "rocm":
+                    continue
+                if rocm_found:
+                    h, d, f = {"rocm": True}, {}, [{
+                        "ok": True,
+                        "k": "rocm",
+                        "t": f"ROCm {rocm_version}",
+                        "d": "Image generation can use the GPU",
+                    }]
+                else:
+                    h, d, f = {}, {}, [{
+                        "ok": False,
+                        "k": "rocm",
+                        "t": "No ROCm",
+                        "d": "Image generation on this GPU needs it",
+                        "fixT": "ROCm",
+                        "fixD": "Image generation can use the GPU",
+                    }]
+            elif name == "drawthings" and not want_dt:
+                continue
+            else:
+                h, d, f = futs[name].result()
+            has.update(h)
+            details.update(d)
+            found.extend(f)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
     # CPU-only note
     if accel == "cpu":
         found.insert(0, {"ok": False, "t": "No GPU for models", "d": "Models run on the processor"})
 
     return has, details, found
+
+
+# ------------------------------------------------------------------ local GGUF caches (reuse weights)
+
+_GGUF_MAX_FILES = 400       # stop after this many results
+_GGUF_MAX_ENTRIES = 5000    # directory entries visited across all caches
+_OLLAMA_MODEL_MT = "application/vnd.ollama.image.model"
+_OLLAMA_PROJECTOR_MT = "application/vnd.ollama.image.projector"
+
+_QUANT_RE = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"IQ[1-4]_(?:XXS|XS|NL|S|M)"
+    r"|Q[2-8]_K_(?:XXL|XL|S|M|L)"
+    r"|Q[2-8]_K"
+    r"|Q[4-8]_[01]"
+    r"|TQ[12]_0|MXFP4"
+    r"|BF16|FP16|F16|FP32|F32"
+    r")(?![A-Za-z0-9])",
+    re.I,
+)
+
+
+def parse_gguf_quant(name):
+    """Upper-case quant tag from a GGUF file name or Ollama tag ("Q4_K_M", "IQ4_XS", "BF16"...), or ""."""
+    m = _QUANT_RE.search(name or "")
+    if not m:
+        return ""
+    q = m.group(1).upper()
+    return {"FP16": "F16", "FP32": "F32"}.get(q, q)
+
+
+def _is_mmproj(name):
+    return "mmproj" in (name or "").lower()
+
+
+class _ScanBudget:
+    def __init__(self, max_entries, max_files):
+        self.entries = max_entries
+        self.files = max_files
+
+    def take_entry(self):
+        self.entries -= 1
+        return self.entries >= 0
+
+
+def _scandir(path, budget):
+    """Sorted directory entries, within the shared budget; [] on any error."""
+    try:
+        with os.scandir(path) as it:
+            out = []
+            for e in it:
+                if not budget.take_entry():
+                    break
+                out.append(e)
+    except OSError:
+        return []
+    out.sort(key=lambda e: e.name)
+    return out
+
+
+def _gguf_record(path, name, file, source, repo, size=None):
+    real = os.path.realpath(path)
+    if size is None:
+        try:
+            size = os.stat(real).st_size
+        except OSError:
+            return None
+    return {
+        "path": real,
+        "name": name,
+        "file": file,
+        "sizeBytes": int(size),
+        "source": source,
+        "repo": repo,
+        "quant": parse_gguf_quant(file),
+        "isMmproj": _is_mmproj(file),
+    }
+
+
+def _has_gguf_magic(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
+def _scan_ollama(root, budget):
+    out = []
+    manifests = os.path.join(root, "manifests")
+    blobs = os.path.join(root, "blobs")
+    # manifests/<registry>/<namespace>/<model>/<tag>
+    for reg in _scandir(manifests, budget):
+        if not reg.is_dir():
+            continue
+        for ns in _scandir(reg.path, budget):
+            if not ns.is_dir():
+                continue
+            for model in _scandir(ns.path, budget):
+                if not model.is_dir():
+                    continue
+                for tag in _scandir(model.path, budget):
+                    if budget.files <= 0:
+                        return out
+                    if not tag.is_file():
+                        continue
+                    try:
+                        if tag.stat().st_size > 1 << 20:
+                            continue
+                        with open(tag.path, encoding="utf-8") as f:
+                            manifest = json.load(f)
+                    except (OSError, ValueError):
+                        continue
+                    if not isinstance(manifest, dict):
+                        continue
+                    if reg.name == "registry.ollama.ai":
+                        display = model.name if ns.name == "library" else f"{ns.name}/{model.name}"
+                        repo = ""
+                    else:
+                        display = f"{reg.name}/{ns.name}/{model.name}"
+                        repo = f"{ns.name}/{model.name}" if reg.name in ("hf.co", "huggingface.co") else ""
+                    quant = parse_gguf_quant(tag.name)
+                    if not quant:
+                        quant = _ollama_config_quant(manifest, blobs)
+                    for layer in manifest.get("layers") or []:
+                        if not isinstance(layer, dict):
+                            continue
+                        mt = layer.get("mediaType")
+                        if mt not in (_OLLAMA_MODEL_MT, _OLLAMA_PROJECTOR_MT):
+                            continue
+                        digest = str(layer.get("digest") or "")
+                        if not re.fullmatch(r"sha256[:-][0-9a-fA-F]{64}", digest):
+                            continue
+                        blob = os.path.join(blobs, "sha256-" + digest[7:])
+                        if not _has_gguf_magic(blob):
+                            continue
+                        proj = mt == _OLLAMA_PROJECTOR_MT
+                        file = f"{model.name}-{tag.name}{'-mmproj' if proj else ''}.gguf"
+                        rec = _gguf_record(blob, f"{display}:{tag.name}", file, "ollama", repo)
+                        if rec is None:
+                            continue
+                        rec["quant"] = "" if proj else quant
+                        rec["isMmproj"] = proj
+                        out.append(rec)
+                        budget.files -= 1
+    return out
+
+
+def _ollama_config_quant(manifest, blobs):
+    """Ollama's small config blob records the weights' file_type (e.g. "Q4_K_M")."""
+    cfg = manifest.get("config")
+    digest = str(cfg.get("digest") or "") if isinstance(cfg, dict) else ""
+    if not re.fullmatch(r"sha256[:-][0-9a-fA-F]{64}", digest):
+        return ""
+    path = os.path.join(blobs, "sha256-" + digest[7:])
+    try:
+        if os.path.getsize(path) > 1 << 16:
+            return ""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    return parse_gguf_quant(str(data.get("file_type") or "")) if isinstance(data, dict) else ""
+
+
+def _walk_gguf(root, budget, max_depth):
+    """Yield (path, relative_parts) of *.gguf files under root, depth-limited and sorted."""
+    stack = [(root, ())]
+    while stack:
+        d, rel = stack.pop()
+        dirs = []
+        for e in _scandir(d, budget):
+            if e.name.startswith("."):
+                continue
+            try:
+                if e.is_dir():
+                    if len(rel) + 1 < max_depth:
+                        dirs.append((e.path, rel + (e.name,)))
+                elif e.name.lower().endswith(".gguf"):
+                    yield e.path, rel + (e.name,)
+            except OSError:
+                continue
+        stack.extend(reversed(dirs))
+
+
+def _scan_lmstudio(root, budget):
+    # <root>/<publisher>/<repo>/<file>.gguf (a few releases nest one level deeper)
+    out = []
+    for path, parts in _walk_gguf(root, budget, max_depth=4):
+        if budget.files <= 0:
+            break
+        if len(parts) < 3:
+            continue
+        file = parts[-1]
+        rec = _gguf_record(path, file[:-5], file, "lmstudio", f"{parts[0]}/{parts[1]}")
+        if rec is not None:
+            out.append(rec)
+            budget.files -= 1
+    return out
+
+
+def _scan_hf(hub, budget):
+    # <hub>/models--<org>--<repo>/snapshots/<rev>/[subdir/]<file>.gguf -> symlinks into blobs/
+    out = []
+    for repo_dir in _scandir(hub, budget):
+        if not repo_dir.name.startswith("models--"):
+            continue
+        org_repo = repo_dir.name[len("models--"):].split("--", 1)
+        repo = "/".join(org_repo) if len(org_repo) == 2 else org_repo[0]
+        for snap in _scandir(os.path.join(repo_dir.path, "snapshots"), budget):
+            for path, parts in _walk_gguf(snap.path, budget, max_depth=3):
+                if budget.files <= 0:
+                    return out
+                file = parts[-1]
+                rec = _gguf_record(path, file[:-5], file, "hf", repo)  # stat follows the symlink
+                if rec is not None:
+                    out.append(rec)
+                    budget.files -= 1
+    return out
+
+
+def _gguf_roots():
+    home = os.path.expanduser("~")
+    env = os.environ
+    ollama = env.get("OLLAMA_MODELS") or os.path.join(home, ".ollama", "models")
+    lmstudio = [os.path.join(home, ".lmstudio", "models"), os.path.join(home, ".cache", "lm-studio", "models")]
+    if env.get("HF_HUB_CACHE"):
+        hf = env["HF_HUB_CACHE"]
+    elif env.get("HF_HOME"):
+        hf = os.path.join(env["HF_HOME"], "hub")
+    elif env.get("XDG_CACHE_HOME"):
+        hf = os.path.join(env["XDG_CACHE_HOME"], "huggingface", "hub")
+    else:
+        hf = os.path.join(home, ".cache", "huggingface", "hub")
+    return ollama, lmstudio, hf
+
+
+def scan_local_gguf(max_files=_GGUF_MAX_FILES, max_entries=_GGUF_MAX_ENTRIES):
+    """Find GGUF weights other apps already downloaded (Ollama, LM Studio, Hugging Face cache) so
+    setup can reuse them instead of downloading again. Bounded, never raises.
+
+    Returns [{"path", "name", "file", "sizeBytes", "source", "repo", "quant", "isMmproj"}] sorted by
+    source then name; duplicate real paths are listed once."""
+    out = []
+    budget = _ScanBudget(max_entries, max_files)
+    try:
+        ollama, lmstudio, hf = _gguf_roots()
+        scans = [(_scan_ollama, ollama)] + [(_scan_lmstudio, r) for r in lmstudio] + [(_scan_hf, hf)]
+        for fn, root in scans:
+            try:
+                if os.path.isdir(root):
+                    out.extend(fn(root, budget))
+            except Exception:  # noqa: BLE001 - one odd cache must not hide the others
+                continue
+        seen, uniq = set(), []
+        for rec in out:
+            if rec["path"] in seen:
+                continue
+            seen.add(rec["path"])
+            uniq.append(rec)
+        uniq.sort(key=lambda r: (r["source"], r["name"].lower(), r["name"], r["path"]))
+        return uniq
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def recommend_defaults(probe, catalog=None):
@@ -733,18 +1185,51 @@ def _fmt_disk(gb):
     return f"{gb / 1000:.1f} TB" if gb >= 1000 else f"{int(round(gb))} GB"
 
 
-def probe_machine(catalog=None):
-    """Run a complete probe of the local computer and return a JSON-serializable dict."""
+class _LazySysinfo:
+    """sysinfo for _probe_gpu() while _os_and_cpu() is still running: os_kind and arch are known up
+    front, anything else (ram_gb) waits for the real probe."""
+
+    def __init__(self, os_kind, arch, future):
+        self._fixed = {"os_kind": os_kind, "arch": arch}
+        self._future = future
+
+    def __getitem__(self, key):
+        if key in self._fixed:
+            return self._fixed[key]
+        return self._future.result()[key]
+
+
+def probe_machine(catalog=None, _sequential=False):
+    """Run a complete probe of the local computer and return a JSON-serializable dict.
+
+    Independent probes run concurrently; `_sequential=True` runs the same steps one at a time in
+    submission order (reference mode for tests and timing comparisons)."""
     cat = catalog or load_catalog()
-    sysinfo = _os_and_cpu()
-    gpu = _probe_gpu(sysinfo)
-    disk_gb, disk_label = _disk_free()
-    has, details, found = probe_tools(
-        accel=gpu["accel"],
-        os_kind=sysinfo["os_kind"],
-        rocm_found=gpu["rocm_found"],
-        rocm_version=gpu["rocm_version"],
-    )
+    os_kind, arch = _os_kind_arch()
+    pool = _executor(_sequential)
+    try:
+        f_sys = pool.submit(_os_and_cpu)
+        f_gpu = pool.submit(_probe_gpu, _LazySysinfo(os_kind, arch, f_sys))
+        # Apple Silicon always takes the "mac" accelerator branch, so the Draw Things probe can start
+        # before the GPU probe has finished; elsewhere it isn't wanted at all.
+        tool_futs = _start_tool_probes(pool, with_drawthings=_wants_drawthings(
+            "mac" if (os_kind == "mac" and arch == "arm64") else "", os_kind))
+        f_gguf = pool.submit(scan_local_gguf)
+        disk_gb, disk_label = _disk_free()
+        lan_ip = _lan_ip()
+        sysinfo = f_sys.result()
+        gpu = f_gpu.result()
+        has, details, found = probe_tools(
+            accel=gpu["accel"],
+            os_kind=sysinfo["os_kind"],
+            rocm_found=gpu["rocm_found"],
+            rocm_version=gpu["rocm_version"],
+            _prefetched=tool_futs,
+            _sequential=_sequential,
+        )
+        local_gguf = f_gguf.result()
+    finally:
+        pool.shutdown(wait=True)
     svc, svc_path, paths = _paths_and_service(sysinfo["os_kind"])
     target_info = cat["llama_cpp"]["targets"].get(gpu["llama_target"]) or {"label": gpu["llama_target"], "mb": 35}
 
@@ -772,7 +1257,7 @@ def probe_machine(catalog=None):
         "osKind": sysinfo["os_kind"],
         "arch": sysinfo["arch"],
         "host": sysinfo["host"],
-        "ip": _lan_ip(),
+        "ip": lan_ip,
         "facts": facts,
         "pools": gpu["pools"],
         "disk": disk_gb,
@@ -789,6 +1274,7 @@ def probe_machine(catalog=None):
         "paths": paths,
         "ollamaTags": details.get("ollama_tags") or [],
         "tailscaleDns": (details.get("tailscale") or {}).get("dns_name") or "",
+        "localGguf": local_gguf,
     }
     probe["defaults"] = recommend_defaults(probe, cat)
     return probe

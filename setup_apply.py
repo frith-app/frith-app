@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+import gguf_header
 import hostos
 import setup_plan
 
@@ -223,8 +224,113 @@ def select_mmproj_file(tree_entries):
     }
 
 
-def list_hf_repo_quants(repo, catalog, token="", fetch_json=_http_json):
-    """Inspect a Hugging Face GGUF repository and summarize available quants & vision support."""
+# GGUF header reads for exact memory fit. Cached per (repo, file) for the life of the process.
+_GGUF_CACHE = {}
+_GGUF_CACHE_LOCK = threading.Lock()
+GGUF_HEADER_STEPS = (64 * 1024, 512 * 1024, 2 * 1024 * 1024)
+GGUF_HEADER_BUDGET_S = 3.0
+
+
+def _http_range(url, start, end, headers=None, timeout=3.0, catalog=None):
+    """GET bytes [start, end] of `url` (inclusive). Returns at most end-start+1 bytes."""
+    if catalog and not setup_plan.check_allowed_url(url, catalog):
+        raise ValueError(f"Refusing request to non-allowlisted host: {url}")
+    hdrs = {"User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}", **(headers or {})}
+    opener = urllib.request.build_opener(_AllowedRedirectHandler(catalog))
+    with opener.open(urllib.request.Request(url, headers=hdrs), timeout=timeout) as r:
+        status = getattr(r, "status", 200)
+        if status == 200 and start > 0:
+            # Range ignored: discard the prefix we already have.
+            r.read(start)
+        return r.read(end - start + 1)
+
+
+def fetch_gguf_facts(repo, path, catalog, token="", file_bytes=0, bpw=None, fetch_range=None,
+                     budget_s=GGUF_HEADER_BUDGET_S):
+    """Read the GGUF metadata at the start of `repo`/`path` on Hugging Face and derive fit facts.
+
+    Fetches a 64 KB prefix and grows it (512 KB, 2 MB) only if the metadata runs longer,
+    stopping at the tokenizer section. Returns `gguf_header.model_facts()` output, or None on
+    any failure or when the time budget runs out. Results are cached in-process.
+    """
+    path = gguf_header.first_shard(path)
+    key = (repo.lower(), path)
+    with _GGUF_CACHE_LOCK:
+        if key in _GGUF_CACHE:
+            return _GGUF_CACHE[key]
+    fetch_range = fetch_range or _http_range
+    url = f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(path)}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    deadline = time.monotonic() + budget_s
+    buf = b""
+    facts = None
+    try:
+        for size in GGUF_HEADER_STEPS:
+            left = deadline - time.monotonic()
+            if left <= 0.05:
+                break
+            if len(buf) < size:
+                more = fetch_range(url, len(buf), size - 1, headers=headers, timeout=min(3.0, left), catalog=catalog)
+                if not more:
+                    break
+                buf += more
+            try:
+                res = gguf_header.parse_metadata(buf, stop=gguf_header.default_stop)
+            except gguf_header.NeedMore:
+                if len(buf) < size:   # server returned less than asked: the file is that short
+                    break
+                continue
+            facts = gguf_header.model_facts(res["kv"], file_bytes=file_bytes, bpw=bpw)
+            break
+    except Exception:
+        facts = None
+    if facts is not None:
+        with _GGUF_CACHE_LOCK:
+            _GGUF_CACHE[key] = facts
+    return facts
+
+
+def _local_gguf_info(path, catalog):
+    """A GGUF file already on disk, described like an HF repo listing (one quant), or None.
+
+    Lets the wizard's existing "hf_repo" check read exact fit facts for a local-only pick
+    (e.g. an Ollama blob) without a new endpoint. Only absolute paths to existing files
+    are considered, and only the GGUF metadata (at most 2 MB) is read.
+    """
+    p = str(path or "").strip()
+    if not p or not (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)):
+        return None
+    p = os.path.normpath(p)
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, "rb") as f:
+            if f.read(4) != gguf_header.MAGIC:
+                return None
+    except OSError:
+        return None
+    quant = setup_plan.quant_from_name(p) or ""
+    bpw = next((x.get("bpw") for x in catalog.get("quants") or [] if x["q"] == quant), None) or 4.85
+    facts = gguf_header.read_local_facts(p, bpw=bpw)
+    size = (gguf_header._split_total(p) if gguf_header.is_split_shard(p) else 0) or os.path.getsize(p)
+    q = quant or "LOCAL"
+    return {
+        "repo": "", "local": True, "path": p, "vision": False, "mmproj": None,
+        "quants": {q: {"files": [{"path": os.path.basename(p), "size": size, "sha256": None}],
+                       "gb": round(size / (1024 ** 3), 2), "bytes": size}},
+        "gguf": dict(facts, headerFrom=p, headerQuant=q) if facts else None,
+    }
+
+
+def list_hf_repo_quants(repo, catalog, token="", fetch_json=_http_json, fetch_range=None, read_header=True):
+    """Inspect a Hugging Face GGUF repository and summarize available quants & vision support.
+
+    With `read_header`, also reads one GGUF file's metadata (64 KB range request, 3 s budget)
+    and returns its exact memory facts under "gguf" (None if that fails).
+    """
+    local = _local_gguf_info(repo, catalog)
+    if local is not None:
+        return local
     repo = repo.strip().strip("/")
     if repo.startswith("https://huggingface.co/"):
         repo = repo[len("https://huggingface.co/"):].strip("/")
@@ -236,9 +342,19 @@ def list_hf_repo_quants(repo, catalog, token="", fetch_json=_http_json):
         files = select_gguf_files(entries, q)
         if files:
             total = sum(f["size"] for f in files)
-            quants[q] = {"files": files, "gb": round(total / (1024 ** 3), 2)}
+            quants[q] = {"files": files, "gb": round(total / (1024 ** 3), 2), "bytes": total}
     mmproj = select_mmproj_file(entries)
-    return {"repo": repo, "quants": quants, "vision": mmproj is not None, "mmproj": mmproj}
+    gguf = None
+    if read_header and quants:
+        # Architecture metadata is the same in every quant; read the usual one if present.
+        q = "Q4_K_M" if "Q4_K_M" in quants else next(iter(quants))
+        bpw = next((x.get("bpw") for x in catalog.get("quants") or [] if x["q"] == q), None)
+        first = quants[q]["files"][0]
+        gguf = fetch_gguf_facts(repo, first["path"], catalog, token=token,
+                                file_bytes=quants[q]["bytes"], bpw=bpw, fetch_range=fetch_range)
+        if gguf is not None:
+            gguf = dict(gguf, headerFrom=first["path"], headerQuant=q)
+    return {"repo": repo, "quants": quants, "vision": mmproj is not None, "mmproj": mmproj, "gguf": gguf}
 
 
 def resolve_hf_download(repos, quant, catalog, token="", want_mmproj=False, fetch_json=_http_json):
@@ -480,12 +596,182 @@ def _python_bin(app_dir):
     return sys.executable
 
 
+# ------------------------------------------------------------------ Frith runtime (bootstrap) handoff
+#
+# The wizard can open before Frith's own venv exists (Frith Desktop runs setup_server.py on any
+# Python 3.11+ while `install.sh --bootstrap-only` / `install.ps1 -BootstrapOnly` runs in the
+# background). install.sh/install.ps1 own a portable mkdir lock next to the app dir; we only ever
+# observe it, and run the bootstrap script ourselves (which takes the same lock) when needed.
+
+BOOTSTRAP_LOCK_GRACE_S = 15   # a lock dir without a PID file is considered stale after this
+
+
+def bootstrap_lock_paths(app_dir):
+    """(lock_dir, status_file, log_file) — must match LOCK_BASE in install.sh / install.ps1 and setup.rs."""
+    app_dir = os.path.abspath(app_dir).rstrip("/\\") or app_dir
+    base = os.path.join(os.path.dirname(app_dir), "." + os.path.basename(app_dir) + ".bootstrap")
+    return base + ".lock", base + ".status", base + ".log"
+
+
+def _pid_alive(pid):
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def bootstrap_in_progress(app_dir, now=None):
+    """True while a live install.sh/install.ps1 holds the bootstrap lock for `app_dir`."""
+    lock_dir, _, _ = bootstrap_lock_paths(app_dir)
+    if not os.path.isdir(lock_dir):
+        return False
+    try:
+        with open(os.path.join(lock_dir, "pid"), encoding="utf-8") as f:
+            raw = f.read().strip()
+    except OSError:
+        raw = ""
+    if raw:
+        try:
+            return _pid_alive(int(raw))
+        except ValueError:
+            return False
+    try:
+        age = (now or time.time()) - os.path.getmtime(lock_dir)
+    except OSError:
+        return False
+    return age <= BOOTSTRAP_LOCK_GRACE_S
+
+
+def read_bootstrap_status(app_dir):
+    _, status_file, _ = bootstrap_lock_paths(app_dir)
+    try:
+        with open(status_file, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def runtime_ready(app_dir):
+    """The full Frith runtime (repo + private venv) is installed and no bootstrap is mid-flight."""
+    if not os.path.isfile(os.path.join(app_dir, "server.py")):
+        return False
+    if not any(os.path.isfile(os.path.join(app_dir, r)) for r in ("venv/bin/python", "venv/Scripts/python.exe")):
+        return False
+    if bootstrap_in_progress(app_dir):
+        return False
+    status = read_bootstrap_status(app_dir)
+    # Legacy installs have no status file; "running" without a live lock means a crashed bootstrap.
+    return not (status.startswith("fail") or status.startswith("running"))
+
+
+def find_bootstrap_script(app_dir, extra_dirs=()):
+    """Locate install.sh (POSIX) / install.ps1 (Windows): $FRITH_BOOTSTRAP_SCRIPT, bundle, app dir."""
+    name = "install.ps1" if sys.platform == "win32" else "install.sh"
+    env = os.environ.get("FRITH_BOOTSTRAP_SCRIPT", "").strip()
+    if env and os.path.isfile(env):
+        return env
+    for d in (*extra_dirs, HERE, os.path.dirname(HERE), app_dir):
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def bootstrap_command(script, app_dir):
+    if script.endswith(".ps1"):
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                "-BootstrapOnly", "-AppDir", app_dir]
+    return ["bash", script, "--bootstrap-only", "--app-dir", app_dir]
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s=3 * 3600):
+    """Ensure Frith's repo + venv exist at `app_dir` before steps that need them.
+
+    1. If another process (Frith Desktop) holds the bootstrap lock, wait for it, relaying its
+       "==>" progress lines from the shared log file.
+    2. If the runtime is then ready, return. Otherwise (never ran, failed, or crashed) run the
+       bootstrap script ourselves and raise with its last output lines if it fails.
+    """
+    _, _, log_file = bootstrap_lock_paths(app_dir)
+    if bootstrap_in_progress(app_dir):
+        log("Waiting for Frith Desktop to finish preparing the Frith runtime…")
+        deadline = time.time() + wait_timeout_s
+        pos = 0
+        while bootstrap_in_progress(app_dir):
+            try:
+                with open(log_file, encoding="utf-8", errors="replace") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+                    pos = f.tell()
+                for ln in chunk.splitlines():
+                    ln = _ANSI_RE.sub("", ln).strip()
+                    if ln.startswith("==>"):
+                        log("  " + ln[3:].strip())
+            except OSError:
+                pass
+            if time.time() > deadline:
+                raise RuntimeError("Timed out waiting for the Frith runtime to finish installing.")
+            time.sleep(poll_s)
+    if runtime_ready(app_dir):
+        log("  Frith runtime is ready.")
+        return
+    prev = read_bootstrap_status(app_dir)
+    if prev.startswith("fail"):
+        log(f"  Earlier runtime preparation failed ({prev}); trying again.")
+    if not script:
+        raise RuntimeError("Frith's bootstrap script (install.sh / install.ps1) was not found next to the wizard.")
+    cmd = bootstrap_command(script, app_dir)
+    log(f"  Running {os.path.basename(script)} (bootstrap only) for {app_dir}")
+    popen = popen or subprocess.Popen
+    proc = popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    tail = []
+    with proc.stdout:
+        for raw in proc.stdout:
+            ln = _ANSI_RE.sub("", raw).strip()
+            if not ln:
+                continue
+            tail = (tail + [ln])[-8:]
+            log("  " + ln)
+    rc = proc.wait()
+    if rc != 0 or not runtime_ready(app_dir):
+        last = next((t for t in reversed(tail) if t), "")
+        raise RuntimeError(f"Preparing the Frith runtime failed (exit {rc})" + (f": {last}" if last else "."))
+
+
 # ------------------------------------------------------------------ Install runner
 
 class InstallJob:
     """Executes a `setup_plan.build_plan()` action list in a background thread with SSE updates."""
 
-    def __init__(self, plan, probe, catalog, paths=None, run_cmd=None, fetch_json=None, downloader=None):
+    def __init__(self, plan, probe, catalog, paths=None, run_cmd=None, fetch_json=None, downloader=None,
+                 runtime=None):
+        """`runtime`: when the Frith repo/venv may not exist yet, a dict {"script": path-or-None,
+        optional "prepare": callable(app_dir, script, log)} — prepends a "Prepare Frith runtime" step
+        that waits for (or runs) the bootstrap before any step that needs the venv."""
+        self.runtime = runtime
         self.plan = plan
         self.probe = probe
         self.catalog = catalog
@@ -510,6 +796,12 @@ class InstallJob:
             }
             for a in plan["actions"]
         ]
+        if runtime is not None:
+            self.items.insert(0, {
+                "id": "runtime", "kind": "runtime", "what": "Prepare Frith runtime",
+                "detail": "Frith's private Python environment (no admin needed)", "gb": 0.0,
+                "params": {}, "state": "wait", "p": 0.0, "err": "", "tries": 0,
+            })
         self.log = []
         self.state_ctx = {}   # shared artifacts produced by earlier steps (llama_bin, model_path, mmproj_path...)
         self.subs = []
@@ -616,6 +908,12 @@ class InstallJob:
             raise RuntimeError(f"Unknown install step: {kind}")
         handler(idx, p)
 
+    def _do_runtime(self, idx, p):
+        rt = self.runtime or {}
+        prepare = rt.get("prepare") or prepare_runtime
+        script = rt.get("script") or find_bootstrap_script(self.paths["app_dir"])
+        prepare(self.paths["app_dir"], script, self._log)
+
     def _do_llama_download(self, idx, p):
         bin_dir = self.paths["bin_dir"]
         os.makedirs(bin_dir, exist_ok=True)
@@ -658,7 +956,24 @@ class InstallJob:
             raise RuntimeError("llama-server binary not found inside downloaded archive")
         self.state_ctx["llama_bin"] = found_exe
 
+    def _use_local_file(self, p, what):
+        """If the plan points at a GGUF already on disk, use it in place (no copy, no symlink)."""
+        lp = os.path.expanduser(str(p.get("local_path") or ""))
+        if not lp:
+            return None
+        if os.path.isfile(lp) and os.path.getsize(lp) > 0:
+            self._log(f"  using existing {what}: {lp}")
+            return lp
+        if not p.get("repo"):
+            raise RuntimeError(f"The {what} file is no longer at {lp}")
+        self._log(f"  existing {what} not found at {lp}; downloading instead")
+        return None
+
     def _do_model_download(self, idx, p):
+        lp = self._use_local_file(p, "model")
+        if lp:
+            self.state_ctx["model_path"] = lp
+            return
         repos = [p["repo"], *(p.get("fallback_repos") or [])]
         files = resolve_hf_download(repos, p["quant"], self.catalog, token=p.get("hf_token", ""), fetch_json=self.fetch_json)
         models_dir = os.path.join(self.paths["models_dir"], p["model_id"])
@@ -686,6 +1001,10 @@ class InstallJob:
         self.state_ctx["model_path"] = downloaded[0]
 
     def _do_mmproj_download(self, idx, p):
+        lp = self._use_local_file(p, "image reader")
+        if lp:
+            self.state_ctx["mmproj_path"] = lp
+            return
         repos = [p["repo"], *(p.get("fallback_repos") or [])]
         try:
             files = resolve_hf_download(repos, "", self.catalog, token=p.get("hf_token", ""), want_mmproj=True, fetch_json=self.fetch_json)

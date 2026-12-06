@@ -117,7 +117,8 @@
       "moe": true,
       "vision": true,
       "lora": true,
-      "kvKB": 48,
+      "kvKB": 20,
+      "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 256, "used": 8, "expertFrac": 0.555, "moeLayers": 41, "leadingDense": 0}, "from": "GGUF header, Qwen4-35B-A3B-UD-Q5_K_M (10 of 41 layers use attention)"},
       "desc": "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter."
     },
     {
@@ -130,7 +131,8 @@
       "moe": true,
       "vision": false,
       "lora": false,
-      "kvKB": 48,
+      "kvKB": 96,
+      "kv": {"kvBytesPerToken": 98304, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 128, "used": 8, "expertFrac": 0.95, "moeLayers": 48, "leadingDense": 0}, "from": "GGUF header, Qwen/Qwen3-30B-A3B-GGUF Q4_K_M"},
       "desc": "A mixture of experts too. Text only."
     },
     {
@@ -143,7 +145,8 @@
       "moe": false,
       "vision": true,
       "lora": false,
-      "kvKB": 110,
+      "kvKB": 80,
+      "kv": {"kvBytesPerToken": 81920, "swaBytesPerToken": 425984, "swaWindow": 1024, "from": "GGUF header, unsloth/gemma-3-27b-it-GGUF Q4_K_M (52 of 62 layers use a 1024-token window)"},
       "desc": "Dense and reads images. Slower than a mixture of experts of the same size."
     },
     {
@@ -156,7 +159,8 @@
       "moe": false,
       "vision": false,
       "lora": false,
-      "kvKB": 72,
+      "kvKB": 144,
+      "kv": {"kvBytesPerToken": 147456, "swaBytesPerToken": 0, "swaWindow": 0, "from": "GGUF header, Qwen/Qwen3-8B-GGUF Q4_K_M"},
       "desc": "Small and quick. The pick for a processor or a small GPU."
     },
     {
@@ -169,7 +173,8 @@
       "moe": false,
       "vision": false,
       "lora": false,
-      "kvKB": 56,
+      "kvKB": 144,
+      "kv": {"kvBytesPerToken": 147456, "swaBytesPerToken": 0, "swaWindow": 0, "from": "GGUF header, Qwen/Qwen3-4B-GGUF Q4_K_M"},
       "desc": "Lightweight and fast. Fits easily on 8 GB laptops and mini PCs."
     }
   ],

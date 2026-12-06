@@ -38,8 +38,78 @@ $env:PATH = "$BinDir;$env:USERPROFILE\.local\bin;$env:PATH"
 
 # 1. Use local checkout if running directly from repo, else download archive from GitHub
 $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
+$UseScriptDir = $false
 if ($ScriptDir -and (Test-Path (Join-Path $ScriptDir "server.py")) -and (Test-Path (Join-Path $ScriptDir "setup_server.py"))) {
     $AppDir = $ScriptDir
+    $UseScriptDir = $true
+}
+$AppDir = $AppDir.TrimEnd('\', '/')
+
+# 1a. Serialize concurrent bootstraps of the same install dir (Frith Desktop runs one in the
+#     background while the Setup Wizard's "Prepare Frith runtime" step may start another).
+#     Atomic directory-create lock holding our PID; stale when that PID is gone or no PID after 15 s.
+#     setup_apply.py reads the same files (see bootstrap_lock_paths()):
+#       <parent>\.<name>.bootstrap.lock\pid   present while a bootstrap runs
+#       <parent>\.<name>.bootstrap.status     "running <pid>" | "ok" | "fail <code>"
+$AppParent = Split-Path -Parent $AppDir
+New-Item -ItemType Directory -Force -Path $AppParent | Out-Null
+$LockBase   = Join-Path $AppParent ("." + (Split-Path -Leaf $AppDir) + ".bootstrap")
+$LockDir    = "$LockBase.lock"
+$StatusFile = "$LockBase.status"
+$script:LockHeld = $false
+
+function Test-LockStale {
+    $pidFile = Join-Path $LockDir "pid"
+    if (Test-Path $pidFile) {
+        $lockPid = (Get-Content -Raw -ErrorAction SilentlyContinue $pidFile)
+        if ($lockPid) { $lockPid = $lockPid.Trim() }
+        if ($lockPid -and (Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue)) { return $false }
+        return $true
+    }
+    $item = Get-Item -ErrorAction SilentlyContinue $LockDir
+    if (-not $item) { return $true }
+    return ((Get-Date) - $item.LastWriteTime).TotalSeconds -gt 15
+}
+
+function Release-BootstrapLock {
+    if ($script:LockHeld) {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $LockDir
+        $script:LockHeld = $false
+    }
+}
+
+$WaitedForOther = $false
+while ($true) {
+    try {
+        New-Item -ItemType Directory -Path $LockDir -ErrorAction Stop | Out-Null
+        break
+    } catch {
+        if (Test-LockStale) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $LockDir
+            continue
+        }
+        if (-not $WaitedForOther) {
+            Say "Waiting for another Frith setup step that is preparing $AppDir"
+            $WaitedForOther = $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+Set-Content -Path (Join-Path $LockDir "pid") -Value $PID -Encoding ASCII
+$script:LockHeld = $true
+$PrevStatus = if (Test-Path $StatusFile) { (Get-Content -Raw $StatusFile).Trim() } else { "" }
+Set-Content -Path $StatusFile -Value "running $PID" -Encoding ASCII
+
+try {
+
+if ($WaitedForOther -and $BootstrapOnly -and $PrevStatus -eq "ok" -and (Test-Path (Join-Path $AppDir "venv\Scripts\python.exe"))) {
+    Set-Content -Path $StatusFile -Value "ok" -Encoding ASCII
+    Release-BootstrapLock
+    Note "Frith runtime was already prepared at $AppDir"
+    exit 0
+}
+
+if ($UseScriptDir) {
     Say "Using Frith folder at $AppDir"
 } elseif (-not (Test-Path (Join-Path $AppDir "server.py"))) {
     Say "Downloading Frith into $AppDir"
@@ -86,6 +156,7 @@ if ($UvCmd) {
         & $UvCmd.Source venv --python 3.12 $VenvDir
     }
     & $UvCmd.Source pip install --python $VenvPy -r (Join-Path $AppDir "requirements.txt")
+    if ($LASTEXITCODE -ne 0) { throw "Installing Frith's Python packages failed (uv exit $LASTEXITCODE)." }
 } else {
     $PyCmd = Get-Command python -ErrorAction SilentlyContinue
     if (-not $PyCmd) { throw "Python 3.11+ was not found and uv could not be installed. Install Python 3.12 from python.org and re-run." }
@@ -93,6 +164,7 @@ if ($UvCmd) {
         & $PyCmd.Source -m venv $VenvDir
     }
     & $VenvPy -m pip install -r (Join-Path $AppDir "requirements.txt")
+    if ($LASTEXITCODE -ne 0) { throw "Installing Frith's Python packages failed (pip exit $LASTEXITCODE)." }
 }
 
 # 4. Install the `frith` command wrapper
@@ -104,6 +176,23 @@ $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $UserPath -or ($UserPath -notlike "*$BinDir*")) {
     $NewPath = if ($UserPath) { "$BinDir;$UserPath" } else { $BinDir }
     [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+}
+
+Set-Content -Path $StatusFile -Value "ok" -Encoding ASCII
+Release-BootstrapLock
+
+} catch {
+    if ($script:LockHeld) {
+        Set-Content -Path $StatusFile -Value "fail 1" -Encoding ASCII -ErrorAction SilentlyContinue
+        Release-BootstrapLock
+    }
+    throw
+} finally {
+    if ($script:LockHeld) {
+        # exit without reaching "ok" (e.g. a native command failure path)
+        Set-Content -Path $StatusFile -Value "fail 1" -Encoding ASCII -ErrorAction SilentlyContinue
+        Release-BootstrapLock
+    }
 }
 
 if ($BootstrapOnly) {

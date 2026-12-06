@@ -126,15 +126,17 @@
   };
 
   let CHAT_MODELS = [
-    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, moe: true, vision: true, lora: true, kvKB: 48,
+    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, moe: true, vision: true, lora: true, kvKB: 20,
+      kv: { kvBytesPerToken: 20480, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 256, used: 8, expertFrac: 0.555, moeLayers: 41, leadingDense: 0 } },
       desc: "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter." },
-    { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 48,
+    { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
+      kv: { kvBytesPerToken: 98304, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 128, used: 8, expertFrac: 0.95, moeLayers: 48, leadingDense: 0 } },
       desc: "A mixture of experts too. Text only." },
-    { id: "gemma3-27b", name: "Gemma 3 27B", repo: "unsloth/gemma-3-27b-it-GGUF", params: 27, vision: true, kvKB: 110,
+    { id: "gemma3-27b", name: "Gemma 3 27B", repo: "unsloth/gemma-3-27b-it-GGUF", params: 27, vision: true, kvKB: 80, kv: { kvBytesPerToken: 81920, swaBytesPerToken: 425984, swaWindow: 1024 },
       desc: "Dense and reads images. Slower than a mixture of experts of the same size." },
-    { id: "qwen3-8b", name: "Qwen3 8B", repo: "Qwen/Qwen3-8B-GGUF", params: 8.2, kvKB: 72,
+    { id: "qwen3-8b", name: "Qwen3 8B", repo: "Qwen/Qwen3-8B-GGUF", params: 8.2, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
       desc: "Small and quick. The pick for a processor or a small GPU." },
-    { id: "qwen3-4b", name: "Qwen3 4B", repo: "Qwen/Qwen3-4B-GGUF", params: 4.0, kvKB: 56,
+    { id: "qwen3-4b", name: "Qwen3 4B", repo: "Qwen/Qwen3-4B-GGUF", params: 4.0, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
       desc: "Lightweight and fast. Fits easily on 8 GB laptops and mini PCs." },
   ];
   let QUANTS = [
@@ -179,7 +181,7 @@
       machine, step: 0, maxStep: 0, fixed: new Set(), checking: "", openHowto: new Set(), reveal: null,
       access: "local", cfDomain: "", cfAud: "", cfAdmin: "", cfTested: false, cfMsg: "", cfErr: "",
       backend: "managed", model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
-      customRepo: "", customTested: false, customMsg: "", customErr: "", customModel: null,
+      customRepo: "", customTested: false, customMsg: "", customErr: "", customModel: null, useLocal: true,
       ollamaTag: oTags[0]?.tag || "", serverUrl: "", serverKey: "", serverModel: "", serverTested: false, serverMsg: "", serverErr: "",
       wantImages: d.images.length > 0, images: new Set(d.images), comfy: mc.accel === "rocm" && !mc.has.rocm ? "" : d.comfy,
       dt: mc.has.drawthings ? "existing" : "install", dtPath: mc.details?.drawthings_bin || "", dtPathTested: false, dtMsg: "", dtErr: "", dtLoras: false,
@@ -188,6 +190,7 @@
       code: false, search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null, accessUrl: "http://127.0.0.1:8090", installErr: "",
     };
+    fitContext(d.ctx, d.parallel);
     S.quant = recommend();
   }
 
@@ -195,7 +198,7 @@
     if (!c || typeof c !== "object") return;
     const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "model", "quant", "ctx", "parallel", "vision", "lora",
       "ollamaTag", "serverUrl", "serverKey", "serverModel", "wantImages", "comfy", "dt", "dtPath", "dtLoras",
-      "comfyDir", "comfyUrl", "hfToken", "code", "search", "braveKey", "searxUrl", "api", "autostart"];
+      "comfyDir", "comfyUrl", "hfToken", "code", "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
     for (const k of keys) {
       if (k in c && c[k] !== undefined) S[k] = c[k];
     }
@@ -208,7 +211,7 @@
     return {
       access: S.access, cfDomain: S.cfDomain, cfAud: S.cfAud, cfAdmin: S.cfAdmin,
       backend: S.backend, model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel,
-      vision: S.vision, lora: S.lora, customModel: S.customModel,
+      vision: S.vision, lora: S.lora, customModel: S.customModel, useLocal: S.useLocal,
       ollamaTag: S.ollamaTag, serverUrl: S.serverUrl, serverKey: S.serverKey, serverModel: S.serverModel,
       wantImages: S.wantImages, images: Array.from(S.images), comfy: S.comfy,
       dt: S.dt, dtPath: S.dtPath, dtLoras: S.dtLoras,
@@ -234,13 +237,97 @@
   const imagePeak = () => Math.max(0, ...selectedImages().map((im) => variant(im).peak));
   const loraOn = () => S.backend === "managed" && S.lora && chatModel().lora;
 
+  // ------------------------------------------------------------------ GGUF files already on this computer
+  // Mirrors setup_plan.match_local_gguf: the probe lists them as M().localGguf (missing -> none).
+  const QUANT_NAMES = ["IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M",
+    "IQ4_XS", "IQ4_NL", "Q2_K", "Q2_K_L", "Q3_K_S", "Q3_K_M", "Q3_K_L", "Q3_K_XL", "Q4_0", "Q4_1",
+    "Q4_K_S", "Q4_K_M", "Q4_K_L", "Q4_K_XL", "Q5_0", "Q5_1", "Q5_K_S", "Q5_K_M", "Q5_K_L",
+    "Q6_K", "Q6_K_L", "Q8_0", "F16", "BF16", "F32"].sort((a, b) => b.length - a.length);
+  const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const baseName = (x) => String(x || "").split(/[\\/]/).pop();
+  function quantFromName(name) {
+    const b = baseName(name);
+    for (const q of QUANT_NAMES) {
+      const rx = new RegExp(`(?:^|[-_.:])${q.replace(/_/g, "[_-]?")}(?:[-_.]|$)`, "i");
+      if (rx.test(b)) return q;
+    }
+    return "";
+  }
+  const repoStem = (r) => norm(String(r || "").replace(/\/+$/, "").split("/").pop().replace(/[-_.]?gguf$/i, ""));
+  const localGguf = () => (Array.isArray(M().localGguf) ? M().localGguf : []).filter((e) => e && e.path);
+  const entryQuant = (e) => String(e.quant || "").toUpperCase() || quantFromName(e.file || e.path) || quantFromName(e.name);
+  const SRC_LABEL = { ollama: "Ollama", lmstudio: "LM Studio", hf: "Hugging Face cache", local: "this computer" };
+  const GiB = 1024 ** 3;
+
+  function matchLocal(m, q) {
+    q = String(q || "").toUpperCase();
+    if (!m) return null;
+    if (m.localPath) return !m.localQuant || m.localQuant.toUpperCase() === q
+      ? { path: m.localPath, name: m.name, sizeBytes: m.localBytes || 0, source: "local", how: "picked", mmproj: null } : null;
+    const entries = localGguf();
+    if (!entries.length) return null;
+    const repos = new Set([m.repo, ...(m.fallback_repos || [])].filter(Boolean).map((r) => r.toLowerCase()));
+    const fi = (m.files || {})[q] || {};
+    const wantFiles = new Set((fi.files || []).map((f) => baseName(f.path).toLowerCase()));
+    const wantBytes = fi.bytes || (fi.gb ? fi.gb * GiB : 0);
+    const stems = [...repos].map(repoStem).filter(Boolean);
+    const sizeOk = (e, tol) => (!e.sizeBytes || !wantBytes ? null : Math.abs(e.sizeBytes - wantBytes) <= tol * wantBytes);
+    let best = null;
+    for (const e of entries) {
+      if (e.isMmproj) continue;
+      const eq = entryQuant(e), fname = baseName(e.file || e.path).toLowerCase(), src = e.source || "";
+      let rank = -1;
+      if (e.repo && repos.has(String(e.repo).toLowerCase()) && eq === q) rank = 0;
+      else if (fname && wantFiles.has(fname) && sizeOk(e, 0.001) !== false) rank = 1;
+      else if (src !== "ollama" && fname.endsWith(".gguf") && eq === q && stems.some((st) => norm(fname).includes(st)) && sizeOk(e, 0.02) !== false) rank = 2;
+      else if (src === "ollama" && stems.length) {
+        const [fam, tag0 = ""] = String(e.name || "").split(":");
+        const famN = norm(fam), tagN = norm(tag0.replace(/[-_](instruct|it|chat|q\d.*|iq\d.*|f16|bf16|fp16)$/i, ""));
+        const nameOk = famN && stems.some((st) => st.startsWith(famN) && (!tagN || st.slice(famN.length).startsWith(tagN)));
+        const sok = sizeOk(e, 0.03);
+        if (nameOk && ((eq && eq === q && sok !== false) || (!eq && sok))) rank = 3;
+      }
+      if (rank >= 0 && (!best || rank < best.rank)) best = { rank, e };
+    }
+    if (!best) return null;
+    const e = best.e, dir = String(e.path).replace(/[\\/][^\\/]*$/, "");
+    const mm = entries.find((x) => x.isMmproj && ((e.repo && x.repo === e.repo) || String(x.path).replace(/[\\/][^\\/]*$/, "") === dir));
+    return { path: e.path, name: e.name, sizeBytes: e.sizeBytes || 0, source: e.source || "", how: ["repo", "file", "name", "ollama"][best.rank],
+      mmproj: mm ? { path: mm.path, sizeBytes: mm.sizeBytes || 0 } : null };
+  }
+  const localFor = (q) => (S.backend === "managed" && S.useLocal ? matchLocal(chatModel(), q) : null);
+
+  // KV cache + compute buffer, mirrors setup_plan.kv_cache_gb. With exact facts (catalog "kv", or a
+  // custom repo's GGUF header): f16 K+V bytes per token for the -c tokens llama-server allocates
+  // (context per chat x chats at once, mirrors setup_plan.llama_ctx_tokens); sliding-window layers
+  // only hold window x chats + one batch.
+  const ctxTokens = () => S.ctx * 1024 * S.parallel;
+  function kvGb(m) {
+    const g = m.gguf || m.kv;
+    if (g && g.kvBytesPerToken != null) {
+      const t = ctxTokens();
+      let b = t * (g.kvBytesPerToken || 0);
+      if (g.swaBytesPerToken) b += (g.swaWindow ? Math.min(t, g.swaWindow * S.parallel + 512) : t) * g.swaBytesPerToken;
+      return b / GiB + 1.2;
+    }
+    return S.ctx * S.parallel * (m.kvKB || 64) / 1024 + 1.2;
+  }
+  // Exact MoE split (mirrors setup_plan.moe_split): dense weights on the GPU, whole expert layers to RAM.
+  function moeSplit(m, w, budget) {
+    const moe = (m.gguf || m.kv)?.moe;
+    if (!moe || !moe.expertFrac || !moe.moeLayers) return null;
+    const dense = w * (1 - moe.expertFrac), per = w * moe.expertFrac / moe.moeLayers, room = budget - dense - 0.5;
+    const k = per > 0 && room > 0 ? Math.max(0, Math.min(moe.moeLayers, Math.floor(room / per))) : 0;
+    return { onGpu: dense + k * per, nCpuMoe: (moe.leadingDense || 0) + moe.moeLayers - k };
+  }
+
   function llmParts(q) {
-    const m = chatModel(), Q = QUANTS.find((x) => x.q === q) || QUANTS[3];
-    let file = (m.files && m.files[q]?.gb) ? m.files[q].gb : (m.params * Q.bpw / 8);
+    const m = chatModel(), Q = QUANTS.find((x) => x.q === q) || QUANTS[3], local = localFor(q);
+    let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : (m.params * Q.bpw / 8);
     let w = file;
     if (S.vision && m.vision) w += 0.9;
     if (S.lora && m.lora) w += 0.35;
-    return { w, file, ctx: S.ctx * S.parallel * (m.kvKB || 64) / 1024 + 1.2 };
+    return { w, file, ctx: kvGb(m), local };
   }
 
   function layout(q = S.quant, withImages = true) {
@@ -254,7 +341,8 @@
       if (main) { add(main, "weights", w); add(main, "kv", ctx); }
       else if (w + ctx <= gpu.gb - gpu.sys) { add(gpu, "weights", w); add(gpu, "kv", ctx); }
       else {
-        const onGpu = chatModel().moe ? w * 0.12 : Math.max(0, gpu.gb - gpu.sys - ctx - 1);
+        const split = chatModel().moe ? moeSplit(chatModel(), w, gpu.gb - gpu.sys - ctx) : null;
+        const onGpu = split ? split.onGpu : chatModel().moe ? w * 0.12 : Math.max(0, gpu.gb - gpu.sys - ctx - 1);
         add(gpu, "weights", onGpu); add(gpu, "kv", ctx); add(ram, "weights", Math.max(0, w - onGpu));
         mode = chatModel().moe ? "offload" : "slow";
       }
@@ -286,7 +374,11 @@
   const FIT_TAG = { ok: "ok", tight: "signal", offload: "signal", slow: "signal", no: "danger" };
 
   function recommend() {
+    if (S.model === "custom" && S.customModel?.localQuant) return S.customModel.localQuant;
     const st = Object.fromEntries(QUANTS.map((x) => [x.q, fitOf(x.q)]));
+    // A good quant that's already on disk and fits beats a download (mirrors setup_plan.recommend_quant).
+    const onDisk = QUANTS.slice(0, 4).map((x) => x.q).find((q) => (st[q] === "ok" || st[q] === "tight") && localFor(q));
+    if (onDisk) return onDisk;
     const good = QUANTS.slice(0, 4).map((x) => x.q), low = QUANTS.slice(4).map((x) => x.q);
     return good.find((q) => st[q] === "ok") || good.find((q) => st[q] === "tight")
       || ["Q5_K_M", "Q4_K_M"].find((q) => st[q] === "offload")
@@ -294,6 +386,32 @@
       || good.slice().reverse().find((q) => st[q] !== "no") || QUANTS[QUANTS.length - 1].q;
   }
   function refit() { if (!S.quantTouched) S.quant = recommend(); }
+
+  // Lower the default context, then chats at once, until a good quant fits (mirrors setup_plan.fit_context).
+  function fitContext(ctx0, par0) {
+    if (S.backend !== "managed") return;
+    const sizes = CTX.filter((x) => x <= ctx0).sort((a, b) => b - a);
+    const list = sizes.length ? sizes : [Math.min(...CTX)];
+    // Keep at least 32K per chat by going to one chat at once before cutting context further.
+    const roomy = list.filter((x) => x >= 32), short = list.filter((x) => x < 32), pars = par0 > 1 ? [par0, 1] : [par0];
+    const cands = [];
+    for (const p of pars) for (const x of (roomy.length ? roomy : list.slice(0, 1))) cands.push([x, p]);
+    for (const x of short) for (const p of pars) if (!cands.some(([a, b]) => a === x && b === p)) cands.push([x, p]);
+    const good = QUANTS.slice(0, 4).map((x) => x.q);
+    let fallback = null;
+    for (const [ctx, par] of cands) {
+      S.ctx = ctx; S.parallel = par;
+      const q = recommend(), st = fitOf(q);
+      if (good.includes(q) && (st === "ok" || st === "offload")) return;
+      if (!fallback && st !== "no") fallback = [ctx, par];
+    }
+    [S.ctx, S.parallel] = fallback || cands[cands.length - 1];
+  }
+  // After a model or backend change, re-pick context from this computer's default unless the user set it.
+  function refitAll() {
+    if (!S.ctxTouched) { const d = M().defaults; fitContext(d.ctx, d.parallel); }
+    refit();
+  }
 
   function withState(patch, fn) {
     const saved = {};
@@ -318,8 +436,11 @@
     if (S.backend === "managed") {
       const m = chatModel(), p = llmParts(S.quant);
       a.push({ id: "llama", what: "Download llama.cpp", detail: `${mc.llama.build} build from ggml-org/llama.cpp`, gb: mc.llama.mb / 1024 });
-      a.push({ id: "model", what: `Download ${m.name}, ${S.quant}`, detail: `From ${m.repo} on Hugging Face`, gb: p.file });
-      if (S.vision && m.vision) a.push({ id: "mmproj", what: "Download the image reader", detail: "mmproj GGUF, lets the model see pictures you upload", gb: 0.9 });
+      if (p.local) a.push({ id: "model", what: `Use your existing ${m.name}, ${S.quant}`, detail: `${p.local.path} (from ${SRC_LABEL[p.local.source] || "this computer"}), nothing to download`, gb: 0 });
+      else a.push({ id: "model", what: `Download ${m.name}, ${S.quant}`, detail: `From ${m.repo} on Hugging Face`, gb: p.file });
+      if (S.vision && m.vision) a.push(p.local?.mmproj
+        ? { id: "mmproj", what: "Use your existing image reader", detail: p.local.mmproj.path, gb: 0 }
+        : { id: "mmproj", what: "Download the image reader", detail: "mmproj GGUF, lets the model see pictures you upload", gb: 0.9 });
       if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: 0.35 });
       a.push({ id: "key", what: "Create a local model key", detail: "Generated on this computer and kept in ~/.config/frith/api-key" });
     } else if (S.backend === "ollama") {
@@ -412,6 +533,35 @@
   const ok = (text) => `<span class="inline-ok">${ico("check")} ${esc(text)}</span>`;
   const errMsg = (text) => `<span class="inline-err">${ico("fail")} ${esc(text)}</span>`;
 
+  // What the GGUF header said about a custom model (exact numbers behind the fit bars).
+  function ggufFacts(m) {
+    if (m.localPath && !m.gguf) return `<p class="gguf-facts">Using ${esc(baseName(m.localPath))} from ${SRC_LABEL[m.localSource] || "this computer"}. Memory for context is estimated.</p>`;
+    const g = m.gguf;
+    if (!g) return `<p class="gguf-facts">Couldn't read the model's header, so context memory is estimated.</p>`;
+    const kib = (b) => (b / 1024 >= 100 ? Math.round(b / 1024) : (b / 1024).toFixed(1)) + " KB";
+    const bits = [`${esc(g.arch)}, ${g.layers} layers`];
+    if (g.kvBytesPerToken) bits.push(`${kib(g.kvBytesPerToken)} of context memory per token`);
+    if (g.swaLayers) bits.push(`${g.swaLayers} layers use a ${g.swaWindow}-token window (${kib(g.swaBytesPerToken)} per token, capped)`);
+    if (!g.kvBytesPerToken && !g.swaBytesPerToken) bits.push("no growing context memory");
+    if (g.moe) bits.push(`${g.moe.experts} experts, ${g.moe.used} active per token${g.moe.activeParams ? `, about ${Math.round(g.moe.activeParams * 10) / 10}B active of ${Math.round(g.params)}B` : ""}`);
+    if (g.ctxTrain) bits.push(`trained for ${g.ctxTrain >= 1024 ? Math.round(g.ctxTrain / 1024) + "K" : g.ctxTrain} tokens`);
+    const warn = g.ctxTrain && S.ctx * 1024 > g.ctxTrain ? ` <span class="why-inline">Context above ${Math.round(g.ctxTrain / 1024)}K may not work well.</span>` : "";
+    return `<p class="gguf-facts">From the model file: ${bits.join(" · ")}.${warn}</p>`;
+  }
+
+  // GGUF files other apps already downloaded, offered as a starting point for a custom model.
+  function localList() {
+    const list = localGguf().filter((e) => !e.isMmproj);
+    if (!list.length) return "";
+    const cur = S.customModel?.localPath || "";
+    return `<div class="local-gguf"><p class="field-label">Already on this computer</p><ul>${list.slice(0, 12).map((e) => {
+      const q = entryQuant(e), on = cur === e.path || (S.customTested && S.customModel?.repo && e.repo && e.repo.toLowerCase() === S.customModel.repo.toLowerCase() && q === S.quant);
+      return `<li${on ? ' class="on"' : ""}><span class="lg-name">${esc(e.name || baseName(e.path))}</span>
+        <span class="lg-meta">${[q, e.sizeBytes ? fmt(e.sizeBytes / GiB) : "", SRC_LABEL[e.source] || e.source].filter(Boolean).map(esc).join(" · ")}</span>
+        ${on ? `<span class="tag ok">In use</span>` : `<button type="button" class="btn small" data-act="uselocal" data-path="${esc(e.path)}">Use</button>`}</li>`;
+    }).join("")}</ul>${list.length > 12 ? `<p class="group-hint after">${list.length - 12} more not shown.</p>` : ""}</div>`;
+  }
+
   function howto(key, { open, after = "" } = {}) {
     const h = HOWTO[key], os = M().osKind;
     const steps = h.steps[os] || h.steps.any || h.steps.linux || [];
@@ -497,11 +647,13 @@
       }
       if (S.backend === "server") return head("Chat model", lead) + backends + `<p class="group-hint">Your server's memory isn't counted in the plan, because setup can't see what it has loaded.</p>`;
       const rec = recommend();
-      const rows = QUANTS.map((x) => {
-        const f = fitOf(x.q), size = llmParts(x.q).file;
+      const qlist = m.localQuant ? [{ q: m.localQuant, qual: "The file you already have" }] : QUANTS;
+      const rows = qlist.map((x) => {
+        const f = fitOf(x.q), lp = llmParts(x.q), size = lp.file;
+        const onDisk = lp.local && !m.localQuant ? ' <span class="tag ok">On disk</span>' : "";
         return `<label class="qrow fit-${f}" data-quant="${x.q}">
           <input class="mk" type="radio" name="quant" value="${x.q}" ${x.q === S.quant ? "checked" : ""} data-k="quant">
-          <span class="q">${x.q}${x.q === rec ? ' <span class="tag accent">Recommended</span>' : ""}</span>
+          <span class="q">${x.q}${x.q === rec ? ' <span class="tag accent">Recommended</span>' : ""}${onDisk}</span>
           <span class="qual">${esc(x.qual)}</span><span class="size num">${fmt(size)}</span>
           <span class="fit"><span class="tag ${FIT_TAG[f]}">${FIT_LABEL[f]}</span></span></label>`;
       }).join("");
@@ -509,7 +661,12 @@
       const kv = llmParts(S.quant).ctx;
       const customMore = S.model === "custom" ? `<div class="field-row">${field("customRepo", "Hugging Face GGUF repository", { value: S.customRepo, ph: "Qwen/Qwen3-14B-GGUF" })}
         <button type="button" class="btn-quiet" data-act="hftest">Check</button></div>
-        ${S.customTested ? ok(S.customMsg) : S.customErr ? errMsg(S.customErr) : ""}` : "";
+        ${S.customTested ? ok(S.customMsg) : S.customErr ? errMsg(S.customErr) : ""}
+        ${S.customTested && S.customModel ? ggufFacts(S.customModel) : ""}
+        ${localList()}` : "";
+      const lpNow = S.backend === "managed" ? matchLocal(m, S.quant) : null;
+      const reuse = lpNow && !m.localPath ? `<div class="panel reuse">${sw("useLocal", `Use the file you already have <span class="tag ok">0 GB download</span>`,
+        `${esc(lpNow.name || baseName(lpNow.path))}, from ${SRC_LABEL[lpNow.source] || "this computer"}. <span class="path">${esc(lpNow.path)}</span>`)}</div>` : "";
       return head("Chat model", lead + " The memory plan shows what fits.") + backends + `
         <fieldset class="group"><legend class="group-title">Model</legend><div class="choices">
           ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
@@ -520,6 +677,7 @@
           <div class="quants" role="radiogroup" aria-label="Quantization">
             <div class="qhead" aria-hidden="true"><span></span><span>Quantization</span><span class="qual">Quality</span><span class="size">File</span><span>On this computer</span></div>
             ${rows}</div>
+          ${reuse}
         </section>
         <section class="group"><h3 class="group-title">Context</h3>
           <p class="group-hint">How much text one chat can hold: messages, attachments and web pages it read. Each chat at once needs its own.</p>
@@ -1036,12 +1194,12 @@
     else if (k === "wantImages") { S.wantImages = t.value === "yes"; if (S.wantImages && !S.images.size) S.images.add("wai"); refit(); }
     else if (t.type === "checkbox") {
       S[k] = t.checked;
-      if (k === "vision" || k === "lora") refit();
+      if (k === "vision" || k === "lora" || k === "useLocal") refit();
       if (k === "lora" && !S.searchTouched) S.search = loraOn() ? "searxng" : "builtin";
     }
-    else if (k === "ctx" || k === "parallel") { S[k] = Number(t.value); refit(); }
+    else if (k === "ctx" || k === "parallel") { S[k] = Number(t.value); S.ctxTouched = true; refit(); }
     else if (k === "quant") { S.quant = t.value; S.quantTouched = true; }
-    else if (k === "model") { S.model = t.value; S.quantTouched = false; S.lora = S.lora && chatModel().lora; refit(); }
+    else if (k === "model") { S.model = t.value; S.quantTouched = false; S.lora = S.lora && chatModel().lora; refitAll(); }
     else if (k === "backend") { S.backend = t.value; refit(); }
     else if (k === "search") { S.search = t.value; S.searchTouched = true; }
     else S[k] = t.value;
@@ -1120,12 +1278,50 @@
     if (name === "comfytest") runTest("comfy_url", { url: S.comfyUrl }, "comfyTested", "comfyMsg", "comfyErr");
     if (name === "comfydir") runTest("comfy_dir", { dir: S.comfyDir }, "comfyDirTested", "comfyDirMsg", "comfyDirErr");
     if (name === "dtpath") runTest("dt_path", { path: S.dtPath }, "dtPathTested", "dtMsg", "dtErr");
+    if (name === "uselocal") {
+      const e = localGguf().find((x) => x.path === el.dataset.path);
+      if (!e) return;
+      const q = entryQuant(e) || "Q4_K_M";
+      if (e.repo && e.repo.includes("/")) {
+        // A known Hugging Face repo: read its files and header, then select this quant.
+        S.customRepo = e.repo; S.pendingLocalQuant = q; S.customModel = null;
+        return act("hftest");
+      }
+      const Q = QUANTS.find((x) => x.q === q) || QUANTS[3], gb = (e.sizeBytes || 0) / GiB;
+      const slug = norm(e.name || baseName(e.path)).slice(0, 40) || "local-model";
+      S.customRepo = ""; S.customErr = "";
+      S.customModel = { id: slug, name: e.name || baseName(e.path), display_name: e.name || baseName(e.path), repo: "",
+        params: gb ? Math.round(gb * 8 / Q.bpw * 10) / 10 : 8, moe: false, vision: false, lora: false, kvKB: 64, gguf: null,
+        files: { [q]: { gb } }, localPath: e.path, localBytes: e.sizeBytes || 0, localQuant: q, localSource: e.source || "" };
+      S.customTested = true; S.customMsg = `Using ${e.name || baseName(e.path)}, nothing to download`;
+      S.quant = q; S.quantTouched = true; S.useLocal = true;
+      refitAll();
+      render();
+      // Read the file's own GGUF header for exact context memory (the repo check reads local paths too).
+      if (LIVE) {
+        try {
+          const res = await apiPost("/api/setup/test", { kind: "hf_repo", repo: String(e.path).replace(/\\/g, "/") });
+          const cm = S.customModel;
+          if (res.ok && res.gguf && cm && cm.localPath === e.path) {
+            cm.gguf = res.gguf; cm.kvKB = res.gguf.kvKB; cm.moe = !!res.gguf.moe;
+            if (res.gguf.params) cm.params = res.gguf.params;
+            refitAll(); render();
+          }
+        } catch (_) {}
+      }
+      return;
+    }
     if (name === "hftest") runTest("hf_repo", { repo: S.customRepo, token: S.hfToken }, "customTested", "customMsg", "customErr", (res) => {
       if (res.repo) {
         const slug = res.repo.split("/").pop().toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-        S.customModel = { id: slug, name: res.repo, display_name: res.repo.split("/").pop(), repo: res.repo, params: 12, moe: false, vision: !!res.vision, lora: false, kvKB: 64, files: res.quants || {} };
+        const g = res.gguf || null;
+        S.customModel = { id: slug, name: res.repo, display_name: res.repo.split("/").pop(), repo: res.repo,
+          params: g?.params || 12, moe: !!g?.moe, vision: !!res.vision, lora: false, kvKB: g ? g.kvKB : 64, gguf: g, files: res.quants || {} };
         S.quantTouched = false;
-        refit();
+        refitAll();
+        // Picked from the local list: select the quant that's already on disk.
+        if (S.pendingLocalQuant && S.customModel.files[S.pendingLocalQuant]) { S.quant = S.pendingLocalQuant; S.quantTouched = true; S.useLocal = true; }
+        S.pendingLocalQuant = "";
       }
     });
     if (name === "open-embedded") {

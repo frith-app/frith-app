@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "allowed_hosts": [
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "huggingface.co",
+    "hf.co",
+    "cdn-lfs.hf.co",
+    "cdn-lfs-us-1.hf.co",
+    "cdn-lfs-eu-1.hf.co",
+    "civitai.com",
+    "pypi.org",
+    "download.pytorch.org",
+    "registry.npmjs.org"
+  ],
+  "llama_cpp": {
+    "repo": "ggml-org/llama.cpp",
+    "fallback_tag": "b7311",
+    "targets": {
+      "mac-arm64": {
+        "label": "macOS arm64, Metal",
+        "mb": 34,
+        "patterns": ["llama-.*-bin-macos-arm64\\.(tar\\.gz|zip)$"]
+      },
+      "mac-x64": {
+        "label": "macOS x64",
+        "mb": 32,
+        "patterns": ["llama-.*-bin-macos-x64\\.(tar\\.gz|zip)$"]
+      },
+      "linux-cuda": {
+        "label": "Linux x64, CUDA 12",
+        "mb": 612,
+        "patterns": [
+          "llama-.*-bin-ubuntu-x64-cuda.*\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-x64-vulkan\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"
+        ]
+      },
+      "linux-vulkan": {
+        "label": "Linux x64, Vulkan",
+        "mb": 41,
+        "patterns": [
+          "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-x64-vulkan\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"
+        ]
+      },
+      "linux-cpu": {
+        "label": "Linux x64, CPU",
+        "mb": 28,
+        "patterns": ["llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"]
+      },
+      "win-cuda": {
+        "label": "Windows x64, CUDA 12",
+        "mb": 580,
+        "patterns": [
+          "llama-.*-bin-win-cuda-12.*-x64\\.zip$",
+          "llama-.*-bin-win-cuda-cu12.*-x64\\.zip$",
+          "llama-.*-bin-win-vulkan-x64\\.zip$"
+        ]
+      },
+      "win-vulkan": {
+        "label": "Windows x64, Vulkan",
+        "mb": 44,
+        "patterns": ["llama-.*-bin-win-vulkan-x64\\.zip$"]
+      },
+      "win-cpu": {
+        "label": "Windows x64, CPU",
+        "mb": 30,
+        "patterns": [
+          "llama-.*-bin-win-cpu-x64\\.zip$",
+          "llama-.*-bin-win-avx2-x64\\.zip$"
+        ]
+      }
+    }
+  },
+  "draw_things": {
+    "repo": "drawthingsai/draw-things-community",
+    "version": "v26.1128.0",
+    "asset": "draw-things-cli",
+    "mb": 280
+  },
+  "comfyui": {
+    "repo": "comfyanonymous/ComfyUI",
+    "mb": 4600,
+    "torch_index": {
+      "cuda": "https://download.pytorch.org/whl/cu124",
+      "rocm": "https://download.pytorch.org/whl/rocm6.2",
+      "cpu": "https://download.pytorch.org/whl/cpu",
+      "mac": ""
+    }
+  },
+  "qwen_code": {
+    "package": "@qwen-code/qwen-code",
+    "mb": 250
+  },
+  "quants": [
+    { "q": "Q8_0", "bpw": 8.5, "qual": "Same as the original" },
+    { "q": "Q6_K", "bpw": 6.6, "qual": "No difference you'd notice" },
+    { "q": "Q5_K_M", "bpw": 5.7, "qual": "Very close" },
+    { "q": "Q4_K_M", "bpw": 4.85, "qual": "Close, the usual choice" },
+    { "q": "Q3_K_M", "bpw": 3.9, "qual": "Noticeably weaker" },
+    { "q": "IQ2_M", "bpw": 2.7, "qual": "Last resort" }
+  ],
+  "context_sizes": [16, 32, 64, 128, 256, 512],
+  "chat_models": [
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "display_name": "Qwen4 35B",
+      "repo": "Qwen/Qwen4-35B-A3B-GGUF",
+      "fallback_repos": ["unsloth/Qwen3-30B-A3B-GGUF"],
+      "params": 35,
+      "moe": true,
+      "vision": true,
+      "lora": true,
+      "kvKB": 48,
+      "desc": "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter."
+    },
+    {
+      "id": "qwen3-30b-a3b",
+      "name": "Qwen3 30B-A3B",
+      "display_name": "Qwen3 30B",
+      "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+      "fallback_repos": ["unsloth/Qwen3-30B-A3B-GGUF"],
+      "params": 30.5,
+      "moe": true,
+      "vision": false,
+      "lora": false,
+      "kvKB": 48,
+      "desc": "A mixture of experts too. Text only."
+    },
+    {
+      "id": "gemma3-27b",
+      "name": "Gemma 3 27B",
+      "display_name": "Gemma 3 27B",
+      "repo": "unsloth/gemma-3-27b-it-GGUF",
+      "fallback_repos": ["google/gemma-3-27b-it-qat-q4_0-gguf"],
+      "params": 27,
+      "moe": false,
+      "vision": true,
+      "lora": false,
+      "kvKB": 110,
+      "desc": "Dense and reads images. Slower than a mixture of experts of the same size."
+    },
+    {
+      "id": "qwen3-8b",
+      "name": "Qwen3 8B",
+      "display_name": "Qwen3 8B",
+      "repo": "Qwen/Qwen3-8B-GGUF",
+      "fallback_repos": ["unsloth/Qwen3-8B-GGUF"],
+      "params": 8.2,
+      "moe": false,
+      "vision": false,
+      "lora": false,
+      "kvKB": 72,
+      "desc": "Small and quick. The pick for a processor or a small GPU."
+    },
+    {
+      "id": "qwen3-4b",
+      "name": "Qwen3 4B",
+      "display_name": "Qwen3 4B",
+      "repo": "Qwen/Qwen3-4B-GGUF",
+      "fallback_repos": ["unsloth/Qwen3-4B-GGUF"],
+      "params": 4.0,
+      "moe": false,
+      "vision": false,
+      "lora": false,
+      "kvKB": 56,
+      "desc": "Lightweight and fast. Fits easily on 8 GB laptops and mini PCs."
+    }
+  ],
+  "image_models": [
+    {
+      "id": "wai",
+      "name": "WAI-Illustrious v17",
+      "base": "SDXL",
+      "desc": "Anime and illustration. Prompted with Danbooru tags.",
+      "variants": {
+        "mac": {
+          "engine": "drawthings",
+          "label": "Draw Things, fp16",
+          "dl": 6.8,
+          "peak": 2.5,
+          "dt_model": "waiillustrioussdxl_v170_f16.ckpt",
+          "dt_manual": true
+        },
+        "cuda": {
+          "engine": "comfy",
+          "label": "ComfyUI, fp16",
+          "dl": 6.9,
+          "peak": 8.5,
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+        },
+        "rocm": {
+          "engine": "comfy",
+          "label": "ComfyUI, fp16",
+          "dl": 6.9,
+          "peak": 8.5,
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+        },
+        "cpu": {
+          "engine": "comfy",
+          "label": "ComfyUI on the processor",
+          "dl": 6.9,
+          "peak": 9.0,
+          "slow": true,
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+        }
+      }
+    },
+    {
+      "id": "flux2",
+      "name": "FLUX.2 klein 9B",
+      "base": "FLUX.2",
+      "gated": true,
+      "page": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
+      "license": "FLUX Non-Commercial License",
+      "terms": "It doesn't allow commercial use.",
+      "desc": "Photos, illustration and lettering. Prompted in plain sentences.",
+      "none": "Too slow without a GPU.",
+      "variants": {
+        "mac": {
+          "engine": "drawthings",
+          "label": "Draw Things, 6-bit",
+          "dl": 15.8,
+          "peak": 10.0,
+          "dt_model": "flux_2_klein_9b_q6p.ckpt"
+        },
+        "cuda": {
+          "engine": "comfy",
+          "label": "ComfyUI, fp8",
+          "dl": 12.1,
+          "peak": 12.5,
+          "hf_repo": "black-forest-labs/FLUX.2-klein-9B"
+        },
+        "rocm": {
+          "engine": "comfy",
+          "label": "ComfyUI, fp8",
+          "dl": 12.1,
+          "peak": 12.5,
+          "hf_repo": "black-forest-labs/FLUX.2-klein-9B"
+        }
+      }
+    },
+    {
+      "id": "krea2",
+      "name": "Krea 2 Turbo",
+      "base": "Krea 2",
+      "gated": true,
+      "page": "https://huggingface.co/krea/Krea-2-Turbo",
+      "license": "Krea 2 Community License",
+      "terms": "It makes whoever runs it responsible for filtering content.",
+      "desc": "Photoreal people and scenes. Prompted in plain sentences.",
+      "none": "Runs on Apple Silicon only, for now.",
+      "variants": {
+        "mac": {
+          "engine": "drawthings",
+          "label": "Draw Things, 4-bit",
+          "dl": 12.4,
+          "peak": 2.0,
+          "dt_model": "krea_2_turbo_i4x.ckpt"
+        }
+      }
+    }
+  ]
+}

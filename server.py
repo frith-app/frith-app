@@ -132,12 +132,6 @@ def load_config():
     return cfg
 
 
-def _missing_key_message(path):
-    d = os.path.dirname(path) or "~/.config/frith"
-    return (f"Missing llama-server API key at {path}. "
-            f"Create one with: mkdir -p {d} && openssl rand -hex 32 > {path} && chmod 600 {path}")
-
-
 def _is_loopback(host):
     h = str(host or "").strip().strip("[]").lower()
     if h == "localhost":
@@ -163,16 +157,19 @@ CFG = load_config()
 try:
     with open(KEY_PATH) as f:
         API_KEY = f.readline().strip()
-except OSError:
-    sys.exit(_missing_key_message(KEY_PATH))
+except FileNotFoundError:
+    API_KEY = ""
 UP = urllib.parse.urlsplit(CFG["upstream"])
 MODEL_ID = CFG["model_id"]         # the name llama-server answers to (its --alias)
 
 
 def read_api_key():
     """The key as it is on disk now, so Settings shows a rotated key without a restart."""
-    with open(KEY_PATH) as f:
-        return f.readline().strip()
+    try:
+        with open(KEY_PATH) as f:
+            return f.readline().strip()
+    except FileNotFoundError:
+        return ""
 
 
 def list_api_models():
@@ -360,8 +357,11 @@ elif AUTH_MODE == "builtin":
 
 # ---------------------------------------------------------------- upstream
 def upstream(method, path, body=None, timeout=900):
-    conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=timeout)
-    headers = {"Authorization": f"Bearer {API_KEY}"}
+    if UP.scheme == "https":
+        conn = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=timeout)
+    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
     if body is not None:
         headers["Content-Type"] = "application/json"
     conn.request(method, path, body=body, headers=headers)

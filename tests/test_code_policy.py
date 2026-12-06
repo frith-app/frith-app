@@ -131,9 +131,19 @@ class CheckProject(unittest.TestCase):
             for d in ("Qwen Code", "Library/x", ".ssh"):
                 os.makedirs(os.path.join(home, d))
             self.assertIsNone(cp.check_project(os.path.join(home, "Qwen Code"), home))
-            for bad in (home, os.path.join(home, "library/x"), os.path.join(home, "Library/x"), os.path.join(home, ".ssh"), "/tmp",
+            for bad in (home, os.path.join(home, "library/x"), os.path.join(home, ".ssh"), "/tmp",
                         os.path.join(home, "missing"), "relative/path"):
                 self.assertIsInstance(cp.check_project(bad, home), str, bad)
+            # ~/Library is off limits only on a Mac; elsewhere it's an ordinary folder.
+            lib = cp.check_project(os.path.join(home, "Library/x"), home)
+            if cp.hostos.IS_MAC:
+                self.assertIsInstance(lib, str)
+            else:
+                self.assertIsNone(lib)
+            with mock.patch.object(cp.hostos, "IS_MAC", True):
+                self.assertIsInstance(cp.check_project(os.path.join(home, "Library/x"), home), str)
+            with mock.patch.object(cp.hostos, "IS_MAC", False):
+                self.assertIsNone(cp.check_project(os.path.join(home, "Library/x"), home))
 
 
 class PickOption(unittest.TestCase):

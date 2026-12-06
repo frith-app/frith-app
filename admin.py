@@ -7,6 +7,7 @@ Everyone else gets 404, so other accounts don't learn the dashboard exists.
   GET /api/admin/sessions[?owner=&active=1]   sign-in sessions with device, address, last seen
   GET /api/admin/activity[?owner=&kind=&before=ID&limit=N]   the activity log, newest first
   GET /api/admin/telemetry?days=N    requests over time, per-route counts, errors and timing
+  GET /api/admin/system?window=S     this computer: CPU, GPU, memory, network, disks, and S s of history
   GET /api/admin/export?table=usage|activity|sessions|requests&days=N   CSV download
 """
 import csv
@@ -18,6 +19,7 @@ import shutil
 import time
 import urllib.request
 
+import sysstats
 import telemetry
 
 # Requests that change something become activity entries: (method, route pattern, kind).
@@ -262,6 +264,17 @@ def handle(h, method, path, q, email, ctx):
         bucket = 3600 if days <= 2 else 86400
         h._json(200, {"days": days, "bucket": bucket, "series": tele.request_series(since, bucket, tz),
                       "routes": tele.routes(since)})
+        return True
+    if sub == "system":
+        try:
+            window = max(60, min(sysstats.KEEP_S, int((q.get("window") or ["3600"])[0])))
+        except ValueError:
+            window = 3600
+        paths = {"data": ctx["data_dir"]}
+        shared = getattr(ctx["imagegen"], "SHARED", None)
+        if shared:
+            paths["images"] = shared
+        h._json(200, sysstats.get(paths).snapshot(window))
         return True
     if sub == "export":
         table = (q.get("table") or ["usage"])[0]

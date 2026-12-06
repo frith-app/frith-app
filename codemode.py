@@ -593,10 +593,15 @@ def _remove_plugin(name):
 # ---------------------------------------------------------------- sessions
 def _list_sessions(project):
     """Every agent's sessions in a project, each tagged with its agent."""
-    out = []
+    out, down = [], None
     for name, a in hub().agents.items():
         if a.capabilities.get("list"):
-            out.extend(dict(i, agent=name) for i in a.list(project))
+            try:
+                out.extend(dict(i, agent=name) for i in a.list(project))
+            except (RuntimeError, code_bridge.DaemonDown) as e:
+                down = e          # one agent being down doesn't hide the others' sessions
+    if down is not None and len(hub().agents) == 1:
+        raise down
     for it in out:
         if it["title"] and it["title"] != "New session":
             _titles[it["id"]] = it["title"]

@@ -17,8 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-const DESKTOP_CSS: &str = include_str!("../../ui/desktop.css");
-const DESKTOP_JS: &str = include_str!("../../ui/desktop.js");
+// lockdown.* make the window behave like an app: no UI text selection, no browser context menu.
+const DESKTOP_CSS: &str = concat!(include_str!("../../ui/desktop.css"), "\n", include_str!("../../ui/lockdown.css"));
+const DESKTOP_JS: &str = concat!(include_str!("../../ui/desktop.js"), "\n;\n", include_str!("../../ui/lockdown.js"));
 const PREFERRED_PORT: u16 = 18490;
 const COOKIE_NAME: &str = "frith_desktop";
 
@@ -39,6 +40,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/_desktop/prefs", post(desktop_prefs))
         .route("/_desktop/cache/clear", post(desktop_clear_cache))
         .route("/_desktop/open-external", post(desktop_open_external))
+        .route("/_desktop/pick-folder", post(desktop_pick_folder))
         .route("/_desktop/setup/status", get(desktop_setup_status))
         .route("/_desktop/setup/stream", get(desktop_setup_stream))
         .route("/_desktop/setup/launch", post(desktop_setup_launch))
@@ -351,6 +353,78 @@ async fn desktop_open_external(
         let _ = tauri_plugin_opener::OpenerExt::opener(&app).open_url(parsed.as_str(), None::<&str>);
     }
     Json(json!({"ok": true})).into_response()
+}
+
+/// Shows the system's folder chooser and returns the folder picked (`path` is null when the
+/// dialog was cancelled), plus this computer's name so the page can tell whether Code mode's
+/// server is this same machine. The folder itself is added through the normal Code projects API.
+async fn desktop_pick_folder(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !is_authorized(&state, &headers) {
+        return forbidden();
+    }
+    let picked = tokio::task::spawn_blocking(pick_folder_blocking)
+        .await
+        .unwrap_or_else(|_| Err("The folder chooser stopped unexpectedly.".to_string()));
+    match picked {
+        Ok(path) => Json(json!({"path": path, "hostname": local_hostname()})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+fn local_hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn clean_picked_path(raw: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(raw).trim().to_string();
+    let trimmed = if text.len() > 1 { text.trim_end_matches('/') } else { text.as_str() };
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pick_folder_blocking() -> Result<Option<String>, String> {
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "tell me to activate",
+            "-e",
+            "POSIX path of (choose folder with prompt \"Choose a folder for Frith to work in\")",
+        ])
+        .output()
+        .map_err(|e| format!("Couldn't open the folder chooser: {e}"))?;
+    if out.status.success() {
+        return Ok(clean_picked_path(&out.stdout));
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    if err.contains("-128") || err.to_lowercase().contains("cancel") {
+        return Ok(None);
+    }
+    Err(format!("The folder chooser failed: {}", err.trim()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pick_folder_blocking() -> Result<Option<String>, String> {
+    use std::process::Command;
+    let attempts: [(&str, &[&str]); 2] = [
+        ("zenity", &["--file-selection", "--directory", "--title=Choose a folder for Frith to work in"]),
+        ("kdialog", &["--getexistingdirectory", ".", "--title", "Choose a folder for Frith to work in"]),
+    ];
+    for (bin, args) in attempts {
+        match Command::new(bin).args(args).output() {
+            Ok(out) if out.status.success() => return Ok(clean_picked_path(&out.stdout)),
+            Ok(_) => return Ok(None), // cancelled
+            Err(_) => continue,       // not installed: try the next one
+        }
+    }
+    Err("No folder chooser found. Install zenity or kdialog, or add the folder in Settings → Code.".to_string())
 }
 
 // ------------------------------------------------------------ /_desktop/setup/* & /api/setup/*

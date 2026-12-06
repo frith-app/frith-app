@@ -18,7 +18,7 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 4. **Monochrome-first; color is strictly functional.**
    - Primary actions inside tiles use the inverse of the tile (`--inv` / `--on-inv`).
    - **Cobalt** (`--accent`, `--accent-text`, `--accent-soft`, `--accent-on-ground`): links, focus rings, text selection, active toggles/switches/pills, progress bars, unread marks, and primary chart series.
-   - **Signal orange** (`--signal`, `--signal-text`, `--signal-soft`, `--signal-on-ground`): "needs your attention" states (approval prompts, waiting dots), warnings, and Unfiltered mode (`.spicy` / `.sfw-row.off`).
+   - **Signal orange** (`--signal`, `--signal-text`, `--signal-soft`, `--signal-on-ground`): "needs your attention" states (approval prompts, waiting dots), warnings, and Code mode's Full access (`.spicy`). Unfiltered is a plain profile name, not a warning: no signal colour, no dot.
    - **Green** (`--ok`, `--ok-dot`, `--ok-soft`): ok / online / completed / diff additions only.
    - **Red** (`--danger`, `--danger-soft`, `--syn-del`): destructive actions and errors only.
    - *(One authored brand exception: Setup's `done` step turns `.pane` into a cobalt poster tile using `--accent` and white `--on-accent` text.)*
@@ -131,8 +131,8 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 | Cobalt | `--accent-text` | `#1A41D6` | `#8EA6FF` | Links & cobalt text/labels on tiles |
 | Cobalt | `--accent-soft` | `rgb(29 74 242 / .1)` | `rgb(77 111 255 / .18)` | Soft cobalt tint (active pills, focus glow) |
 | Signal | `--signal` | `#E8470F` | `#FF6A33` | Attention dot / active filter-off switch |
-| Signal | `--signal-text` | `#B5360A` | `#FF8A5C` | Attention & Unfiltered labels |
-| Signal | `--signal-soft` | `rgb(232 71 15 / .11)` | `rgb(255 106 51 / .15)` | Warning banner / Unfiltered pill bg |
+| Signal | `--signal-text` | `#B5360A` | `#FF8A5C` | Attention labels |
+| Signal | `--signal-soft` | `rgb(232 71 15 / .11)` | `rgb(255 106 51 / .15)` | Warning banner / Full access pill bg |
 | Ok | `--ok` | `#08784A` | `#57D28F` | Ok / done / online text & checkmarks |
 | Ok | `--ok-dot` | `#17B26A` | `#2FD27B` | Live green status dot |
 | Ok | `--ok-soft` | `rgb(23 178 106 / .13)` | `rgb(47 210 123 / .14)` | Positive tag / ok notice bg |

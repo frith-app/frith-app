@@ -132,6 +132,9 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 .new-chat:hover { background: color-mix(in srgb, var(--inv) 84%, var(--tile-2)); }
 .new-chat:active { transform: scale(.985); }
 .new-chat svg { width: 1.125rem; height: 1.125rem; }
+/* One way to start a chat at a time: with the drawer docked, its New chat / New session button; on a
+   phone, the plus in the strip (the drawer is then a list to pick from, not a second button). */
+@media (min-width: 861px) { #newChatTop { display: none; } }
 
 .chat-search {
   flex: none; display: flex; align-items: center; gap: .5rem;
@@ -165,11 +168,6 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 }
 .mode-btn:hover { color: var(--ink); }
 .mode-btn[aria-checked="true"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-raise); }
-/* Unfiltered: its selected state carries the signal colour */
-.mode-btn.spicy[aria-checked="true"] { color: var(--signal-text); }
-.mode-btn.spicy[aria-checked="true"]::before {
-  content: ""; width: .375rem; height: .375rem; border-radius: 50%; background: var(--signal);
-}
 .mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: var(--r-pill); }
 .by-pointer .mode-btn:focus-visible { outline: none; }
 
@@ -340,7 +338,7 @@ body[data-page="settings"] .account { background: var(--raised); box-shadow: var
     min-height: 2.5rem; padding-left: var(--row-inset);
   }
   .drawer-head .icon-btn { width: 2.5rem; height: 2.5rem; margin-right: -.125rem; }
-  .new-chat { min-height: 2.75rem; }
+  .drawer .new-chat { display: none; }
   .chat-search { min-height: 2.75rem; }
   .mode-btn { min-height: 2.5rem; }
   .drawer-item, .account { min-height: 2.625rem; }

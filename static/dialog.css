@@ -1,0 +1,39 @@
+/* In-app confirm / prompt (dialog.js): a small centred card over the shared scrim. */
+.dlg {
+  position: fixed; inset: 0; margin: auto; z-index: 200;
+  width: min(26rem, calc(100vw - 2 * var(--s4))); max-width: none; height: fit-content; max-height: calc(100dvh - 2 * var(--s4));
+  padding: 0; border: 0; border-radius: var(--r-tile);
+  background: var(--raised, var(--tile)); color: var(--ink);
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / .28);
+  overflow: auto;
+}
+.dlg[open] { animation: dlg-in var(--dur-2) var(--ease); }
+.dlg::backdrop { background: var(--scrim); animation: dlg-fade var(--dur-2) var(--ease); }
+@keyframes dlg-in { from { opacity: 0; transform: translateY(.4rem) scale(.985); } }
+@keyframes dlg-fade { from { opacity: 0; } }
+.dlg-card { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s6); }
+.dlg-title { margin: 0; font-size: var(--t-lg, 1.125rem); font-weight: 600; letter-spacing: -.012em; }
+.dlg-msg { margin: 0; color: var(--ink); font-size: var(--t-base); line-height: 1.5; overflow-wrap: anywhere; }
+.dlg-title + .dlg-msg { color: var(--muted); }
+.dlg-err { color: var(--danger); font-size: var(--t-sm); line-height: 1.4; }
+.dlg-err[hidden] { display: none; }
+.dlg-acts { justify-content: flex-end; margin-top: var(--s2); }
+@media (max-width: 600px) {
+  .dlg-acts .btn-primary, .dlg-acts .btn-quiet, .dlg-acts .btn-danger { min-height: 2.5rem; }
+}
+@media (prefers-reduced-motion: reduce) { .dlg[open], .dlg::backdrop { animation: none; } }
+
+/* repo picker (code.js): a searchable list of the connected account's repositories */
+.dlg-pick { width: min(34rem, calc(100vw - 2 * var(--s4))); }
+.dlg-pick .dlg-card { gap: var(--s3); }
+.dlg-note { color: var(--muted); font-size: var(--t-sm); }
+.dlg-note:empty { display: none; }
+.dlg-list { list-style: none; margin: 0 calc(-1 * var(--s2)); padding: 0; max-height: min(22rem, 46dvh); overflow-y: auto; overscroll-behavior: contain; }
+.dlg-list[hidden] { display: none; }
+.dlg-item { display: flex; flex-direction: column; gap: .15rem; padding: var(--s2) var(--s3); border-radius: var(--r-md, 12px); cursor: pointer; outline: none; }
+.dlg-item:hover, .dlg-item:focus-visible { background: var(--fill-1); }
+.dlg-item.off { opacity: .5; cursor: default; }
+.dlg-item-main { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.dlg-item-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-item-meta { color: var(--muted); font-size: var(--t-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg [hidden] { display: none !important; }

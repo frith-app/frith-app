@@ -31,11 +31,13 @@ permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how
 and approvals work, code_agents.py for the adapter interface, and
 docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
+import base64
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -73,13 +75,15 @@ _agents = {}          # session id -> its agent, likewise
 _access_mem = {}      # project path -> {"owner", "shared"} when there is no store (tests); else store.code_projects
 _titles = {}          # session id -> title from the daemon's session list (for notifications)
 _notifier = None      # notify.Notifier: activity marks and push notifications
+_github_token = None  # owner -> the token of their connected GitHub account (or None), to clone private repos
 _lock = threading.Lock()
 
 
-def configure(cfg, store, home=None, reopen=False, notifier=None):
-    global _cfg, _store, _home, _hub, _notifier
+def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None):
+    global _cfg, _store, _home, _hub, _notifier, _github_token
     shutdown()
     _notifier = notifier
+    _github_token = github_token
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
@@ -633,7 +637,7 @@ def _env():
                 GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
 
 
-def add_repo(repo, run=subprocess.run, register=None, owner=None):
+def add_repo(repo, run=subprocess.run, register=None, owner=None, token=None):
     """Starts cloning a GitHub repo into its own container folder, private to owner. Returns the job."""
     with _lock:
         for p in projects():
@@ -644,16 +648,25 @@ def add_repo(repo, run=subprocess.run, register=None, owner=None):
         os.makedirs(containers_root(), mode=0o700, exist_ok=True)
         dest = os.path.join(containers_root(), f"{repo.replace('/', '-')}-{secrets.token_hex(3)}")
         job = _clones[repo] = {"repo": repo, "path": dest, "state": "cloning", "error": None, "owner": owner}
-    threading.Thread(target=_clone, args=(job, run, register or _register), daemon=True, name="code-clone").start()
+    threading.Thread(target=_clone, args=(job, run, register or _register, token), daemon=True, name="code-clone").start()
     return job
 
 
-def _clone(job, run, register):
+def _clone(job, run, register, token=None):
     repo, dest = job["repo"], job["path"]
     gh = _tool("gh")
-    cmd = [gh, "repo", "clone", repo, dest] if gh else ["git", "clone", f"https://github.com/{repo}.git", dest]
+    env = _env()
+    if token:
+        # the connected account's token, for this one clone: through git's environment config, so it
+        # is never in the command line or written into the repo's .git/config
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                   GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}")
+        cmd = ["git", "clone", f"https://github.com/{repo}.git", dest]
+    else:
+        cmd = [gh, "repo", "clone", repo, dest] if gh else ["git", "clone", f"https://github.com/{repo}.git", dest]
     try:
-        r = run(cmd, capture_output=True, text=True, timeout=900, env=_env())
+        r = run(cmd, capture_output=True, text=True, timeout=900, env=env)
         ok = r.returncode == 0 and os.path.isdir(os.path.join(dest, ".git"))
         err = (r.stderr or r.stdout or "").strip().splitlines()[-1:] if not ok else []
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -987,7 +1000,7 @@ def handle(h, method, path, query, email, owner, read_json):
             if not repo:
                 return h._json(400, {"error": "Enter a GitHub repository like owner/name, or its github.com link."}) or True
             try:
-                job = add_repo(repo, owner=owner)
+                job = add_repo(repo, owner=owner, token=_github_token(owner) if _github_token else None)
             except ValueError as e:
                 return h._json(409, {"error": str(e)}) or True
             return h._json(202, {"repo": job["repo"], "state": job["state"]}) or True
@@ -1074,6 +1087,7 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
                              for n, a in hub().agents.items() if n in mine],
                   "projects": projs, "people": people if any(x["manage"] for x in projs) or admin else [],
                   "me": owner,
+                  "host": socket.gethostname(),
                   "cloning": [{k: v for k, v in j.items() if k != "owner"} for j in _clones.values()
                               if admin or j.get("owner") in (None, owner)],
                   "sandbox": dict(box.describe(), agents=acp, daemon_covered=False) if admin else None,

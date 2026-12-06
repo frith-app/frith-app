@@ -578,6 +578,16 @@
   // ------------------------------------------------------------ Expose hook for Rust eval()
   window.FrithDesktop = {
     openSearch,
+    // The system folder chooser, for Code mode: { path, hostname, loopback } or null when cancelled.
+    // `loopback` is true when the Frith server is on this computer.
+    async pickFolder() {
+      const [r, st] = await Promise.all([dapi("POST", "/_desktop/pick-folder"), dapi("GET", "/_desktop/status")]);
+      if (!r.path) return null;
+      let host = "";
+      try { host = new URL(st.server_url).hostname; } catch {}
+      const loopback = !host || host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]" || /^127\./.test(host);
+      return { path: r.path, hostname: r.hostname || "", loopback };
+    },
     openConnect: () => openConnect(true, true),
     openSetup,
     pollStatus,

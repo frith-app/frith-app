@@ -218,7 +218,7 @@
     const del = el("button", "btn-danger", "Delete all chats");
     del.type = "button";
     del.addEventListener("click", async () => {
-      if (!confirm("Delete every chat on every device? This can't be undone.")) return;
+      if (!await Dialog.confirm("Delete every chat on every device? This can't be undone.", { ok: "Delete", danger: true })) return;
       del.disabled = true;
       try { await window.ChatApp.deleteAll(); window.appShell.toast("Deleted all chats."); }
       catch (e) { window.appShell.toast(e.message, { error: true }); }
@@ -647,7 +647,7 @@
         const row = el("div", "btn-row");
         const b = el("button", "btn-quiet", "Generate new key"); b.type = "button";
         b.onclick = async () => {
-          if (!confirm("Generate a new API key? The current key stops working immediately, and any tools using it will need the new key.")) return;
+          if (!await Dialog.confirm("Generate a new API key? The current key stops working immediately, and any tools using it will need the new key.", { ok: "Generate", danger: true })) return;
           b.disabled = true;
           try { paint(await window.Api.req("POST", "/api/api-key", {})); window.appShell.toast("New key generated. The old key no longer works."); }
           catch (e) { b.disabled = false; window.appShell.toast(`Couldn't generate a new key: ${e.message}`, { error: true }); }
@@ -704,7 +704,7 @@
     save.onclick = submit;
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
     remove.onclick = async () => {
-      if (!confirm("Remove the Civitai API key? Downloads that require a Civitai account will stop working.")) return;
+      if (!await Dialog.confirm("Remove the Civitai API key? Downloads that require a Civitai account will stop working.", { ok: "Remove", danger: true })) return;
       try { paint(await window.Api.req("DELETE", "/api/image/civitai-key")); }
       catch (e) { status.textContent = e.message; }
     };
@@ -731,8 +731,6 @@
       if (!ps.some((p) => p.id === editing)) editing = (ps.find((p) => window.Learning?.forProfile(p.id).length) || ps[0])?.id || null;
       const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
       g.setAttribute("aria-label", "Profile to edit");
-      // an Unfiltered profile (one with the adapter on) carries the signal colour
-      g.querySelectorAll("label").forEach((lab, i) => lab.classList.toggle("spicy", ps[i]?.lora > 0));
       const add = el("button", "btn-quiet", "New profile"); add.type = "button";
       add.hidden = ps.length >= MAX_PROFILES;
       add.onclick = () => {
@@ -774,7 +772,7 @@
         const del = el("button", "btn-danger", `Delete ${p.name || "this profile"}`); del.type = "button";
         del.onclick = async () => {
           const rest = profilesList().filter((x) => x.id !== id);
-          if (!confirm(`Delete the ${p.name} profile and everything it remembers? Its chats stay, and continue with ${rest[0].name}. This can't be undone.`)) return;
+          if (!await Dialog.confirm(`Delete the ${p.name} profile and everything it remembers? Its chats stay, and continue with ${rest[0].name}. This can't be undone.`, { ok: "Delete", danger: true })) return;
           del.disabled = true;
           try { await window.Api.deleteProfile(id); editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`); }
           catch (e) { del.disabled = false; window.appShell.toast(e.message, { error: true }); }
@@ -873,7 +871,7 @@
       add.onclick = submit;
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
       clear.onclick = async () => {
-        if (!confirm(`Forget everything the ${p.name} profile remembers? This can't be undone.`)) return;
+        if (!await Dialog.confirm(`Forget everything the ${p.name} profile remembers? This can't be undone.`, { ok: "Forget", danger: true })) return;
         try { await window.Api.clearMemories(id); mems = []; paint(); }
         catch (e) { window.appShell.toast(e.message, { error: true }); }
       };
@@ -973,7 +971,7 @@
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.repo || p.name), el("span", "field-hint", ` ${p.branch || ""}`));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`)) return;
+          if (!await Dialog.confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`, { ok: "Remove", danger: true })) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/repos?path=" + encodeURIComponent(p.path)); repos = repos.filter((x) => x !== p); paintRepos(); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
@@ -1026,7 +1024,7 @@
         if (p.trust) t.append(el("span", "code-warn", " Trusted: its tools run without asking you."));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!confirm(`Remove the plugin “${p.name}”? Code mode will stop using it immediately.`)) return;
+          if (!await Dialog.confirm(`Remove the plugin “${p.name}”? Code mode will stop using it immediately.`, { ok: "Remove", danger: true })) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/plugins/" + encodeURIComponent(p.name)); paintPlugins(items.filter((x) => x !== p)); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }

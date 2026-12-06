@@ -589,7 +589,7 @@
 
   async function deleteChat(id) {
     const c = list.find((x) => x.id === id);
-    if (!c || !confirm(`Delete "${c.title || "this chat"}"? This can't be undone.`)) return;
+    if (!c || !await Dialog.confirm(`Delete "${c.title || "this chat"}"? This can't be undone.`, { ok: "Delete", danger: true })) return;
     try { await window.Api.deleteChat(id); }
     catch (e) { toast(e.message, { error: true }); return; }
     list = list.filter((x) => x.id !== id);
@@ -711,7 +711,7 @@
     const hadFocus = els.modes.contains(document.activeElement);
     els.modes.dataset.sig = sig;
     els.modes.replaceChildren(...ps.map((p) => {
-      const b = el("button", "mode-btn" + (p.lora > 0 && loraAvailable ? " spicy" : ""), p.name);
+      const b = el("button", "mode-btn", p.name);
       b.type = "button"; b.dataset.id = p.id;
       b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(p.id === mode));
       b.tabIndex = p.id === mode ? 0 : -1;
@@ -1667,7 +1667,6 @@
       profileMenu.setOptions(ps.map((p) => ({
         value: p.id,
         label: p.name,
-        spicy: p.lora > 0 && loraAvailable,
       })));
       els.profilePill.dataset.sig = sig;
     }
@@ -1675,7 +1674,6 @@
     const prof = chatProfile(current);
     profileMenu.setValue(prof.id);
     profileMenu.setDisabled(locked);
-    els.profilePill.classList.toggle("spicy", prof.lora > 0 && loraAvailable);
     els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
       : "Profile for this chat: its instructions, knowledge, and memory";
     rowEnds();

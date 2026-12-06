@@ -276,7 +276,12 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 - **Reduced motion:** `@media (prefers-reduced-motion: reduce)` in `frith.css` collapses transitions/animations to `.01ms` / 1 iteration, removes `.live-text` gradient clipping (solid `var(--lt-rest)`), and stops `.door.live`. Mermaid scratch nodes (`[id^="dmmd"]`) enforce `transition: none !important` so layout measurements stay accurate.
 - **Keyboard & focus:** Every interactive element must provide hover, `:focus-visible` (`2px solid var(--accent)`, `outline-offset: 2px`, `--r-sm`), active, and disabled states, plus loading, error, and empty states. `app.js` toggles `.by-pointer` on `pointerdown` and clears it on `Tab` or non-text keydown so pointer clicks never leave lingering rings. Controls on `--ground` or `--stage` use `--accent-on-ground` (or `--on-accent` on the cobalt `done` pane).
 - **Touch & viewports:** Phone/coarse targets are `≥ 40px` (`2.5rem`–`2.75rem`). Every surface must work in light and dark themes across at least `1440×900`, `1024×768`, and `390×844` (phone, touch).
-- **Copy voice:** Empty states explain the surface in one or two plain sentences; errors state what happened and what to do next; controls name their action.
+- **Copy voice:**
+  - Direct, not cozy: no hospitality clichés, logo puns, or dictionary definitions outside the welcome modal.
+  - Plain standard verbs over folksy substitutes: use *approve / review / import / create / returned / failed* rather than *say OK / come over / make / answered / didn't work*.
+  - Don't anthropomorphize software (avoid *"wants to"*, *"needs you"*, *"knows"*, *"rests"*).
+  - Use two-tone `.dim` headings only when the `.dim` part adds useful information (scope, count, repo, status); otherwise the title alone is enough.
+  - Empty states explain the surface in one or two plain sentences; errors state what happened and what to do next; controls name their action. Omit trailing periods on headings and short labels. Use US English.
 
 ### Banned Patterns Checklist
 

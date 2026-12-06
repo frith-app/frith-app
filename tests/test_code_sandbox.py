@@ -192,6 +192,36 @@ class Profile(unittest.TestCase):
                 a = cs.bwrap_args(p, relay_script="/x/code_sandbox.py")
                 self.assertIn(os.path.join(self.home, "pyenv"), a)
 
+    def test_dot_local_bin_does_not_expose_all_of_dot_local(self):
+        local_bin = os.path.join(self.home, ".local", "bin")
+        nvm_bin = os.path.join(self.home, ".nvm", "versions", "node", "v22", "bin")
+        os.makedirs(local_bin)
+        os.makedirs(nvm_bin)
+        p = self.plan(os.path.join(self.root, "proj"), path_dirs=[local_bin, nvm_bin])
+        self.assertIn(local_bin, p.read)
+        self.assertNotIn(os.path.join(self.home, ".local"), p.read)
+        self.assertIn(os.path.join(self.home, ".nvm", "versions", "node", "v22"), p.read)
+
+    def test_backend_reprobes_when_initially_none(self):
+        import hostos
+        with mock.patch.object(cs, "_BACKEND", None), \
+                mock.patch.object(hostos, "IS_MAC", False), \
+                mock.patch.object(hostos, "IS_LINUX", True), \
+                mock.patch.object(cs.shutil, "which", return_value="/usr/bin/bwrap"), \
+                mock.patch.object(cs, "_works", side_effect=[False, True]):
+            self.assertIsNone(cs.backend())
+            self.assertEqual(cs.backend(), "bwrap")
+            self.assertEqual(cs.backend(), "bwrap")
+
+    def test_classify_bwrap_hidden_paths(self):
+        p = self.plan(os.path.join(self.root, "proj"))
+        self.assertEqual(cs.classify(f"cat: {self.home}/.ssh/id_rsa: No such file or directory", plan=p),
+                         "Blocked: outside this project")
+        self.assertEqual(cs.classify("cat: ~/.secret: Permission denied", plan=p),
+                         "Blocked: outside this project")
+        self.assertIsNone(cs.classify(f"cat: {p.project}/missing.txt: No such file or directory", plan=p))
+        self.assertIsNone(cs.classify("cat: missing.txt: No such file or directory", plan=p))
+
     def test_classify(self):
         self.assertEqual(cs.classify("sh: /Users/x/a: Operation not permitted"), "Blocked: outside this project")
         self.assertIn("git can't reach", cs.classify("fatal: unable to access 'https://github.com/a/b/': Could not "

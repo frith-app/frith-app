@@ -30,6 +30,10 @@
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
     let r;
     try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+    if (r.status === 401) {
+      dispatchEvent(new Event("frith:signedout"));
+      throw Object.assign(new Error("You've been signed out."), { status: 401, signedOut: true });
+    }
     let data = null;
     try { data = await r.json(); } catch {}
     if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status });
@@ -63,9 +67,9 @@
     chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
   const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
-                 ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes and anything outside it ask"],
-                 ["full", "Full access", "Runs every command, install and edit inside the project without asking; only files outside it ask"]];
-  const EFFORTS = [["none", "Off", "Fastest, no reasoning"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced reasoning"], ["xhigh", "High", "Deepest thinking"]];
+                 ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes, and anything outside it ask"],
+                 ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
+  const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
   const ADD_REPO = "__add_repo__";
   const MAX_FILE = 8 * 1024 * 1024;
@@ -164,7 +168,7 @@
     });
     els.effortPill = h("button", { type: "button", class: "pill menu-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
       title: "How much Frith thinks before acting" },
-      svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "High" }), svg(ICON.chev));
+      svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
       heading: "Thinking",
       options: EFFORTS.map(([v, t, d]) => ({ value: v, label: t, desc: d })),
@@ -295,8 +299,8 @@
     const p = projectOf(st.project);
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
     els.emptyText.textContent = st.up && !st.projects.length
-      ? "There's no project to work in yet. Add a folder on your Mac in Settings, under Code, or pick “Add GitHub repo…” in the repository menu below."
-      : "Frith works in a project folder on your Mac, or in a GitHub repo it clones into a throwaway container there. Pick how much it may do on its own next to the message box: Manual, Auto or Full access.";
+      ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
+      : "Frith works in a local project folder or a GitHub repo cloned into a temporary container. Choose a permission mode below (Manual, Auto, or Full access).";
     paintHead();
   }
   function paintHead() {
@@ -308,7 +312,7 @@
     els.headBranch.replaceChildren(svg(ICON.branch), h("span", { text: p.branch || "" }));
     els.headBranch.title = p.branch ? `Branch ${p.branch}` : "";
     els.headPath.textContent = tidyPath(p.path);
-    els.headPath.title = p.container ? `GitHub repo in a container on the Mac: ${p.path}` : p.path;
+    els.headPath.title = p.container ? `GitHub repo in a temporary container: ${p.path}` : p.path;
     const mode = MODES.find(([v]) => v === st.prefs.mode) || MODES[0];
     els.headMode.textContent = mode[1]; els.headMode.title = mode[2];
     els.headMode.classList.toggle("signal", st.prefs.mode === "full");
@@ -364,7 +368,7 @@
 
   // ---------------------------------------------------------------- GitHub repos
   async function addRepo() {
-    const repo = prompt("GitHub repository to work on (owner/name or its github.com link). It's cloned into a throwaway container on the Mac, not into your folders.");
+    const repo = prompt("GitHub repository (owner/name or github.com URL). Cloned into a temporary container, not into your local folders.");
     if (!repo || !repo.trim()) return;
     try {
       const r = await api("POST", "/api/code/repos", { repo: repo.trim() });
@@ -487,7 +491,7 @@
       toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
         h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
-      if (p.container) toggle.title = `GitHub repo in a container on the Mac: ${p.path}`;
+      if (p.container) toggle.title = `GitHub repo in a temporary container: ${p.path}`;
       toggle.onclick = () => {
         if (st.collapsed.has(p.path)) st.collapsed.delete(p.path); else st.collapsed.add(p.path);
         localStorage.setItem("code.collapsed", JSON.stringify([...st.collapsed]));
@@ -599,7 +603,7 @@
     return row;
   }
   async function deleteSession(s) {
-    if (!confirm(`Delete “${s.title || "New session"}”? Its history on the Mac is deleted too. Files Frith changed stay as they are.`)) return;
+    if (!confirm(`Delete “${s.title || "New session"}”? Its session history will be deleted. Modified files remain unchanged.`)) return;
     try {
       await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
       st.list = st.list.filter((x) => x.id !== s.id);
@@ -675,8 +679,8 @@
       if (st.es !== es) return;
       if (es.readyState === EventSource.CLOSED) {
         es.close(); st.es = null;
-        // a 404/503 closes the stream: find out which and say so
-        try { await api("GET", "/api/code/status"); } catch {}
+        // a 401/404/503 closes the stream: find out which and say so
+        try { await api("GET", "/api/code/status"); } catch (e) { if (e.signedOut) return; }
         setTimeout(() => { if (st.sid === sid && !st.es) connect(); }, 3000);
       }
     };
@@ -798,8 +802,8 @@
     });
     if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
     if (!st.alive) out.push(h("p", { class: "note", text: st.final
-      ? "This session has ended and can't be picked up again. Its history stays here; start a new session to keep going."
-      : "This session has ended on the Mac. Send a message to pick it up again." }));
+      ? "This session has ended and can't be resumed. Its history is preserved; start a new session to continue."
+      : "This session has ended. Send a message to resume it." }));
     els.msgs.replaceChildren(...out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
@@ -813,7 +817,7 @@
   function pathOf(t) { return t.path || t.locations?.[0]?.path || ""; }
   function label(t) {
     const running = t.status === "in_progress" || t.status === "pending";
-    if (t.perm?.state === "pending") return t.perm.install ? `Wants to install ${t.perm.install}` : t.kind === "execute" ? "Wants to run a command" : "Waiting for your OK";
+    if (t.perm?.state === "pending") return t.perm.install ? `Install ${t.perm.install}?` : t.kind === "execute" ? "Run command?" : "Approval needed";
     if (t.kind === "execute") return `${t.perm?.state === "rejected" ? "Didn't run" : running ? "Running" : "Ran"} ${cmdOf(t) || t.title}`;
     if (t.kind === "edit") return `${t.perm?.state === "rejected" ? "Didn't edit" : running ? "Editing" : "Edited"} ${base(pathOf(t)) || t.title}`;
     if (t.kind === "read") return `${running ? "Reading" : "Read"} ${base(pathOf(t)) || t.title}`;
@@ -832,7 +836,7 @@
       : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool;
     const sum = h("summary", { html: ico });
     sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
-    const meta = t.blocked ? "blocked by the sandbox" : waiting ? "needs your OK" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
+    const meta = t.blocked ? "blocked by the sandbox" : waiting ? "needs approval" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
       : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
@@ -1039,9 +1043,9 @@
     };
     allow.onclick = () => answer(true);
     reject.onclick = () => answer(false);
-    els.pending.replaceChildren(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Needs your OK: ${title}` },
+    els.pending.replaceChildren(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Approval needed: ${title}` },
       h("div", { class: "code-card-head" },
-        h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Needs your OK" }),
+        h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Approval needed" }),
         waiting.length > 1 ? h("span", { class: "code-card-more", text: `+${waiting.length - 1} more` }) : null),
       h("p", { class: "code-card-what" }, h("span", { text: title }), what ? h("code", { text: what }) : null),
       body, h("div", { class: "code-card-actions" }, reject, allow)));

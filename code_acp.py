@@ -126,14 +126,15 @@ def resolve_command(defn):
     if os.path.isabs(os.path.expanduser(name)):
         p = os.path.expanduser(name)
         return p if os.access(p, os.X_OK) else None
-    return shutil.which(name, path=os.pathsep.join(hostos.tool_dirs() + [os.path.expanduser("~/.local/bin")]))
+    return shutil.which(name, path=os.pathsep.join(dict.fromkeys(hostos.node_dirs() + hostos.tool_dirs()
+                                                                 + [os.path.expanduser("~/.local/bin")])))
 
 
 def _path_for(defn, cmd):
     dirs = [os.path.dirname(cmd)]
     for pat in defn.get("path") or []:
         dirs += sorted(glob.glob(os.path.expanduser(str(pat))), reverse=True)
-    return os.pathsep.join(dict.fromkeys(dirs + hostos.tool_path().split(os.pathsep)))
+    return os.pathsep.join(dict.fromkeys(dirs + hostos.node_dirs() + hostos.tool_path().split(os.pathsep)))
 
 
 # ---------------------------------------------------------------- limits
@@ -975,7 +976,7 @@ class AcpAdapter:
         whole = code_agents.acp_tool(known, tid, self.spec)
         if s.plan is not None and whole.get("content") and whole.get("status") in ("completed", "failed"):
             text = "\n".join(str(c.get("text") or "") for c in whole["content"] if isinstance(c, dict))
-            why = code_sandbox.classify(text, whole.get("command"), s.plan.network)
+            why = code_sandbox.classify(text, whole.get("command"), s.plan.network, plan=s.plan)
             if why:
                 f["blocked"] = why
         return f
@@ -1004,8 +1005,8 @@ class AcpAdapter:
             no = code_policy.pick_option(options, False)
             rpc.respond(jid, {"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}})
             title = str(merged.get("title") or "do something")[:120]
-            self._emit(s, {"type": "notice", "text": f"Frith said no to “{title}”: {self.label} only offered to allow "
-                                                     "it from now on, and Frith allows one step at a time."})
+            self._emit(s, {"type": "notice", "text": f"Denied “{title}”: {self.label} only offered permanent approval, "
+                                                     "and Frith only grants one-time approval."})
             return
         rid = f"p{jid}"
         s.perms[rid] = (jid, options)

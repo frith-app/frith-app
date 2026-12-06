@@ -43,19 +43,18 @@
   // ------------------------------------------------------------ the panel
   // A tile in the chat tile's place (desktop) or a full-height tile inset by the gutter (phones).
   // Tabs: what you have, three directories, and add-your-own. An app's details open in the same tile.
-  let dlg = null, body = null, tabs = null, titleDim = null, tab = "yours", detailId = null;
+  let dlg = null, body = null, tabs = null, tab = "yours", detailId = null;
   let pendingFk = null;      // the control that had focus when it went busy (disabled controls drop focus)
   let tabByKey = false;      // a tab chosen with the arrow keys keeps focus (the search doesn't take it)
-  const TABS = [["yours", "Yours"], ["apps", "Apps"], ["skills", "Skills"], ["plugins", "Plugins"], ["custom", "Add your own"]];
+  const TABS = [["yours", "Installed"], ["apps", "Apps"], ["skills", "Skills"], ["plugins", "Plugins"], ["custom", "Custom"]];
 
   function build() {
     dlg = el("dialog", "cx");
     dlg.setAttribute("aria-labelledby", "cxTitle");
     const head = el("header", "cx-head");
     const h = el("div", "cx-heading");
-    const t = el("h2", "title", "Connectors "); t.id = "cxTitle";
-    titleDim = el("span", "dim"); t.append(titleDim);
-    h.append(t, el("p", "cx-sub", "Apps, skills and plugins Frith can use for you. Only your account sees these."));
+    const t = el("h2", "title", "Connectors"); t.id = "cxTitle";
+    h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Frith can use in your chats. Private to your account."));
     const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
     close.setAttribute("aria-label", "Close"); close.onclick = () => dlg.close();
     head.append(h, close);
@@ -117,7 +116,6 @@
       const on = b.dataset.tab === id;
       b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
     }
-    titleDim.textContent = TABS.find(([k]) => k === id)[1];
     const sel = tabs.querySelector(`[data-tab="${id}"]`);     // a narrow screen scrolls the tabs: keep the chosen one in view
     tabs.scrollTo({ left: Math.max(0, sel.offsetLeft - (tabs.clientWidth - sel.offsetWidth) / 2), behavior: "instant" });
     tabs._atEnd();
@@ -153,7 +151,7 @@
       if (b.disabled) return;
       if (document.activeElement === b && b.dataset.fk) pendingFk = b.dataset.fk;
       b.disabled = true; const was = b.textContent;
-      try { await fn(b); } catch (e) { toast(e.message || "That didn't work.", { error: true, ms: 6000 }); }
+      try { await fn(b); } catch (e) { toast(e.message || "Request failed. Try again.", { error: true, ms: 6000 }); }
       finally { if (b.isConnected) { b.disabled = b.textContent === "Added"; if (b.textContent === "…") b.textContent = was; } }
     };
     return b;
@@ -220,7 +218,7 @@
     const frag = [];
     if (!loaded) { body.replaceChildren(loadingLine()); return; }
     if (!data.servers.length && !data.skills.length && !data.plugins.length) {
-      body.replaceChildren(empty("Nothing connected yet.",
+      body.replaceChildren(empty("Nothing connected yet",
         "Add an app like Notion or Linear, or a skill like PDF, and Frith can use it in any chat.",
         [button("btn-primary", "Browse apps", () => setTab("apps")), button("btn-quiet", "Browse skills", () => setTab("skills"))]));
       return;
@@ -262,7 +260,7 @@
       }
       frag.push(list);
     }
-    frag.push(el("p", "cx-foot", "Type / in the message box to pick a skill or app for one message."));
+    frag.push(el("p", "cx-foot", "Type / in the message box to use a skill or app for a single message."));
     body.replaceChildren(...frag);
   }
 
@@ -288,7 +286,7 @@
 
   function skillRow(k) {
     const row = el("div", "cx-row");
-    const src = k.source?.repo ? `from ${k.source.repo}` : k.source?.distilled ? "saved from a chat" : k.source?.pasted ? "from Pasted" : "";
+    const src = k.source?.repo ? `from ${k.source.repo}` : k.source?.distilled ? "saved from a chat" : k.source?.pasted ? "added manually" : "";
     row.append(glyph(k.kind === "command" ? ICON.cmd : ICON.book), rowText(`/${k.name}`, [k.description, src].filter(Boolean).join(" · ")));
     if (!k.enabled) row.append(el("span", "cx-state", "Off"));
     row.append(sw(k.enabled, `Use ${k.name}`, async (v) => { await req("PUT", `/api/connectors/skills/${k.id}`, { enabled: v }); await load(); }, `swk-${k.id}`));
@@ -366,8 +364,8 @@
     if (!s) { backToList(); return; }
     const d = el("div", "cx-detail");
     const back = el("button", "btn-quiet small cx-back"); back.type = "button"; back.dataset.fk = "back";
-    back.innerHTML = ICON.back; back.append("Yours");
-    back.setAttribute("aria-label", "Back to your connectors");
+    back.innerHTML = ICON.back; back.append("Installed");
+    back.setAttribute("aria-label", "Back to installed connectors");
     back.onclick = backToList;
 
     // who it is, how it is, what you can do
@@ -413,7 +411,7 @@
         list.append(r);
       }
       d.append(section("Tools", s.tools.length,
-        el("p", "cx-hint", "Always allow runs a tool on its own. Ask waits for your OK in the reply. Never hides the tool from Frith."), list));
+        el("p", "cx-hint", "Always allow runs a tool automatically. Ask requires your approval in chat. Never hides the tool from Frith."), list));
     }
     if (s.prompts.length) {
       const list = el("div", "cx-tools");
@@ -431,10 +429,10 @@
     const conn = section("Connection", null);
     const where = s.url || (s.stdio ? [s.stdio.command, ...(s.stdio.args || [])].join(" ") : "");
     if (where) conn.append(copyRow(where, s.url ? "Copy address" : "Copy command"));
-    const how = s.auth === "oauth" ? (s.signed_in ? "Signs in with your account (OAuth). You're signed in." : "Signs in with your account (OAuth).")
-      : s.auth === "headers" ? `Sends a key: ${s.headers.join(", ") || "Authorization"}.`
-      : s.auth === "stdio" ? "Runs as a program on this Mac."
-      : "No sign-in.";
+    const how = s.auth === "oauth" ? (s.signed_in ? "Signs in with OAuth. Connected." : "Signs in with OAuth.")
+      : s.auth === "headers" ? `Authenticates with header: ${s.headers.join(", ") || "Authorization"}.`
+      : s.auth === "stdio" ? "Runs locally on this server."
+      : "No authentication required.";
     conn.append(el("p", "cx-hint", how + (s.plugin ? ` Added by the ${s.plugin.split(":").pop()} plugin.` : "")));
     if (s.url && !(s.status === "needs_auth" && (s.headers.length || s.needs.length))) {
       const keyed = s.headers.length > 0;
@@ -576,7 +574,7 @@
         for (const { input: i } of fields) i.value = "";
         await load();
         toast(r.status === "ok" ? `${r.title} is connected.` : `${r.title}: ${r.error}`, { error: r.status !== "ok" });
-      } catch (err) { formError(f, err.message || "That didn't work."); }
+      } catch (err) { formError(f, err.message || "Request failed. Try again."); }
       finally { go.disabled = false; }
     };
     return f;
@@ -631,8 +629,8 @@
       if (appsQuery) {
         out.push(heading("More apps and tools"), el("p", "cx-hint cx-src", "From the official MCP Registry, a public list of app servers."));
         if (d.error) out.push(empty(null, d.error));
-        else if (!d.results.length) out.push(empty(null, "Nothing found. Try other words, or add a server by its address under Add your own.",
-          [button("btn", "Add your own", () => setTab("custom"))]));
+        else if (!d.results.length) out.push(empty(null, "Nothing found. Try different search terms, or add a server by URL under Custom.",
+          [button("btn", "Add custom", () => setTab("custom"))]));
         const list = el("div", "cx-list");
         for (const r of d.results) list.append(appCard(r, true));
         if (d.results.length) out.push(list);
@@ -647,7 +645,7 @@
     const text = el("div", "cx-text");
     text.append(el("span", "cx-title", f.title));
     if (f.description) text.append(el("span", "cx-meta" + (row ? "" : " clamp"), f.description));
-    const tag = f.auth === "oauth" ? "Sign in" : f.auth === "token" ? "Needs a key" : f.auth === "stdio" ? "Runs on this Mac" : f.auth === "none" ? "No sign-in" : "";
+    const tag = f.auth === "oauth" ? "Sign in" : f.auth === "token" ? "API key" : f.auth === "stdio" ? "Runs locally" : f.auth === "none" ? "No sign-in" : "";
     const foot = el("div", "cx-card-foot");
     if (tag) foot.append(el("span", "tag cx-kind", tag));
     const add = button(f.added ? "btn-quiet small" : "btn-primary small", f.added ? "Added" : "Connect", (b) => connect(f, card, b));
@@ -741,7 +739,7 @@
       catch (e) { results.replaceChildren(empty(null, e.message, [button("btn", "Try again", fill)])); return; }
       if (tab !== "skills") return;
       const out = [heading(skillsQuery ? "From skills.sh" : "Featured skills from Anthropic")];
-      if (!d.results.length) out.push(empty(null, "No skills found. Try other words.", [button("btn", "Add your own", () => setTab("custom"))]));
+      if (!d.results.length) out.push(empty(null, "No skills found. Try different search terms.", [button("btn", "Add custom", () => setTab("custom"))]));
       const list = el("div", "cx-list");
       for (const r of d.results) {
         const row = el("div", "cx-row cx-dir");
@@ -758,7 +756,7 @@
         list.append(row);
       }
       if (d.results.length) out.push(list);
-      out.push(el("p", "cx-foot", "Skills are instructions Frith loads when a task calls for them. In chat Frith can't run a skill's scripts; it does that work itself."));
+      out.push(el("p", "cx-foot", "In Chat mode, Frith follows a skill's instructions without executing bundled scripts."));
       results.replaceChildren(...out);
     }
     fill();
@@ -777,7 +775,7 @@
       try { d = await req("GET", `/api/connectors/directory/plugins?q=${encodeURIComponent(pluginsQuery)}`); }
       catch (e) { results.replaceChildren(empty(null, e.message, [button("btn", "Try again", fill)])); return; }
       if (tab !== "plugins") return;
-      const out = [el("p", "cx-hint cx-lead", "Plugins bundle skills, commands and apps. Agents and hooks only work in Claude Code, so they're left out.")];
+      const out = [el("p", "cx-hint cx-lead", "Plugins bundle skills, commands, and apps. Agents and hooks only work in Claude Code, so they're skipped.")];
       const list = el("div", "cx-list");
       for (const p of d.results.slice(0, 120)) {
         const row = el("div", "cx-row cx-dir");
@@ -829,10 +827,10 @@
           const headers = hv.input.value.trim() ? { [hn.input.value.trim() || "Authorization"]: hv.input.value.trim() } : {};
           await add({ url: u, title: name.input.value.trim(), source: "custom", id: "custom" }, { headers }, null);
           f.reset();
-        } catch (err) { formError(f, err.message || "That didn't work."); }
+        } catch (err) { formError(f, err.message || "Request failed. Try again."); }
         finally { go.disabled = false; }
       };
-      out.push(customSection("An app by its address", "The web address of an app's server. For technical users: a remote MCP server, Streamable HTTP or SSE. Servers that sign in with OAuth open a sign-in window.", f));
+      out.push(customSection("Remote MCP server", "URL of a remote MCP server (Streamable HTTP or SSE). Servers using OAuth will open a sign-in window.", f));
     }
     // a skill
     {
@@ -851,10 +849,10 @@
         try {
           const k = await req("POST", "/api/connectors/skills", text ? { content: ta.input.value } : { url: l });
           await load(); toast(`Added /${k.name}.`); f.reset();
-        } catch (err) { formError(f, err.message || "That didn't work."); }
+        } catch (err) { formError(f, err.message || "Request failed. Try again."); }
         finally { go.disabled = false; }
       };
-      out.push(customSection("A skill", "A GitHub link to a skill folder (one with a SKILL.md), or paste a SKILL.md.", f));
+      out.push(customSection("Custom skill", "Enter a GitHub link to a skill folder containing SKILL.md, or paste SKILL.md directly.", f));
     }
     // a local (stdio) server, admins only
     if (data.can?.stdio) {
@@ -878,11 +876,11 @@
           const argv = (args.input.value.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((a) => a.replace(/^(["'])(.*)\1$/, "$2"));
           await add({ stdio: { command: cmd.input.value.trim(), args: argv }, title: "", id: "local" }, { env: envs }, null);
           f.reset();
-        } catch (err) { formError(f, err.message || "That didn't work."); }
+        } catch (err) { formError(f, err.message || "Request failed. Try again."); }
         finally { go.disabled = false; }
       };
-      const sec = customSection("A server that runs on this Mac", null, f);
-      sec.querySelector(".cx-sec-head").append(warnBlock("Admins only: it runs as a program on the Mac, with your user's rights. Only add servers you trust."));
+      const sec = customSection("Local server (stdio)", null, f);
+      sec.querySelector(".cx-sec-head").append(warnBlock("Admins only: runs as a local process on the host with server permissions. Only add servers you trust."));
       out.push(sec);
     }
     body.replaceChildren(...out);
@@ -908,7 +906,7 @@
     let items = [], active = 0, shown = false, q = "";
 
     const BUILTIN = [
-      { name: "connectors", desc: "Add or remove apps, skills and plugins", kind: "Built-in", icon: ICON.plug, run: () => open() },
+      { name: "connectors", desc: "Add or remove apps, skills, and plugins", kind: "Built-in", icon: ICON.plug, run: () => open() },
       { name: "skills", desc: "Browse skills", kind: "Built-in", icon: ICON.book, run: () => open("skills") },
       { name: "plugins", desc: "Browse plugins", kind: "Built-in", icon: ICON.box, run: () => open("plugins") },
       { name: "new", desc: "Start a new chat", kind: "Built-in", icon: ICON.new, run: () => document.getElementById("newChatSide")?.click() },
@@ -1057,7 +1055,7 @@
     let icon = ICON.plug;
     if (a.icon_p && a.icon_p.startsWith("/api/img?")) icon = `<img class="step-app" alt="" src="${esc(a.icon_p)}&amp;w=32">`;
     else if (a.known && a.app !== "an app") icon = `<span class="step-app letter" aria-hidden="true">${esc(a.app.trim().charAt(0).toUpperCase())}</span>`;
-    const label = st.approval ? `${a.app} wants to ${tool}` : st.running ? `${a.app}: ${tool}` : st.ok === false ? `${a.app}: couldn't ${tool}` : `${a.app}: ${tool}`;
+    const label = st.approval ? `${a.app}: approve ${tool}` : st.running ? `${a.app}: ${tool}` : st.ok === false ? `${a.app}: couldn't ${tool}` : `${a.app}: ${tool}`;
     return { label, icon };
   }
   // a mono block that folds when it's long
@@ -1081,10 +1079,10 @@
     if (st.approval) {
       // the "needs your OK" moment: the reply waits here until you answer
       const card = el("div", "approve");
-      card.setAttribute("role", "group"); card.setAttribute("aria-label", "Needs your OK");
+      card.setAttribute("role", "group"); card.setAttribute("aria-label", "Approval needed");
       const head = el("div", "approve-head");
       const a = appOf(st);
-      head.append(el("span", "approve-dot"), el("span", "approve-label", "Needs your OK"));
+      head.append(el("span", "approve-dot"), el("span", "approve-label", "Approval needed"));
       const who = el("span", "approve-app");
       who.append(avatar(a.icon_p, st.approval.app || a.app, "approve-ico"), el("span", null, st.approval.app || a.app));
       head.append(who);
@@ -1095,7 +1093,7 @@
       const send = (decision) => {
         const b = button(decision === "once" ? "btn-primary small" : "btn-quiet small",
           decision === "once" ? "Allow once" : decision === "always" ? "Always allow" : "Deny", async () => {
-            if (!m?.jobId) throw new Error("This reply isn't running any more.");
+            if (!m?.jobId) throw new Error("This reply is no longer running.");
             await req("POST", `/api/jobs/${m.jobId}/approve`, { call: st.id, decision });
             for (const x of row.querySelectorAll("button")) x.disabled = true;
             card.classList.add("answered");
@@ -1133,7 +1131,7 @@
     const head = el("header", "cx-head");
     const h = el("div", "cx-heading");
     const t = el("h2", "title", "Save as a skill"); t.id = "cxSkTitle";
-    h.append(t, el("p", "cx-sub", "Frith writes down how this chat's task was done, so it can do it the same way next time. Nothing is saved until you press Save."));
+    h.append(t, el("p", "cx-sub", "Turn this chat's workflow into a reusable skill. Nothing is saved until you click Save."));
     const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
     close.setAttribute("aria-label", "Close"); close.onclick = () => closeDraft();
     head.append(h, close);
@@ -1193,7 +1191,7 @@
   function draftWaiting() {
     const wait = el("div", "cx-sk-wait");
     const door = el("span", "door live"); door.setAttribute("aria-hidden", "true");
-    wait.append(door, el("p", "live-text", "Writing up the steps from this chat…"));
+    wait.append(door, el("p", "live-text", "Drafting skill steps from this chat…"));
     const ghost = el("div", "cx-sk-ghost"); ghost.setAttribute("aria-hidden", "true");
     for (const cls of ["", "", "tall"]) ghost.append(el("span", "skeleton " + cls));
     const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button"; cancel.onclick = () => closeDraft();
@@ -1226,12 +1224,12 @@
     const showName = () => { const n = toSkillName(name.input.value); nameHint.textContent = n ? `Saved as /${n}. You can also type /${n} in a message to use it.` : "Letters and numbers; spaces become hyphens."; };
     name.input.value = d.name || ""; name.input.maxLength = 64; name.input.spellcheck = false;
     name.input.addEventListener("input", showName); showName();
-    const when = input("When should Frith use this?", "textarea", "For example: when I ask to tidy up a folder of invoices.", true,
-      "One or two sentences. Frith reads this to decide when the skill fits a request.");
+    const when = input("When to use", "textarea", "For example: when I ask to organize a folder of invoices.", true,
+      "One or two sentences. Frith reads this to decide when the skill applies.");
     when.input.value = d.description || ""; when.input.rows = 3; when.input.maxLength = 1024;
     when.input.classList.add("cx-sk-text");
-    const steps = input("What should Frith do next time?", "textarea", "", true,
-      "The steps, what to watch out for, and how to check the result. Change anything that's wrong or too specific to this one chat.");
+    const steps = input("Instructions", "textarea", "", true,
+      "Steps to follow, edge cases, and how to verify the result. Edit anything wrong or too specific to this chat.");
     steps.input.value = d.body || ""; steps.input.rows = 14;
     steps.input.classList.add("cx-sk-text", "cx-sk-steps");
     const save = el("button", "btn-primary", "Save skill"); save.type = "submit";
@@ -1254,7 +1252,7 @@
         await load();
         toast(`Saved /${k.name}. Frith will use it when a request fits.`);
       } catch (err) {
-        formError(f, err.message || "That didn't save. Try again.");
+        formError(f, err.message || "Couldn't save. Try again.");
       } finally {
         if (save.isConnected) { save.disabled = false; save.textContent = "Save skill"; }
       }
@@ -1273,7 +1271,7 @@
     listeners.add(() => {
       const n = data.servers.filter(needsYou).length;
       btn.classList.toggle("attn", n > 0);
-      btn.setAttribute("aria-label", "Connectors: apps, skills and plugins" + (n ? ` (${plural(n, "app")} need${n === 1 ? "s" : ""} you)` : ""));
+      btn.setAttribute("aria-label", "Connectors: apps, skills, and plugins" + (n ? ` (${plural(n, "app")} need${n === 1 ? "s" : ""} attention)` : ""));
     });
   }
   load();

@@ -19,6 +19,7 @@ import shutil
 import time
 import urllib.request
 
+import auth
 import sysstats
 import telemetry
 
@@ -215,6 +216,7 @@ def handle(h, method, path, q, email, ctx):
         users = tele.users(since, now)
         h._json(200, {
             "now": now, "days": days,
+            "auth_mode": auth.auth_mode(ctx["cfg"]),
             "online": online,
             "online_people": len({s["owner"] for s in online}),
             "people": sum(1 for u in users if (u.get("last_seen") or 0) >= since),
@@ -246,7 +248,11 @@ def handle(h, method, path, q, email, ctx):
                       "daily": tele.daily_people(max(since, now - telemetry.KEEP_REQUESTS_S), tz)})
         return True
     if sub == "sessions":
-        h._json(200, {"sessions": tele.sessions(_q1(q, "owner"), bool(_q1(q, "active")), 300, now)})
+        mode = auth.auth_mode(ctx["cfg"])
+        auth_ctl = ctx.get("auth")
+        revocable = [s["id"] for s in auth_ctl.store.list_sessions(active_only=True)] if auth_ctl else []
+        h._json(200, {"sessions": tele.sessions(_q1(q, "owner"), bool(_q1(q, "active")), 300, now),
+                      "auth_mode": mode, "revocable": revocable})
         return True
     if sub == "activity":
         try:

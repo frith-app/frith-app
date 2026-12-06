@@ -28,6 +28,10 @@
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
     let r;
     try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+    if (r.status === 401) {
+      dispatchEvent(new Event("frith:signedout"));
+      throw Object.assign(new Error("You've been signed out."), { status: 401, signedOut: true });
+    }
     let data = null;
     try { data = await r.json(); } catch {}
     if (!r.ok) throw new Error(data?.error || `The server returned ${r.status}.`);
@@ -154,7 +158,7 @@
     } catch (e) {
       started = false;
       createEl.innerHTML = "";
-      createEl.append(h("div", { class: "img-empty img-failed" }, h("h2", { class: "title", text: "Image mode couldn't load." }), h("p", { text: e.message }),
+      createEl.append(h("div", { class: "img-empty img-failed" }, h("h2", { class: "title", text: "Image mode couldn't load" }), h("p", { text: e.message }),
         h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Try again")));
       return;
     }
@@ -193,10 +197,10 @@
           h("img", { class: "stage-img", alt: "", hidden: true }),
           h("div", { class: "stage-empty" },
             h("span", { class: "door live stage-door", "aria-hidden": "true" }),
-            h("p", { class: "stage-hint", text: "Describe a picture and press Generate. It appears here, sharpening with every step." }),
+            h("p", { class: "stage-hint", text: "Enter a prompt and click Generate. Live previews appear here as it renders." }),
             h("div", { class: "stage-offline", role: "note" },
               h("span", { class: "door off", "aria-hidden": "true" }),
-              h("p", { class: "stage-offline-title", text: "The image engine isn't reachable." }),
+              h("p", { class: "stage-offline-title", text: "Image engine unavailable" }),
               h("p", { class: "stage-offline-text", text: "New images can't start until it's running again. Your gallery and LoRAs work as usual." }),
               h("button", { type: "button", class: "btn-ground", onclick: (e) => checkEngine(e.currentTarget) }, h("span", { text: "Check again" })))),
           h("div", { class: "stage-bar", "aria-hidden": "true" }, h("span")))),
@@ -207,8 +211,8 @@
 
     // prompt
     const prompt = h("textarea", { class: "img-prompt", rows: 5, "aria-label": "Prompt", spellcheck: natural ? "true" : "false",
-      placeholder: natural ? "A woman in a silver trench coat on a rainy city street at night, neon signs reflecting in puddles, cinematic photo"
-        : "1girl, silver hair, trench coat, rainy city street at night, neon lights, looking at viewer" });
+      placeholder: natural ? "Describe the image you want to generate"
+        : "1girl, café window, afternoon light, coffee cup, book" });
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
     prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
@@ -480,8 +484,9 @@
     ctl.gen.disabled = !(s.prompt || "").trim();
     ctl.gen.textContent = n > 1 ? `Generate ${n}` : "Generate";
     const one = estimate(s), wait = queueSeconds();
+    const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘↵" : "Ctrl+Enter";
     ctl.eta.textContent = cfg.online === false ? "The image engine isn't reachable right now." : `About ${fmtSecs(one * n)}${n > 1 ? ` for ${n}` : ""}` + (wait > 1 ? `, after ${fmtSecs(wait)} of queued work` : "") +
-      (matchMedia("(pointer: coarse)").matches ? "." : ". ⌘↵ to generate.");
+      (matchMedia("(pointer: coarse)").matches ? "." : `. ${shortcut} to generate.`);
   }
 
   async function generate() {
@@ -509,6 +514,7 @@
         const pet = () => { clearTimeout(dog); dog = setTimeout(() => ctl.abort(), 40000); };  // server pings every 15 s
         pet();
         const r = await fetch("/api/image/stream", { cache: "no-store", signal: ctl.signal });
+        if (r.status === 401) { clearTimeout(dog); dispatchEvent(new Event("frith:signedout")); return; }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const reader = r.body.getReader(), dec = new TextDecoder();
         let buf = "";
@@ -609,7 +615,7 @@
           h("a", { class: "stage-btn icon-only", href: `/api/image/files/${j.image.id}.png?download=1`, download: `${j.image.id}.png`, title: "Download", "aria-label": "Download" },
             h("span", { class: "stage-btn-ico", "aria-hidden": "true", html: ICON.down })));
       } else {
-        say(j.status === "error" ? (j.error || "The image failed.") : "Cancelled.");
+        say(j.status === "error" ? (j.error || "The image failed.") : "Canceled.");
         status.classList.toggle("error", j.status === "error");
         actions.innerHTML = "";
         if (!j.preview_n) { img.hidden = true; empty.hidden = false; }
@@ -653,7 +659,7 @@
         : h("span", { class: "q-ph", style: `aspect-ratio:${j.width}/${j.height};${j.width >= j.height ? "width" : "height"}:56%` });
       const state = {
         queued: `Waiting · #${j.position}`, running: j.phase === "sampling" ? `Step ${j.step}/${j.steps}` : "Starting",
-        done: "Done", error: "Failed", cancelled: "Cancelled",
+        done: "Done", error: "Failed", cancelled: "Canceled",
       }[j.status];
       const stateText = j.status === "error" ? `Failed: ${j.error}` : `${state} · ${j.width}×${j.height}${j.source === "chat" ? " · from chat" : ""}`;
       const li = h("li", { class: `q ${j.status}` },
@@ -701,7 +707,7 @@
       gallery.loaded && gallery.free != null ? h("span", { class: "img-bar-disk", text: ` · ${gallery.free} GB free on disk` }) : "");
     if (gallery.loaded && !gallery.items.length) {
       galleryEl.append(h("div", { class: "img-empty gal-empty" },
-        h("p", { class: "gal-empty-line" }, "No images yet. ", h("span", { class: "dim", text: "Everything you generate, here or in chat, is kept here." })),
+        h("p", { class: "gal-empty-line" }, "No images yet. ", h("span", { class: "dim", text: "Images generated here or in chat appear here." })),
         h("button", { type: "button", class: "btn-ground", onclick: () => go("create") }, "Create an image")));
       return;
     }
@@ -734,7 +740,7 @@
     const itModel = cfg ? modelOf(it.model || "wai-illustrious-17") : null;   // the deep link can arrive before the config
     const rows = [["Model", it.model_name || itModel?.name || ""], ["Size", `${it.width}×${it.height}`], ["Steps", it.steps], ["CFG", it.cfg],
       ["Sampler", ["flux2", "krea2"].includes(it.scheduler) ? samplerName(it.sampler) : `${samplerName(it.sampler)} · ${it.scheduler}`],
-      ["Seed", it.seed], ["Took", it.duration ? fmtSecs(it.duration) : ""], ["Made", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
+      ["Seed", it.seed], ["Duration", it.duration ? fmtSecs(it.duration) : ""], ["Created", it.created ? new Date(it.created * 1000).toLocaleString() : ""]];
     // made with the explicit-content filter off: say so, in the attention colour
     const unfiltered = it.sfw === false && itModel?.sfw_filter;
     const copyBtn = h("button", { type: "button", class: "btn", onclick: async () => { await copyText(it.prompt); copyBtn.textContent = "Copied"; } }, "Copy prompt");
@@ -839,7 +845,7 @@
       catch (err) { toast(err.message, { error: true }); }
       addBtn.disabled = false;
     } }, src, addBtn);
-    const q = h("input", { type: "search", class: "input", placeholder: "Search Civitai for a character, style or concept", "aria-label": "Search Civitai", value: civ.q });
+    const q = h("input", { type: "search", class: "input", placeholder: "Search Civitai for a character, style, or concept", "aria-label": "Search Civitai", value: civ.q });
     const nsfw = h("label", { class: "civ-nsfw" }, h("input", { type: "checkbox", class: "switch", checked: civ.nsfw || null, onchange: (e) => { civ.nsfw = e.target.checked; } }), "Include NSFW");
     const searchForm = h("form", { class: "civ-search", onsubmit: (e) => { e.preventDefault(); search(q.value); } }, q, h("button", { type: "submit", class: "btn" }, "Search"), nsfw);
     const installed = h("ul", { class: "lora-installed" });
@@ -870,7 +876,7 @@
     lorasEl.append(h("div", { class: "loras-page" },
       h("section", { class: "lora-sec" },
         h("h2", { class: "title" }, "Add from Civitai"),
-        h("p", { class: "lora-lead", text: `Paste a model link or id. ${Object.values(cfg.lora_families || { sdxl: "SDXL" }).join(", ")} LoRAs work, each with its own kind of model; search finds ${famLabel || "SDXL"} LoRAs for ${mdl().name}. Files are checked against Civitai’s checksum.` + (cfg.civitai_key ? "" : " Some downloads need a Civitai API key: add it in Settings.") }),
+        h("p", { class: "lora-lead", text: `Paste a Civitai link or model ID, or search for ${famLabel || "SDXL"} LoRAs compatible with ${mdl().name}. Downloads are checksum-verified.` + (cfg.civitai_key ? "" : " Some downloads require a Civitai API key (add one in Settings).") }),
         addForm, h("div", { class: "downloads", "aria-live": "polite" }), searchForm, h("div", { class: "civ-results" })),
       h("section", { class: "lora-sec" },
         h("h2", { class: "title" }, "Installed ", h("span", { class: "dim", text: String(cfg.loras.length) })),
@@ -1012,7 +1018,7 @@
     if (j?.status === "running" && j.steps) a.append(h("div", { class: "stage-bar" }, h("span", { style: `width:${(100 * (j.step || 0) / j.steps).toFixed(1)}%` })));
     const label = !j ? (resolved.has(id) ? "Not in the gallery" : "…")
       : j.status === "queued" ? `#${j.position}` : j.status === "running" ? (j.phase === "sampling" ? `${j.step}/${j.steps}` : "Starting")
-      : j.status === "cancelled" ? "Cancelled" : j.status === "error" ? "Failed" : "Saving";
+      : j.status === "cancelled" ? "Canceled" : j.status === "error" ? "Failed" : "Saving";
     if (j && ["cancelled", "error"].includes(j.status)) a.classList.add("off");
     if (j?.error) a.title = j.error;
     a.append(h("span", { class: "qstep-label", text: label }));

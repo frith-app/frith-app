@@ -18,7 +18,7 @@ Which agents are on (webui.json; without it only "qwen", as before):
                      (default ~/.config/frith/code-agents)
   "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Frith's API proxy (default
                      api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
-  "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, MAINTENANCE.md)
+  "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, docs/linux.md §7)
 
 Projects belong to the account that added them and are private until shared (store.code_projects;
 projects from before owners are everyone's until an admin assigns them): see "who may use a project".
@@ -129,9 +129,27 @@ def shutdown():
     _hub = None
 
 
+_allowed_check = None
+
+
+def set_allowed_check(fn):
+    """Optional role resolver(email) -> bool used in built-in auth mode."""
+    global _allowed_check
+    _allowed_check = fn
+
+
+def _restricted(cfg):
+    mode = (cfg.get("auth_mode") or "").strip().lower()
+    if mode:
+        return mode != "local"
+    return bool(cfg.get("require_access"))
+
+
 def allowed(email, cfg):
     if email is None:
-        return not cfg.get("require_access")
+        return not _restricted(cfg)
+    if _allowed_check is not None:
+        return bool(_allowed_check(email))
     return email.strip().lower() in {u.strip().lower() for u in cfg.get("code_users") or []}
 
 
@@ -266,7 +284,7 @@ def protection(s):
         return a.protection(s.id)
     return {"on": False, "backend": None, "label": "Not protected",
             "detail": "This session runs in the shared Qwen Code service, which serves every project at once, so "
-                      "Frith can't fence it into this project. Approvals still hold it."}
+                      "this agent can't be sandboxed to this project. Only approval prompts restrict it."}
 
 
 def agents_for(email, admin):
@@ -323,8 +341,8 @@ def _claim(sid, owner, project=None, agent=None):
 
 
 def _email(account):
-    """The email behind a storage key ("local" is the account without Cloudflare Access)."""
-    return None if account == "local" and not _cfg.get("require_access") else account
+    """The email behind a storage key ("local" is the account without auth)."""
+    return None if account == "local" and not _restricted(_cfg) else account
 
 
 def ceiling_for(email):
@@ -370,7 +388,7 @@ def _activity(s, state, detail):
     title = _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
     text = (detail or {}).get("text") or ""
     if state == "waiting":
-        text = f"Needs your OK. {text}".strip()
+        text = f"Approval needed. {text}".strip()
     elif state == "done":
         text = text or "Frith finished."
     push = "waiting" if state == "waiting" else "done" if state in ("done", "error") else None

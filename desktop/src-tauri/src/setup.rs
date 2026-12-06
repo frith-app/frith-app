@@ -479,9 +479,12 @@ impl SetupManager {
         let mut cmd = Command::new(py);
         cmd.arg("-I")
             .arg(&script)
-            .args(["--listen", "127.0.0.1", "--port", "0", "--json-ready"])
+            .args(["--listen", "127.0.0.1", "--port", "0", "--json-ready", "--exit-with-parent"])
             .current_dir(&plan.wizard_dir)
             .env("FRITH_APP_DIR", &plan.app_dir)
+            // The wizard exits when this pipe closes, i.e. when Frith Desktop quits, crashes or is
+            // force-killed (Drop never runs then). `Child` keeps the write end open meanwhile.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(ref st) = plan.static_dir {

@@ -462,7 +462,8 @@ class Connectors:
                 "can": {"stdio": self.can_stdio(email), "private": self.can_private(email)}}
 
     # ------------------------------------------------------------ servers
-    def add_server(self, owner, email, body, plugin=None):
+    def add_server(self, owner, email, body, plugin=None, enabled=True):
+        """enabled=False (an import): saved switched off and unchecked; nothing is started."""
         if len(self._servers(owner)) >= MAX_SERVERS:
             raise ConnectorError(f"You can connect up to {MAX_SERVERS} servers.")
         private = self.can_private(email)
@@ -497,7 +498,7 @@ class Connectors:
             doc = {"id": self._free_id(owner, body.get("id") or title, "connector_servers"), "title": title, "url": url,
                    "transport": body.get("transport") if body.get("transport") in ("http", "sse") else None,
                    "auth": "headers" if secret["headers"] else "none", "site": body.get("site") or host}
-        doc.update(enabled=True, source=str(body.get("ref") or "custom")[:160], plugin=plugin, policy={},
+        doc.update(enabled=bool(enabled), source=str(body.get("ref") or "custom")[:160], plugin=plugin, policy={},
                    status="unchecked", error=None, tools=[], prompts=[],
                    description=str(body.get("description") or "")[:400] or None,
                    header_names=sorted(secret["headers"]))
@@ -507,7 +508,7 @@ class Connectors:
         if doc.get("needs"):
             doc.update(status="needs_auth", error="Add " + ", ".join(doc["needs"]) + " to connect.")
             self._save_server(owner, doc)
-        else:
+        elif enabled:
             self.refresh(owner, email, doc["id"])
         return self._server(owner, doc["id"])
 

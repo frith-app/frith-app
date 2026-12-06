@@ -542,6 +542,7 @@
 .versions { display: inline-flex; align-items: center; margin-right: var(--s1); }
 .versions .vnum { min-width: 2.75rem; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .actions .stat { margin-left: var(--s2); font-weight: 400; font-variant-numeric: tabular-nums; }
+:root:not([data-details="on"]) .actions .speed { display: none; }
 .actions .tag { margin-left: var(--s2); background: var(--signal-soft); color: var(--signal-text); }
 /* desktop: the tools show on hover (always on the last reply); what they report stays visible */
 @media (hover: hover) and (pointer: fine) {

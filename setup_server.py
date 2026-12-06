@@ -530,6 +530,8 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8099, help="Port (default 8099, auto-fallback if busy)")
     ap.add_argument("--open", action="store_true", help="Open the setup wizard in your default browser")
     ap.add_argument("--json-ready", action="store_true", help="Print a single JSON ready line to stdout (for Tauri)")
+    ap.add_argument("--exit-with-parent", action="store_true",
+                    help="Exit when stdin reaches EOF (the launching app closed its pipe or died)")
     ap.add_argument("--config-dir", default=None, help="Override config directory")
     ap.add_argument("--app-dir", default=None,
                     help="Frith install dir (default: $FRITH_APP_DIR, this checkout, or the standard per-user dir)")
@@ -545,6 +547,16 @@ def main(argv=None):
     actual_port = srv.server_address[1]
     host_display = "127.0.0.1" if args.listen in ("127.0.0.1", "0.0.0.0", "") else args.listen
     url = f"http://{host_display}:{actual_port}/setup?t={state.token}"
+
+    if args.exit_with_parent:
+        def _watch_parent():
+            try:
+                while sys.stdin.buffer.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+            os._exit(0)
+        threading.Thread(target=_watch_parent, name="parent-watch", daemon=True).start()
 
     if args.json_ready:
         print(json.dumps({"ready": True, "url": url, "port": actual_port, "token": state.token,

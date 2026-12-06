@@ -246,7 +246,9 @@ def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
     elif quant in custom_files and custom_files[quant].get("gb"):
         file_gb = float(custom_files[quant]["gb"])
     else:
-        file_gb = float(model["params"]) * float(q_info["bpw"]) / 8.0
+        # sizeParams: effective size for file estimates when the GGUF is larger than the
+        # headline count (Qwen4 35B-A3B UD-Q5_K_M is 39.5 GiB on disk = ~55.4B at 5.7 bpw).
+        file_gb = float(model.get("sizeParams") or model["params"]) * float(q_info["bpw"]) / 8.0
     w = file_gb
     if vision and model.get("vision"):
         w += 0.9

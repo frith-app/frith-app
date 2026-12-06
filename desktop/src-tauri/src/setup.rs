@@ -479,9 +479,12 @@ impl SetupManager {
         let mut cmd = Command::new(py);
         cmd.arg("-I")
             .arg(&script)
-            .args(["--listen", "127.0.0.1", "--port", "0", "--json-ready"])
+            .args(["--listen", "127.0.0.1", "--port", "0", "--json-ready", "--exit-with-parent"])
             .current_dir(&plan.wizard_dir)
             .env("FRITH_APP_DIR", &plan.app_dir)
+            // The wizard exits when this pipe closes, i.e. when Frith Desktop quits, crashes or is
+            // force-killed (Drop never runs then). `Child` keeps the write end open meanwhile.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(ref st) = plan.static_dir {
@@ -822,6 +825,15 @@ mod tests {
         std::fs::create_dir_all(dir.join("static")).unwrap();
         std::fs::write(dir.join("static").join("setup.html"), "<html>wizard</html>").unwrap();
         std::fs::copy(root.join("install.sh"), dir.join("install.sh")).unwrap();
+        std::fs::copy(root.join("install.ps1"), dir.join("install.ps1")).unwrap();
+    }
+
+    fn bootstrap_script_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "install.ps1"
+        } else {
+            "install.sh"
+        }
     }
 
     #[test]
@@ -898,7 +910,7 @@ mod tests {
         assert_eq!(plan.wizard_dir, res.path().join("wizard"));
         assert_eq!(plan.static_dir, Some(res.path().join("static")));
         assert!(plan.needs_bootstrap);
-        assert_eq!(mgr.resolve_bootstrap_script(), Some(res.path().join("install.sh")));
+        assert_eq!(mgr.resolve_bootstrap_script(), Some(res.path().join(bootstrap_script_name())));
 
         // No resources and no checkout -> nothing to run without a bootstrap first.
         let bare = SetupManager::with_app_dir(None, Some(app_dir));

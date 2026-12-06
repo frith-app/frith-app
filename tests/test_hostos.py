@@ -154,5 +154,24 @@ class CodeModels(unittest.TestCase):
                          {"normal": "llama", "unfiltered": "x"})
 
 
+class SystemdUnits(unittest.TestCase):
+    def test_execstart_uses_concrete_executable_path(self):
+        """systemd forbids an environment variable as the first token of ExecStart=."""
+        units_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "systemd")
+        found = 0
+        for name in sorted(os.listdir(units_dir)):
+            if not name.endswith(".service"):
+                continue
+            found += 1
+            with open(os.path.join(units_dir, name)) as f:
+                execs = [line.split("=", 1)[1].strip() for line in f if line.startswith("ExecStart=")]
+            self.assertTrue(execs, f"{name} has no ExecStart=")
+            for cmd in execs:
+                exe = cmd.split()[0].lstrip("-@:+!")
+                self.assertFalse(exe.startswith("$"), f"{name}: ExecStart cannot start with a variable ({exe})")
+                self.assertTrue(exe.startswith(("/", "%h/")), f"{name}: ExecStart must be an absolute path ({exe})")
+        self.assertGreater(found, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,8 +15,8 @@
   let v = -1, ctl = null, wake = null, primed = false;
 
   const device = (() => {
-    let id = localStorage.getItem("qwen.device");
-    if (!id) { id = Math.random().toString(36).slice(2, 12); localStorage.setItem("qwen.device", id); }
+    let id = localStorage.getItem("frith.device");
+    if (!id) { id = Math.random().toString(36).slice(2, 12); localStorage.setItem("frith.device", id); }
     return id;
   })();
 
@@ -114,7 +114,7 @@
   // ------------------------------------------------------------ prefs
   // Per device: which events show as a card in the app, and which as a system notification (sent by
   // the server while you're away from the app; its copy goes with the push subscription).
-  const PREFS = "qwen.notify.prefs";
+  const PREFS = "frith.notify.prefs";
   const KINDS = ["waiting", "chat", "code", "image"];
   function allPrefs() {
     let raw = {};
@@ -137,7 +137,7 @@
   const FRESH_MS = 12000;
   const fresh = new Map();      // shutId -> show until (ms)
   let freshTimer = 0;
-  const SHUT = "qwen.notices.shut";
+  const SHUT = "frith.notices.shut";
   const shut = new Set((() => { try { return JSON.parse(sessionStorage.getItem(SHUT)) || []; } catch { return []; } })());
   const shutId = (it) => `${it.key}@${it.at || 0}`;
   const wide = matchMedia("(min-width: 861px)");
@@ -305,7 +305,7 @@
 
   // First launch of the installed app: offer system notifications. Browsers show their permission
   // dialog only from a tap (iOS insists), so this card's button is what opens it.
-  const ASKED = "qwen.notify.asked", ASK_KEY = "__ask";
+  const ASKED = "frith.notify.asked", ASK_KEY = "__ask";
   let askReady = false;
   function askDue() {
     const P = window.Push;

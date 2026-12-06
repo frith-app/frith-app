@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal web UI server for the local Qwen4 llama-server.
+"""Frith: a minimal web app server for a local llama-server model.
 
 - Serves the static chat UI from ./static
 - Runs each reply as a background job on the server, so generation continues
@@ -12,7 +12,7 @@
   header on every request and rejects anything without a valid token
   (defence in depth behind the Access policy at Cloudflare's edge)
 
-Standard library only. Config: ~/.config/qwen4/webui.json
+Standard library only. Config: ~/.config/frith/webui.json
   {
     "listen": "127.0.0.1", "port": 8090,
     "upstream": "http://127.0.0.1:8080",
@@ -86,7 +86,7 @@ import media  # noqa: E402
 import store  # noqa: E402
 import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
 import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
-import imageskill  # noqa: E402  (Qwen's image skill: queue, image settings, Danbooru prompts)
+import imageskill  # noqa: E402  (the model's image skill: queue, image settings, Danbooru prompts)
 import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
 import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 import admin  # noqa: E402  (admin dashboard routes)
@@ -98,7 +98,7 @@ import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 
 HOME = os.path.expanduser("~")
-CONFIG_PATH = os.environ.get("QWEN4_WEBUI_CONFIG") or hostos.config_path("webui.json")
+CONFIG_PATH = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
 KEY_PATH = hostos.config_path("api-key")
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -170,7 +170,7 @@ def has_own_api_key(email):
 API_KEYS = api_keys.KeyFile()
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
 STORE = store.Store(DATA_DIR)
-TELE = telemetry.get(os.environ.get("QWEN4_TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
+TELE = telemetry.get(hostos.env("TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
 NOTIFY = notify.Notifier(DATA_DIR)
 CONN = None   # connectors.Connectors, made once the helpers it uses exist (below)
 PROXY = media.ImageProxy(os.path.join(DATA_DIR, "cache", "img"))
@@ -1316,7 +1316,7 @@ SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "qwen4-webui"
+    server_version = "frith"
     SECURITY = SECURITY_HEADERS
     sys_version = ""
 
@@ -1488,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
                               ensure_ascii=False, indent=1).encode()
             return self._send(200, body, "application/json", {
                 "Cache-Control": "no-store",
-                "Content-Disposition": f'attachment; filename="qwen-chats-{datetime.now():%Y-%m-%d}.json"'})
+                "Content-Disposition": f'attachment; filename="frith-chats-{datetime.now():%Y-%m-%d}.json"'})
         m = re.match(r"^/api/chats/([\w-]+)$", path)
         if m:
             doc = STORE.get_chat(owner, m.group(1))
@@ -1985,5 +1985,5 @@ if __name__ == "__main__":
     # launchd/systemd stop the server with SIGTERM: exit normally, so Code mode's agent processes are stopped too
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     mode = f"Cloudflare Access required ({VERIFIER.team})" if VERIFIER else "no Access check (local only)"
-    print(f"qwen4-webui on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
+    print(f"frith on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
     srv.serve_forever()

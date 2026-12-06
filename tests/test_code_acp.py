@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import code_acp  # noqa: E402
 import code_agents  # noqa: E402
 import code_bridge as cb  # noqa: E402
@@ -195,7 +195,8 @@ class ModeAtStart(Base):
     def test_refuses_an_agent_that_wont_ask(self):
         with self.assertRaises(RuntimeError):
             self.hub.open_new(self.P, owner="u1")
-        self.assertEqual(self.pool.count(), 0)
+        # the slot is freed when the stopped process exits, a moment after open_new raises
+        self.assertTrue(wait_for(lambda: self.pool.count() == 0))
         self.assertEqual(self.agent.list(self.P), [])
 
 

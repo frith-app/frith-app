@@ -1,0 +1,15 @@
+# The model API proxy (api_proxy.py) on 127.0.0.1:8081, for coding agents. Optional.
+# Needs ~/.config/frith/api-proxy.json (example at the top of api_proxy.py).
+[Unit]
+Description=Frith model API proxy
+Wants=frith-server.service
+After=network-online.target frith-server.service
+
+[Service]
+WorkingDirectory=%h
+ExecStart=%h/.local/share/frith-app/venv/bin/python -I %h/.local/share/frith-app/api_proxy.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

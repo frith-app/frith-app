@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import notify  # noqa: E402
 
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402

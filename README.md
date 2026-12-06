@@ -148,12 +148,12 @@ This gets chat running on one machine. Image, Code and the model API are add-ons
 1. **Start llama-server** with an API key file and the model alias the UI expects:
 
    ```bash
-   mkdir -p ~/.config/qwen4 && openssl rand -hex 32 > ~/.config/qwen4/api-key && chmod 600 ~/.config/qwen4/api-key
+   mkdir -p ~/.config/frith && openssl rand -hex 32 > ~/.config/frith/api-key && chmod 600 ~/.config/frith/api-key
    ```
 
    ```bash
    llama-server -m /path/to/model.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 \
-     --host 127.0.0.1 --port 8080 --api-key-file ~/.config/qwen4/api-key
+     --host 127.0.0.1 --port 8080 --api-key-file ~/.config/frith/api-key
    ```
 
    Optional extras:
@@ -164,11 +164,11 @@ This gets chat running on one machine. Image, Code and the model API are add-ons
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/qwen4-webui
+   git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/frith-app
    ```
 
    ```bash
-   cd ~/.local/share/qwen4-webui && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+   cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
    ```
 
 3. **Run it:**
@@ -185,15 +185,22 @@ This gets chat running on one machine. Image, Code and the model API are add-ons
 
 ## Configuration
 
-All config and secrets live outside the repo, in `~/.config/qwen4/` (on Linux `$XDG_CONFIG_HOME/qwen4`;
-`QWEN4_CONFIG_DIR` overrides both). Every file is optional except `api-key`.
+All config and secrets live outside the repo, in `~/.config/frith/` (on Linux `$XDG_CONFIG_HOME/frith`;
+`FRITH_CONFIG_DIR` overrides both). Every file is optional except `api-key`.
+
+Installs from before the rename to Frith keep working as they are: with no `~/.config/frith/`, the app
+reads `~/.config/qwen4/`; the old `QWEN4_*` variables still apply; the `local.qwen4.*` launchd agents
+and `qwen4-*` systemd units are restarted under those names while the new ones aren't installed; the
+image gallery stays in `~/ComfyUI-Shared/output/qwen-webui/` while there's no `output/frith/`; and the
+browser's saved `qwen.*` keys move to `frith.*` on first load. To move over, rename the folder (and the
+gallery folder) and reinstall the services under the new names.
 
 | File | Used by | What it holds |
 |---|---|---|
 | `api-key` | server.py, api_proxy.py | llama-server's API key (first line). |
-| `webui.json` | server.py | Main config, below. `QWEN4_WEBUI_CONFIG` overrides the path. |
-| `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `QWEN4_API_PROXY_CONFIG` overrides the path. |
-| `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `QWEN4_API_KEYS` overrides the path. |
+| `webui.json` | server.py | Main config, below. `FRITH_WEBUI_CONFIG` overrides the path. |
+| `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `FRITH_API_PROXY_CONFIG` overrides the path. |
+| `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `FRITH_API_KEYS` overrides the path. |
 | `imagegen.json` | imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `imagegen.py`. |
 | `brave-api-key` | tools.py | Brave Search API key. Used if SearXNG isn't running. |
 | `civitai-api-key` | imagegen.py | Civitai key. Set it from Settings; some downloads need it. |
@@ -328,11 +335,11 @@ listed without LoRAs.
 - The web UI reads the daemon token from `~/.config/qwen-code/server-token` and the project list from
   `projects.json` in the same folder.
 - It restarts the daemon with `launchctl kickstart` on the service named in `code_service`
-  (default `local.qwen4.code`). Set `code_service` to `null` to turn that off.
+  (default `local.frith.code`). Set `code_service` to `null` to turn that off.
 
 ### Model API proxy
 Copy the example config from the docstring at the top of `api_proxy.py` into
-`~/.config/qwen4/api-proxy.json`, then run:
+`~/.config/frith/api-proxy.json`, then run:
 
 ```bash
 venv/bin/python api_proxy.py
@@ -355,36 +362,36 @@ venv/bin/python api_keys.py list
 ## Running as services (macOS)
 
 Each process runs as a launchd agent in `~/Library/LaunchAgents/`. The names used here are
-`local.qwen4.server` (llama-server), `local.qwen4.webui`, `local.qwen4.apiproxy`, `local.qwen4.code`,
+`local.frith.server` (llama-server), `local.frith.app`, `local.frith.apiproxy`, `local.frith.code`,
 `local.comfyui.engine`, `local.mlx.engine` and the `cloudflared` tunnel. A minimal agent for the web UI:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>local.qwen4.webui</string>
+  <key>Label</key><string>local.frith.app</string>
   <key>ProgramArguments</key><array>
-    <string>/Users/YOU/.local/share/qwen4-webui/venv/bin/python</string>
+    <string>/Users/YOU/.local/share/frith-app/venv/bin/python</string>
     <string>-I</string>
-    <string>/Users/YOU/.local/share/qwen4-webui/server.py</string>
+    <string>/Users/YOU/.local/share/frith-app/server.py</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/qwen4/webui.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/qwen4/webui.log</string>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/frith/webui.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/frith/webui.log</string>
 </dict></plist>
 ```
 
 Load the agent:
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.qwen4.webui.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.frith.app.plist
 ```
 
 Restart it after changes:
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/local.qwen4.webui
+launchctl kickstart -k gui/$(id -u)/local.frith.app
 ```
 
 ## Making it yours
@@ -413,11 +420,11 @@ Runtime data stays in the repo folder but is git-ignored:
 - `data/telemetry.db` holds the admin dashboard's data.
 - `data/files/` holds uploads.
 - `data/activity.json` and `data/push-subs.json` hold activity marks and each device's push subscription.
-  The push (VAPID) key pair is made on first use in `~/.config/qwen4/vapid.json`.
+  The push (VAPID) key pair is made on first use in `~/.config/frith/vapid.json`.
 - `jobs/` holds finished replies for 7 days.
 
 Image gallery files and the LoRA ownership list are stored outside the repo, in
-`~/ComfyUI-Shared/output/qwen-webui/`. Back up `data/` and that folder if they matter to you. Secrets are
+`~/ComfyUI-Shared/output/frith/`. Back up `data/` and that folder if they matter to you. Secrets are
 never stored in the repo.
 
 ## Development
@@ -477,7 +484,7 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 - Follow [DESIGN.md](DESIGN.md) for anything visual, and use the tokens in `static/frith.css` rather than new
   colors or sizes.
 - Add or update tests in `tests/` for server changes, and run the suite before opening a pull request.
-- Never commit secrets or runtime data. Config lives in `~/.config/qwen4/`; `data/` and `jobs/` are
+- Never commit secrets or runtime data. Config lives in `~/.config/frith/`; `data/` and `jobs/` are
   git-ignored.
 
 ## Security

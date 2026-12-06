@@ -1,7 +1,7 @@
-"""Internet tools for the Qwen web UI: web search and page reading.
+"""Internet tools for Frith: web search and page reading.
 
 web_search: tries, in order: a local SearXNG instance (127.0.0.1:8888), the
-            Brave Search API if ~/.config/qwen4/brave-api-key exists, then
+            Brave Search API if ~/.config/frith/brave-api-key exists, then
             keyless metasearch through the `ddgs` library. SafeSearch is set by
             the server per reply (0 = off, 1 = moderate), never by the model.
 fetch_url:  reads a web page (main text as Markdown via trafilatura), a PDF

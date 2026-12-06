@@ -7,7 +7,7 @@ llama-server's before passing the request on, lets it reach only the model endpo
 (ACCOUNT_ROUTES), and records its token usage under the account. A new key replaces the
 old one at once, and revoking an account's key cuts it off.
 
-Keys live in ~/.config/qwen4/api-keys.json (QWEN4_API_KEYS overrides), readable only by
+Keys live in ~/.config/frith/api-keys.json (FRITH_API_KEYS overrides), readable only by
 this Mac user: {"accounts": {"email": {"key": "qk-...", "created": unix time}}}.
 server.py writes it, api_proxy.py rereads it when it changes.
 
@@ -26,7 +26,7 @@ import time
 
 import hostos
 
-PATH = os.environ.get("QWEN4_API_KEYS") or hostos.config_path("api-keys.json")
+PATH = hostos.env("API_KEYS") or hostos.config_path("api-keys.json")
 PREFIX = "qk-"
 
 # What an account key may do on llama-server: generate replies and list models. Everything

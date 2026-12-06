@@ -9,7 +9,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/qwen4)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
 import code_agents  # noqa: E402
 import code_bridge  # noqa: E402
 import codemode  # noqa: E402
@@ -148,7 +148,7 @@ class SelfProject(Base):
     """Admins can add the web UI's own folder as a project; other Code users never see it."""
     def setUp(self):
         super().setUp()
-        self.me = os.path.join(self.home, ".local", "share", "qwen4-webui")
+        self.me = os.path.join(self.home, ".local", "share", "frith-app")
         os.makedirs(self.me)
         codemode.configure({"code_users": ["me@x.com", "dev@x.com"], "admins": ["me@x.com"],
                             "code_daemon": "http://127.0.0.1:9", "code_home": self.code_home,

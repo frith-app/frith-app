@@ -37,7 +37,7 @@ Admin settings (webui.json, see MAINTENANCE.md):
                                             reserved for an egress proxy that isn't built yet)
                    "read": [paths],         extra read-only paths
                    "write": [paths],        extra writable paths
-                   "daemon": false}         deploy/qwen4-code.sh: run the shared qwen serve in a
+                   "daemon": false}         deploy/frith-code.sh: run the shared qwen serve in a
                                             Seatbelt profile too (macOS, off by default)
 """
 import dataclasses
@@ -61,7 +61,7 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Never readable or writable inside the sandbox, relative to the home folder.
 SENSITIVE = (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc",
              ".git-credentials", ".npmrc", ".pypirc", ".config/gh", ".config/hub", ".config/git/credentials",
-             ".config/qwen4", ".config/qwen-code", ".qwen", ".claude", ".claude.json", ".codex", ".gemini",
+             ".config/frith", ".config/qwen4", ".config/qwen-code", ".qwen", ".claude", ".claude.json", ".codex", ".gemini",
              ".config/opencode", ".local/share/opencode", ".password-store", ".1password",
              "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
              "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
@@ -580,7 +580,7 @@ def tmp_dir(root, sid):
     return d
 
 
-# ---------------------------------------------------------------- the shared daemon (deploy/qwen4-code.sh)
+# ---------------------------------------------------------------- the shared daemon (deploy/frith-code.sh)
 def daemon_argv(projects, qwen_home, port, home=None):
     """Prefix for `qwen serve` when code_sandbox.daemon is on (macOS): writes only to the projects,
     QWEN_HOME and a temp folder; the home folder hidden except those, toolchains and SENSITIVE denied.

@@ -759,6 +759,41 @@ def _session(sid, project, admin=True, owner=None):
     return hub().open(sid, p)
 
 
+def _history(h, sid, project, admin, owner, start, epoch=None):
+    """Read-only JSON snapshot of a Code session's frames (used by desktop offline sync).
+    Reads an ACP disk journal directly when the session isn't already open, avoiding process wakeups."""
+    s = hub().get(sid)
+    if s is None:
+        ag_name = _agent_of(sid)
+        ag = hub().agents.get(ag_name) if ag_name else None
+        journal = getattr(ag, "journal", None)
+        if journal is not None:
+            raw_frames = journal.frames(sid)
+            if raw_frames:
+                frames = []
+                for idx, f in enumerate(raw_frames, 1):
+                    d = dict(f)
+                    if d.get("type") == "permission":
+                        d["settled"] = True
+                    d["n"] = idx
+                    frames.append(d)
+                j_epoch = "journal"
+                reset = bool(epoch and epoch != j_epoch) or start > len(frames)
+                if reset:
+                    start = 0
+                p = _project_arg(project, admin, owner) or project or ""
+                state = {"id": sid, "epoch": j_epoch, "project": p, "alive": False, "busy": False,
+                         "pending": [], "prefs": hub().prefs.get(sid) or dict(code_bridge.DEFAULT_PREFS),
+                         "agent": ag_name, "protection": None}
+                return h._json(200, {"state": state, "frames": [f for f in frames if f["n"] > start],
+                                     "reset": reset})
+        s = _session(sid, project, admin, owner)
+        if not s:
+            return h._json(404, {"error": "No such Code session."})
+    start, reset = stream_start(s, start, epoch)
+    return h._json(200, {"state": _state(s), "frames": s.since(start), "reset": reset})
+
+
 def _events(h, s, start, epoch=None):
     start, reset = stream_start(s, start, epoch)
     h.send_response(200)
@@ -879,7 +914,7 @@ def handle(h, method, path, query, email, owner, read_json):
                 _store.forget_code_session(m.group(1))
             return (h._json(200, {"ok": True}) if ok else
                     h._json(409, {"error": f"{_label(m.group(1))} couldn't delete this session. Stop it first, then try again."})) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|prompt|cancel|answer|state|settings|attachments|owner)", sub)
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|attachments|owner)", sub)
         if m:
             sid, action = m.groups()
             if not admin:
@@ -902,6 +937,12 @@ def handle(h, method, path, query, email, owner, read_json):
                 except ValueError:
                     start = 0
                 return _events(h, s, start, q1("epoch")) or True
+            if method == "GET" and action == "history":
+                try:
+                    start = max(0, int(q1("from") or 0))
+                except ValueError:
+                    start = 0
+                return _history(h, sid, q1("project"), admin, owner, start, q1("epoch")) or True
             if method == "GET" and action == "state":
                 s = hub().get(sid)
                 return (h._json(200, _state(s)) if s else h._json(404, {"error": "Not open."})) or True

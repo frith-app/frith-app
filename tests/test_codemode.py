@@ -691,3 +691,22 @@ class ProjectSharing(Ownership):
         self.assertIn("mode", h.body["sandbox"])
         _, h = run("GET", "/api/code/status", email=A)
         self.assertIsNone(h.body["sandbox"])
+
+    def test_session_history_snapshot(self):
+        sid = self.new(A)["id"]
+        s = codemode.hub().get(sid)
+        s.add({"type": "user_chunk", "text": "hello offline"})
+        s.add({"type": "message_chunk", "text": "world"})
+        _, h = run("GET", f"/api/code/sessions/{sid}/history", query={"project": [self.proj]}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(h.body["state"]["id"], sid)
+        texts = [f.get("text") for f in h.body["frames"] if f.get("type") in ("user_chunk", "message_chunk")]
+        self.assertEqual(texts, ["hello offline", "world"])
+        last_n = h.body["frames"][-1]["n"]
+        _, h2 = run("GET", f"/api/code/sessions/{sid}/history",
+                    query={"project": [self.proj], "from": [str(last_n)], "epoch": [h.body["state"]["epoch"]]}, email=A)
+        self.assertEqual(h2.status, 200)
+        self.assertEqual(h2.body["frames"], [])
+        self.assertFalse(h2.body["reset"])
+        _, denied = run("GET", f"/api/code/sessions/{sid}/history", query={"project": [self.proj]}, email=B)
+        self.assertEqual(denied.status, 403)

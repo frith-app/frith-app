@@ -9,8 +9,9 @@ connects each piece:
 - **Chat model**: the backend (managed llama.cpp, an existing llama-server, Ollama, LM Studio, vLLM, MLX-LM,
   any OpenAI-compatible URL), the model and its quantization, and the context length. Each option shows
   whether it fits in memory.
-- **Images**: none, an existing ComfyUI install, a new ComfyUI that the wizard installs, or the MLX engine
-  on Apple Silicon. Then a pick of image models from a catalog, each with the variant that suits the
+- **Images**: none, an existing ComfyUI install, a new ComfyUI that the wizard installs, or, on Apple Silicon,
+  Draw Things (`draw-things-cli`, installed by the wizard or found on the machine; the default since
+  2026-12-06, replacing the MLX engine). Then a pick of image models from a catalog, each with the variant that suits the
   hardware.
 - **Code mode, web search, access**: install Qwen Code or skip it, choose a search provider, and decide
   who can reach the app (this machine only, LAN with a password, Cloudflare Access, Tailscale).
@@ -99,9 +100,9 @@ Chat, tools, store, notifications and the admin dashboard already run anywhere t
 
   | Model | Apple Silicon | NVIDIA / AMD ≥ 16 GB free | smaller GPUs |
   |---|---|---|---|
-  | SDXL / SD 1.5 checkpoints | ComfyUI (MPS) | ComfyUI | ComfyUI (fp16 SDXL ~7–9 GB) |
-  | FLUX.2 klein 9B | MLX 4-bit (today) | ComfyUI fp8 (`_flux2_workflow` exists) | ComfyUI-GGUF Q4, or hidden |
-  | Krea 2 Turbo | MLX 4-bit (today) | hidden until a ComfyUI workflow exists | hidden |
+  | SDXL / SD 1.5 checkpoints | Draw Things for the built-in WAI (since 2026-12-05), ComfyUI (MPS) for drop-ins and LoRAs | ComfyUI | ComfyUI (fp16 SDXL ~7–9 GB) |
+  | FLUX.2 klein 9B | Draw Things 6-bit (since 2026-12-06; MLX 4-bit for LoRAs) | ComfyUI fp8 (`_flux2_workflow` exists) | ComfyUI-GGUF Q4, or hidden |
+  | Krea 2 Turbo | Draw Things 4-bit (since 2026-12-06; MLX 4-bit for LoRAs) | hidden until a ComfyUI workflow exists | hidden |
 
   Krea 2 on ComfyUI is follow-up work. The catalog marks it "Apple Silicon only" instead of failing.
 
@@ -150,9 +151,10 @@ Chat, tools, store, notifications and the admin dashboard already run anywhere t
   4. **Images**: none / connect ComfyUI (URL → Test → read `/system_stats` and `/object_info`; find its
      models folder via `extra_model_paths.yaml` or ask; offer "share this folder" so LoRAs land where
      ComfyUI sees them) / install ComfyUI (clone a pinned commit, venv via uv, the PyTorch wheel index
-     for CUDA / ROCm / MPS / XPU / CPU) / MLX engine (Apple only: venv with `mlx mflux numpy`). Then
-     model checkboxes with size, fit, and license. Gated HF models ask for an HF token and link to the
-     license page, since the user must accept it there.
+     for CUDA / ROCm / MPS / XPU / CPU) / Draw Things (Apple only: use the `draw-things-cli` found, install the
+     release build into `~/.local/bin`, or point at a path; models come from `draw-things-cli models ensure`,
+     so no HF token). Then model checkboxes with size, fit, and license. Gated HF models on the other engines
+     ask for an HF token and link to the license page, since the user must accept it there.
   5. **Code mode**: needs Node ≥ 20. Installs `@qwen-code/qwen-code` into a private prefix with npm
      (no global install), writes Qwen Code's settings to point at our API, and picks a projects folder.
   6. **Search**: ddgs (default, no setup) / Brave key / SearXNG (connect a URL, or a docker-compose snippet

@@ -13,10 +13,12 @@
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
     toast: $("#toast"), drop: $("#dropHint"),
   };
+  // the title bar at the top of the thread (index.html #chatTitle): the chat's name, its profile, "Working"
+  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), profile: $("#chatTitleProfile") };
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-  let list = [];                 // [{id, title, created, updated, pinned, rev}]
+  let list = [];                 // [{id, title, created, updated, pinned, archived, rev}]
   const docs = new Map();        // id -> full chat
   let current = null;            // open chat (may not be on the server yet)
   let pending = [];              // attachments in the composer
@@ -43,6 +45,9 @@
     page: '<svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>',
     warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+    archive: '<svg viewBox="0 0 24 24"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>',
+    link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
+    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
     pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
@@ -78,7 +83,7 @@
     // Inter by default; serif only when picked in Settings since the redesign ("serif-reading": the old
     // "serif" value was the implicit default, so it stays Inter)
     root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
-    root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
+    root.dataset.size = ["xs", "s", "m", "l"].includes(d.size) ? d.size : "m";
     // technical details (reply speed) stay hidden unless turned on in Settings; off for new accounts
     root.dataset.details = d.techDetails === true ? "on" : "off";
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#000000" : "#0A0A0B";   // the ground
@@ -122,8 +127,8 @@
     m = m === "image" || m === "code" ? m : "chat";
     if (!fromRoute) {
       if (m === "image" && !location.hash.startsWith("#image")) nav("image");
-      if (m === "code" && !location.hash.startsWith("#code")) nav("code");
-      if (m === "chat" && /^#(image|code|settings)/.test(location.hash)) nav(current ? "c=" + current.id : "");
+      if (m === "code" && !location.hash.startsWith("#code")) { const sid = window.CodeView?.state().sid; nav(sid ? "code=" + sid : "code"); }
+      if (m === "chat" && /^#(image|code|settings|archive)/.test(location.hash)) nav(current ? "c=" + current.id : "");
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
@@ -288,17 +293,25 @@
 
   // chats whose next message takes the profile's memory and skills afresh ("Use in this chat now")
   const refreshNext = new Set();
-  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
+  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"), openArchive: () => nav("archive"),
                       openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(), pillMenu: createPillMenu,
                       useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
-                      chatTitle: (id) => list.find((c) => c.id === id)?.title };
+                      chatTitle: (id) => list.find((c) => c.id === id)?.title,
+                      chatState: () => chatState() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
-    document.body.dataset.page = on ? "settings" : "";
+    if (on || document.body.dataset.page === "settings") document.body.dataset.page = on ? "settings" : "";
     $("#view-settings").hidden = !on;
     if (on) { closeDrawer(); window.SettingsView?.open(); }
+  }
+  // the Archive page (archive.js): a full page in the work area, the sidebar stays
+  function showArchive(on) {
+    if (on) document.body.dataset.page = "archive";
+    else if (document.body.dataset.page === "archive") document.body.dataset.page = "";
+    $("#view-archive").hidden = !on;
+    if (on) { closeDrawer(); window.Archive?.show(); } else window.Archive?.hide();
   }
 
   function route() {
@@ -312,6 +325,8 @@
       if (!mode) setMode("chat", { fromRoute: true });
       return;
     }
+    if (h === "#archive") { showSettings(false); showArchive(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showArchive(false);
     if (h === "#settings") { showSettings(true); return; }
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
@@ -410,19 +425,21 @@
   }
 
   function upsertMeta(chat) {
-    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, rev: chat.rev || 0, profile: chat.profile || null };
+    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, archived: chat.archived > 0 ? chat.archived : 0, rev: chat.rev || 0, profile: chat.profile || null };
     const i = list.findIndex((c) => c.id === chat.id);
     if (i >= 0) list[i] = meta; else list.push(meta);
     saveCache();
   }
 
   function renderList() {
+    paintTitle();
     window.Activity?.view("chat", current?.rev !== undefined || current?.messages?.length ? "chat:" + current.id : null);
     const now = Date.now(), day = 864e5;
     const q = els.search.value.trim().toLowerCase();
     const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
     const mode = modeId(), separate = profilesList().length > 1;
     for (const c of [...list].sort((a, b) => b.updated - a.updated)) {
+      if (c.archived) continue;      // put away: the Archive window lists it
       if (separate && profileById(c.profile).id !== mode) continue;
       if (q && !(c.title || "").toLowerCase().includes(q)) continue;
       const age = now - c.updated;
@@ -436,6 +453,62 @@
     }
     if (!els.chatList.children.length) {
       els.chatList.append(el("p", "chat-none", q ? "No chats match." : separate ? `No ${profileById(mode).name} chats yet.` : "Your chats will appear here."));
+    }
+    chatSel.paint();
+    dispatchEvent(new Event("archive:changed"));
+  }
+
+  // ---------------------------------------------------------------- selecting rows, the right-click menu
+  const chatSel = window.RowSelect.create({
+    container: els.chatList, row: ".chat-item",
+    onMenu: (ids, at) => chatMenu(ids, at),
+  });
+  const chatsOf = (ids) => ids.map((id) => list.find((c) => c.id === id)).filter(Boolean);
+
+  function chatMenu(ids, at) {
+    const cs = chatsOf(ids), n = cs.length;
+    if (!n) return;
+    const one = cs[0], unpinned = cs.some((c) => !c.pinned);
+    const unread = cs.some((c) => ["done", "error"].includes(window.Activity?.mark("chat:" + c.id)));
+    const canSkill = n === 1 && window.Connectors?.draftSkillFromChat && (hasReply(docs.get(one.id)) ?? one.replied);
+    window.ContextMenu.show(at, [
+      n > 1 ? { heading: `${n} chats selected` } : null,
+      n === 1 ? { label: "Rename", key: "R", icon: icon.edit, run: () => renameFromMenu(one) } : null,
+      { label: unpinned ? "Pin" : "Unpin", key: "P", icon: icon.pin, run: () => mutateChats(ids, (d) => { d.pinned = unpinned; }) },
+      { label: "Mark as read", key: "U", icon: icon.read, disabled: !unread, run: () => cs.forEach((c) => window.Activity?.markSeen("chat:" + c.id)) },
+      n === 1 ? { label: "Copy link", key: "L", icon: icon.link, run: () => copyLink(one) } : null,
+      canSkill ? { label: "Save as skill", key: "S", icon: icon.skill, run: () => window.Connectors.draftSkillFromChat(one.id) } : null,
+      { separator: true },
+      { label: n > 1 ? `Archive ${n} chats` : "Archive", key: "A", icon: icon.archive, run: () => setArchived(ids, true) },
+      { label: n > 1 ? `Delete ${n} chats` : "Delete", key: "D", danger: true, icon: icon.trash, run: () => deleteChats(ids) },
+    ], { label: n > 1 ? `${n} chats` : one.title || "Chat" });
+  }
+  function renameFromMenu(c) {
+    // let the menu go first, so the field keeps the focus
+    setTimeout(() => {
+      const row = [...els.chatList.querySelectorAll(".chat-item")].find((r) => r.dataset.id === c.id);
+      if (row) startRename(row, c);
+    });
+  }
+  async function copyLink(c) {
+    const url = location.origin + location.pathname + "#c=" + c.id;
+    try { await navigator.clipboard.writeText(url); toast("Link copied."); }
+    catch { toast("Couldn't copy the link.", { error: true }); }
+  }
+  async function mutateChats(ids, fn) { await Promise.all(ids.map((id) => mutateChat(id, fn))); }
+
+  // Archive puts chats away without deleting them: the sidebar hides them, the Archive window lists them.
+  async function setArchived(ids, on) {
+    ids = ids.filter((id) => list.some((c) => c.id === id));
+    if (!ids.length) return;
+    const at = Date.now();
+    chatSel.clear();
+    const wasOpen = on && current && ids.includes(current.id);
+    await mutateChats(ids, (d) => { if (on) d.archived = at; else delete d.archived; });
+    if (wasOpen && current && ids.includes(current.id)) newChat();
+    if (on) {
+      const n = ids.length;
+      toast(n === 1 ? "Chat archived." : `${n} chats archived.`, { action: { label: "Undo", run: () => setArchived(ids, false) } });
     }
   }
 
@@ -457,6 +530,7 @@
 
   function chatRow(c) {
     const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
+    row.dataset.id = c.id;
     const a = el("a", null, c.title || "New chat");
     a.href = "#c=" + c.id;
     if (current && c.id === current.id) a.setAttribute("aria-current", "page");
@@ -464,6 +538,7 @@
     const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }));
     pin.classList.toggle("on", !!c.pinned);
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
+    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
     // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
     const skill = hasReply(docs.get(c.id)) ?? c.replied
@@ -478,7 +553,7 @@
     });
     more.className = "chat-more";
     more.setAttribute("aria-expanded", "false");
-    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), del, more);
+    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), arc, del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
     if (m) row.append(actMark(m, "chat"));
@@ -503,7 +578,7 @@
     input.focus(); input.select();
     let done = false;
     const finish = (save) => {
-      if (done) return; done = true;
+      if (done) return; done = true; input.classList.add("done");
       const t = input.value.trim();
       if (save && t && t !== c.title) mutateChat(c.id, (d) => { d.title = t; delete d.autoTitle; });
       else renderList();
@@ -511,6 +586,31 @@
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
     input.addEventListener("blur", () => finish(true));
   }
+
+  // The title bar: the open chat's name (press it to rename, like the drawer's rename), its profile, and
+  // whether a reply is being written. Repainted wherever the list, the open chat, or its running state changes.
+  const titleBtn = el("button", "chat-title-btn", "New chat");
+  titleBtn.type = "button";
+  titleBtn.addEventListener("click", () => { if (current && !titleBtn.disabled) startRename(bar.name, current); });
+  function paintTitle() {
+    if (!bar.head) return;
+    if (bar.name.querySelector(".rename:not(.done)")) return;      // being renamed: leave the field alone
+    if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);   // back from a rename
+    const named = current && !current._loading ? (current.title || "").trim() : "";
+    const renamable = !!(current && !current._loading && !current._error && current.messages?.length);
+    if (titleBtn.textContent !== (named || "New chat")) titleBtn.textContent = named || "New chat";
+    titleBtn.classList.toggle("untitled", !named);
+    titleBtn.disabled = !renamable;
+    titleBtn.title = renamable ? "Rename this chat" : "";
+    const prof = chatProfile(current);
+    bar.profile.hidden = profilesList().length < 2;
+    bar.profile.textContent = prof.name;
+    bar.profile.classList.toggle("chat-title-unf", prof.id === "unfiltered");
+    bar.busy.hidden = !chatBusy(current);
+    paintTitleEdge();
+  }
+  function paintTitleEdge() { bar.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
+  els.thread.addEventListener("scroll", paintTitleEdge, { passive: true });
 
   async function loadDoc(id) {
     if (docs.has(id) && docs.get(id)._loaded) return docs.get(id);
@@ -587,16 +687,30 @@
     } catch (e) { toast(e.message, { error: true }); refreshList(); }
   }
 
-  async function deleteChat(id) {
-    const c = list.find((x) => x.id === id);
-    if (!c || !await Dialog.confirm(`Delete "${c.title || "this chat"}"? This can't be undone.`, { ok: "Delete", danger: true })) return;
-    try { await window.Api.deleteChat(id); }
-    catch (e) { toast(e.message, { error: true }); return; }
-    list = list.filter((x) => x.id !== id);
-    docs.delete(id);
-    saveCache();
-    if (current?.id === id) newChat(); else renderList();
+  const deleteChat = (id) => deleteChats([id]);
+  async function deleteChats(ids, { confirm = true } = {}) {
+    const cs = chatsOf(ids);
+    if (!cs.length) return;
+    const what = cs.length === 1 ? `"${cs[0].title || "this chat"}"` : `${cs.length} chats`;
+    if (confirm && !await Dialog.confirm(`Delete ${what}? This can't be undone.`, { ok: "Delete", danger: true })) return;
+    chatSel.clear();
+    for (const { id } of cs) {
+      try { await window.Api.deleteChat(id); }
+      catch (e) { toast(e.message, { error: true }); break; }
+      list = list.filter((x) => x.id !== id);
+      docs.delete(id);
+      if (current?.id === id) newChat();
+    }
+    saveCache(); renderList();
   }
+
+  // for the Archive window (archive.js)
+  window.ChatList = {
+    archived: () => list.filter((c) => c.archived > 0),
+    setArchived,
+    remove: (ids) => deleteChats(ids, { confirm: false }),
+    refresh: () => refreshList(),
+  };
 
   let refreshing = null;
   async function refreshList() {
@@ -1637,7 +1751,18 @@
   }
   addEventListener("focus", () => refreshList());
 
+  // The side panel (panel-chat.js) follows which chat and profile are open and whether a reply is running.
+  let lastChatState = "";
+  function chatState() { return { id: current?.id || null, profile: chatProfile(current).id, busy: chatBusy(current) }; }
+  function emitChatState() {
+    const d = chatState(), key = `${d.id}|${d.profile}|${d.busy}|${current?.messages?.length || 0}`;
+    if (key === lastChatState) return;
+    lastChatState = key;
+    window.dispatchEvent(new CustomEvent("frith:chatstate", { detail: d }));
+  }
   function updateBusy() {
+    emitChatState();
+    paintTitle();
     const b = chatBusy(current);
     els.send.classList.toggle("busy", b);
     els.send.setAttribute("aria-label", b ? "Stop" : "Send");
@@ -1683,6 +1808,8 @@
   });
 
   function paintControls() {
+    emitChatState();
+    paintTitle();
     const d = S().defaults || {};
     effortMenu.setValue(d.effort || "high");
     els.web.setAttribute("aria-pressed", String(d.web !== false));

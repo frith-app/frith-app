@@ -388,6 +388,10 @@ listed without LoRAs.
   `projects.json` in the same folder.
 - It restarts the daemon with `launchctl kickstart` on macOS (`local.frith.code`) or `systemctl --user restart`
   on Linux (`frith-code`) using the service named in `code_service`. Set `code_service` to `null` to turn that off.
+- Your messages have the same tools as in Chat (copy, edit), plus **Rewind** (go back to before a message,
+  optionally putting back the files changed since) and **Fork** (under each reply: a new session with the
+  conversation up to there). They need an agent that can do it: Qwen Code's daemon can; ACP agents don't, and
+  the page hides what an agent lacks (`capabilities.rewind` / `.fork`).
 
 ### Model API proxy
 Copy the example config from the docstring at the top of `api_proxy.py` into

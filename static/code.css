@@ -60,6 +60,9 @@
 .code-session-mode.signal::before {
   content: ""; width: .375rem; height: .375rem; border-radius: 50%; background: var(--signal);
 }
+/* the mode, worktree, agent, sandbox and unfiltered chips live in the session panel (flags go in the pill under it),
+   on a phone too: there the panel is the card the round info button opens */
+.code-session-side { display: none !important; }
 /* the column starts closer under the header than under the tile's edge */
 .code-session:not([hidden]) + .column { padding-top: var(--s5); }
 
@@ -445,6 +448,17 @@ button.code-session-prot { border: 0; cursor: pointer; font-family: var(--font);
   .code-share-person { min-height: 2.5rem; }
   .code-share .btn { min-height: 2.5rem; }
 }
+
+/* ======================================================================== message tools: edit, rewind */
+#view-code .msg.user .edit-box { margin-left: auto; }
+.edit-opt { display: flex; align-items: center; gap: .5rem; margin: var(--s2) 0 0; padding-left: .5rem; color: var(--ink-2); font: 400 var(--t-sm)/1.3 var(--font); cursor: pointer; }
+.edit-opt input { margin: 0; accent-color: var(--accent, currentColor); }
+.dlg-radios { display: grid; gap: var(--s1); margin: 0 calc(-1 * var(--s2)); }
+.dlg-radio { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) var(--s3); border-radius: var(--r-md, 12px); cursor: pointer; }
+.dlg-radio:hover, .dlg-radio:has(input:focus-visible) { background: var(--fill-1); }
+.dlg-radio input { flex: none; margin: .2rem 0 0; accent-color: var(--accent, currentColor); }
+.dlg-radio-text { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.dlg-radio-text .dlg-item-meta { white-space: normal; }
 
 /* ======================================================================== motion */
 @media (prefers-reduced-motion: reduce) {

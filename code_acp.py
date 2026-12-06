@@ -548,6 +548,12 @@ class _Sess:
         self.tmp = None            # the per-session temp folder of the running process
         self.relay = None          # code_sandbox.HostRelay (bwrap, network "model")
         self.plan = None           # code_sandbox.Plan of the running process (None: not sandboxed)
+        self.call_usage = False    # this turn already reported its tokens call by call
+
+
+def _meta_usage(u):
+    meta = u.get("_meta") if isinstance(u.get("_meta"), dict) else {}
+    return meta.get("usage")
 
 
 def _iso(t):
@@ -744,17 +750,21 @@ class AcpAdapter:
             raise RuntimeError(f"{self.label} wouldn't agree to ask before acting, so Frith stopped it.")
 
     # -- sessions
-    def open(self, project, prefs=None, owner=None):
+    def open(self, project, prefs=None, owner=None, cwd=None):
+        """A new session filed under project. cwd (a worktree session) is where the agent runs instead."""
         owner = owner or "local"
         sid = secrets.token_hex(16)
         now = time.time()
-        s = _Sess(sid, {"id": sid, "agent": self.name, "project": project, "owner": owner, "title": "",
-                        "created": now, "updated": now})
+        meta = {"id": sid, "agent": self.name, "project": project, "owner": owner, "title": "",
+                "created": now, "updated": now}
+        if cwd:
+            meta["cwd"] = cwd
+        s = _Sess(sid, meta)
         with self.lock:
             self.sessions[sid] = s
         try:
-            rpc = self._launch(s, owner, project)
-            r = rpc.request("session/new", {"cwd": project, "mcpServers": []}, timeout=120)
+            rpc = self._launch(s, owner, cwd or project)
+            r = rpc.request("session/new", {"cwd": cwd or project, "mcpServers": []}, timeout=120)
             if not isinstance(r.get("sessionId"), str) or not r["sessionId"]:
                 raise RuntimeError(f"{self.label} didn't start a session.")
             s.agent_sid = s.meta["agent_sid"] = r["sessionId"]
@@ -809,7 +819,7 @@ class AcpAdapter:
 
     def _restart(self, s):
         """Starts a stopped session's process again and picks the session up (resume, else load)."""
-        owner, project = s.meta.get("owner") or "local", s.meta.get("project")
+        owner, project = s.meta.get("owner") or "local", s.meta.get("cwd") or s.meta.get("project")
         rpc = self._launch(s, owner, project)
         ac = self.agent_caps or {}
         sc = ac.get("sessionCapabilities") if isinstance(ac.get("sessionCapabilities"), dict) else {}
@@ -865,6 +875,11 @@ class AcpAdapter:
     def _turn_done(self, s, rpc, result, error):
         s.prompting, s.last = False, time.time()
         s.tools.clear()
+        if error is None and not s.call_usage:      # the turn's total, from agents that report no per-call usage
+            used = code_agents.usage_frame((result or {}).get("usage"))
+            if used:
+                self._emit(s, dict(used, calls=1), journal=False)
+        s.call_usage = False
         if error is None:
             stop = (result or {}).get("stopReason")
             f = {"type": "turn_end", "reason": "cancelled" if stop == "cancelled" else "complete"}
@@ -952,6 +967,14 @@ class AcpAdapter:
         text = str(c.get("text") or "") if c.get("type") == "text" else ""
         if su == "agent_message_chunk":
             self._emit(s, {"type": "message_chunk", "text": text})
+            used = code_agents.usage_frame(_meta_usage(u))     # Qwen Code reports each model call's tokens here
+            if used:
+                s.call_usage = True
+                self._emit(s, used, journal=False)
+        elif su == "usage_update":
+            f = code_agents.context_frame(u.get("used"), u.get("size"))
+            if f:
+                self._emit(s, f, journal=False)
         elif su == "agent_thought_chunk":
             self._emit(s, {"type": "thought_chunk", "text": text})
         elif su in ("tool_call", "tool_call_update"):

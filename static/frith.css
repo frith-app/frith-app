@@ -213,6 +213,7 @@
 
 /* reading preferences (Settings → Appearance) */
 :root[data-font="serif"] { --reply-font: var(--font-serif); }
+:root[data-size="xs"] { --reply-size: .8438rem; }
 :root[data-size="s"] { --reply-size: var(--t-base); }
 :root[data-size="l"] { --reply-size: 1.1875rem; }
 

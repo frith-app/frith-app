@@ -732,7 +732,7 @@ def read(root, limits=None):
                     found = found or bool(bundle["chats"])
     if not found:
         raise ImportProblem("This doesn't look like Hermes data: no chats, memories or skills were found in it. "
-                            "Choose the zip of your .hermes folder or a file from `hermes sessions export`.")
+                            "Choose the zip of your .hermes folder or the .jsonl file from hermes sessions export.")
     if stats["helpers"]:
         bundle["skipped"].append({"kind": "chat", "name": _n(stats["helpers"], "helper run") + " (sub-agents)",
                                   "reason": "Work Hermes handed to helpers; what they found is already in the chat "

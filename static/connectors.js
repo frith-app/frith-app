@@ -1118,7 +1118,7 @@
   // ------------------------------------------------------------ save a chat as a skill
   // Frith writes down how a chat's task was done (a minute or two on a local model), you read and edit it,
   // and nothing is kept until you press Save. Opened from a chat's menu: Connectors.draftSkillFromChat(id).
-  const sk = { dlg: null, body: null, run: 0, source: null, dirty: false };
+  const sk = { dlg: null, body: null, run: 0, source: null, dirty: false, writing: false };
   const POLL_MS = 2500, GIVE_UP_MS = 6 * 60 * 1000;
   const toSkillName = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
   // written inside double quotes in the file: one line, no quotes, backslashes or tags
@@ -1139,7 +1139,11 @@
     d.append(head, sk.body);
     d.addEventListener("cancel", (e) => { e.preventDefault(); closeDraft(); });          // Esc
     d.addEventListener("click", (e) => { if (e.target === d) closeDraft(); });            // the backdrop
-    d.addEventListener("close", () => { sk.run++; sk.dirty = false; });                   // stop waiting for a draft
+    d.addEventListener("close", () => {                                                   // stop waiting for a draft
+      sk.run++; sk.dirty = false;
+      // still writing: the server drops it and frees this account's slot (the model call itself runs out)
+      if (sk.writing) { sk.writing = false; req("POST", "/api/connectors/skills/draft/cancel", sk.source).catch(() => {}); }
+    });
     document.body.append(d);
     sk.dlg = d;
   }
@@ -1163,6 +1167,7 @@
     const run = ++sk.run;
     draftWaiting();
     const started = Date.now();
+    sk.writing = true;
     try {
       let r = await req("POST", "/api/connectors/skills/draft", sk.source);
       // still writing: ask again every few seconds (a long request would be cut off on the way)
@@ -1173,9 +1178,11 @@
         r = await req("GET", `/api/connectors/skills/draft/${encodeURIComponent(r.draft_id)}`);
       }
       if (run !== sk.run) return;
+      sk.writing = false;
       draftReview(r);
     } catch (e) {
       if (run !== sk.run) return;
+      sk.writing = false;
       draftFailed(e.message || "Frith couldn't write the draft.");
     }
   }

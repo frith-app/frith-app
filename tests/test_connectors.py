@@ -443,6 +443,27 @@ class SaveAsSkill(Base):
         self.assertEqual(self.c.draft_skill("b@x", {"chat_id": self.chat("b@x", "chat9x")}, wait=0)[0], 202)
         go.set()
 
+    def test_cancel_frees_the_slot_and_drops_the_result(self):
+        go, ran = threading.Event(), threading.Event()
+        self.c.llm = lambda *a: ran.set() or go.wait(5) and GOOD_DRAFT
+        dids = [self.c.draft_skill("a@x", {"chat_id": self.chat(cid=f"chat{i}x")}, wait=0)[1]["draft_id"]
+                for i in range(connectors.DRAFT_RUNNING)]
+        ran.wait(5)
+        # another account can't cancel it
+        self.assertEqual(call(self.c, "POST", "/api/connectors/skills/draft/cancel", "b@x", {"chat_id": "chat0x"}).body,
+                         {"cancelled": 0})
+        h = call(self.c, "POST", "/api/connectors/skills/draft/cancel", "a@x", {"chat_id": "chat0x"})
+        self.assertEqual((h.status, h.body), (200, {"cancelled": 1}))
+        self.assertEqual(call(self.c, "GET", f"/api/connectors/skills/draft/{dids[0]}", "a@x").status, 404)
+        # the slot is free again at once, though the first model call hasn't finished
+        status, p = self.c.draft_skill("a@x", {"chat_id": "chat0x"}, wait=0)
+        self.assertEqual(status, 202)
+        self.assertNotEqual(p["draft_id"], dids[0])
+        go.set()
+        self.c.drafts[p["draft_id"]]["done"].wait(5)
+        self.assertEqual(self.c.draft_result("a@x", p["draft_id"])[0], 200)
+        self.assertNotIn(dids[0], self.c.drafts)   # the cancelled one's result went nowhere
+
     # -------- export and the description cap
     def test_export_zip_is_a_portable_skill_folder(self):
         self.c._write_skill("a@x", {}, {"SKILL.md": b"---\nname: Haiku Helper\ndescription: Write haiku.\n---\nCount 5-7-5.",

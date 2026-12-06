@@ -1,0 +1,1042 @@
+"""Resumable, checksum-verified installer engine for Frith's setup wizard.
+
+Runs the action plan produced by `setup_plan.build_plan()`:
+  - Downloads prebuilt llama.cpp binaries and Hugging Face GGUF models with HTTP Range resume
+    and SHA-256 verification before atomic rename.
+  - Writes ~/.config/frith/webui.json, api-key, stack.json, llama-server.env, imagegen.json,
+    api-proxy.json, and optional Qwen Code / SearXNG / Tailscale configs.
+  - Installs and starts OS user services (launchd on macOS, systemd --user on Linux,
+    Task Scheduler + launchers on Windows) — never runs sudo.
+  - Emits real-time progress and logs over thread-safe SSE queues, with per-step retry.
+
+Standard library only.
+"""
+import hashlib
+import json
+import os
+import plistlib
+import queue
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+import hostos
+import setup_plan
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+USER_AGENT = "Frith-Setup/1.0"
+
+
+def default_paths(app_dir=None, config_dir=None, home=None):
+    """Resolve user-space directories (overrideable in tests)."""
+    h = os.path.expanduser(home or "~")
+    app = os.path.abspath(app_dir or HERE)
+    cfg = os.path.abspath(config_dir or hostos.config_dir())
+    if sys.platform == "darwin":
+        logs = os.path.join(h, "Library", "Logs", "frith")
+    elif sys.platform == "win32":
+        logs = os.path.join(os.environ.get("LOCALAPPDATA", os.path.join(h, "AppData", "Local")), "Frith", "logs")
+    else:
+        logs = os.path.join(h, ".local", "state", "frith", "logs")
+    return {
+        "home": h,
+        "app_dir": app,
+        "config_dir": cfg,
+        "bin_dir": os.path.join(app, "bin"),
+        "models_dir": os.path.join(app, "models"),
+        "local_bin": os.path.join(h, ".local", "bin"),
+        "logs_dir": logs,
+        "launch_agents": os.path.join(h, "Library", "LaunchAgents"),
+        "systemd_user": os.path.join(h, ".config", "systemd", "user"),
+        "qwen_home": os.path.join(h, ".config", "qwen-code"),
+        "qwen_prefix": os.path.join(h, ".local", "share", "qwen-code"),
+        "comfy_dir": os.path.join(h, "ComfyUI"),
+        "comfy_shared": os.path.join(h, "ComfyUI-Shared"),
+    }
+
+
+def _write_secret_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    if sys.platform != "win32":
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)
+    else:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+    os.replace(tmp, path)
+
+
+def _write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def _read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {} if default is None else default
+
+
+def _http_json(url, headers=None, timeout=20, catalog=None):
+    if catalog and not setup_plan.check_allowed_url(url, catalog):
+        raise ValueError(f"Refusing request to non-allowlisted host: {url}")
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
+
+
+# ------------------------------------------------------------------ GitHub & Hugging Face resolution
+
+def match_release_asset(assets, patterns):
+    """Find the first release asset matching any regex in `patterns` (priority order)."""
+    for pat in patterns:
+        rx = re.compile(pat, re.I)
+        for a in assets or []:
+            name = a.get("name") or ""
+            if rx.search(name):
+                return a
+    return None
+
+
+def resolve_llama_release(target, catalog, fetch_json=_http_json):
+    """Look up the latest ggml-org/llama.cpp GitHub release asset for `target`."""
+    lc = catalog["llama_cpp"]
+    repo = lc["repo"]
+    t_info = lc["targets"].get(target)
+    if not t_info:
+        raise RuntimeError(f"Unsupported llama.cpp target: {target}")
+
+    urls = [
+        f"https://api.github.com/repos/{repo}/releases/latest",
+        f"https://api.github.com/repos/{repo}/releases/tags/{lc.get('fallback_tag', 'b7311')}",
+    ]
+    last_err = None
+    for url in urls:
+        try:
+            rel = fetch_json(url, catalog=catalog)
+        except Exception as e:
+            last_err = e
+            continue
+        asset = match_release_asset(rel.get("assets") or [], t_info["patterns"])
+        if asset and asset.get("browser_download_url"):
+            digest = asset.get("digest") or ""
+            sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else None
+            return {
+                "tag": rel.get("tag_name") or "",
+                "name": asset["name"],
+                "url": asset["browser_download_url"],
+                "size": int(asset.get("size") or 0),
+                "sha256": sha,
+            }
+    raise RuntimeError(f"Could not find a prebuilt llama.cpp archive for {target}: {last_err or 'no matching asset'}")
+
+
+def select_gguf_files(tree_entries, quant):
+    """From HF `/api/models/<repo>/tree/main` entries, pick GGUF file(s) matching `quant`.
+
+    Handles both single-file GGUFs and split GGUFs (`*-00001-of-00002.gguf`).
+    """
+    ggufs = [
+        e for e in (tree_entries or [])
+        if e.get("type") == "file"
+        and str(e.get("path") or "").lower().endswith(".gguf")
+        and "mmproj" not in str(e.get("path") or "").lower()
+    ]
+    q_norm = re.escape(quant).replace("_", "[_-]?")
+    rx = re.compile(rf"(?:^|[-_.]){q_norm}(?:[-_.]|\.gguf$)", re.I)
+    matched = [e for e in ggufs if rx.search(os.path.basename(e["path"]))]
+    if not matched:
+        # Fallback: loose substring match (e.g., Q4_K_M -> q4_k)
+        short = quant.split("_")[0].lower()
+        matched = [e for e in ggufs if short in os.path.basename(e["path"]).lower()]
+    if not matched:
+        return []
+
+    # Check if matched contains split shards vs single files
+    split_rx = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.I)
+    singles = [e for e in matched if not split_rx.match(os.path.basename(e["path"]))]
+    if singles:
+        # Prefer exact case-insensitive quant token, smallest path depth
+        singles.sort(key=lambda e: (e["path"].count("/"), len(e["path"])))
+        chosen = [singles[0]]
+    else:
+        # Group split shards by stem and take the first complete stem
+        groups = {}
+        for e in matched:
+            m = split_rx.match(os.path.basename(e["path"]))
+            if m:
+                groups.setdefault(m.group(1), []).append(e)
+        best_stem = sorted(groups.keys(), key=len)[0]
+        chosen = sorted(groups[best_stem], key=lambda e: e["path"])
+
+    out = []
+    for e in chosen:
+        lfs = e.get("lfs") or {}
+        out.append({
+            "path": e["path"],
+            "size": int(lfs.get("size") or e.get("size") or 0),
+            "sha256": lfs.get("oid") if len(str(lfs.get("oid") or "")) == 64 else None,
+        })
+    return out
+
+
+def select_mmproj_file(tree_entries):
+    """Pick the best mmproj GGUF file (preferring F16/BF16) from HF tree entries."""
+    cands = [
+        e for e in (tree_entries or [])
+        if e.get("type") == "file"
+        and str(e.get("path") or "").lower().endswith(".gguf")
+        and "mmproj" in str(e.get("path") or "").lower()
+    ]
+    if not cands:
+        return None
+    def rank(e):
+        p = e["path"].lower()
+        return (0 if "f16" in p or "bf16" in p else 1, p.count("/"), len(p))
+    cands.sort(key=rank)
+    e = cands[0]
+    lfs = e.get("lfs") or {}
+    return {
+        "path": e["path"],
+        "size": int(lfs.get("size") or e.get("size") or 0),
+        "sha256": lfs.get("oid") if len(str(lfs.get("oid") or "")) == 64 else None,
+    }
+
+
+def list_hf_repo_quants(repo, catalog, token="", fetch_json=_http_json):
+    """Inspect a Hugging Face GGUF repository and summarize available quants & vision support."""
+    repo = repo.strip().strip("/")
+    if repo.startswith("https://huggingface.co/"):
+        repo = repo[len("https://huggingface.co/"):].strip("/")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    url = f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true"
+    entries = fetch_json(url, headers=headers, catalog=catalog)
+    quants = {}
+    for q in [x["q"] for x in catalog.get("quants") or []]:
+        files = select_gguf_files(entries, q)
+        if files:
+            total = sum(f["size"] for f in files)
+            quants[q] = {"files": files, "gb": round(total / (1024 ** 3), 2)}
+    mmproj = select_mmproj_file(entries)
+    return {"repo": repo, "quants": quants, "vision": mmproj is not None, "mmproj": mmproj}
+
+
+def resolve_hf_download(repos, quant, catalog, token="", want_mmproj=False, fetch_json=_http_json):
+    """Try `repos` in order until one yields matching GGUF file(s) (or mmproj)."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    last_err = None
+    for repo in repos:
+        if not repo:
+            continue
+        url = f"https://huggingface.co/api/models/{repo}/tree/main?recursive=true"
+        try:
+            entries = fetch_json(url, headers=headers, catalog=catalog)
+        except Exception as e:
+            last_err = e
+            continue
+        if want_mmproj:
+            mm = select_mmproj_file(entries)
+            if mm:
+                mm["repo"] = repo
+                mm["url"] = f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(mm['path'])}"
+                return [mm]
+        else:
+            files = select_gguf_files(entries, quant)
+            if files:
+                for f in files:
+                    f["repo"] = repo
+                    f["url"] = f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(f['path'])}"
+                return files
+    raise RuntimeError(f"Could not find {'mmproj' if want_mmproj else quant} GGUF in {', '.join(r for r in repos if r)}: {last_err or 'no matching file'}")
+
+
+# ------------------------------------------------------------------ Resumable download & safe extraction
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, catalog):
+        super().__init__()
+        self.catalog = catalog
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.catalog and not setup_plan.check_allowed_url(newurl, self.catalog):
+            raise urllib.error.HTTPError(newurl, 403, f"Redirect to non-allowlisted host: {newurl}", headers, fp)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # Drop Authorization header when redirecting to a different host (e.g. HF -> CDN)
+        if new_req is not None:
+            orig_host = urllib.parse.urlsplit(req.full_url).hostname
+            dest_host = urllib.parse.urlsplit(newurl).hostname
+            if orig_host != dest_host and "Authorization" in new_req.headers:
+                del new_req.headers["Authorization"]
+        return new_req
+
+
+def download_file(url, dest, expected_sha256=None, token="", on_progress=None, catalog=None, timeout=60):
+    """Download `url` to `dest` with HTTP Range resume and optional SHA-256 verification."""
+    if catalog and not setup_plan.check_allowed_url(url, catalog):
+        raise ValueError(f"Refusing download from non-allowlisted host: {url}")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+
+    # Already complete and verified?
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+        if not expected_sha256 or _sha256_file(dest).lower() == expected_sha256.lower():
+            if on_progress:
+                on_progress(1.0)
+            return dest
+
+    part = dest + ".part"
+    offset = os.path.getsize(part) if os.path.isfile(part) else 0
+    headers = {"User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if offset > 0:
+        headers["Range"] = f"bytes={offset}-"
+
+    opener = urllib.request.build_opener(_AllowedRedirectHandler(catalog))
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        resp = opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and offset > 0:
+            # Server says range not satisfiable -> file may already be complete
+            if expected_sha256 and _sha256_file(part).lower() != expected_sha256.lower():
+                os.remove(part)
+                return download_file(url, dest, expected_sha256=expected_sha256, token=token,
+                                     on_progress=on_progress, catalog=catalog, timeout=timeout)
+            os.replace(part, dest)
+            if on_progress:
+                on_progress(1.0)
+            return dest
+        raise
+
+    with resp:
+        status = getattr(resp, "status", 200)
+        if status == 206:
+            mode = "ab"
+            total = offset + int(resp.headers.get("Content-Length") or 0)
+        else:
+            mode = "wb"
+            offset = 0
+            total = int(resp.headers.get("Content-Length") or 0)
+
+        done = offset
+        with open(part, mode) as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if on_progress and total > 0:
+                    on_progress(min(0.99, done / total))
+
+    if expected_sha256:
+        actual = _sha256_file(part)
+        if actual.lower() != expected_sha256.lower():
+            os.remove(part)
+            raise RuntimeError(f"Checksum mismatch for {os.path.basename(dest)} (expected {expected_sha256[:12]}…, got {actual[:12]}…)")
+
+    os.replace(part, dest)
+    if on_progress:
+        on_progress(1.0)
+    return dest
+
+
+def extract_archive(archive_path, dest_dir):
+    """Safely extract a .zip or .tar.gz archive into `dest_dir`, blocking path traversal."""
+    os.makedirs(dest_dir, exist_ok=True)
+    real_dest = os.path.realpath(dest_dir)
+    extracted = []
+
+    if archive_path.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                target = os.path.realpath(os.path.join(dest_dir, info.filename))
+                if not target.startswith(real_dest + os.sep):
+                    raise RuntimeError(f"Blocked unsafe zip path: {info.filename}")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(info) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted.append(target)
+    else:
+        with tarfile.open(archive_path, "r:*") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                target = os.path.realpath(os.path.join(dest_dir, member.name))
+                if not target.startswith(real_dest + os.sep):
+                    raise RuntimeError(f"Blocked unsafe tar path: {member.name}")
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                src = tf.extractfile(member)
+                if src is not None:
+                    with src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    if member.mode & 0o111 and sys.platform != "win32":
+                        os.chmod(target, 0o755)
+                    extracted.append(target)
+    return extracted
+
+
+# ------------------------------------------------------------------ Service generators (pure, testable)
+
+def llama_server_args(stack, paths):
+    """Build the command-line argv for managed llama-server."""
+    exe = stack.get("llama_bin") or os.path.join(paths["bin_dir"], "llama-server.exe" if sys.platform == "win32" else "llama-server")
+    run = stack.get("llama_run") or {}
+    args = [
+        exe,
+        "-m", stack["model_path"],
+        "--alias", stack["model_id"],
+        "--host", "127.0.0.1",
+        "--port", "8080",
+        "--api-key-file", os.path.join(paths["config_dir"], "api-key"),
+        "--jinja",
+        "-fa", "on",
+        "-ngl", str(run.get("ngl", 999)),
+        "-c", str(run.get("ctx", 65536)),
+        "-np", str(run.get("parallel", 2)),
+    ]
+    if stack.get("mmproj_path"):
+        args.extend(["--mmproj", stack["mmproj_path"]])
+    if stack.get("lora_path"):
+        args.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
+    if int(run.get("n_cpu_moe") or 0) > 0:
+        args.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+    return args
+
+
+def render_launchd_plist(label, argv, log_path, working_dir=None, env=None):
+    """Return XML bytes for a macOS launchd user agent plist."""
+    payload = {
+        "Label": label,
+        "ProgramArguments": list(argv),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": log_path,
+        "StandardErrorPath": log_path,
+    }
+    if working_dir:
+        payload["WorkingDirectory"] = working_dir
+    if env:
+        payload["EnvironmentVariables"] = dict(env)
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML)
+
+
+def render_systemd_unit(description, exec_start, working_dir, after="network-online.target", env=None):
+    """Return text for a Linux systemd user service unit."""
+    env_lines = "".join(f'Environment="{k}={v}"\n' for k, v in (env or {}).items())
+    return (
+        f"[Unit]\n"
+        f"Description={description}\n"
+        f"After={after}\n\n"
+        f"[Service]\n"
+        f"WorkingDirectory={working_dir}\n"
+        f"{env_lines}"
+        f"ExecStart={exec_start}\n"
+        f"Restart=always\n"
+        f"RestartSec=5\n\n"
+        f"[Install]\n"
+        f"WantedBy=default.target\n"
+    )
+
+
+def _python_bin(app_dir):
+    for rel in ("venv/bin/python", "venv/Scripts/python.exe"):
+        cand = os.path.join(app_dir, rel)
+        if os.path.isfile(cand):
+            return cand
+    return sys.executable
+
+
+# ------------------------------------------------------------------ Install runner
+
+class InstallJob:
+    """Executes a `setup_plan.build_plan()` action list in a background thread with SSE updates."""
+
+    def __init__(self, plan, probe, catalog, paths=None, run_cmd=None, fetch_json=None, downloader=None):
+        self.plan = plan
+        self.probe = probe
+        self.catalog = catalog
+        self.paths = paths or default_paths()
+        self.run_cmd = run_cmd or subprocess.run
+        self.fetch_json = fetch_json or _http_json
+        self.downloader = downloader or download_file
+
+        self.lock = threading.Lock()
+        self.items = [
+            {
+                "id": a["id"],
+                "kind": a["kind"],
+                "what": a["what"],
+                "detail": a["detail"],
+                "gb": float(a.get("gb") or 0.0),
+                "params": a.get("params") or {},
+                "state": "wait",
+                "p": 0.0,
+                "err": "",
+                "tries": 0,
+            }
+            for a in plan["actions"]
+        ]
+        self.log = []
+        self.state_ctx = {}   # shared artifacts produced by earlier steps (llama_bin, model_path, mmproj_path...)
+        self.subs = []
+        self._running = False
+        self._thread = None
+
+    def _stamp(self):
+        return time.strftime("%H:%M:%S")
+
+    def _emit(self, event):
+        with self.lock:
+            subs = list(self.subs)
+        for q in subs:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+
+    def _log(self, msg):
+        line = f"[{self._stamp()}] {msg}"
+        with self.lock:
+            self.log.append(line)
+        self._emit({"type": "log", "line": line})
+
+    def _update_item(self, idx, **patch):
+        with self.lock:
+            self.items[idx].update(patch)
+            item = {k: v for k, v in self.items[idx].items() if k != "params"}
+        self._emit({"type": "item", "index": idx, "item": item})
+
+    def snapshot(self):
+        with self.lock:
+            return {
+                "running": self._running,
+                "items": [{k: v for k, v in x.items() if k != "params"} for x in self.items],
+                "log": list(self.log),
+                "access_url": self.plan.get("access_url", "http://127.0.0.1:8090"),
+                "done": all(x["state"] == "done" for x in self.items),
+                "failed": any(x["state"] == "fail" for x in self.items),
+            }
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=256)
+        with self.lock:
+            self.subs.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            if q in self.subs:
+                self.subs.remove(q)
+
+    def start(self, from_index=0):
+        with self.lock:
+            if self._running:
+                return False
+            self._running = True
+        self._thread = threading.Thread(target=self._run_from, args=(from_index,), daemon=True, name="frith-install")
+        self._thread.start()
+        return True
+
+    def retry(self, index):
+        with self.lock:
+            if self._running or index < 0 or index >= len(self.items):
+                return False
+            self.items[index]["state"] = "wait"
+            self.items[index]["err"] = ""
+            self._running = True
+        self._thread = threading.Thread(target=self._run_from, args=(index,), daemon=True, name="frith-retry")
+        self._thread.start()
+        return True
+
+    def _run_from(self, start_idx):
+        try:
+            for i in range(start_idx, len(self.items)):
+                if self.items[i]["state"] == "done":
+                    continue
+                item = self.items[i]
+                self._update_item(i, state="run", err="", tries=item["tries"] + 1)
+                self._log(f"{item['what']}: {item['detail']}")
+                try:
+                    self._execute(i, item)
+                    self._update_item(i, state="done", p=1.0)
+                    self._log("  done")
+                except Exception as e:
+                    err = str(e) or e.__class__.__name__
+                    self._update_item(i, state="fail", err=err)
+                    self._log(f"error: {err}")
+                    return
+        finally:
+            with self.lock:
+                self._running = False
+            self._emit({"type": "snapshot", "snapshot": self.snapshot()})
+
+    # ------------------------------------------------------------------ step handlers
+
+    def _execute(self, idx, item):
+        kind = item["kind"]
+        p = item["params"]
+        if kind == "noop":
+            return
+        handler = getattr(self, f"_do_{kind}", None)
+        if not handler:
+            raise RuntimeError(f"Unknown install step: {kind}")
+        handler(idx, p)
+
+    def _do_llama_download(self, idx, p):
+        bin_dir = self.paths["bin_dir"]
+        os.makedirs(bin_dir, exist_ok=True)
+        exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+        exe_path = os.path.join(bin_dir, exe_name)
+        if os.path.isfile(exe_path) and os.access(exe_path, os.X_OK):
+            self.state_ctx["llama_bin"] = exe_path
+            self._log(f"  already installed at {exe_path}")
+            return
+
+        rel = resolve_llama_release(p["target"], self.catalog, fetch_json=self.fetch_json)
+        self._log(f"  release {rel['tag']} ({rel['name']})")
+        archive = os.path.join(bin_dir, rel["name"])
+        self.downloader(
+            rel["url"], archive,
+            expected_sha256=rel.get("sha256"),
+            on_progress=lambda frac: self._update_item(idx, p=round(frac * 0.9, 3)),
+            catalog=self.catalog,
+        )
+        stage = os.path.join(bin_dir, "_extract")
+        if os.path.isdir(stage):
+            shutil.rmtree(stage)
+        extracted = extract_archive(archive, stage)
+        found_exe = None
+        for fpath in extracted:
+            base = os.path.basename(fpath)
+            dst = os.path.join(bin_dir, base)
+            if base == exe_name or base.endswith((".dylib", ".so", ".dll", ".metallib")) or ".so." in base:
+                shutil.copy2(fpath, dst)
+                if base == exe_name:
+                    found_exe = dst
+                    if sys.platform != "win32":
+                        os.chmod(dst, 0o755)
+        shutil.rmtree(stage, ignore_errors=True)
+        try:
+            os.remove(archive)
+        except OSError:
+            pass
+        if not found_exe or not os.path.isfile(found_exe):
+            raise RuntimeError("llama-server binary not found inside downloaded archive")
+        self.state_ctx["llama_bin"] = found_exe
+
+    def _do_model_download(self, idx, p):
+        repos = [p["repo"], *(p.get("fallback_repos") or [])]
+        files = resolve_hf_download(repos, p["quant"], self.catalog, token=p.get("hf_token", ""), fetch_json=self.fetch_json)
+        models_dir = os.path.join(self.paths["models_dir"], p["model_id"])
+        os.makedirs(models_dir, exist_ok=True)
+        total_bytes = sum(f["size"] for f in files) or 1
+        done_bytes = 0
+        downloaded = []
+        for f in files:
+            dest = os.path.join(models_dir, os.path.basename(f["path"]))
+            self._log(f"  fetching {os.path.basename(f['path'])} from {f['repo']}")
+            fsize = f["size"] or 1
+
+            def prog(frac, base=done_bytes, sz=fsize):
+                self._update_item(idx, p=round(min(0.99, (base + frac * sz) / total_bytes), 3))
+
+            self.downloader(
+                f["url"], dest,
+                expected_sha256=f.get("sha256"),
+                token=p.get("hf_token", ""),
+                on_progress=prog,
+                catalog=self.catalog,
+            )
+            done_bytes += fsize
+            downloaded.append(dest)
+        self.state_ctx["model_path"] = downloaded[0]
+
+    def _do_mmproj_download(self, idx, p):
+        repos = [p["repo"], *(p.get("fallback_repos") or [])]
+        try:
+            files = resolve_hf_download(repos, "", self.catalog, token=p.get("hf_token", ""), want_mmproj=True, fetch_json=self.fetch_json)
+        except RuntimeError:
+            self._log("  no mmproj file published for this repo; continuing text-only")
+            return
+        f = files[0]
+        models_dir = os.path.join(self.paths["models_dir"], p["model_id"])
+        dest = os.path.join(models_dir, os.path.basename(f["path"]))
+        self.downloader(
+            f["url"], dest,
+            expected_sha256=f.get("sha256"),
+            token=p.get("hf_token", ""),
+            on_progress=lambda frac: self._update_item(idx, p=round(frac, 3)),
+            catalog=self.catalog,
+        )
+        self.state_ctx["mmproj_path"] = dest
+
+    def _do_lora_download(self, idx, p):
+        self._log("  optional adapter skipped unless configured in stack.json")
+
+    def _do_api_key(self, idx, p):
+        key_path = os.path.join(self.paths["config_dir"], "api-key")
+        if p.get("mode") == "generate":
+            if os.path.isfile(key_path) and os.path.getsize(key_path) > 0:
+                self._log("  reusing existing api-key")
+                return
+            _write_secret_file(key_path, secrets.token_hex(32) + "\n")
+        else:
+            _write_secret_file(key_path, str(p.get("value") or "none").strip() + "\n")
+
+    def _do_verify_upstream(self, idx, p):
+        url = p["url"].rstrip("/") + "/v1/models"
+        headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
+        req = urllib.request.Request(url, headers=headers)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=5) as r:
+            if r.status >= 400:
+                raise RuntimeError(f"Model server returned HTTP {r.status}")
+
+    def _do_drawthings_install(self, idx, p):
+        ver = p.get("version", "v26.1128.0")
+        repo = self.catalog["draw_things"]["repo"]
+        asset = self.catalog["draw_things"]["asset"]
+        url = f"https://github.com/{repo}/releases/download/{ver}/{asset}"
+        dest = os.path.join(self.paths["local_bin"], asset)
+        self.downloader(
+            url, dest,
+            on_progress=lambda frac: self._update_item(idx, p=round(frac, 3)),
+            catalog=self.catalog,
+        )
+        if sys.platform != "win32":
+            os.chmod(dest, 0o755)
+        self.state_ctx["drawthings_cli"] = dest
+
+    def _do_drawthings_model(self, idx, p):
+        cli = self.state_ctx.get("drawthings_cli") or shutil.which("draw-things-cli") or os.path.join(self.paths["local_bin"], "draw-things-cli")
+        res = self.run_cmd([cli, "models", "ensure", "--model", p["dt_model"]], capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "draw-things-cli failed").strip()[:300])
+
+    def _do_comfy_install(self, idx, p):
+        cdir = self.paths["comfy_dir"]
+        shared = os.path.join(self.paths["comfy_shared"], "models")
+        for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
+            os.makedirs(os.path.join(shared, sub), exist_ok=True)
+        if not os.path.isdir(cdir):
+            git = shutil.which("git")
+            if not git:
+                raise RuntimeError("git is required to install ComfyUI")
+            r = self.run_cmd([git, "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", cdir], capture_output=True, text=True, check=False)
+            if r.returncode != 0:
+                raise RuntimeError(r.stderr.strip() or "git clone ComfyUI failed")
+        self._update_item(idx, p=0.35)
+        uv = shutil.which("uv") or os.path.join(self.paths["local_bin"], "uv")
+        vpy = os.path.join(cdir, "venv", "Scripts" if sys.platform == "win32" else "bin", "python.exe" if sys.platform == "win32" else "python")
+        if not os.path.isfile(vpy):
+            if os.path.isfile(uv) or shutil.which("uv"):
+                self.run_cmd([uv, "venv", os.path.join(cdir, "venv")], check=True, capture_output=True)
+            else:
+                self.run_cmd([sys.executable, "-m", "venv", os.path.join(cdir, "venv")], check=True, capture_output=True)
+        self._update_item(idx, p=0.55)
+        torch_idx = (self.catalog.get("comfyui", {}).get("torch_index") or {}).get(p.get("accel", "cpu"), "")
+        pip_cmd = [uv, "pip", "install", "--python", vpy] if (os.path.isfile(uv) or shutil.which("uv")) else [vpy, "-m", "pip", "install"]
+        tcmd = pip_cmd + ["torch", "torchvision", "torchaudio"] + (["--index-url", torch_idx] if torch_idx else [])
+        r = self.run_cmd(tcmd, capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[-300:] or "PyTorch install failed")
+        self._update_item(idx, p=0.8)
+        r = self.run_cmd(pip_cmd + ["-r", os.path.join(cdir, "requirements.txt")], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[-300:] or "ComfyUI requirements install failed")
+        self._write_comfy_extra_paths(cdir, shared)
+
+    def _do_comfy_link(self, idx, p):
+        cdir = os.path.expanduser(p["dir"])
+        shared = os.path.join(self.paths["comfy_shared"], "models")
+        os.makedirs(shared, exist_ok=True)
+        self._write_comfy_extra_paths(cdir, shared)
+
+    def _write_comfy_extra_paths(self, comfy_dir, shared_models):
+        yaml_path = os.path.join(comfy_dir, "extra_model_paths.yaml")
+        if os.path.exists(yaml_path):
+            return
+        with open(yaml_path, "w", encoding="utf-8") as f:
+            f.write(
+                f"frith:\n"
+                f"  base_path: {shared_models}\n"
+                f"  checkpoints: checkpoints\n"
+                f"  vae: vae\n"
+                f"  loras: loras\n"
+                f"  diffusion_models: diffusion_models\n"
+                f"  text_encoders: text_encoders\n"
+            )
+
+    def _do_comfy_model_note(self, idx, p):
+        shared = os.path.join(self.paths["comfy_shared"], "models")
+        for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
+            os.makedirs(os.path.join(shared, sub), exist_ok=True)
+
+    def _do_code_install(self, idx, p):
+        npm = shutil.which("npm")
+        if not npm:
+            raise RuntimeError("npm not found on PATH; install Node.js 20+ first")
+        prefix = self.paths["qwen_prefix"]
+        os.makedirs(prefix, exist_ok=True)
+        pkg = self.catalog["qwen_code"]["package"]
+        r = self.run_cmd([npm, "install", "--prefix", prefix, pkg], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "npm install failed").strip()[-300:])
+        qhome = self.paths["qwen_home"]
+        os.makedirs(qhome, exist_ok=True)
+        tok = os.path.join(qhome, "server-token")
+        if not os.path.isfile(tok):
+            _write_secret_file(tok, secrets.token_hex(32) + "\n")
+        proj_dir = os.path.join(self.paths["home"], "Qwen Code")
+        os.makedirs(proj_dir, exist_ok=True)
+        pfile = os.path.join(qhome, "projects.json")
+        if not os.path.isfile(pfile):
+            _write_json(pfile, [proj_dir])
+
+    def _do_searxng_docker(self, idx, p):
+        docker = shutil.which("docker")
+        if not docker:
+            raise RuntimeError("Docker not found on PATH")
+        sdir = os.path.join(self.paths["config_dir"], "searxng")
+        os.makedirs(sdir, exist_ok=True)
+        with open(os.path.join(sdir, "settings.yml"), "w", encoding="utf-8") as f:
+            f.write(
+                "use_default_settings: true\n"
+                "server:\n"
+                f"  secret_key: \"{secrets.token_hex(32)}\"\n"
+                "search:\n"
+                "  formats:\n"
+                "    - html\n"
+                "    - json\n"
+            )
+        self.run_cmd([docker, "rm", "-f", "frith-searxng"], capture_output=True, check=False)
+        r = self.run_cmd([
+            docker, "run", "-d", "--name", "frith-searxng", "--restart", "unless-stopped",
+            "-p", f"127.0.0.1:{p.get('port', 8888)}:8080",
+            "-v", f"{sdir}:/etc/searxng:rw",
+            "searxng/searxng:latest",
+        ], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "docker run searxng failed").strip()[-300:])
+
+    def _do_tailscale_serve(self, idx, p):
+        ts = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        r = self.run_cmd([ts, "serve", "--bg", f"http://127.0.0.1:{p.get('port', 8090)}"], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout or "tailscale serve failed").strip()[-300:])
+
+    def _do_write_config(self, idx, p):
+        cfg_dir = self.paths["config_dir"]
+        os.makedirs(cfg_dir, exist_ok=True)
+        c = p["choices"]
+
+        webui_path = os.path.join(cfg_dir, "webui.json")
+        webui = _read_json(webui_path, {})
+        webui.update({
+            "listen": "127.0.0.1",
+            "port": int(webui.get("port", 8090)),
+            "upstream": p["upstream"],
+            "model_id": p["model_id"],
+            "model_name": p["model_name"],
+        })
+        if c.get("access") == "cloudflare":
+            webui["require_access"] = True
+            webui["cf_team_domain"] = c.get("cfDomain", "").strip()
+            webui["cf_aud"] = c.get("cfAud", "").strip()
+            if (c.get("cfAdmin") or "").strip():
+                admins = list(webui.get("admins") or [])
+                if c["cfAdmin"].strip() not in admins:
+                    admins.append(c["cfAdmin"].strip())
+                webui["admins"] = admins
+        else:
+            webui["require_access"] = False
+
+        if c.get("api"):
+            webui["api_users"] = webui.get("api_users") or "*"
+            webui["api_models_from"] = "http://127.0.0.1:8081"
+
+        _write_json(webui_path, webui)
+
+        if c.get("search") == "brave" and (c.get("braveKey") or "").strip():
+            _write_secret_file(os.path.join(cfg_dir, "brave-api-key"), c["braveKey"].strip() + "\n")
+
+        if p.get("has_images"):
+            ig_path = os.path.join(cfg_dir, "imagegen.json")
+            ig = _read_json(ig_path, {})
+            if p.get("uses_dt"):
+                ig["drawthings"] = True
+                dt_cli = self.state_ctx.get("drawthings_cli") or c.get("dtPath") or os.path.join(self.paths["local_bin"], "draw-things-cli")
+                if dt_cli:
+                    ig["drawthings_cli"] = os.path.expanduser(dt_cli)
+            if p.get("uses_comfy") and c.get("comfy") == "url" and c.get("comfyUrl"):
+                ig["comfy_url"] = c["comfyUrl"].strip().rstrip("/")
+            _write_json(ig_path, ig)
+
+        if c.get("api"):
+            proxy_path = os.path.join(cfg_dir, "api-proxy.json")
+            if not os.path.exists(proxy_path):
+                _write_json(proxy_path, {
+                    "listen": "127.0.0.1",
+                    "port": 8081,
+                    "upstream": p["upstream"],
+                    "models": {p["model_id"]: {"lora": []}},
+                })
+
+        stack = {
+            "version": 1,
+            "installed_at": int(time.time()),
+            "app_dir": self.paths["app_dir"],
+            "config_dir": cfg_dir,
+            "os_kind": self.probe.get("osKind"),
+            "accel": self.probe.get("accel"),
+            "backend": c.get("backend", "managed"),
+            "model_id": p["model_id"],
+            "model_name": p["model_name"],
+            "upstream": p["upstream"],
+            "access": c.get("access", "local"),
+            "access_url": p.get("access_url", "http://127.0.0.1:8090"),
+            "autostart": bool(c.get("autostart", True)),
+            "code": bool(c.get("code")),
+            "api": bool(c.get("api")),
+            "llama_bin": self.state_ctx.get("llama_bin", ""),
+            "model_path": self.state_ctx.get("model_path", ""),
+            "mmproj_path": self.state_ctx.get("mmproj_path", ""),
+            "lora_path": self.state_ctx.get("lora_path", ""),
+            "llama_run": p.get("llama_run"),
+        }
+        _write_json(os.path.join(cfg_dir, "stack.json"), stack)
+        self.state_ctx["stack"] = stack
+
+        if stack["backend"] == "managed" and stack["model_path"]:
+            run = stack.get("llama_run") or {}
+            extra = []
+            if stack.get("mmproj_path"):
+                extra.extend(["--mmproj", stack["mmproj_path"]])
+            if int(run.get("n_cpu_moe") or 0) > 0:
+                extra.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+            env_path = os.path.join(cfg_dir, "llama-server.env")
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"LLAMA_SERVER={stack['llama_bin']}\n"
+                    f"MODEL={stack['model_path']}\n"
+                    f"MODEL_ALIAS={stack['model_id']}\n"
+                    f"GPU_LAYERS={run.get('ngl', 999)}\n"
+                    f"CTX={run.get('ctx', 65536)}\n"
+                    f"PARALLEL={run.get('parallel', 2)}\n"
+                    f"EXTRA_ARGS={' '.join(extra)}\n"
+                )
+
+    def _do_install_services(self, idx, p):
+        stack = self.state_ctx.get("stack") or _read_json(os.path.join(self.paths["config_dir"], "stack.json"), {})
+        os_kind = p.get("os_kind", self.probe.get("osKind", "linux"))
+        autostart = bool(p.get("autostart", True))
+        py = _python_bin(self.paths["app_dir"])
+        app_dir = self.paths["app_dir"]
+        os.makedirs(self.paths["logs_dir"], exist_ok=True)
+
+        services = []
+        if stack.get("backend") == "managed" and stack.get("model_path"):
+            services.append(("server", "local.frith.server", "frith-server", "llama-server (Frith's model)",
+                             llama_server_args(stack, self.paths), os.path.join(self.paths["logs_dir"], "llama-server.log")))
+        services.append(("app", "local.frith.app", "frith-app", "Frith web workspace",
+                         [py, "-I", os.path.join(app_dir, "server.py")], os.path.join(self.paths["logs_dir"], "webui.log")))
+        if stack.get("api"):
+            services.append(("apiproxy", "local.frith.apiproxy", "frith-apiproxy", "Frith model API proxy",
+                             [py, "-I", os.path.join(app_dir, "api_proxy.py")], os.path.join(self.paths["logs_dir"], "apiproxy.log")))
+        if stack.get("code") and os_kind != "windows":
+            services.append(("code", "local.frith.code", "frith-code", "Qwen Code daemon for Frith",
+                             [os.path.join(app_dir, "deploy", "frith-code.sh")], os.path.join(self.paths["logs_dir"], "code.log")))
+
+        env = {"FRITH_CONFIG_DIR": self.paths["config_dir"]}
+        if autostart and os_kind == "mac" and shutil.which("launchctl"):
+            os.makedirs(self.paths["launch_agents"], exist_ok=True)
+            uid = os.getuid()
+            for _, label, _, _, argv, logf in services:
+                plist_path = os.path.join(self.paths["launch_agents"], f"{label}.plist")
+                with open(plist_path, "wb") as f:
+                    f.write(render_launchd_plist(label, argv, logf, working_dir=app_dir, env=env))
+                self.run_cmd(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True, check=False)
+                self.run_cmd(["launchctl", "bootstrap", f"gui/{uid}", plist_path], capture_output=True, check=False)
+                self.run_cmd(["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"], capture_output=True, check=False)
+            return
+
+        if autostart and os_kind == "linux" and shutil.which("systemctl"):
+            os.makedirs(self.paths["systemd_user"], exist_ok=True)
+            unit_names = []
+            for _, _, unit, desc, argv, _ in services:
+                exec_s = " ".join(f'"{a}"' if " " in a else a for a in argv)
+                upath = os.path.join(self.paths["systemd_user"], f"{unit}.service")
+                with open(upath, "w", encoding="utf-8") as f:
+                    f.write(render_systemd_unit(desc, exec_s, app_dir, env=env))
+                unit_names.append(f"{unit}.service")
+            self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+            self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, check=False)
+            return
+
+        # Windows or autostart=False: start directly via detached background processes (and write logon task on Windows)
+        pid_file = os.path.join(self.paths["config_dir"], "pids.json")
+        pids = {}
+        for role, _, _, _, argv, logf in services:
+            with open(logf, "ab") as lf:
+                proc_env = {**os.environ, **env}
+                kwargs = {"cwd": app_dir, "stdout": lf, "stderr": lf, "env": proc_env}
+                if sys.platform != "win32":
+                    kwargs["start_new_session"] = True
+                proc = subprocess.Popen(argv, **kwargs)
+                pids[role] = proc.pid
+        _write_json(pid_file, pids)
+
+        if autostart and os_kind == "windows":
+            frith_cmd = os.path.join(os.path.dirname(self.paths["logs_dir"]), "bin", "frith.cmd")
+            if os.path.isfile(frith_cmd):
+                self.run_cmd(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", "Frith", "/TR", f'"{frith_cmd}" start'],
+                             capture_output=True, check=False)
+
+    def _do_health_check(self, idx, p):
+        webui_url = p["webui_url"].rstrip("/") + "/api/config"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.time() + 45
+        last_err = "no response"
+        while time.time() < deadline:
+            try:
+                with opener.open(webui_url, timeout=2) as r:
+                    if r.status < 500:
+                        return
+            except Exception as e:
+                last_err = str(e)
+            time.sleep(1.0)
+        raise RuntimeError(f"Frith did not answer at {webui_url} within 45 s ({last_err}). Check the logs and retry.")

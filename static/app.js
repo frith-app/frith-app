@@ -490,17 +490,26 @@
     if (!msgs.length) updateGreeting();
     if (current?._loading && !msgs.length) els.messages.append(el("p", "note center", "Opening chat…"));
     if (current?._error) els.messages.append(el("p", "error center", current._error));
-    msgs.forEach((m, i) => {
-      let node;
-      try { node = renderMessage(m, i); }
-      catch (e) {
-        console.error(e);
-        node = el("div", "msg " + (m.role || ""));
-        node.append(el("div", "body plain", m.text || m.content || ""));
-      }
-      els.messages.append(node);
-    });
+    msgs.forEach((m, i) => els.messages.append(safeRender(m, i)));
     paintControls();
+  }
+
+  function safeRender(m, i) {
+    try { return renderMessage(m, i); }
+    catch (e) {
+      console.error(e);
+      const node = el("div", "msg " + (m.role || ""));
+      node.append(el("div", "body plain", m.text || m.content || ""));
+      return node;
+    }
+  }
+
+  // Re-renders the open chat from message i on (a switch to another version of message i changes
+  // only it and what follows it), leaving the messages above, and anything open in them, alone.
+  function renderFrom(i) {
+    const msgs = current.messages, kids = els.messages.children;
+    while (kids.length > i) kids[kids.length - 1].remove();
+    for (let k = i; k < msgs.length; k++) els.messages.append(safeRender(msgs[k], k));
   }
 
   function updateGreeting() {
@@ -528,6 +537,8 @@
         wrap.append(bubble);
       }
       const a = el("div", "actions user-actions");
+      // an edited message: its earlier versions, each with the replies that followed it
+      if (hasVersions(m)) a.append(versionSwitcher(m, "Your message", (n, label) => switchUserVersion(m, n, label)));
       a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
       if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
       wrap.append(a);
@@ -643,23 +654,38 @@
 
   function actionsFor(m, isLast) {
     const a = el("div", "actions");
-    const total = (m.alts?.length || 0) + 1;
-    if (total > 1) {
-      const n = m.n || 1, nums = [n, ...m.alts.map((x) => x.n)].sort((x, y) => x - y);
-      const pos = nums.indexOf(n);
-      const v = el("span", "versions");
-      const prev = btn(icon.left, "Previous version", () => switchVersion(m, nums[pos - 1]));
-      const next = btn(icon.chevron, "Next version", () => switchVersion(m, nums[pos + 1]));
-      prev.disabled = pos === 0; next.disabled = pos === nums.length - 1;
-      v.append(prev, el("span", "vnum", `${pos + 1} / ${total}`), next);
-      a.append(v);
-    }
+    if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
     if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
     if (m.tps) a.append(el("span", "stat", `${m.tps.toFixed(0)} tok/s`));
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
     return a;
+  }
+
+  // Versions of a message (m.alts, m.n): regenerated replies, or edits of a user message.
+  function hasVersions(m) { return Array.isArray(m.alts) && m.alts.length > 0; }
+  // "‹ 2 / 3 ›". pick(n, label) shows version n; label is the button used, so focus can go back to it.
+  function versionSwitcher(m, what, pick) {
+    const n = m.n || 1, nums = [n, ...m.alts.map((x) => x.n)].sort((x, y) => x - y);
+    const pos = nums.indexOf(n), total = nums.length;
+    const v = el("span", "versions");
+    v.setAttribute("role", "group");
+    v.setAttribute("aria-label", `${what}, version ${pos + 1} of ${total}`);   // read out when focus lands in it
+    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"));
+    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"));
+    prev.disabled = pos === 0; next.disabled = pos === total - 1;
+    const num = el("span", "vnum", `${pos + 1} / ${total}`);
+    num.setAttribute("aria-hidden", "true");   // the group's label says it in words
+    v.append(prev, num, next);
+    return v;
+  }
+  // After a switch re-renders a message, the keyboard stays on its switcher (the same arrow if it can
+  // still go that way, else the other one).
+  function refocusSwitcher(node, label) {
+    if (!label || !node) return;
+    const bs = [...node.querySelectorAll(".versions button")];
+    (bs.find((b) => b.getAttribute("aria-label") === label && !b.disabled) || bs.find((b) => !b.disabled))?.focus();
   }
 
   const host = (u) => window.Media.host(u) || u;
@@ -896,7 +922,7 @@
     void last;
   }
 
-  function switchVersion(m, n) {
+  function switchVersion(m, n, label) {
     const i = (m.alts || []).findIndex((x) => x.n === n);
     if (i < 0 || m.streaming) return;
     const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated"];
@@ -907,7 +933,42 @@
     Object.assign(m, next);
     m.alts = [...m.alts.slice(0, i), cur, ...m.alts.slice(i + 1)];
     paintMsg(current, m, true);
+    refocusSwitcher(els.messages.children[current.messages.indexOf(m)], label);
     const chat = current;
+    mutateLocal(chat);
+  }
+
+  // ---------------------------------------------------------------- edited messages
+  // Editing a user message keeps what it replaced. The message gets alts: [{n, text, files, at, edited,
+  // tail}], one per earlier version, where tail is the messages that followed that version (which may
+  // hold edited messages of their own). chat.messages is always the path on screen, so the server
+  // reads it as before; switching versions swaps the version and its tail in and out.
+  const USER_KEYS = ["text", "files", "images", "at", "edited"];
+  function userVersion(m, tail) {
+    const v = { n: m.n || 1 };
+    for (const k of USER_KEYS) if (m[k] !== undefined) v[k] = m[k];
+    v.tail = tail;
+    return v;
+  }
+  const BUSY_TEXT = "Frith is still writing a reply. Wait for it to finish, or stop it, then try again.";
+
+  function switchUserVersion(m, n, label) {
+    const chat = current;
+    if (!chat) return;
+    if (chatBusy(chat)) { toast(BUSY_TEXT); return; }
+    if (els.messages.querySelector(".edit-box")) { toast("Send or cancel the message you're editing first."); return; }
+    const i = chat.messages.indexOf(m), j = (m.alts || []).findIndex((x) => x.n === n);
+    if (i < 0 || j < 0) return;
+    const shown = userVersion(m, chat.messages.slice(i + 1));
+    const next = m.alts[j];
+    for (const k of USER_KEYS) delete m[k];
+    for (const k of USER_KEYS) if (next[k] !== undefined) m[k] = next[k];
+    m.n = next.n;
+    m.alts = [...m.alts.slice(0, j), shown, ...m.alts.slice(j + 1)];
+    chat.messages.splice(i + 1, chat.messages.length, ...(Array.isArray(next.tail) ? next.tail : []));
+    renderFrom(i);
+    refocusSwitcher(els.messages.children[i], label);
+    followAll(chat); updateBusy();   // a reply in that version may still have been in progress
     mutateLocal(chat);
   }
 
@@ -915,13 +976,19 @@
   async function mutateLocal(chat) {
     try {
       const r = await window.Api.putChat(chat);
-      if (r.conflict) { adopt(r.conflict); if (chat === current) { renderThread(); followAll(chat); updateBusy(); } }
+      if (r.conflict) {
+        adopt(r.conflict);
+        if (chat === current) {
+          renderThread(); followAll(chat); updateBusy();
+          toast("This chat was just updated, so it now shows the latest copy. Try again if you need to.");
+        }
+      }
       upsertMeta(chat);
     } catch (e) { toast(e.message, { error: true }); }
   }
 
   function editMessage(wrap, m) {
-    if (chatBusy(current)) return;
+    if (chatBusy(current)) { toast(BUSY_TEXT); return; }
     const chat = current;
     const ed = el("div", "edit-box");
     const ta = el("textarea");
@@ -929,7 +996,7 @@
     const row = el("div", "edit-actions");
     const cancel = el("button", "btn-quiet", "Cancel"); cancel.type = "button";
     const save = el("button", "btn-primary", "Send"); save.type = "button";
-    row.append(el("span", "edit-hint", "Replies after this message will be replaced."), cancel, save);
+    row.append(el("span", "edit-hint", "Sends this as a new version. The earlier one and its replies are kept: switch back with the arrows under this message."), cancel, save);
     ed.append(ta, row);
     const bubble = wrap.querySelector(".bubble"), acts = wrap.querySelector(".user-actions");
     if (bubble) bubble.replaceWith(ed); else wrap.insertBefore(ed, acts);
@@ -945,13 +1012,17 @@
     save.onclick = () => {
       const text = ta.value.trim();
       if (!text && !m.files?.length) return;
+      if (chatBusy(chat)) { toast(BUSY_TEXT); return; }   // a reply started meanwhile (another device)
       const id = m.id;
       reply(chat, (c) => {
-        let i = c.messages.findIndex((x) => x.id === id);
+        const i = c.messages.findIndex((x) => x.id === id);
         if (i < 0) { c.messages.push({ id: uid(), role: "user", text, files: m.files || [] }); return newAssistant(c); }
-        c.messages[i] = { ...c.messages[i], text, edited: true };
-        delete c.messages[i].at;  // the server stamps the time it is sent again
-        c.messages.length = i + 1;
+        // the version on screen and the replies after it are kept as an earlier version
+        const old = c.messages[i];
+        const alts = [...(hasVersions(old) ? old.alts : []), userVersion(old, c.messages.slice(i + 1))];
+        const fresh = { ...old, text, edited: true, alts, n: Math.max(...alts.map((x) => x.n || 1)) + 1 };
+        delete fresh.at;  // the server stamps the time it is sent again
+        c.messages.splice(i, c.messages.length, fresh);
         return newAssistant(c);
       });
     };

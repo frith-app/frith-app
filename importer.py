@@ -88,7 +88,6 @@ HTTP (per account; admins may also read a server path and map source users to ac
 """
 import hashlib
 import importlib
-import itertools
 import json
 import os
 import re
@@ -507,39 +506,50 @@ class Writer:
         stages = [("profiles", bundle.get("profiles"), self._profile), ("chats", bundle.get("chats"), self._chat),
                   ("notes", bundle.get("memories"), self._memory), ("skills", bundle.get("skills"), self._skill),
                   ("commands", bundle.get("commands"), self._command), ("servers", bundle.get("servers"), self._server)]
-        chats = bundle.get("chats") or []
-        total = sum(min(len(x or []), MAX_CHATS) if stage == "chats" else len(x or []) for stage, x, _ in stages)
-        done = 0
+        total = sum(len(x or []) for _, x, _ in stages)
+        done, stage_end = 0, 0
         self.profile_map = {}     # (owner, source profile id) -> frith profile id
         self.file_seen = {}       # sha -> file ref (this run)
         self.memory_seen = set()
-        if len(chats) > MAX_CHATS:
-            rep["skipped"].append({"kind": "chat", "name": f"{len(chats) - MAX_CHATS} more chats",
-                                   "reason": f"One import brings in at most {MAX_CHATS} chats. Run it again for the rest.",
-                                   "count": len(chats) - MAX_CHATS})
+        more = 0                  # chats past the most one run writes
         for stage, items, fn in stages:   # streamed: a lazy "chats" is never held whole
-            items = (x for x in (items or []) if isinstance(x, dict))
-            if stage == "chats":
-                items = itertools.islice(items, MAX_CHATS)
-            for item in items:
+            stage_end += len(items or [])
+            for item in (x for x in (items or []) if isinstance(x, dict)):
                 if should_stop and should_stop():
                     rep["stopped"] = True
                     return self._finish(rep)
-                owner = self.owner_of(item)
-                if owner is None:
-                    self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"), self.unrouted)
+                if stage == "chats" and self._written() >= MAX_CHATS:
+                    more += 1     # chats already here don't count, so running it again brings in the rest
                 else:
-                    try:
-                        fn(owner, item)
-                    except ImportProblem as e:
-                        self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"), str(e))
+                    owner = self.owner_of(item)
+                    if owner is None:
+                        self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"),
+                                    self.unrouted)
+                    else:
+                        try:
+                            fn(owner, item)
+                        except ImportProblem as e:
+                            self._count(stage, "skipped", item.get("title") or item.get("name") or item.get("id"), str(e))
                 done += 1
                 total = max(total, done)   # a lazy source may yield a few more than it counted
                 if progress:
                     progress(stage, done, total)
                 if write and done % 20 == 0:
                     time.sleep(0.005)   # let request threads at the store lock between items
+            if done < stage_end:          # ... or a few less
+                done = stage_end
+                if progress:
+                    progress(stage, done, total)
+            stage_end = max(stage_end, done)
+        if more:
+            rep["skipped"].append({"kind": "chat", "name": f"{more} more chats",
+                                   "reason": f"One import brings in at most {MAX_CHATS} chats. Run it again for the rest.",
+                                   "count": more})
         return self._finish(rep)
+
+    def _written(self):
+        c = self.rep["counts"].get("chats", {})
+        return c.get("new", 0) + c.get("updated", 0)
 
     def _finish(self, rep):
         # what the reader skipped or warned about, read now: a lazy source adds to them as it streams

@@ -4,7 +4,12 @@
   "version": "0.1.0",
   "identifier": "works.feng.frith",
   "build": {
-    "frontendDist": "../dist-boot"
+    "frontendDist": "../dist-boot",
+    "beforeDevCommand": {
+      "script": "node scripts/stage-static.mjs",
+      "wait": true
+    },
+    "beforeBuildCommand": "node scripts/stage-static.mjs"
   },
   "app": {
     "macOSPrivateApi": false,
@@ -39,9 +44,16 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../static": "static",
+      "../dist-static": "static",
       "../../install.sh": "install.sh",
-      "../../install.ps1": "install.ps1"
+      "../../install.ps1": "install.ps1",
+      "../../setup_server.py": "wizard/setup_server.py",
+      "../../setup_apply.py": "wizard/setup_apply.py",
+      "../../setup_plan.py": "wizard/setup_plan.py",
+      "../../hwprobe.py": "wizard/hwprobe.py",
+      "../../hostos.py": "wizard/hostos.py",
+      "../../gguf_header.py": "wizard/gguf_header.py",
+      "../../catalog.json": "wizard/catalog.json"
     }
   }
 }

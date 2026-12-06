@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Build Frith.app and a compressed .dmg without Tauri's bundle_dmg.sh, which
+# drives Finder over AppleScript and hangs ~120 s in non-interactive shells
+# (CI, ssh, agents).
+#
+# Output:
+#   src-tauri/target/release/bundle/macos/Frith.app
+#   src-tauri/target/release/bundle/dmg/Frith_<version>_<arch>.dmg
+#
+# Extra args are passed to `tauri build`. Host-arch builds only: with --target
+# the bundle lands under target/<triple>/ and this script will not find it.
+set -euo pipefail
+
+DESKTOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$DESKTOP_DIR"
+
+CONF="src-tauri/tauri.conf.json"
+PRODUCT="$(node -p "require('./$CONF').productName")"
+VERSION="$(node -p "require('./$CONF').version")"
+case "$(uname -m)" in
+  arm64|aarch64) ARCH="aarch64" ;;
+  x86_64)        ARCH="x64" ;;
+  *)             ARCH="$(uname -m)" ;;
+esac
+
+BUNDLE_DIR="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle"
+APP="$BUNDLE_DIR/macos/$PRODUCT.app"
+DMG_DIR="$BUNDLE_DIR/dmg"
+DMG="$DMG_DIR/${PRODUCT}_${VERSION}_${ARCH}.dmg"
+
+echo "==> tauri build --bundles app ($PRODUCT $VERSION, $ARCH)"
+npx tauri build --bundles app "$@"
+
+[ -d "$APP" ] || { echo "error: $APP not found" >&2; exit 1; }
+
+# Cargo's `strip = "symbols"` needs a working strip; if it silently did not run
+# (e.g. a toolchain without rust-objcopy), fall back to Apple's strip. -x keeps
+# the global symbols the dynamic linker needs. Re-sign afterwards, since
+# modifying the binary invalidates the ad-hoc/linker signature.
+BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+if nm "$BIN" 2>/dev/null | grep -q ' t '; then
+  echo "==> binary still has local symbols; running strip -x"
+  before=$(stat -f%z "$BIN")
+  strip -x "$BIN"
+  after=$(stat -f%z "$BIN")
+  echo "    $before -> $after bytes"
+  if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+  else
+    codesign --force --sign - "$APP"
+  fi
+fi
+
+echo "==> creating $DMG"
+mkdir -p "$DMG_DIR"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+rm -f "$DMG"
+hdiutil create -volname "$PRODUCT" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+
+app_kb=$(du -sk "$APP" | cut -f1)
+bin_b=$(stat -f%z "$BIN")
+dmg_b=$(stat -f%z "$DMG")
+printf '==> done\n    binary %.2f MB\n    .app   %.2f MB\n    .dmg   %.2f MB  %s\n' \
+  "$(echo "$bin_b/1048576" | bc -l)" "$(echo "$app_kb/1024" | bc -l)" \
+  "$(echo "$dmg_b/1048576" | bc -l)" "$DMG"

@@ -40,6 +40,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/_desktop/cache/clear", post(desktop_clear_cache))
         .route("/_desktop/open-external", post(desktop_open_external))
         .route("/_desktop/setup/status", get(desktop_setup_status))
+        .route("/_desktop/setup/stream", get(desktop_setup_stream))
         .route("/_desktop/setup/launch", post(desktop_setup_launch))
         .route("/_desktop/setup/stop", post(desktop_setup_stop))
         .route("/_desktop/setup/complete", post(desktop_setup_complete))
@@ -183,6 +184,8 @@ async fn desktop_connect(
                 rt.model_name = model_name.clone();
             }
             state.trigger_sync();
+            // Connected to an existing server: a pre-warmed (never opened) wizard isn't needed.
+            state.setup.stop_if_prewarmed();
             Json(json!({
                 "ok": true,
                 "server_url": normalized,
@@ -365,9 +368,49 @@ async fn desktop_setup_status(State(state): State<Arc<AppState>>, headers: Heade
         "ready": snap.ready,
         "port": snap.port,
         "logs": snap.logs,
+        "runtime": snap.runtime,
+        "runtime_message": snap.runtime_message,
+        "runtime_error": snap.runtime_error,
         "local_running": local_running,
     }))
     .into_response()
+}
+
+/// Server-Sent Events: pushes the setup snapshot JSON whenever it changes (SetupManager bumps a
+/// `watch` version on every mutation), with keep-alive comments; ends once Ready/Error is reached
+/// or the client disconnects (axum drops the stream).
+async fn desktop_setup_stream(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !is_authorized(&state, &headers) {
+        return forbidden();
+    }
+    let setup = state.setup.clone();
+    let mut rx = setup.subscribe();
+    let stream = async_stream::stream! {
+        loop {
+            rx.borrow_and_update();
+            let _ = setup.endpoint(); // refresh child liveness (may flip to Idle)
+            let snap = setup.snapshot();
+            let done = matches!(snap.phase, crate::setup::SetupPhase::Ready | crate::setup::SetupPhase::Error);
+            let body = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
+            yield Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {body}\n\n")));
+            if done {
+                break;
+            }
+            loop {
+                match tokio::time::timeout(Duration::from_secs(15), rx.changed()).await {
+                    Ok(Ok(())) => break,
+                    Ok(Err(_)) => return,
+                    Err(_) => yield Ok(Bytes::from_static(b": keep-alive\n\n")),
+                }
+            }
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache, no-transform")
+        .body(Body::from_stream(stream))
+        .unwrap()
 }
 
 async fn desktop_setup_launch(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1539,6 +1582,40 @@ mod tests {
         let st: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(st["phase"], "idle");
         assert_eq!(st["ready"], false);
+
+        // /_desktop/setup/stream requires desktop auth ...
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/_desktop/setup/stream").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        // ... and pushes the current snapshot immediately as an SSE event
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/_desktop/setup/stream")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
+        let mut body = res.into_body();
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("first SSE frame")
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert!(text.starts_with("data: "), "{text}");
+        let ev: Value = serde_json::from_str(text.trim_start_matches("data: ").trim()).unwrap();
+        assert_eq!(ev["phase"], "idle");
+        assert_eq!(ev["runtime"], "unknown");
+        drop(body);
 
         // /_desktop/setup/complete saves server_url and marks desktop connected
         let res = app

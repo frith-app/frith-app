@@ -33,7 +33,39 @@ import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
 
-STATIC_DIR = os.path.join(HERE, "static")
+
+
+def default_install_dir():
+    """Where install.sh / install.ps1 put Frith by default (mirrors setup.rs::default_install_dir)."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(base, "Frith", "app")
+    return os.path.join(os.path.expanduser("~"), ".local", "share", "frith-app")
+
+
+def resolve_app_dir(override=None):
+    """The real Frith install dir. The wizard may run from Frith Desktop's bundled copy (a read-only
+    resources folder), so HERE is only the app dir when it is a full checkout."""
+    for cand in (override, os.environ.get("FRITH_APP_DIR")):
+        if cand and cand.strip():
+            return os.path.abspath(os.path.expanduser(cand.strip()))
+    if os.path.isfile(os.path.join(HERE, "server.py")):
+        return HERE
+    return default_install_dir()
+
+
+def resolve_static_dir(override=None):
+    """static/ next to this file (repo checkout), else $FRITH_SETUP_STATIC_DIR, else ../static
+    (Frith Desktop bundle layout: <resources>/wizard/setup_server.py + <resources>/static/)."""
+    cands = [override, os.environ.get("FRITH_SETUP_STATIC_DIR"), os.path.join(HERE, "static"),
+             os.path.join(os.path.dirname(HERE), "static")]
+    for cand in cands:
+        if cand and os.path.isfile(os.path.join(cand, "setup.html")):
+            return os.path.abspath(cand)
+    return os.path.join(HERE, "static")
+
+
+STATIC_DIR = resolve_static_dir()
 COOKIE_NAME = "frith_setup"
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -45,15 +77,61 @@ SECURITY_HEADERS = {
 class SetupState:
     """Holds live probe results, catalog, active InstallJob, and auth token for one setup session."""
 
-    def __init__(self, paths=None, catalog=None, probe_fn=None, token=None, job_factory=None):
-        self.paths = paths or setup_apply.default_paths()
+    def __init__(self, paths=None, catalog=None, probe_fn=None, token=None, job_factory=None,
+                 async_probe=False, bootstrap_script=None):
+        self.paths = paths or setup_apply.default_paths(app_dir=resolve_app_dir())
         self.catalog = catalog or hwprobe.load_catalog()
         self.probe_fn = probe_fn or (lambda: hwprobe.probe_machine(self.catalog))
         self.token = token or secrets.token_urlsafe(24)
-        self.job_factory = job_factory or (lambda plan, probe: setup_apply.InstallJob(plan, probe, self.catalog, paths=self.paths))
+        self.bootstrap_script = bootstrap_script
+        self.job_factory = job_factory or self._default_job
         self.lock = threading.Lock()
-        self.probe = self.probe_fn()
+        self._probe = None
+        self._probe_exc = None
+        self._probe_ready = threading.Event()
         self.job = None
+        if async_probe:
+            # Report "ready" before the ~0.3–0.5 s hardware probe finishes; the first
+            # /api/setup/state request waits for it.
+            threading.Thread(target=self._probe_bg, daemon=True, name="frith-probe").start()
+        else:
+            self.probe = self.probe_fn()
+
+    def _probe_bg(self):
+        try:
+            self._probe = self.probe_fn()
+        except Exception as e:  # surfaced to the first caller
+            self._probe_exc = e
+        self._probe_ready.set()
+
+    @property
+    def probe(self):
+        self._probe_ready.wait()
+        if self._probe_exc is not None:
+            self._probe_exc = None
+            self.probe = self.probe_fn()
+        return self._probe
+
+    @probe.setter
+    def probe(self, value):
+        self._probe = value
+        self._probe_ready.set()
+
+    def _default_job(self, plan, probe):
+        app_dir = self.paths["app_dir"]
+        runtime = None
+        if not setup_apply.runtime_ready(app_dir):
+            runtime = {"script": self.bootstrap_script or setup_apply.find_bootstrap_script(app_dir)}
+        return setup_apply.InstallJob(plan, probe, self.catalog, paths=self.paths, runtime=runtime)
+
+    def runtime_payload(self):
+        app_dir = self.paths["app_dir"]
+        return {
+            "app_dir": app_dir,
+            "ready": setup_apply.runtime_ready(app_dir),
+            "bootstrapping": setup_apply.bootstrap_in_progress(app_dir),
+            "status": setup_apply.read_bootstrap_status(app_dir),
+        }
 
     def recheck(self):
         p = self.probe_fn()
@@ -79,8 +157,8 @@ class SetupState:
         os.replace(tmp, self.draft_path())
 
     def state_payload(self):
+        probe = self.probe  # may wait for the background probe; never under self.lock
         with self.lock:
-            probe = self.probe
             job = self.job
         express = setup_plan.express_choices(probe, self.catalog, use_ollama=False)
         express_plan = setup_plan.build_plan(probe, express, self.catalog)
@@ -99,6 +177,7 @@ class SetupState:
             "expressOllama": express_ollama,
             "draft": self.load_draft(),
             "install": job.snapshot() if job else None,
+            "runtime": self.runtime_payload(),
         }
 
 
@@ -333,8 +412,7 @@ def make_handler(state):
 
             if path == "/api/setup/plan":
                 choices = body.get("choices") if isinstance(body.get("choices"), dict) else body
-                with state.lock:
-                    probe = state.probe
+                probe = state.probe
                 err = setup_plan.validate_choices(probe, choices, state.catalog)
                 plan = setup_plan.build_plan(probe, choices, state.catalog)
                 self._json(200, {"plan": plan, "error": err})
@@ -348,8 +426,8 @@ def make_handler(state):
 
             if path == "/api/setup/install":
                 choices = body.get("choices") if isinstance(body.get("choices"), dict) else body
+                probe = state.probe
                 with state.lock:
-                    probe = state.probe
                     if state.job and state.job.snapshot()["running"]:
                         self._json(409, {"error": "An install is already running.", "snapshot": state.job.snapshot()})
                         return
@@ -453,17 +531,24 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="Open the setup wizard in your default browser")
     ap.add_argument("--json-ready", action="store_true", help="Print a single JSON ready line to stdout (for Tauri)")
     ap.add_argument("--config-dir", default=None, help="Override config directory")
+    ap.add_argument("--app-dir", default=None,
+                    help="Frith install dir (default: $FRITH_APP_DIR, this checkout, or the standard per-user dir)")
+    ap.add_argument("--static-dir", default=None, help="Directory holding setup.html (default: auto-detect)")
+    ap.add_argument("--bootstrap-script", default=None, help="install.sh / install.ps1 used by 'Prepare Frith runtime'")
     args = ap.parse_args(argv)
 
-    paths = setup_apply.default_paths(config_dir=args.config_dir) if args.config_dir else None
-    state = SetupState(paths=paths)
+    global STATIC_DIR
+    STATIC_DIR = resolve_static_dir(args.static_dir)
+    paths = setup_apply.default_paths(app_dir=resolve_app_dir(args.app_dir), config_dir=args.config_dir)
+    state = SetupState(paths=paths, async_probe=True, bootstrap_script=args.bootstrap_script)
     srv, state = start_server(args.listen, args.port, state=state)
     actual_port = srv.server_address[1]
     host_display = "127.0.0.1" if args.listen in ("127.0.0.1", "0.0.0.0", "") else args.listen
     url = f"http://{host_display}:{actual_port}/setup?t={state.token}"
 
     if args.json_ready:
-        print(json.dumps({"ready": True, "url": url, "port": actual_port, "token": state.token}), flush=True)
+        print(json.dumps({"ready": True, "url": url, "port": actual_port, "token": state.token,
+                          "app_dir": state.paths["app_dir"]}), flush=True)
     else:
         print("", flush=True)
         print("  Frith Setup Wizard is ready.", flush=True)

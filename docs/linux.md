@@ -92,7 +92,7 @@ sudo apt install python3-venv git
 ```
 
 ```bash
-git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+git clone https://github.com/TigerFeng37/frith-app.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
 ```
 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open

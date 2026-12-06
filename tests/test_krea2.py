@@ -23,12 +23,17 @@ class Krea2Model(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.mlx = os.path.join(self.tmp.name, "mlx")
         self.loras = os.path.join(self.tmp.name, "loras")
-        os.makedirs(self.mlx)
-        os.makedirs(self.loras)
+        self.unet = os.path.join(self.tmp.name, "diffusion_models")
+        self.te = os.path.join(self.tmp.name, "text_encoders")
+        self.vae = os.path.join(self.tmp.name, "vae")
         empty = os.path.join(self.tmp.name, "empty")
-        os.makedirs(empty)
+        for d in (self.mlx, self.loras, self.unet, self.te, self.vae, empty):
+            os.makedirs(d)
         patches = [mock.patch.object(imagegen, "MLX_DIR", self.mlx),
                    mock.patch.object(imagegen, "CKPT_DIR", empty),
+                   mock.patch.object(imagegen, "UNET_DIR", self.unet),
+                   mock.patch.object(imagegen, "TE_DIR", self.te),
+                   mock.patch.object(imagegen, "VAE_DIR", self.vae),
                    mock.patch.object(imagegen, "LORA_DIR", self.loras),
                    mock.patch.object(imagegen, "GALLERY", self.tmp.name),
                    mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.tmp.name, "o.json")),
@@ -99,6 +104,51 @@ class Krea2Model(unittest.TestCase):
         self.assertEqual(out["samplers"], ["er_sde", "euler"])
         self.assertNotIn("schedulers", out)
         self.assertEqual(out["prompt_style"], "plain sentences")
+
+    def test_comfy_safetensors_auto_detected_and_workflow(self):
+        """Dropping Krea 2 Turbo safetensors into the ComfyUI folders enables it on ComfyUI with no config."""
+        for d, fn in ((self.unet, "krea2_turbo_fp8_scaled.safetensors"),
+                      (self.te, "qwen3vl_4b_fp8_scaled.safetensors"),
+                      (self.vae, "qwen_image_vae.safetensors")):
+            open(os.path.join(d, fn), "wb").close()
+        imagegen._models_cache["at"] = 0
+        m = imagegen.models()["krea2-turbo"]
+        self.assertEqual((m["kind"], m["engine"], m["loras"]), ("krea2", "comfy", "krea2"))
+        name = "krea2_darkbrush.safetensors"
+        open(os.path.join(self.loras, name), "wb").close()
+        with open(imagegen._lora_meta_path(name), "w") as f:
+            json.dump({"title": "x", "base_model": "Krea 2"}, f)
+        imagegen.claim_lora(A, name)
+        p = imagegen.normalize({"prompt": "a lantern in the rain", "model": "krea2-turbo",
+                                "loras": [{"name": name, "weight": 0.8}]}, {}, A)
+        g = imagegen.workflow(p, "x")
+        self.assertEqual(g["unet"]["inputs"]["unet_name"], "krea2_turbo_fp8_scaled.safetensors")
+        self.assertEqual(g["clip"]["inputs"], {"clip_name": "qwen3vl_4b_fp8_scaled.safetensors",
+                                               "type": "krea2", "device": "default"})
+        self.assertEqual(g["vae"]["inputs"]["vae_name"], "qwen_image_vae.safetensors")
+        self.assertEqual(g["lora0"]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(g["lora0"]["inputs"]["lora_name"], name)
+        self.assertEqual(g["neg"]["class_type"], "ConditioningZeroOut")
+        self.assertEqual(g["sampler"]["class_type"], "KSampler")
+        self.assertEqual(g["sampler"]["inputs"]["model"], ["lora0", 0])
+        self.assertEqual(g["sampler"]["inputs"]["scheduler"], "simple")
+        self.assertEqual(g["sampler"]["inputs"]["sampler_name"], "er_sde")
+        g_cfg = imagegen.workflow(dict(p, cfg=2.5, negative="blurry"), "x")
+        self.assertEqual(g_cfg["neg"]["class_type"], "CLIPTextEncode")
+        self.assertEqual(g_cfg["neg"]["inputs"]["text"], "blurry")
+
+    def test_comfy_custom_quant_override_without_engine_key(self):
+        """Overriding only filenames in imagegen.json still switches Krea 2 to ComfyUI when MLX isn't installed."""
+        for d, fn in ((self.unet, "krea2_turbo_bf16.safetensors"),
+                      (self.te, "qwen3vl_4b_bf16.safetensors"),
+                      (self.vae, "qwen_image_vae.safetensors")):
+            open(os.path.join(d, fn), "wb").close()
+        with mock.patch.dict(imagegen.CFG, {"models": {"krea2-turbo": {"files": {
+                "unet": "krea2_turbo_bf16.safetensors", "clip": "qwen3vl_4b_bf16.safetensors"}}}}):
+            imagegen._models_cache["at"] = 0
+            m = imagegen.models()["krea2-turbo"]
+            self.assertEqual(m["engine"], "comfy")
+            self.assertEqual(m["files"]["unet"], "krea2_turbo_bf16.safetensors")
 
 
 if __name__ == "__main__":

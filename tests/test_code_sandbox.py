@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -161,6 +162,35 @@ class Profile(unittest.TestCase):
             self.assertEqual(a[a.index("--cap-drop") + 1], "ALL")      # still no capabilities for anything
             self.assertNotIn("--cap-add", a)
             self.assertIn("--unshare-net", a)
+
+    def test_bwrap_relay_resolves_venv_python_outside_home(self):
+        """A venv inside $HOME is hidden by --tmpfs $HOME, so the relay must not exec the venv symlink."""
+        venv_bin = os.path.join(self.home, ".local", "share", "frith-app", "venv", "bin")
+        os.makedirs(venv_bin)
+        venv_py = os.path.join(venv_bin, "python")
+        real_py = os.path.realpath(sys.executable)
+        os.symlink(real_py, venv_py)
+        p = self.plan(os.path.join(self.root, "proj"))
+        p.relay = os.path.join(self.root, "relay.sock")
+        with mock.patch.object(cs.sys, "executable", venv_py):
+            pre = cs.relay_prefix(p)
+        self.assertEqual(pre[0], real_py)
+        self.assertFalse(cs._inside(pre[0], p.home))
+
+    def test_bwrap_relay_falls_back_when_real_python_is_inside_home(self):
+        """If even the resolved interpreter lives under $HOME (e.g. pyenv/copied venv), prefer system python3."""
+        local_py = os.path.join(self.home, "pyenv", "bin", "python3")
+        os.makedirs(os.path.dirname(local_py))
+        open(local_py, "w").close()
+        os.chmod(local_py, 0o755)
+        p = self.plan(os.path.join(self.root, "proj"))
+        p.relay = os.path.join(self.root, "relay.sock")
+        with mock.patch.object(cs.sys, "executable", local_py):
+            if os.path.isfile("/usr/bin/python3") and os.access("/usr/bin/python3", os.X_OK):
+                self.assertEqual(cs.relay_prefix(p)[0], "/usr/bin/python3")
+            with mock.patch.object(cs.os.path, "isfile", return_value=False):
+                a = cs.bwrap_args(p, relay_script="/x/code_sandbox.py")
+                self.assertIn(os.path.join(self.home, "pyenv"), a)
 
     def test_classify(self):
         self.assertEqual(cs.classify("sh: /Users/x/a: Operation not permitted"), "Blocked: outside this project")

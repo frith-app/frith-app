@@ -140,7 +140,9 @@ BUILTIN_MODELS = {
         # MLX stays as the engine for LoRA jobs where its folder is installed; see mlx_engine.py.
         "kind": "flux2", "engine": "mlx", "name": "FLUX.2 klein", "version": "9B", "base": "FLUX.2",
         "family": "FLUX.2 [klein] 9B, step-distilled",
-        "files": {"mlx": "flux2-klein-9b-8bit", "drawthings": "flux_2_klein_9b_q6p.ckpt"},
+        "files": {"mlx": "flux2-klein-9b-8bit", "drawthings": "flux_2_klein_9b_q6p.ckpt",
+                  "unet": "flux-2-klein-9b-fp8.safetensors", "clip": "qwen_3_8b_fp8mixed.safetensors",
+                  "vae": "flux2-vae.safetensors"},
         # the MLX engine ignores the sampler for klein; Draw Things uses its recommended one for any choice
         "dt_samplers": {"*": "default"}, "dt_step_s": 13.9, "dt_overhead_s": 9.0,   # step_s is at 1280²
         "defaults": {"width": 1024, "height": 1024, "steps": 4, "cfg": 1.0, "sampler": "euler",
@@ -159,7 +161,11 @@ BUILTIN_MODELS = {
                   # Draw Things' 4-bit build: 14.8 s/step at 1024² and 1.6 GB footprint (weights mapped from disk)
                   # against MLX's 17.7 s and 10 GB (measured 2026-12-06 beside an idle Qwen). Needs draw-things-cli
                   # v26.1128+; older builds don't know Krea 2.
-                  "drawthings": "krea_2_turbo_i4x.ckpt"},
+                  "drawthings": "krea_2_turbo_i4x.ckpt",
+                  # Comfy-Org safetensors for ComfyUI (Linux, or macOS without MLX/Draw Things); override in
+                  # imagegen.json to use another quant (e.g. krea2_turbo_bf16.safetensors).
+                  "unet": "krea2_turbo_fp8_scaled.safetensors", "clip": "qwen3vl_4b_fp8_scaled.safetensors",
+                  "vae": "qwen_image_vae.safetensors"},
         # Draw Things has no ER-SDE: both choices use its recommended sampler (Euler A Trailing, shift 3)
         "dt_samplers": {"er_sde": "default", "euler": "default"}, "dt_step_s": 23.1, "dt_overhead_s": 12.0,
         "defaults": {"width": 1024, "height": 1024, "steps": 8, "cfg": 1.0, "sampler": "er_sde",
@@ -567,21 +573,29 @@ def _has_files(m):
     return bool(dt_ckpt(m)) or _own_files(m)
 
 
+def _has_mlx_files(m):
+    f = m.get("files") or {}
+    d = os.path.join(MLX_DIR, f.get("mlx") or "")
+    return bool(f.get("mlx")) and (os.path.isdir(os.path.join(d, "transformer")) or
+                                   os.path.isfile(os.path.join(d, "model.safetensors.index.json")))
+
+
+def _has_comfy_files(m):
+    f = m.get("files") or {}
+    need = {"sdxl": [(CKPT_DIR, f.get("checkpoint"))], "sd1": [(CKPT_DIR, f.get("checkpoint"))],
+            "flux2": [(UNET_DIR, f.get("unet")), (TE_DIR, f.get("clip")), (VAE_DIR, f.get("vae"))],
+            "krea2": [(UNET_DIR, f.get("unet")), (TE_DIR, f.get("clip")), (VAE_DIR, f.get("vae"))]}.get(m.get("kind"))
+    if need is None:
+        return False
+    return all(name and os.path.isfile(os.path.join(d, name)) for d, name in need)
+
+
 def _own_files(m):
     """True when the model's own engine (ComfyUI or MLX) has its files. LoRA jobs need these: Draw Things
     renders only without LoRAs."""
-    f = m.get("files") or {}
-    if m.get("engine") == "mlx":   # an mflux save: transformer/ (FLUX.2) or shards + index at the top (Krea 2)
-        d = os.path.join(MLX_DIR, f.get("mlx") or "")
-        return bool(f.get("mlx")) and (os.path.isdir(os.path.join(d, "transformer")) or
-                                       os.path.isfile(os.path.join(d, "model.safetensors.index.json")))
-    need = {"sdxl": [(CKPT_DIR, f.get("checkpoint"))], "sd1": [(CKPT_DIR, f.get("checkpoint"))],
-            "flux2": [(UNET_DIR, f.get("unet")), (TE_DIR, f.get("clip"))]}.get(m.get("kind"))
-    if need is None:
-        return False
-    if f.get("vae"):
-        need.append((VAE_DIR, f["vae"]))
-    return all(name and os.path.isfile(os.path.join(d, name)) for d, name in need)
+    if m.get("engine") == "mlx":
+        return _has_mlx_files(m)
+    return _has_comfy_files(m)
 
 
 def _slug(fn):
@@ -595,7 +609,8 @@ def models():
     defs = {k: dict(v) for k, v in BUILTIN_MODELS.items()}
     if CFG.get("checkpoint"):   # older config key: the WAI entry's file
         defs[LEGACY_MODEL] = _merge(defs[LEGACY_MODEL], {"files": {"checkpoint": CFG["checkpoint"]}})
-    for k, v in (CFG.get("models") or {}).items():
+    cfg_models = CFG.get("models") or {}
+    for k, v in cfg_models.items():
         if MODEL_ID.match(str(k)) and isinstance(v, dict):
             defs[k] = _merge(defs.get(k) or {"name": k, "version": "", "family": "", "about": ""}, v)
     used = {(d.get("files") or {}).get("checkpoint") for d in defs.values()}
@@ -617,6 +632,11 @@ def models():
                                  "files": {"checkpoint": fn}, "dropin": True})
     out = {}
     for k, d in defs.items():
+        # Built-in MLX models (FLUX.2 klein, Krea 2) also run on ComfyUI when their safetensors are installed
+        # instead of an MLX save (e.g. on Linux), unless config explicitly pinned engine="mlx".
+        pinned_mlx = isinstance(cfg_models.get(k), dict) and cfg_models[k].get("engine") == "mlx"
+        if d.get("engine") == "mlx" and not pinned_mlx and not _has_mlx_files(d) and _has_comfy_files(d):
+            d = dict(d, engine="comfy")
         if _has_files(d):
             out[k] = dict(d, id=k)
             if not _own_files(d) and not dt_loras_on():   # Draw Things only, and no LoRA converter
@@ -968,7 +988,9 @@ def _model_for(p):
 def workflow(p, prefix):
     m = _model_for(p)
     if m["kind"] == "krea2":
-        raise ImageError("Krea 2 runs on the MLX engine only.")
+        if m.get("engine") == "mlx":
+            raise ImageError("Krea 2 is configured for the MLX engine; install its ComfyUI safetensors to run it on ComfyUI.")
+        return _krea2_workflow(p, m)
     return _flux2_workflow(p, m) if m["kind"] == "flux2" else _ckpt_workflow(p, m)
 
 
@@ -994,7 +1016,7 @@ def _ckpt_workflow(p, m):
             "strength_model": l["weight"], "strength_clip": l["weight"]}}
         model, clip = [f"lora{i}", 0], [f"lora{i}", 1]
     vae = ["ckpt", 2]
-    if files.get("vae"):
+    if files.get("vae") and os.path.isfile(os.path.join(VAE_DIR, files["vae"])):
         g["vae"] = {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}}
         vae = ["vae", 0]
     g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": pos}}
@@ -1038,6 +1060,36 @@ def _flux2_workflow(p, m):
     g["sampler"] = {"class_type": "SamplerCustomAdvanced", "inputs": {
         "noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["ksampler", 0], "sigmas": ["sigmas", 0],
         "latent_image": ["latent", 0]}}
+    return _decode(g, p, ["vae", 0])
+
+
+def _krea2_workflow(p, m):
+    """Krea 2 Turbo on ComfyUI (Comfy-Org's native Krea-2 pipeline): diffusion model, Qwen3-VL text encoder
+    (CLIPLoader type "krea2") and Qwen-Image VAE, KSampler with scheduler "simple"."""
+    pos, neg = final_prompts(p)
+    files = m["files"]
+    g = {"unet": {"class_type": "UNETLoader", "inputs": {"unet_name": files["unet"],
+                                                         "weight_dtype": m.get("weight_dtype", "default")}},
+         "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": files["clip"], "type": "krea2",
+                                                         "device": "default"}},
+         "vae": {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}}}
+    model = ["unet", 0]
+    for i, l in enumerate(p["loras"]):
+        g[f"lora{i}"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model, "lora_name": l["name"], "strength_model": l["weight"]}}
+        model = [f"lora{i}", 0]
+    g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": pos}}
+    if p["cfg"] > 1.0 and neg.strip():
+        g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
+    else:
+        g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
+    g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"],
+                                                                "batch_size": 1}}
+    sched = "simple" if p["scheduler"] == "krea2" else p["scheduler"]
+    g["sampler"] = {"class_type": "KSampler", "inputs": {
+        "model": model, "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
+        "seed": p["seed"], "steps": p["steps"], "cfg": p["cfg"], "sampler_name": p["sampler"],
+        "scheduler": sched, "denoise": 1.0}}
     return _decode(g, p, ["vae", 0])
 
 

@@ -302,6 +302,25 @@ class GitHubRepos(Base):
         self.assertEqual(codemode.projects(), [os.path.join(self.home, "proj"), job["path"]])
 
 
+class AgentColumn(unittest.TestCase):
+    def test_old_code_sessions_table_gets_agent_qwen(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            db = sqlite3.connect(os.path.join(d, "app.db"))
+            db.execute("CREATE TABLE code_sessions (session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, "
+                       "created REAL NOT NULL)")
+            db.execute("INSERT INTO code_sessions VALUES ('old-session', 'a@x.com', '/p', 1.0)")
+            db.commit()
+            db.close()
+            st = store.Store(d)
+            self.assertEqual(st.code_session_agent("old-session"), "qwen")
+            self.assertEqual(st.code_session_owner("old-session"), "a@x.com")
+            st.claim_code_session("new-session", "a@x.com", "/p", "gemini")
+            self.assertEqual(st.code_session_agent("new-session"), "gemini")
+            self.assertIsNone(st.code_session_agent("missing"))
+            self.assertEqual(store.Store(d).code_session_agent("new-session"), "gemini")    # migrated once, kept
+
+
 class Prefs(Base):
     def test_file_prefs_roundtrip(self):
         fp = codemode.FilePrefs(os.path.join(self.code_home, "p.json"))
@@ -364,7 +383,8 @@ class Ownership(Base):
                                  "code_containers": os.path.join(self.root, "containers")}, **cfg),
                            self.store, home=self.home)
         self.fake = FakeDaemon()
-        codemode._hub = code_bridge.Hub(code_agents.QwenAdapter(http=self.fake), ceiling=codemode._session_ceiling)
+        codemode._hub = code_bridge.Hub(code_agents.QwenAdapter(http=self.fake), ceiling=codemode._session_ceiling,
+                                        agent_of=codemode._agent_of)
 
     def new(self, email, prefs=None):
         _, h = run("POST", "/api/code/sessions", body={"project": self.proj, "prefs": prefs}, email=email)
@@ -455,6 +475,19 @@ class Ownership(Base):
                            self.store, home=self.home, notifier=N())
         self.assertEqual(codemode._owner_of("legacy-session-1"), A)
         self.assertEqual(codemode._owner_of("legacy-session-2"), A)
+
+    def test_session_records_its_agent(self):
+        got = self.new(A)
+        self.assertEqual(got["agent"], "qwen")
+        self.assertEqual(self.store.code_session_agent(got["id"]), "qwen")
+        self.assertEqual(codemode.hub().adapter_for(got["id"]).name, "qwen")
+        _, h = run("POST", "/api/code/sessions", body={"project": self.proj, "agent": "nope"}, email=A)
+        self.assertEqual(h.status, 400)
+        _, h = run("POST", "/api/code/sessions", body={"project": self.proj, "agent": ["qwen"]}, email=A)
+        self.assertEqual(h.status, 400)
+        _, h = run("GET", "/api/code/status", email=A)
+        self.assertEqual(h.body["agent"], "qwen")
+        self.assertEqual([(a["name"], a["capabilities"]["images"]) for a in h.body["agents"]], [("qwen", True)])
 
     def test_delete_forgets_owner(self):
         sid = self.new(A)["id"]

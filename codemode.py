@@ -1,6 +1,6 @@
 """Code mode: the web UI's routes for coding agents. Today one agent, Qwen Code (`qwen serve`,
-service local.qwen4.code), through code_agents.QwenAdapter; everything here goes through the
-adapter interface.
+service local.qwen4.code), through code_agents.QwenAdapter; each session records its agent
+(store.code_sessions.agent) and everything here goes through the adapter interface.
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
 or to the local account when Cloudflare Access is off. A session belongs to the account that
@@ -44,6 +44,7 @@ _store = None
 _home = os.path.expanduser("~")
 _hub = None
 _owners = {}          # session id -> account that created it, when there is no store (tests); else store.code_sessions
+_agents = {}          # session id -> its agent, likewise
 _titles = {}          # session id -> title from the daemon's session list (for notifications)
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _lock = threading.Lock()
@@ -57,6 +58,7 @@ def configure(cfg, store, home=None, reopen=False, notifier=None):
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
     _owners.clear()
+    _agents.clear()
     if store and notifier and getattr(notifier, "code_owners", None):
         # owners recorded before they were kept in the store; an owner already on record wins
         for sid, who in list(notifier.code_owners.items()):
@@ -176,7 +178,7 @@ def hub():
         if _hub is None:
             _hub = code_bridge.Hub(agents(), on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
-                                   models=code_models(_cfg), ceiling=_session_ceiling)
+                                   models=code_models(_cfg), ceiling=_session_ceiling, agent_of=_agent_of)
         return _hub
 
 
@@ -188,11 +190,17 @@ def _owners_of(sids):
     return _store.code_session_owners(sids) if _store else {s: _owners[s] for s in sids if s in _owners}
 
 
-def _claim(sid, owner, project=None):
-    """Records owner as sid's owner unless it already has one (never takes it from anyone).
-    Returns the owner on record."""
+def _agent_of(sid):
+    return _store.code_session_agent(sid) if _store else _agents.get(sid)
+
+
+def _claim(sid, owner, project=None, agent=None):
+    """Records owner as sid's owner unless it already has one (never takes it from anyone), with
+    the agent it runs on. Returns the owner on record."""
     if _store:
-        return _store.claim_code_session(sid, owner, project)
+        return _store.claim_code_session(sid, owner, project, agent or "qwen")
+    if sid not in _owners and agent:
+        _agents[sid] = agent
     return _owners.setdefault(sid, owner)
 
 
@@ -630,8 +638,11 @@ def handle(h, method, path, query, email, owner, read_json):
             p = _project_arg(body.get("project"), admin)
             if not p:
                 return h._json(400, {"error": "That folder isn't a Code project."}) or True
-            s = hub().open_new(p, body.get("prefs"), ceiling_for(email))
-            _claim(s.id, owner, s.project)
+            agent = body.get("agent")
+            if agent is not None and (not isinstance(agent, str) or agent not in hub().agents):
+                return h._json(400, {"error": "That agent isn't set up here."}) or True
+            s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent)
+            _claim(s.id, owner, s.project, s.agent)
             return h._json(200, {"id": s.id, "project": s.project, "prefs": s.prefs, "agent": s.agent}) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})", sub)
         if m and method == "DELETE":

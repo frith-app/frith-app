@@ -473,7 +473,7 @@ def handle(h, method, path, query, owner, n, read_json):
         ep = str(b.get("endpoint") or "")
         if not n.subscription(owner, ep):
             return h._json(404, {"error": "This device isn't subscribed. Turn notifications on first."}) or True
-        n.push(owner, "test", "Notifications are on", "You'll hear from Frith here when it needs your OK or finishes.",
+        n.push(owner, "test", "Notifications are on", "You'll be notified here when Frith needs approval or finishes a task.",
                "/#settings", tag="test", endpoint=ep, force=True)
         return h._json(200, {"ok": True}) or True
     return h._json(404, {"error": "Not found."}) or True

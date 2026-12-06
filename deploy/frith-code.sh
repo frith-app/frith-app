@@ -30,16 +30,14 @@ QWEN_SERVER_TOKEN=$(head -n1 "$QWEN_HOME/server-token"); export QWEN_SERVER_TOKE
 if [[ -f $QWEN_HOME/github-token ]]; then
   GITHUB_PERSONAL_ACCESS_TOKEN=$(head -n1 "$QWEN_HOME/github-token"); export GITHUB_PERSONAL_ACCESS_TOKEN
 fi
-# systemd --user and launchd start with a minimal PATH; add user Node toolchains (nvm, fnm, volta,
-# mise, asdf, ~/.local/bin) so qwen's `#!/usr/bin/env node` finds Node 20+ instead of an old system node.
-extra_path=""
-for d in "$HOME/.local/share/fnm/aliases/default/bin" "$HOME/.volta/bin" "$HOME/.local/share/mise/shims" "$HOME/.asdf/shims" "$HOME/.local/bin"; do
-  [[ -d $d ]] && extra_path="${extra_path:+$extra_path:}$d"
-done
-if [[ -d $HOME/.nvm/versions/node ]]; then
-  nvm_bin=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n1 || true)
-  [[ -n $nvm_bin && -d $nvm_bin ]] && extra_path="$nvm_bin${extra_path:+:$extra_path}"
-fi
+# systemd --user and launchd start with a minimal PATH; add user Node toolchains (same order as
+# hostos.node_dirs(): nvm default/newest, fnm, volta, mise, asdf, ~/.local/bin) so qwen finds Node 20+.
+extra_path=$(python3 -I -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import hostos
+print(os.pathsep.join(hostos.node_dirs()))
+' "$here/.." 2>/dev/null || true)
 if [[ -n $extra_path ]]; then
   export PATH="$extra_path:$PATH"
 fi

@@ -173,5 +173,101 @@ class SystemdUnits(unittest.TestCase):
         self.assertGreater(found, 0)
 
 
+class NodeDirs(unittest.TestCase):
+    def test_nvm_default_alias_and_other_managers(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        for rel in (".nvm/versions/node/v18.20.0/bin", ".nvm/versions/node/v20.18.0/bin",
+                    ".nvm/versions/node/v22.12.0/bin", ".local/share/fnm/aliases/default/bin",
+                    ".volta/bin", ".local/share/mise/shims", ".asdf/shims", ".local/bin"):
+            os.makedirs(os.path.join(home, rel))
+        # Without default alias, newest nvm version wins (v22.12.0)
+        dirs = hostos.node_dirs(home)
+        self.assertEqual(dirs[0], os.path.join(home, ".nvm/versions/node/v22.12.0/bin"))
+        self.assertIn(os.path.join(home, ".local/share/fnm/aliases/default/bin"), dirs)
+        self.assertIn(os.path.join(home, ".volta/bin"), dirs)
+        self.assertIn(os.path.join(home, ".local/share/mise/shims"), dirs)
+        self.assertIn(os.path.join(home, ".asdf/shims"), dirs)
+        self.assertIn(os.path.join(home, ".local/bin"), dirs)
+        # With ~/.nvm/alias/default -> 20, v20.18.0 wins over v22.12.0
+        os.makedirs(os.path.join(home, ".nvm", "alias"))
+        with open(os.path.join(home, ".nvm", "alias", "default"), "w") as f:
+            f.write("20\n")
+        self.assertEqual(hostos.node_dirs(home)[0], os.path.join(home, ".nvm/versions/node/v20.18.0/bin"))
+
+    def test_acp_and_mcp_include_fnm_node_on_path(self):
+        import io
+        import code_acp
+        import mcp_client
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        fnm_bin = os.path.join(home, ".local", "share", "fnm", "aliases", "default", "bin")
+        os.makedirs(fnm_bin)
+        open(os.path.join(fnm_bin, "node"), "w").close()
+        os.chmod(os.path.join(fnm_bin, "node"), 0o755)
+        with mock.patch.object(hostos, "HOME", home):
+            acp_path = code_acp._path_for({"id": "qwen-acp"}, "/usr/bin/true")
+            self.assertIn(fnm_bin, acp_path.split(os.pathsep))
+            seen_env = {}
+
+            class FakeProc:
+                stdin = mock.Mock()
+                stdout = io.BytesIO(b"")
+                stderr = io.BytesIO(b"")
+
+            def fake_popen(argv, **kw):
+                seen_env.update(kw.get("env") or {})
+                return FakeProc()
+
+            with mock.patch.object(mcp_client.subprocess, "Popen", side_effect=fake_popen):
+                mcp_client.StdioTransport("npx", ["-y", "demo"])
+            self.assertIn(fnm_bin, seen_env["PATH"].split(os.pathsep))
+
+
+class ServerSafety(unittest.TestCase):
+    def test_listen_safety_refuses_open_admin(self):
+        import server
+        self.assertIsNone(server.check_listen_safety({"listen": "127.0.0.1"}, "local"))
+        self.assertIsNone(server.check_listen_safety({"listen": "::1"}, "local"))
+        self.assertIsNone(server.check_listen_safety({"listen": "localhost"}, "local"))
+        err = server.check_listen_safety({"listen": "0.0.0.0"}, "local")
+        self.assertIsNotNone(err)
+        self.assertIn("allow_open_admin", err)
+        self.assertIsNone(server.check_listen_safety({"listen": "0.0.0.0", "allow_open_admin": True}, "local"))
+        self.assertIsNone(server.check_listen_safety({"listen": "0.0.0.0"}, "cloudflare"))
+        self.assertIsNone(server.check_listen_safety({"listen": "0.0.0.0"}, "builtin"))
+
+    def test_missing_api_key_exits_cleanly_without_traceback(self):
+        import sys
+        cfg = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cfg, True)
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FRITH_", "QWEN4_"))}
+        env["FRITH_CONFIG_DIR"] = cfg
+        r = subprocess.run([sys.executable, os.path.join(repo, "server.py")],
+                           env=env, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Missing llama-server API key", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_open_listen_without_auth_exits_nonzero(self):
+        import json
+        import sys
+        cfg = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cfg, True)
+        with open(os.path.join(cfg, "api-key"), "w") as f:
+            f.write("test-key\n")
+        with open(os.path.join(cfg, "webui.json"), "w") as f:
+            json.dump({"listen": "0.0.0.0"}, f)
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FRITH_", "QWEN4_"))}
+        env["FRITH_CONFIG_DIR"] = cfg
+        r = subprocess.run([sys.executable, os.path.join(repo, "server.py")],
+                           env=env, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Refusing to listen", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

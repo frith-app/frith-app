@@ -59,6 +59,7 @@ DEFAULT_CFG = {
     "default_model": "wai-illustrious-17",    # new accounts start on this one (if installed)
     "models": {},                             # extra model entries / overrides of BUILTIN_MODELS fields
     "idle_free_minutes": 15,                  # free the models after this long with nothing to render
+    "warm": None,                             # preload on opening Image mode: True, False, or None (off on ComfyUI-only hosts)
     "min_free_gb_render": 2,                  # refuse renders below this much free disk
     "min_free_gb_download": 8,                # LoRA downloads must leave this much free disk
     "max_lora_gb": 2.5,
@@ -907,7 +908,7 @@ def normalize(p, base=None, owner=None):
     h = int(_num(get("height"), 512, 2048, m["defaults"]["height"], int)) // 64 * 64
     max_px = m.get("max_pixels", MAX_PIXELS)
     if w * h > max_px:
-        raise ImageError(f"{w}×{h} is too large for this Mac's memory; keep it at or under about "
+        raise ImageError(f"{w}×{h} is too large for available memory; keep it at or under about "
                          f"{max_px / 1e6:.1f} megapixels.")
     samplers, schedulers = sampler_options()
     samplers = m.get("samplers") or samplers
@@ -1377,7 +1378,8 @@ class Service:
             raise ImageError("The image engine isn't running. It restarts by itself; try again in a minute.")
         try:
             try:
-                r = comfy("POST", "/prompt", {"prompt": workflow(j.params, j.id), "client_id": cid}, timeout=20)
+                r = comfy("POST", "/prompt", {"prompt": workflow(j.params, j.id), "client_id": cid,
+                                              "extra_data": {"preview_method": "taesd"}}, timeout=20)
             except urllib.error.HTTPError as e:
                 raise ImageError(_rejected(e))
             j.prompt_id = r["prompt_id"]
@@ -1624,8 +1626,16 @@ class Service:
         """Load a model ahead of the first image (Image mode opened). Cheap if it's already loaded; skipped while
         anything is queued or rendering, so it never pushes out the model someone is waiting on."""
         self.last_activity = time.time()
+        warm_cfg = CFG.get("warm")
+        if warm_cfg is False:
+            return False
         mid = model_id if get_model(model_id) else default_model_id()
-        if mid and dt_ckpt(get_model(mid)):   # draw-things-cli loads per image; nothing to preload
+        m = get_model(mid)
+        if mid and dt_ckpt(m):   # draw-things-cli loads per image; nothing to preload
+            return False
+        # Without Draw Things (e.g. Linux), opening Image mode shouldn't immediately load a 9–13 GB ComfyUI
+        # model into the VRAM llama-server shares, unless the admin explicitly sets "warm": true.
+        if warm_cfg is None and not dt_cli() and (m or {}).get("engine", "comfy") == "comfy":
             return False
         with self.cond:
             busy = self.current is not None or any(j.status == "queued" for j in self.jobs)

@@ -13,8 +13,8 @@
   const ext = (href, label) => `<a href="${href}" target="_blank" rel="noopener">${label}${ico("ext")}</a>`;
 
   // ------------------------------------------------------------------ mock data
-  const LINUX_PATHS = [["Settings", "~/.config/hearth"], ["Chats and files", "~/.local/share/hearth"],
-    ["Models", "~/.local/share/hearth/models"], ["Logs", "journalctl --user -u hearth"]];
+  const LINUX_PATHS = [["Settings", "~/.config/frith"], ["Chats and files", "~/.local/share/frith-app/data"],
+    ["Models", "~/ComfyUI-Shared/models"], ["Logs", "journalctl --user -u frith-app"]];
   const LLAMA_NOTE = { ok: false, t: "No llama.cpp yet", d: "Setup downloads it" };
   const NO_NODE = { k: "node", t: "No Node.js", d: "Code mode needs Node.js 20 or newer", fixT: "Node.js 22.12", fixD: "Needed for Code mode" };
   const NO_DOCKER = { k: "docker", t: "No Docker", d: "Only needed to run SearXNG web search here", fixT: "Docker 27.3", fixD: "Setup can run SearXNG search in it" };
@@ -28,9 +28,9 @@
         { ok: true, t: "Tailscale", d: "Signed in to your tailnet" }, LLAMA_NOTE, { ok: false, t: "No Draw Things CLI", d: "Setup can install it for images" }, NO_DOCKER],
       has: { ollama: true, node: true, tailscale: true, xcode: true }, accel: "mac",
       llama: { build: "macOS arm64, Metal", mb: 34 }, torch: "PyTorch for Apple Silicon (MPS)",
-      svc: "launchd agent", svcPath: "~/Library/LaunchAgents/local.hearth.plist",
-      paths: [["Settings", "~/.config/hearth"], ["Chats and files", "~/Library/Application Support/Hearth"],
-        ["Models", "~/Library/Application Support/Hearth/models"], ["Logs", "~/Library/Logs/Hearth"]],
+      svc: "launchd agent", svcPath: "~/Library/LaunchAgents/local.frith.plist",
+      paths: [["Settings", "~/.config/frith"], ["Chats and files", "~/Library/Application Support/Frith"],
+        ["Models", "~/Library/Application Support/Frith/models"], ["Logs", "~/Library/Logs/Frith"]],
       ip: "192.168.1.23", defaults: { model: "qwen4-35b-a3b", ctx: 128, parallel: 2, images: ["wai", "flux2"], comfy: "install" },
     },
     rtx: {
@@ -42,7 +42,7 @@
         NO_NODE, LLAMA_NOTE],
       has: { comfy: true, docker: true }, accel: "cuda", flaky: true,
       llama: { build: "Linux x64, CUDA 12", mb: 612 }, torch: "PyTorch for CUDA 12.8",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/hearth.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.40", defaults: { model: "qwen4-35b-a3b", ctx: 64, parallel: 2, images: ["wai", "flux2"], comfy: "existing" },
     },
     amd: {
@@ -54,7 +54,7 @@
         { k: "rocm", t: "No ROCm", d: "Image generation on this GPU needs it", fixT: "ROCm 6.4", fixD: "Image generation can use the GPU" }, NO_DOCKER, LLAMA_NOTE],
       has: { node: true }, accel: "rocm",
       llama: { build: "Linux x64, Vulkan", mb: 41 }, torch: "PyTorch for ROCm 6.4",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/hearth.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.41", defaults: { model: "qwen4-35b-a3b", ctx: 64, parallel: 2, images: ["wai"], comfy: "install" },
     },
     cpu: {
@@ -65,7 +65,7 @@
       found: [{ ok: false, t: "No GPU for models", d: "Models run on the processor" }, NO_NODE, NO_DOCKER, LLAMA_NOTE],
       has: {}, accel: "cpu",
       llama: { build: "Linux x64, CPU", mb: 28 }, torch: "PyTorch for CPU",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/hearth.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.52", defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
     },
   };
@@ -98,7 +98,7 @@
       links: [["https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/", "Create a tunnel"],
         ["https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/", "Add an Access application"]] },
     drawthings: { title: "Installing draw-things-cli by hand", steps: { mac: [
-      ["Download the release build (v26.1128 or newer: older builds don't know Krea 2) into ~/.local/bin:",
+      ["Download the release build (v26.1128 or newer: older builds don't support Krea 2) into ~/.local/bin:",
         "mkdir -p ~/.local/bin && curl -fL -o ~/.local/bin/draw-things-cli https://github.com/drawthingsai/draw-things-community/releases/download/v26.1128.0/draw-things-cli"],
       ["Make it runnable, then check it starts:", "chmod +x ~/.local/bin/draw-things-cli && ~/.local/bin/draw-things-cli --version"],
       ["Homebrew has it too (brew tap drawthingsai/draw-things), but its build can lag behind the releases page."]] },
@@ -144,10 +144,12 @@
       desc: "Photos, illustration and lettering. Prompted in plain sentences.",
       v: { mac: { engine: "drawthings", label: "Draw Things, 6-bit", dl: 15.8, peak: 10 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 },
         rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 } }, none: "Too slow without a GPU." },
-    { id: "krea2", name: "Krea 2 Turbo", base: "Krea 2", gated: true, page: "https://huggingface.co/krea/Krea-2-Turbo",
+    { id: "krea2", name: "Krea 2 Turbo", base: "Krea 2", gated: true, page: "https://huggingface.co/Comfy-Org/Krea-2",
       license: "Krea 2 Community License", terms: "It makes whoever runs it responsible for filtering content.",
       desc: "Photoreal people and scenes. Prompted in plain sentences.",
-      v: { mac: { engine: "drawthings", label: "Draw Things, 4-bit", dl: 12.4, peak: 2 } }, none: "Runs on Apple Silicon only, for now." },
+      v: { mac: { engine: "drawthings", label: "Draw Things, 4-bit", dl: 12.4, peak: 2 },
+        cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 17.4, peak: 16 },
+        rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 17.4, peak: 16 } }, none: "Too slow without a GPU." },
   ];
   const STEPS = [
     { id: "machine", title: "This computer" }, { id: "access", title: "Who can use it" }, { id: "chat", title: "Chat model" },
@@ -276,7 +278,7 @@
       a.push({ id: "model", what: `Download ${m.name}, ${S.quant}`, detail: `From ${m.repo} on Hugging Face`, gb: p.file });
       if (S.vision && m.vision) a.push({ id: "mmproj", what: "Download the image reader", detail: "mmproj-F16.gguf, lets the model see attachments", gb: 0.9 });
       if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: 0.35 });
-      a.push({ id: "key", what: "Make a key for the model server", detail: "Stays on this computer" });
+      a.push({ id: "key", what: "Generate a key for the model server", detail: "Stays on this computer" });
     } else if (S.backend === "ollama") {
       a.push({ id: "ollama", what: "Connect to Ollama", detail: `Model ${S.ollamaTag} on port 11434` });
     } else {
@@ -304,9 +306,9 @@
     if (S.access === "lan") a.push({ id: "acct", what: `Create the account “${S.user || "admin"}”`, detail: "Password stored as a scrypt hash" });
     if (S.access === "cloudflare") a.push({ id: "cf", what: "Save the Cloudflare Access settings", detail: S.cfDomain });
     if (S.access === "tailscale") a.push({ id: "ts", what: "Turn on tailscale serve", detail: `HTTPS at https://${M().host}.your-tailnet.ts.net` });
-    a.push({ id: "save", what: "Save your choices", detail: "~/.config/hearth/stack.json" });
+    a.push({ id: "save", what: "Save your choices", detail: "~/.config/frith/stack.json" });
     if (S.autostart) a.push({ id: "svc", what: `Add a ${mc.svc}`, detail: `${mc.svcPath}, so Frith starts with the computer` });
-    a.push({ id: "start", what: "Start everything and check it answers", detail: "Loads the model once to measure its real memory use" });
+    a.push({ id: "start", what: "Start all services and verify they respond", detail: "Loads the model once to measure its real memory use" });
     return a;
   }
   const downloadGb = () => actions().reduce((s, x) => s + (x.gb || 0), 0);
@@ -352,12 +354,12 @@
       const mc = M();
       const warn = mc.accel === "rocm" && !hasRocm()
         ? `<div class="notice">${ico("alert")}<div><p><b>ROCm isn't installed.</b> Chat doesn't need it: llama.cpp runs on Vulkan. Image generation through ComfyUI does.</p>
-            <p class="muted">Setup never installs drivers or runs sudo, so this one is yours to do. You can also skip it and turn images off.</p>
+            <p class="muted">Setup never installs drivers or runs sudo, so you'll need to install this yourself. You can also skip it and turn images off.</p>
             ${howto("rocm", { open: true, after: `<p>${recheck("rocm")}</p>` })}</div></div>`
         : mc.accel === "rocm" ? `<div class="notice ok">${ico("found")}<div><p><b>ROCm 6.4 found.</b> Image generation can use the GPU.</p></div></div>`
           : mc.accel === "cpu" ? `<div class="notice">${ico("alert")}<div><p><b>No GPU found.</b> Small models still answer at a few words a second.
             Images are off by default here, because one picture would take many minutes.</p></div></div>` : "";
-      return head("Let's set up", "Here's what setup found. Nothing has been installed or changed yet.", "this computer") + warn + `
+      return head("This computer", "Here's what setup detected. Nothing has been installed or changed yet.") + warn + `
         <section class="group"><h3 class="group-title">Hardware</h3><dl class="facts">${mc.facts.map(([k, v]) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl></section>
         <section class="group"><h3 class="group-title">Already here</h3><ul class="found">${mc.found.map((f) => {
           const fixed = f.k && has(f.k), isOk = f.ok || fixed;
@@ -378,7 +380,7 @@
       const cfMore = `<div class="field-row">${field("cfDomain", "Team domain", { value: S.cfDomain, ph: "yourteam.cloudflareaccess.com" })}</div>
         <div class="field-row">${field("cfAud", "Application audience (AUD) tag", { value: S.cfAud, ph: "64 hex characters" })}
         <button type="button" class="btn-quiet" data-act="cftest">Test</button></div>
-        ${S.cfTested ? ok("Cloudflare answered and the tag matches") : ""}${howto("cloudflare")}`;
+        ${S.cfTested ? ok("Cloudflare responded and the tag matches") : ""}${howto("cloudflare")}`;
       const tsMore = has("tailscale")
         ? `<p class="field-hint">Setup turns on <code>tailscale serve</code>, so people open <code>https://${mc.host}.your-tailnet.ts.net</code>, with https.</p>`
         : `<p class="why">${ico("alert")}<span>Tailscale isn't installed on this computer.</span></p>${howto("tailscale", { open: true, after: `<p>${recheck("tailscale")}</p>` })}`;
@@ -400,7 +402,7 @@
           checked: S.backend === "server",
           more: S.backend === "server" ? `<div class="field-row">${field("serverUrl", "Address", { value: S.serverUrl, ph: "http://127.0.0.1:8080" })}${field("serverKey", "API key, if it needs one", { type: "password", value: S.serverKey })}
             <button type="button" class="btn-quiet" data-act="servertest">Test</button></div>
-            ${S.serverTested ? ok("Answered with 1 model: qwen4-35b-a3b") : ""}` : "" })}
+            ${S.serverTested ? ok("Responded with 1 model: qwen4-35b-a3b") : ""}` : "" })}
       </div></fieldset>`;
       const lead = "The model that answers in chats, writes image prompts and drives Code mode.";
       if (S.backend === "ollama") {
@@ -493,7 +495,7 @@
           ${choice("dt", "path", "Use a copy I installed", "Homebrew's, or one you downloaded yourself.", {
             checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
               <button type="button" class="btn-quiet" data-act="dtpath">Check</button></div>
-              ${S.dtPathTested ? ok("draw-things-cli 26.1128.0, knows FLUX.2 klein and Krea 2") : ""}${howto("drawthings")}` : "" })}
+              ${S.dtPathTested ? ok("draw-things-cli 26.1128.0, supports FLUX.2 klein and Krea 2") : ""}${howto("drawthings")}` : "" })}
           </div>
           <div class="panel">${sw("dtLoras", "Convert LoRAs for Draw Things", "LoRAs you add from Civitai are converted to Draw Things' format as they arrive, so LoRA pictures render here too. Setup builds Draw Things' LoRA converter from its source with Xcode's Swift, which takes about 10 minutes.", {
             disabled: !mc.has.xcode, why: mc.has.xcode ? "" : "Needs Xcode. Without it, LoRA pictures need ComfyUI (WAI-Illustrious) or the MLX engine (FLUX.2 klein, Krea 2)." })}</div>
@@ -523,9 +525,9 @@
            ${howto("docker", { after: `<p>${recheck("docker")}</p>` })}${howto("searxng")}`;
       return head("Extras", "Optional parts. Each one can be turned on later.") + `
         <section class="group"><div class="panel">
-          ${sw("code", "Code mode", "Lets the model work in folders you pick: file edits go ahead, commands wait for your OK.", { disabled: !has("node"), why: has("node") ? "" : "Needs Node.js 20 or newer.", more: codeMore })}
+          ${sw("code", "Code mode", "Lets the model work in folders you pick: file edits go ahead, and commands wait for your approval.", { disabled: !has("node"), why: has("node") ? "" : "Needs Node.js 20 or newer.", more: codeMore })}
           ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI API.")}
-          ${sw("autostart", "Start with the computer", `Adds one ${mc.svc} that starts everything else. Without it, run <code>hearthctl start</code> yourself.`)}
+          ${sw("autostart", "Start with the computer", `Adds one ${mc.svc} that starts everything else. Without it, run <code>frithctl start</code> yourself.`)}
         </div></section>
         <fieldset class="group"><legend class="group-title">Web search</legend>
           ${searxRec ? `<p class="group-hint">You turned on the Unfiltered adapter, so SearXNG is recommended: it asks many engines at once and filters nothing itself, so results aren't limited by one provider's filtering.</p>` : ""}
@@ -550,7 +552,7 @@
       let extras = [S.code && "Code mode", S.api && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
-      return head("Review", "Check the plan. Nothing changes on this computer until you press Install.", "and install") + `
+      return head("Review", "Check the plan. Nothing changes on this computer until you click Install.") + `
         <section class="group"><dl class="summary">
           ${row("Who can use it", accessText, 1)}${row("Chat model", chatText, 2)}${row("Images", imgText, 3)}${row("Extras", extras || "None", 4)}
         </dl></section>
@@ -593,8 +595,8 @@
     const I = S.install;
     const all = I.items.every((x) => x.state === "done"), failed = I.items.some((x) => x.state === "fail");
     const P = installProgress();
-    return head(all ? "Installed" : failed ? "Paused" : "Installing", all ? "Everything is in place and answering."
-      : failed ? "One step didn't finish. What's done stays done; retry the step to carry on."
+    return head(all ? "Installed" : failed ? "Paused" : "Installing", all ? "Everything is installed and running."
+      : failed ? "One step failed. Completed steps are kept; retry the failed step to continue."
         : "You can leave this page open, or close it: setup keeps going and picks up here when you come back.") + `
       <div class="progress${failed ? " failed" : all ? " complete" : ""}">
         <div class="progress-head"><span class="num" id="progSteps">${P.steps}</span><span class="num" id="progGb">${P.gb}</span></div>
@@ -785,7 +787,7 @@
     if (id === "images" && S.wantImages) {
       if (!selectedImages().length) return "Pick at least one image model, or choose Not now.";
       const need = selectedImages().filter((im) => im.license && !S.licenses.has(im.id));
-      if (need.length) return `Accept the license for ${need.map((im) => im.name).join(" and ")}, or untick it.`;
+      if (need.length) return `Accept the license for ${need.map((im) => im.name).join(" and ")}, or uncheck it.`;
       if (selectedImages().some(needsHf) && S.hfToken.length < 8) return "Paste a Hugging Face token for the gated models.";
       if (usesComfy() && !S.comfy) return "Choose where ComfyUI runs.";
       if (usesComfy() && S.comfy === "folder" && !S.comfyDirTested) return "Enter your ComfyUI folder and press Check.";

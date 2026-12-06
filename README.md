@@ -18,7 +18,7 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-> **frith** /frɪθ/ *noun · Old English*: peace, protection, sanctuary; a sheltered place of your own.
+> **frith** /frɪθ/ *noun · Old English*: peace, protection, sanctuary.
 
 **Frith** is a self-hosted AI workspace for a local model served by
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. It gives you chat, image generation and a
@@ -38,9 +38,9 @@ HTML, CSS and JavaScript in `static/`.
 
 - **Private by default.** The model, your chats and your files stay on your machine. All services listen on
   `127.0.0.1`, and the way in from outside is a Cloudflare Tunnel behind Cloudflare Access.
-- **Replies that survive.** Generation runs as a server-side job, so a reply keeps going when the tab closes
+- **Resumable replies.** Generation runs as a server-side job, so a reply keeps going when the tab closes
   or the phone sleeps, and every device picks the stream up where it left off.
-- **One app, three modes.** Chat, Image and Code share accounts, notifications and a single visual language.
+- **Chat, Image, and Code in one app.** All three modes share accounts, notifications, and one consistent interface.
 - **Bring your own tools.** Add remote MCP servers, skills and Claude plugins per account, with OAuth sign-in
   and per-tool approval.
 - **Built for a small group.** Each Access email is its own account with its own chats, profiles, memories,
@@ -61,15 +61,15 @@ HTML, CSS and JavaScript in `static/`.
 - Chats, settings and files are stored per account on the server, so they show up on every device. Edits
   carry a revision number, so one device can't silently overwrite another's changes.
 - Installs as a PWA.
-- Sidebar rows and the Chat / Image / Code tabs show what's working, what needs your OK and what finished
+- Sidebar rows and the Chat / Image / Code tabs show what's working, what needs approval, and what finished
   since you last looked, on every device.
-- Push notifications (per device, turned on in Settings) when a Code session needs your OK or a reply,
-  Code task or batch of images finishes, unless you're using the app at that moment. On iPhone and
+- Push notifications (per device, turned on in Settings) when a Code session needs approval or a reply,
+  Code task, or batch of images finishes, unless you're using the app at that moment. On iPhone and
   iPad they need the app added to the Home Screen (iOS 16.4+); Android and desktop browsers work in a tab.
 
-### Connectors: apps, skills and plugins
-- A Connectors window (the plug button by the message box, `/connectors`, or Settings) to add and remove
-  remote MCP servers, skills and Claude plugins. Each account picks its own; nobody else sees them.
+### Connectors: apps, skills, and plugins
+- A Connectors dialog (the Connectors button in the sidebar footer, `/connectors`, or Settings) to add and remove
+  remote MCP servers, skills, and Claude plugins. Each account picks its own; nobody else sees them.
 - Directories: a list of popular remote MCP servers, search of the official
   [MCP Registry](https://registry.modelcontextprotocol.io), skills from [skills.sh](https://skills.sh) and
   `anthropics/skills`, and the Claude plugin marketplaces (`anthropics/claude-plugins-official`). Any GitHub
@@ -97,7 +97,7 @@ HTML, CSS and JavaScript in `static/`.
   for FLUX.2 klein and Krea 2. Both are optional on macOS; on Linux, ComfyUI is the engine.
 - Search and install Civitai LoRAs from the UI or from chat. Downloads are hash-checked and limited to
   safetensors files.
-- After a quiet spell the image models are unloaded, giving the memory back to the LLM.
+- When idle, the image models are unloaded to return memory to the LLM.
 
 ### Code *(optional)*
 - A web front end for [Qwen Code](https://github.com/QwenLM/qwen-code)'s daemon (`qwen serve`).
@@ -143,7 +143,7 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
 ## Quick start
 
-This gets chat running on one machine. Image, Code and the model API are add-ons you can turn on later.
+On Linux, follow [docs/linux.md](docs/linux.md). This gets chat running on one machine; Image, Code and the model API are add-ons you can turn on later.
 
 1. **Start llama-server** with an API key file and the model alias the UI expects:
 
@@ -164,7 +164,7 @@ This gets chat running on one machine. Image, Code and the model API are add-ons
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/TigerFeng37/chat.feng.works.git ~/.local/share/frith-app
+   git clone https://github.com/TigerFeng37/frith-app.git ~/.local/share/frith-app
    ```
 
    ```bash
@@ -213,9 +213,8 @@ gallery folder) and reinstall the services under the new names.
   "port": 8090,
   "upstream": "http://127.0.0.1:8080",
 
-  "require_access": true,
-  "cf_team_domain": "yourteam.cloudflareaccess.com",
-  "cf_aud": "<Access application AUD tag>",
+  "auth_mode": "builtin",
+  "public_url": "https://chat.example.com",
 
   "admins": ["you@example.com"],
   "code_users": ["you@example.com"],
@@ -229,7 +228,9 @@ gallery folder) and reinstall the services under the new names.
 
 | Key | Meaning |
 |---|---|
-| `require_access`, `cf_team_domain`, `cf_aud` | Verify the `Cf-Access-Jwt-Assertion` header on every request. This is defence in depth behind your Access policy. Each Access email becomes an account with its own data. |
+| `auth_mode` | `"builtin"` (built-in email/password + GitHub/Discord SSO), `"cloudflare"` (Cloudflare Access JWT backup), or `"local"` (no auth, `127.0.0.1` only). If omitted, existing `require_access` / `cf_*` configs keep using Cloudflare Access. |
+| `trusted_proxies` | List of proxy peer IPs (default `["127.0.0.1", "::1"]`) whose `Cf-Connecting-Ip` / `X-Forwarded-For` headers are trusted for rate limiting and telemetry. |
+| `require_access`, `cf_team_domain`, `cf_aud` | Cloudflare Access mode: verify the `Cf-Access-Jwt-Assertion` header on every request. Each Access email becomes an account with its own data. |
 | `admins` | Emails that can open `/admin`. Without Access, the `local` account is admin. |
 | `code_users` | Emails that get Code mode. |
 | `api_public_url` | Public address of the model API, shown in Settings. |
@@ -239,7 +240,19 @@ gallery folder) and reinstall the services under the new names.
 | `model_id`, `model_name` | The model's name on llama-server (`--alias`) and the name the page shows. |
 | `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `codemode.py`. |
 | `connectors_stdio_users`, `connectors_local_users` | `"*"` or a list of emails, besides admins, that may add MCP servers that run on this machine, or that live at private-network addresses. |
-| `public_url` | This app's public address, used as the OAuth redirect for connector sign-ins. Without it, the address comes from the request (`Host` and Cloudflare's scheme header). |
+| `public_url` | This app's public address, used as the OAuth redirect for SSO and connector sign-ins. Without it, the address comes from the request (`Host` and proxy scheme headers). |
+
+### Built-in authentication & SSO
+
+Set `"auth_mode": "builtin"` in `webui.json` to use Frith's built-in sign-in instead of a Cloudflare Access redirect (a Cloudflare Tunnel can still route HTTPS traffic to `127.0.0.1:8090` with no Access policy in front).
+
+1. **Initial admin setup:** Start `server.py` and open `/auth/setup` to create the first admin account and pick **Whitelist** (invite / pre-approved emails only) or **Open access**. Direct localhost requests can run setup immediately; remote requests require the one-time token printed to stdout and saved in `~/.config/frith/setup-token`. Reusing your existing email keeps all existing chats, memories, gallery items, and API keys.
+2. **GitHub & Discord SSO:** Open `/admin#users` → **Access & SSO** to enable GitHub and/or Discord sign-in (neither requires app review):
+   - **GitHub:** Create an OAuth App at <https://github.com/settings/developers> using the callback URL shown in `/admin#users` (`<public_url>/auth/sso/github/callback`), then paste the Client ID and Client Secret.
+   - **Discord:** Create an application at <https://discord.com/developers/applications>, add `<public_url>/auth/sso/discord/callback` under **OAuth2 → Redirects**, then paste the Client ID and Client Secret.
+   Users can sign in with a password, with SSO, or link both in **Settings → Account**.
+3. **Managing users:** Use `/admin#users` (or `venv/bin/python auth.py create-admin|invite|reset-password|list-users`) to manage roles, whitelisted emails, one-time invite and password reset links, and active sessions.
+4. **Cloudflare Access backup:** Keep `"auth_mode": "cloudflare"` (or `"require_access": true` with `cf_team_domain` and `cf_aud`) if you prefer delegating authentication to Cloudflare Zero Trust.
 
 ## Optional components
 
@@ -334,8 +347,8 @@ listed without LoRAs.
   Point Qwen Code's own settings at the model API.
 - The web UI reads the daemon token from `~/.config/qwen-code/server-token` and the project list from
   `projects.json` in the same folder.
-- It restarts the daemon with `launchctl kickstart` on the service named in `code_service`
-  (default `local.frith.code`). Set `code_service` to `null` to turn that off.
+- It restarts the daemon with `launchctl kickstart` on macOS (`local.frith.code`) or `systemctl --user restart`
+  on Linux (`frith-code`) using the service named in `code_service`. Set `code_service` to `null` to turn that off.
 
 ### Model API proxy
 Copy the example config from the docstring at the top of `api_proxy.py` into
@@ -394,7 +407,7 @@ Restart it after changes:
 launchctl kickstart -k gui/$(id -u)/local.frith.app
 ```
 
-## Making it yours
+## Customization
 
 Frith was tuned for one setup. These are the places to change for yours:
 
@@ -467,7 +480,7 @@ codemode.py      Code mode routes;  code_bridge.py  daemon bridge;  code_policy.
 hostos.py        what differs between macOS and Linux (config dir, caches, service restarts)
 api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
 telemetry.py     usage and activity recording;  admin.py  dashboard routes
-notify.py        activity marks (running / needs your OK / finished) and Web Push
+notify.py        activity marks (running / needs approval / finished) and Web Push
 deploy/          systemd user units and the Qwen Code launcher for Linux
 static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 tests/           unittest suite
@@ -491,7 +504,7 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 
 Frith is meant to sit behind Cloudflare Access, which also supplies its accounts. Without it, anyone who
 can reach the port is the admin. If you find a vulnerability, please report it privately through
-[GitHub's security advisories](https://github.com/TigerFeng37/chat.feng.works/security/advisories/new)
+[GitHub's security advisories](https://github.com/TigerFeng37/frith-app/security/advisories/new)
 rather than in a public issue.
 
 ## License
@@ -502,7 +515,7 @@ rather than in a public issue.
 
 ## Acknowledgements
 
-Frith stands on [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
+Frith is built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
 [Qwen Code](https://github.com/QwenLM/qwen-code), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),
 [Draw Things](https://drawthings.ai), [MLX](https://github.com/ml-explore/mlx) and
 [mflux](https://github.com/filipstrand/mflux), and is set in Inter (Rasmus Andersson, OFL) and Uncut Sans

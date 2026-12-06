@@ -30,7 +30,7 @@ What the sandbox allows (Plan)
   network "model" (default): only the loopback port(s) of Frith's model proxy; "all": anything;
           "off": nothing, not even the model (only for agents that don't need it)
 
-Admin settings (webui.json, see MAINTENANCE.md):
+Admin settings (webui.json, see docs/linux.md §7 and this docstring):
   "code_sandbox": {"mode": "on",            off | on (sandbox when this computer can) | required
                    "network": "model",      off | model | all, or {"tier": ..., "domains": [...],
                                             "proxy": "http://127.0.0.1:PORT"} (domains and proxy are
@@ -105,19 +105,29 @@ def _works(argv):
         return False
 
 
-@functools.lru_cache(maxsize=1)
+_BACKEND = None
+
+
 def backend():
-    """"seatbelt", "bwrap" or None: what this computer can sandbox agents with (checked by running it)."""
-    if sys.platform == "darwin":
+    """"seatbelt", "bwrap" or None: what this computer can sandbox agents with (checked by running it).
+    A working backend is cached; None is re-probed so installing bwrap or its AppArmor profile works live."""
+    global _BACKEND
+    if _BACKEND:
+        return _BACKEND
+    try:
+        import hostos
+        is_mac, is_linux = hostos.IS_MAC, hostos.IS_LINUX
+    except ImportError:
+        is_mac, is_linux = sys.platform == "darwin", sys.platform.startswith("linux")
+    if is_mac:
         if os.access(SANDBOX_EXEC, os.X_OK) and _works([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]):
-            return "seatbelt"
-        return None
-    if sys.platform.startswith("linux"):
+            _BACKEND = "seatbelt"
+    elif is_linux:
         bw = shutil.which("bwrap")
         if bw and _works([bw, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-all",
                           "--die-with-parent", "true"]):
-            return "bwrap"
-    return None
+            _BACKEND = "bwrap"
+    return _BACKEND
 
 
 def describe(cfg_settings, have=False):
@@ -131,12 +141,12 @@ def describe(cfg_settings, have=False):
                "all": "It can use the internet."}[s["network"]]
         detail = f"The agent can only change files in this project and can't read your other files. {net}"
     elif s["mode"] == "off":
-        detail = "An admin turned the sandbox off: the agent runs with this computer's full access, held only by approvals."
+        detail = "An admin turned the sandbox off: the agent runs with this computer's full access, restricted only by approvals."
     elif s["mode"] == "required":
         detail = "An admin requires a sandbox and this computer has none, so this agent can't start."
     else:
         detail = ("This computer has no sandbox (macOS sandbox-exec, or bubblewrap on Linux), so the agent "
-                  "runs with full access, held only by approvals.")
+                  "runs with full access, restricted only by approvals.")
     return {"on": on, "backend": have, "mode": s["mode"], "network": s["network"],
             "label": "Protected: can only change files in this project" if on else "Not protected",
             "detail": detail}
@@ -237,7 +247,11 @@ def plan(project, tmp, agent_dir, s, *, home=None, exe=None, path_dirs=(), prote
     for d in path_dirs or ():
         if d and _inside(_real(d), home):
             r = _real(d)
-            reads.append(os.path.dirname(r) if os.path.basename(r) == "bin" else r)
+            parent = os.path.dirname(r)
+            if os.path.basename(r) == "bin" and parent not in (home, os.path.join(home, ".local")):
+                reads.append(parent)
+            else:
+                reads.append(r)
     reads += [p for p in _clean(s.get("read")) if os.path.exists(p)]
     writes = [p for p in _clean(s.get("write")) if os.path.exists(p)]
     deny = [os.path.join(home, x) for x in SENSITIVE] + list(SENSITIVE_ABS) + _clean(protect)
@@ -566,13 +580,29 @@ def push_access(owner, project):
 
 # ---------------------------------------------------------------- reading failures
 _FS = re.compile(r"operation not permitted|\bEPERM\b|read-only file system|\bEROFS\b|sandbox", re.I)
+_FS_HIDDEN = re.compile(r"no such file or directory|\bENOENT\b|permission denied|\bEACCES\b", re.I)
+_PATH_TOKEN = re.compile(r"(?:^|[\s:'\"(=])((?:/|~/)[^\s:'\",;)}\]]+)")
 _NET = re.compile(r"could not resolve host|getaddrinfo|ENOTFOUND|EAI_AGAIN|name or service not known|"
                   r"nodename nor servname|temporary failure in name resolution|network is unreachable|"
                   r"connect EPERM|connection refused.*(?:443|80)\b|unable to access 'https?://", re.I)
 _PUSH = re.compile(r"\bgit\b[^\n|;&]*\b(?:push|fetch|pull|clone|ls-remote)\b")
 
 
-def classify(text, command=None, network="model"):
+def _mentions_outside_plan(text, command, p):
+    """True when text or command names a path that bwrap's tmpfs/denials hide from the session."""
+    allowed = [p.project, p.tmp, p.agent_dir] + list(p.write) + list(p.read)
+    for src in (text, command):
+        for m in _PATH_TOKEN.finditer(str(src or "")):
+            raw = m.group(1)
+            cand = os.path.normpath(os.path.join(p.home, raw[2:])) if raw.startswith("~/") else os.path.normpath(raw)
+            if any(_inside(cand, d) for d in p.deny):
+                return True
+            if _inside(cand, p.home) and not any(_inside(cand, a) for a in allowed):
+                return True
+    return False
+
+
+def classify(text, command=None, network="model", plan=None):
     """A plain reason when a tool's output looks like the sandbox stopped it, else None."""
     text = str(text or "")
     if network != "all" and (_NET.search(text) or (command and _PUSH.search(command) and _FS.search(text))):
@@ -581,6 +611,8 @@ def classify(text, command=None, network="model"):
                     "Commit here, then push from your own computer, or ask an admin about network access.")
         return "Blocked: this session can't reach the internet (only the model)."
     if _FS.search(text):
+        return "Blocked: outside this project"
+    if plan is not None and _FS_HIDDEN.search(text) and _mentions_outside_plan(text, command, plan):
         return "Blocked: outside this project"
     return None
 

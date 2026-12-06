@@ -1,0 +1,1799 @@
+#!/usr/bin/env python3
+"""Built-in authentication and SSO (GitHub, Discord) for Frith.
+
+Supports three auth modes configured in ~/.config/frith/webui.json:
+  "local"      single unauthenticated "local" admin (127.0.0.1 only)
+  "cloudflare" Cloudflare Access JWT verification (backup / existing deployments)
+  "builtin"    first-party sessions with email+password (scrypt) and GitHub/Discord SSO
+
+Data lives in data/auth.db (SQLite WAL, 0600), keeping lowercased email as the canonical
+owner_key so existing chats, files, memories, galleries, connectors and API keys carry over
+without migration.
+
+CLI:
+  venv/bin/python auth.py create-admin EMAIL [--name NAME] [--password PASS]
+  venv/bin/python auth.py invite [--email EMAIL] [--admin] [--code] [--api] [--days 7]
+  venv/bin/python auth.py reset-password EMAIL
+  venv/bin/python auth.py list-users
+"""
+import argparse
+import base64
+import collections
+import getpass
+import hashlib
+import hmac
+import http.cookies
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import hostos
+import tools
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MIN_PASSWORD_LEN = 10
+MAX_PASSWORD_LEN = 256
+SCRYPT_N = 1 << 15
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+SESSION_COOKIE_HTTPS = "__Host-frith_session"
+SESSION_COOKIE_HTTP = "frith_session"
+OAUTH_STATE_COOKIE = "frith_oauth_state"
+OAUTH_TTL_S = 600
+TOUCH_INTERVAL_S = 60
+SLIDE_INTERVAL_S = 86400
+DEFAULT_SESSION_DAYS = 30
+UA = "Frith-Auth/1.0 (https://github.com/TigerFeng37/chat.feng.works)"
+
+_SCRYPT_SEM = threading.BoundedSemaphore(4)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS auth_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    can_code INTEGER NOT NULL DEFAULT 0,
+    can_api INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS identities (
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider_email TEXT,
+    provider_username TEXT,
+    linked_at REAL NOT NULL,
+    PRIMARY KEY (provider, subject)
+);
+CREATE INDEX IF NOT EXISTS identities_user ON identities(user_id);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    id TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    created REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    ip TEXT,
+    country TEXT,
+    ua TEXT,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, revoked, expires_at);
+CREATE TABLE IF NOT EXISTS invites (
+    token_hash TEXT PRIMARY KEY,
+    id TEXT UNIQUE NOT NULL,
+    purpose TEXT NOT NULL,
+    email TEXT,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    can_code INTEGER NOT NULL DEFAULT 0,
+    can_api INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT,
+    created REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    used_at REAL,
+    used_by TEXT
+);
+CREATE TABLE IF NOT EXISTS whitelist (
+    email TEXT PRIMARY KEY,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    can_code INTEGER NOT NULL DEFAULT 0,
+    can_api INTEGER NOT NULL DEFAULT 0,
+    added_by TEXT,
+    created REAL NOT NULL
+);
+"""
+
+
+# ---------------------------------------------------------------- helpers
+def auth_mode(cfg):
+    """Effective authentication mode: 'local', 'cloudflare', or 'builtin'."""
+    explicit = (cfg.get("auth_mode") or "").strip().lower()
+    if explicit:
+        if explicit not in ("local", "cloudflare", "builtin"):
+            raise ValueError(f"Unknown auth_mode {explicit!r}; expected 'local', 'cloudflare', or 'builtin'.")
+        return explicit
+    if cfg.get("require_access") or (cfg.get("cf_team_domain") and cfg.get("cf_aud")):
+        return "cloudflare"
+    return "local"
+
+
+def is_restricted(cfg):
+    """True when requests require authentication (builtin or cloudflare)."""
+    return auth_mode(cfg) != "local"
+
+
+def normalize_email(raw):
+    email = str(raw or "").strip().lower()
+    if not email or len(email) > 254 or not EMAIL_RE.match(email):
+        return None
+    return email
+
+
+def _token_hash(raw):
+    return hashlib.sha256(str(raw).encode()).hexdigest()
+
+
+def _b64e(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def _b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def hash_password(password, *, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P):
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LEN:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+    if len(password) > MAX_PASSWORD_LEN:
+        raise ValueError(f"Password must be at most {MAX_PASSWORD_LEN} characters.")
+    salt = secrets.token_bytes(16)
+    with _SCRYPT_SEM:
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=SCRYPT_MAXMEM, dklen=32)
+    return f"scrypt${n}${r}${p}${_b64e(salt)}${_b64e(dk)}"
+
+
+# Precomputed once so failed logins for unknown emails still pay scrypt cost.
+_DUMMY_HASH = hash_password("dummy-password-for-timing-equalization")
+
+
+def verify_password(password, encoded):
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD_LEN:
+        return False
+    target = encoded if isinstance(encoded, str) and encoded.startswith("scrypt$") else _DUMMY_HASH
+    try:
+        scheme, ns, rs, ps, salt_s, dk_s = target.split("$")
+        if scheme != "scrypt":
+            return False
+        n, r, p = int(ns), int(rs), int(ps)
+        salt, expected = _b64d(salt_s), _b64d(dk_s)
+    except (ValueError, TypeError):
+        return False
+    with _SCRYPT_SEM:
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p,
+                                maxmem=max(SCRYPT_MAXMEM, 128 * n * r * 2), dklen=len(expected))
+    ok = hmac.compare_digest(actual, expected)
+    return ok and (target is encoded)
+
+
+def safe_next(raw, fallback="/"):
+    """Only accept local relative paths (never //evil.com or external URLs)."""
+    s = str(raw or "").strip()
+    if not s or not s.startswith("/") or s.startswith("//") or s.startswith("/\\"):
+        return fallback
+    if any(ord(c) < 32 for c in s):
+        return fallback
+    return s
+
+
+def parse_cookies(header):
+    """Parse a Cookie header tolerantly (a single odd cookie shouldn't break all others)."""
+    out = {}
+    if not header:
+        return out
+    try:
+        jar = http.cookies.SimpleCookie()
+        jar.load(header)
+        for k, m in jar.items():
+            out[k] = m.value
+        return out
+    except http.cookies.CookieError:
+        for part in header.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+
+def is_https(h, cfg):
+    pub = str(cfg.get("public_url") or "").strip().lower()
+    if pub.startswith("https://"):
+        return True
+    proto = (h.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if proto == "https":
+        return True
+    visitor = h.headers.get("Cf-Visitor") or ""
+    if '"https"' in visitor.lower():
+        return True
+    return False
+
+
+def origin_of(h, cfg):
+    if cfg.get("public_url"):
+        return str(cfg["public_url"]).rstrip("/")
+    host = (h.headers.get("X-Forwarded-Host") or h.headers.get("Host") or "").split(",")[0].strip()
+    if not host:
+        host = f"{cfg.get('listen', '127.0.0.1')}:{cfg.get('port', 8090)}"
+    scheme = "https" if is_https(h, cfg) else "http"
+    return f"{scheme}://{host}"
+
+
+def is_local_direct(h):
+    """True only when connected directly from loopback without proxy forwarding headers."""
+    addr = (getattr(h, "client_address", None) or ("",))[0]
+    if addr not in ("127.0.0.1", "::1"):
+        return False
+    for hdr in ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded"):
+        if h.headers.get(hdr):
+            return False
+    return True
+
+
+def session_cookie_name(secure):
+    return SESSION_COOKIE_HTTPS if secure else SESSION_COOKIE_HTTP
+
+
+def make_cookie(name, value, *, max_age=None, secure=False, samesite="Lax", path="/"):
+    parts = [f"{name}={value}", f"Path={path}", "HttpOnly", f"SameSite={samesite}"]
+    if secure:
+        parts.append("Secure")
+    if max_age is not None:
+        parts.append(f"Max-Age={int(max_age)}")
+    return "; ".join(parts)
+
+
+# ---------------------------------------------------------------- rate limiter
+class RateLimiter:
+    """In-memory sliding-window rate limiter keyed by IP / account."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._hits = collections.defaultdict(list)
+
+    def check(self, key, limit, window_s, now=None):
+        now = time.time() if now is None else now
+        cutoff = now - window_s
+        with self._lock:
+            arr = [t for t in self._hits.get(key, []) if t > cutoff]
+            if arr:
+                self._hits[key] = arr
+            else:
+                self._hits.pop(key, None)
+            if len(arr) >= limit:
+                retry = max(1, int(arr[0] + window_s - now) + 1)
+                return False, retry
+            return True, 0
+
+    def record(self, key, window_s, now=None):
+        now = time.time() if now is None else now
+        cutoff = now - window_s
+        with self._lock:
+            if len(self._hits) > 10000:
+                self._hits.clear()
+            arr = [t for t in self._hits.get(key, []) if t > cutoff]
+            arr.append(now)
+            self._hits[key] = arr
+
+    def reset(self, key):
+        with self._lock:
+            self._hits.pop(key, None)
+
+
+# ---------------------------------------------------------------- SSO providers
+class SSOError(Exception):
+    pass
+
+
+class SSOProvider:
+    id = ""
+    name = ""
+
+    def authorize_url(self, client_id, redirect_uri, state, code_challenge):
+        raise NotImplementedError
+
+    def exchange_and_profile(self, client_id, client_secret, code, redirect_uri, code_verifier, opener=None):
+        raise NotImplementedError
+
+
+def _http_json(url, *, data=None, headers=None, opener=None, timeout=15):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, "Accept": "application/json",
+                                                          **(headers or {})},
+                                 method="POST" if data is not None else "GET")
+    op = opener or tools._OPENER
+    try:
+        with op.open(req, timeout=timeout) as r:
+            return json.loads(r.read(1024 * 1024) or b"null")
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read(4000) or b"null") or {}
+        except ValueError:
+            body = {}
+        msg = body.get("error_description") or body.get("message") or body.get("error") or f"HTTP {e.code}"
+        raise SSOError(f"Sign-in provider returned an error: {msg}")
+    except (urllib.error.URLError, tools.ToolError, ValueError, OSError) as e:
+        raise SSOError(f"Couldn't reach the sign-in provider ({type(e).__name__}).")
+
+
+class GitHubProvider(SSOProvider):
+    id = "github"
+    name = "GitHub"
+
+    def authorize_url(self, client_id, redirect_uri, state, code_challenge):
+        q = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "read:user user:email",
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        return "https://github.com/login/oauth/authorize?" + urllib.parse.urlencode(q)
+
+    def exchange_and_profile(self, client_id, client_secret, code, redirect_uri, code_verifier, opener=None):
+        form = urllib.parse.urlencode({
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        }).encode("utf-8")
+        tok = _http_json("https://github.com/login/oauth/access_token", data=form,
+                         headers={"Content-Type": "application/x-www-form-urlencoded"}, opener=opener)
+        if not isinstance(tok, dict) or not tok.get("access_token"):
+            raise SSOError(str((tok or {}).get("error_description") or (tok or {}).get("error")
+                               or "GitHub didn't return an access token."))
+        hdr = {"Authorization": f"Bearer {tok['access_token']}", "X-GitHub-Api-Version": "2022-11-28"}
+        user = _http_json("https://api.github.com/user", headers=hdr, opener=opener)
+        if not isinstance(user, dict) or user.get("id") is None:
+            raise SSOError("GitHub didn't return a user profile.")
+        emails = _http_json("https://api.github.com/user/emails", headers=hdr, opener=opener)
+        email, verified = None, False
+        if isinstance(emails, list):
+            primary = next((e for e in emails if isinstance(e, dict) and e.get("primary") and e.get("verified")), None)
+            any_v = next((e for e in emails if isinstance(e, dict) and e.get("verified") and e.get("email")), None)
+            chosen = primary or any_v
+            if chosen and chosen.get("email"):
+                email = normalize_email(chosen["email"])
+                verified = True
+        return {
+            "subject": str(user["id"]),
+            "email": email,
+            "email_verified": verified,
+            "name": str(user.get("name") or user.get("login") or "").strip()[:80],
+            "username": str(user.get("login") or "").strip()[:80],
+        }
+
+
+class DiscordProvider(SSOProvider):
+    id = "discord"
+    name = "Discord"
+
+    def authorize_url(self, client_id, redirect_uri, state, code_challenge):
+        q = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "identify email",
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        return "https://discord.com/oauth2/authorize?" + urllib.parse.urlencode(q)
+
+    def exchange_and_profile(self, client_id, client_secret, code, redirect_uri, code_verifier, opener=None):
+        form = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        }).encode("utf-8")
+        tok = _http_json("https://discord.com/api/oauth2/token", data=form,
+                         headers={"Content-Type": "application/x-www-form-urlencoded"}, opener=opener)
+        if not isinstance(tok, dict) or not tok.get("access_token"):
+            raise SSOError("Discord didn't return an access token.")
+        user = _http_json("https://discord.com/api/v10/users/@me",
+                          headers={"Authorization": f"Bearer {tok['access_token']}"}, opener=opener)
+        if not isinstance(user, dict) or not user.get("id"):
+            raise SSOError("Discord didn't return a user profile.")
+        email = normalize_email(user.get("email"))
+        return {
+            "subject": str(user["id"]),
+            "email": email,
+            "email_verified": bool(user.get("verified")) and bool(email),
+            "name": str(user.get("global_name") or user.get("username") or "").strip()[:80],
+            "username": str(user.get("username") or "").strip()[:80],
+        }
+
+
+PROVIDERS = {
+    "github": GitHubProvider(),
+    "discord": DiscordProvider(),
+}
+
+
+# ---------------------------------------------------------------- store
+class AuthStore:
+    def __init__(self, data_dir, cfg=None):
+        self.data_dir = data_dir
+        self.cfg = cfg or {}
+        os.makedirs(data_dir, mode=0o700, exist_ok=True)
+        self.path = os.path.join(data_dir, "auth.db")
+        existed = os.path.exists(self.path)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=10)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript(SCHEMA)
+        if not existed:
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+        self._init_defaults()
+
+    def _init_defaults(self):
+        auth_cfg = self.cfg.get("auth") if isinstance(self.cfg.get("auth"), dict) else {}
+        defaults = {
+            "access_mode": auth_cfg.get("access_mode") if auth_cfg.get("access_mode") in ("whitelist", "open") else "whitelist",
+            "password_enabled": "0" if auth_cfg.get("password_enabled") is False else "1",
+            "session_days": str(max(1, min(365, int(auth_cfg.get("session_days") or DEFAULT_SESSION_DAYS)))),
+        }
+        with self.lock:
+            for k, v in defaults.items():
+                self.db.execute("INSERT OR IGNORE INTO auth_config(key, value) VALUES(?, ?)", (k, v))
+
+    # -- config
+    def get_config(self):
+        with self.lock:
+            rows = {r["key"]: r["value"] for r in self.db.execute("SELECT key, value FROM auth_config").fetchall()}
+        cfg_sso = ((self.cfg.get("auth") or {}).get("sso") or {}) if isinstance(self.cfg.get("auth"), dict) else {}
+        sso = {}
+        for pid in PROVIDERS:
+            raw = rows.get(f"sso_{pid}")
+            db_doc = {}
+            if raw:
+                try:
+                    db_doc = json.loads(raw)
+                except ValueError:
+                    db_doc = {}
+            file_doc = cfg_sso.get(pid) if isinstance(cfg_sso.get(pid), dict) else {}
+            client_id = str(db_doc.get("client_id") or file_doc.get("client_id") or "").strip()
+            client_secret = str(db_doc.get("client_secret") or file_doc.get("client_secret") or "").strip()
+            if "enabled" in db_doc:
+                enabled = bool(db_doc["enabled"])
+            elif "enabled" in file_doc:
+                enabled = bool(file_doc["enabled"])
+            else:
+                enabled = bool(client_id and client_secret)
+            sso[pid] = {
+                "enabled": enabled and bool(client_id and client_secret),
+                "configured_enabled": enabled,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            }
+        try:
+            days = max(1, min(365, int(rows.get("session_days") or DEFAULT_SESSION_DAYS)))
+        except ValueError:
+            days = DEFAULT_SESSION_DAYS
+        return {
+            "access_mode": rows.get("access_mode") if rows.get("access_mode") in ("whitelist", "open") else "whitelist",
+            "password_enabled": rows.get("password_enabled", "1") != "0",
+            "session_days": days,
+            "sso": sso,
+        }
+
+    def update_config(self, patch):
+        cur = self.get_config()
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                if "access_mode" in patch:
+                    if patch["access_mode"] not in ("whitelist", "open"):
+                        raise ValueError("Access mode must be 'whitelist' or 'open'.")
+                    self.db.execute("INSERT OR REPLACE INTO auth_config(key, value) VALUES('access_mode', ?)",
+                                    (patch["access_mode"],))
+                if "password_enabled" in patch:
+                    self.db.execute("INSERT OR REPLACE INTO auth_config(key, value) VALUES('password_enabled', ?)",
+                                    ("1" if patch["password_enabled"] else "0",))
+                if "session_days" in patch:
+                    try:
+                        days = max(1, min(365, int(patch["session_days"])))
+                    except (TypeError, ValueError):
+                        raise ValueError("Session duration must be between 1 and 365 days.")
+                    self.db.execute("INSERT OR REPLACE INTO auth_config(key, value) VALUES('session_days', ?)", (str(days),))
+                if isinstance(patch.get("sso"), dict):
+                    for pid, pdoc in patch["sso"].items():
+                        if pid not in PROVIDERS or not isinstance(pdoc, dict):
+                            continue
+                        prev = cur["sso"][pid]
+                        cid = str(pdoc["client_id"]).strip() if "client_id" in pdoc else prev["client_id"]
+                        if pdoc.get("clear_secret"):
+                            csec = ""
+                        elif isinstance(pdoc.get("client_secret"), str) and pdoc["client_secret"].strip():
+                            csec = pdoc["client_secret"].strip()
+                        else:
+                            csec = prev["client_secret"]
+                        enabled = bool(pdoc["enabled"]) if "enabled" in pdoc else prev["configured_enabled"]
+                        val = json.dumps({"enabled": enabled, "client_id": cid, "client_secret": csec})
+                        self.db.execute("INSERT OR REPLACE INTO auth_config(key, value) VALUES(?, ?)", (f"sso_{pid}", val))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+        return self.get_config()
+
+    def enabled_providers(self):
+        cfg = self.get_config()["sso"]
+        return [{"id": pid, "name": PROVIDERS[pid].name} for pid in PROVIDERS if cfg[pid]["enabled"]]
+
+    # -- users
+    def _user_dict(self, row):
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "name": row["name"] or "",
+            "has_password": bool(row["password_hash"]),
+            "is_admin": bool(row["is_admin"]),
+            "can_code": bool(row["can_code"]),
+            "can_api": bool(row["can_api"]),
+            "disabled": bool(row["disabled"]),
+            "created": row["created"],
+            "updated": row["updated"],
+        }
+
+    def user_count(self):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    def active_admin_count(self):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM users WHERE is_admin=1 AND disabled=0").fetchone()[0]
+
+    def get_user(self, uid):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        return self._user_dict(r)
+
+    def get_user_by_email(self, email):
+        e = normalize_email(email)
+        if not e:
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT * FROM users WHERE email=?", (e,)).fetchone()
+        return self._user_dict(r)
+
+    def _raw_user_by_email(self, email):
+        e = normalize_email(email)
+        if not e:
+            return None
+        with self.lock:
+            return self.db.execute("SELECT * FROM users WHERE email=?", (e,)).fetchone()
+
+    def _raw_user_by_id(self, uid):
+        with self.lock:
+            return self.db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+
+    def _cfg_roles(self, email):
+        e = normalize_email(email) or ""
+        admins = {a.strip().lower() for a in self.cfg.get("admins") or [] if isinstance(a, str)}
+        code = {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
+        api_u = self.cfg.get("api_users")
+        can_api = api_u == "*" or (isinstance(api_u, list) and e in {a.strip().lower() for a in api_u if isinstance(a, str)})
+        return (e in admins, e in code, bool(can_api))
+
+    def create_user(self, email, *, name="", password=None, is_admin=False, can_code=False, can_api=False):
+        e = normalize_email(email)
+        if not e:
+            raise ValueError("Enter a valid email address.")
+        pw_hash = hash_password(password) if password is not None else None
+        ca, cc, ck = self._cfg_roles(e)
+        uid = secrets.token_urlsafe(12)
+        now = time.time()
+        clean_name = str(name or "").strip()[:80]
+        with self.lock:
+            try:
+                self.db.execute(
+                    "INSERT INTO users(id, email, name, password_hash, is_admin, can_code, can_api, disabled, created, updated) "
+                    "VALUES(?,?,?,?,?,?,?,0,?,?)",
+                    (uid, e, clean_name, pw_hash, int(bool(is_admin or ca)), int(bool(can_code or cc)),
+                     int(bool(can_api or ck)), now, now))
+            except sqlite3.IntegrityError:
+                raise ValueError("An account with that email already exists.")
+            self.db.execute("DELETE FROM whitelist WHERE email=?", (e,))
+        return self.get_user(uid)
+
+    def update_user(self, uid, patch, *, actor_id=None):
+        with self.lock:
+            cur = self.db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not cur:
+                raise LookupError("Account not found.")
+            is_admin = bool(patch["is_admin"]) if "is_admin" in patch else bool(cur["is_admin"])
+            can_code = bool(patch["can_code"]) if "can_code" in patch else bool(cur["can_code"])
+            can_api = bool(patch["can_api"]) if "can_api" in patch else bool(cur["can_api"])
+            disabled = bool(patch["disabled"]) if "disabled" in patch else bool(cur["disabled"])
+            name = str(patch["name"]).strip()[:80] if "name" in patch else (cur["name"] or "")
+            if actor_id and actor_id == uid:
+                if disabled:
+                    raise ValueError("You can't disable your own account.")
+                if cur["is_admin"] and not is_admin:
+                    raise ValueError("You can't remove your own admin access.")
+            if cur["is_admin"] and not cur["disabled"] and (not is_admin or disabled):
+                if self.active_admin_count() <= 1:
+                    raise ValueError("Keep at least one active admin account.")
+            now = time.time()
+            self.db.execute(
+                "UPDATE users SET name=?, is_admin=?, can_code=?, can_api=?, disabled=?, updated=? WHERE id=?",
+                (name, int(is_admin), int(can_code), int(can_api), int(disabled), now, uid))
+            if disabled:
+                self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=?", (uid,))
+        return self.get_user(uid)
+
+    def delete_user(self, uid, *, actor_id=None):
+        with self.lock:
+            cur = self.db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            if not cur:
+                raise LookupError("Account not found.")
+            if actor_id and actor_id == uid:
+                raise ValueError("You can't delete your own account.")
+            if cur["is_admin"] and not cur["disabled"] and self.active_admin_count() <= 1:
+                raise ValueError("Keep at least one active admin account.")
+            email = cur["email"]
+            self.db.execute("DELETE FROM users WHERE id=?", (uid,))
+        return email
+
+    def set_password(self, uid, new_password, *, revoke_other_session=None):
+        pw_hash = hash_password(new_password)
+        now = time.time()
+        with self.lock:
+            cur = self.db.execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()
+            if not cur:
+                raise LookupError("Account not found.")
+            self.db.execute("UPDATE users SET password_hash=?, updated=? WHERE id=?", (pw_hash, now, uid))
+            if revoke_other_session is not None:
+                self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=? AND id!=?", (uid, revoke_other_session))
+            else:
+                self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=?", (uid,))
+
+    def check_password(self, email, password):
+        row = self._raw_user_by_email(email)
+        ok = verify_password(password, row["password_hash"] if row else None)
+        if not ok or not row or row["disabled"]:
+            return None
+        return self._user_dict(row)
+
+    def list_users(self):
+        now = time.time()
+        with self.lock:
+            users = [self._user_dict(r) for r in self.db.execute("SELECT * FROM users ORDER BY created ASC").fetchall()]
+            idents = collections.defaultdict(list)
+            for r in self.db.execute("SELECT user_id, provider, provider_email, provider_username, linked_at FROM identities").fetchall():
+                idents[r["user_id"]].append({
+                    "provider": r["provider"], "name": PROVIDERS.get(r["provider"]).name if r["provider"] in PROVIDERS else r["provider"],
+                    "email": r["provider_email"], "username": r["provider_username"], "linked_at": r["linked_at"],
+                })
+            sess = {}
+            for r in self.db.execute(
+                "SELECT user_id, COUNT(*) AS n, MAX(last_seen) AS last_seen FROM sessions "
+                "WHERE revoked=0 AND expires_at>? GROUP BY user_id", (now,)).fetchall():
+                sess[r["user_id"]] = (r["n"], r["last_seen"])
+        for u in users:
+            u["identities"] = idents.get(u["id"], [])
+            u["active_sessions"], u["last_seen"] = sess.get(u["id"], (0, None))
+        return users
+
+    # -- roles
+    def role_is_admin(self, email):
+        e = normalize_email(email)
+        if not e:
+            return False
+        u = self.get_user_by_email(e)
+        if u and u["disabled"]:
+            return False
+        if u and u["is_admin"]:
+            return True
+        return e in {a.strip().lower() for a in self.cfg.get("admins") or [] if isinstance(a, str)}
+
+    def role_can_code(self, email):
+        e = normalize_email(email)
+        if not e:
+            return False
+        u = self.get_user_by_email(e)
+        if u and u["disabled"]:
+            return False
+        if u and u["can_code"]:
+            return True
+        return e in {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
+
+    def role_can_api(self, email):
+        e = normalize_email(email)
+        if not e:
+            return False
+        u = self.get_user_by_email(e)
+        if u and u["disabled"]:
+            return False
+        if u and u["can_api"]:
+            return True
+        api_u = self.cfg.get("api_users")
+        if api_u == "*":
+            return True
+        return isinstance(api_u, list) and e in {a.strip().lower() for a in api_u if isinstance(a, str)}
+
+    # -- identities (SSO)
+    def user_identities(self, uid):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT provider, subject, provider_email, provider_username, linked_at FROM identities WHERE user_id=? ORDER BY linked_at",
+                (uid,)).fetchall()
+        return [{"provider": r["provider"],
+                 "name": PROVIDERS[r["provider"]].name if r["provider"] in PROVIDERS else r["provider"],
+                 "email": r["provider_email"], "username": r["provider_username"], "linked_at": r["linked_at"]}
+                for r in rows]
+
+    def find_user_by_identity(self, provider, subject):
+        with self.lock:
+            r = self.db.execute(
+                "SELECT u.* FROM identities i JOIN users u ON u.id=i.user_id WHERE i.provider=? AND i.subject=?",
+                (provider, str(subject))).fetchone()
+        return self._user_dict(r)
+
+    def link_identity(self, uid, provider, subject, provider_email=None, provider_username=None):
+        now = time.time()
+        with self.lock:
+            existing = self.db.execute(
+                "SELECT user_id FROM identities WHERE provider=? AND subject=?", (provider, str(subject))).fetchone()
+            if existing and existing["user_id"] != uid:
+                raise ValueError(f"That {PROVIDERS.get(provider, SSOProvider).name} account is already linked to another user.")
+            self.db.execute(
+                "INSERT OR REPLACE INTO identities(provider, subject, user_id, provider_email, provider_username, linked_at) "
+                "VALUES(?,?,?,?,?,?)", (provider, str(subject), uid, provider_email, provider_username, now))
+
+    def unlink_identity(self, uid, provider):
+        with self.lock:
+            u = self.db.execute("SELECT password_hash FROM users WHERE id=?", (uid,)).fetchone()
+            if not u:
+                raise LookupError("Account not found.")
+            idents = self.db.execute("SELECT provider FROM identities WHERE user_id=?", (uid,)).fetchall()
+            if not any(r["provider"] == provider for r in idents):
+                raise LookupError("That sign-in method isn't linked.")
+            if not u["password_hash"] and len(idents) <= 1:
+                raise ValueError("Set a password or link another account before unlinking your only sign-in method.")
+            self.db.execute("DELETE FROM identities WHERE user_id=? AND provider=?", (uid, provider))
+
+    # -- sessions
+    def create_session(self, uid, method, ip="", country="", ua=""):
+        raw = secrets.token_urlsafe(32)
+        sid = secrets.token_hex(8)
+        now = time.time()
+        ttl = self.get_config()["session_days"] * 86400
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO sessions(token_hash, id, user_id, method, created, last_seen, expires_at, ip, country, ua, revoked) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,0)",
+                (_token_hash(raw), sid, uid, method, now, now, now + ttl, ip, country, (ua or "")[:400]))
+        return raw, {"id": sid, "user_id": uid, "method": method, "created": now, "last_seen": now, "expires_at": now + ttl}
+
+    def authenticate_session(self, raw_token, ip="", country="", ua=""):
+        if not raw_token:
+            return None, None
+        th = _token_hash(raw_token)
+        now = time.time()
+        with self.lock:
+            row = self.db.execute(
+                "SELECT s.id AS sid, s.method, s.created AS s_created, s.last_seen, s.expires_at, s.revoked, "
+                "u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (th,)).fetchone()
+            if not row or row["revoked"] or row["expires_at"] <= now or row["disabled"]:
+                return None, None
+            user = self._user_dict(row)
+            sess = {"id": row["sid"], "method": row["method"], "created": row["s_created"],
+                    "last_seen": row["last_seen"], "expires_at": row["expires_at"]}
+            if now - row["last_seen"] >= TOUCH_INTERVAL_S:
+                ttl = self.get_config()["session_days"] * 86400
+                new_exp = now + ttl if (now + ttl - row["expires_at"]) >= SLIDE_INTERVAL_S else row["expires_at"]
+                self.db.execute(
+                    "UPDATE sessions SET last_seen=?, expires_at=?, ip=COALESCE(NULLIF(?, ''), ip), "
+                    "country=COALESCE(NULLIF(?, ''), country), ua=COALESCE(NULLIF(?, ''), ua) WHERE token_hash=?",
+                    (now, new_exp, ip, country, (ua or "")[:400], th))
+                sess["last_seen"] = now
+                sess["expires_at"] = new_exp
+        return user, sess
+
+    def list_sessions(self, uid=None, active_only=True):
+        now = time.time()
+        where, args = [], []
+        if uid:
+            where.append("s.user_id=?")
+            args.append(uid)
+        if active_only:
+            where.append("s.revoked=0 AND s.expires_at>?")
+            args.append(now)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT s.id, s.user_id, u.email, s.method, s.created, s.last_seen, s.expires_at, s.ip, s.country, s.ua, s.revoked "
+                f"FROM sessions s JOIN users u ON u.id=s.user_id {clause} ORDER BY s.last_seen DESC LIMIT 200", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_session(self, sid, *, user_id=None):
+        with self.lock:
+            if user_id:
+                cur = self.db.execute("UPDATE sessions SET revoked=1 WHERE id=? AND user_id=?", (sid, user_id))
+            else:
+                cur = self.db.execute("UPDATE sessions SET revoked=1 WHERE id=?", (sid,))
+            return cur.rowcount > 0
+
+    def revoke_other_sessions(self, uid, keep_sid):
+        with self.lock:
+            cur = self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=? AND id!=? AND revoked=0", (uid, keep_sid))
+            return cur.rowcount
+
+    def revoke_all_sessions(self, uid):
+        with self.lock:
+            cur = self.db.execute("UPDATE sessions SET revoked=1 WHERE user_id=? AND revoked=0", (uid,))
+            return cur.rowcount
+
+    def prune_expired(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            self.db.execute("DELETE FROM sessions WHERE expires_at < ? OR (revoked=1 AND last_seen < ?)",
+                            (now - 86400, now - 7 * 86400))
+            self.db.execute("DELETE FROM invites WHERE expires_at < ? AND used_at IS NULL", (now - 7 * 86400,))
+
+    # -- whitelist
+    def list_whitelist(self):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM whitelist ORDER BY created DESC").fetchall()
+        return [{"email": r["email"], "is_admin": bool(r["is_admin"]), "can_code": bool(r["can_code"]),
+                 "can_api": bool(r["can_api"]), "added_by": r["added_by"], "created": r["created"]} for r in rows]
+
+    def get_whitelist(self, email):
+        e = normalize_email(email)
+        if not e:
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT * FROM whitelist WHERE email=?", (e,)).fetchone()
+        if not r:
+            return None
+        return {"email": r["email"], "is_admin": bool(r["is_admin"]), "can_code": bool(r["can_code"]),
+                "can_api": bool(r["can_api"]), "added_by": r["added_by"], "created": r["created"]}
+
+    def add_whitelist(self, email, *, is_admin=False, can_code=False, can_api=False, added_by=None):
+        e = normalize_email(email)
+        if not e:
+            raise ValueError("Enter a valid email address.")
+        now = time.time()
+        with self.lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO whitelist(email, is_admin, can_code, can_api, added_by, created) VALUES(?,?,?,?,?,?)",
+                (e, int(bool(is_admin)), int(bool(can_code)), int(bool(can_api)), added_by, now))
+        return self.get_whitelist(e)
+
+    def remove_whitelist(self, email):
+        e = normalize_email(email)
+        if not e:
+            return False
+        with self.lock:
+            return self.db.execute("DELETE FROM whitelist WHERE email=?", (e,)).rowcount > 0
+
+    # -- invites & password resets
+    def create_invite(self, *, purpose="invite", email=None, is_admin=False, can_code=False, can_api=False,
+                      created_by=None, expires_hours=168):
+        if purpose not in ("invite", "reset"):
+            raise ValueError("Invalid invite purpose.")
+        locked = normalize_email(email) if email else None
+        if email and not locked:
+            raise ValueError("Enter a valid email address.")
+        if purpose == "reset" and not locked:
+            raise ValueError("Password reset requires an account email.")
+        raw = secrets.token_urlsafe(24)
+        iid = secrets.token_hex(6)
+        now = time.time()
+        exp = now + max(1, min(24 * 30, int(expires_hours))) * 3600
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO invites(token_hash, id, purpose, email, is_admin, can_code, can_api, created_by, created, expires_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (_token_hash(raw), iid, purpose, locked, int(bool(is_admin)), int(bool(can_code)), int(bool(can_api)),
+                 created_by, now, exp))
+        return raw, {"id": iid, "purpose": purpose, "email": locked, "is_admin": bool(is_admin),
+                     "can_code": bool(can_code), "can_api": bool(can_api), "created_by": created_by,
+                     "created": now, "expires_at": exp}
+
+    def lookup_invite(self, raw_token):
+        if not raw_token:
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT * FROM invites WHERE token_hash=?", (_token_hash(raw_token),)).fetchone()
+        if not r or r["used_at"] is not None or r["expires_at"] <= time.time():
+            return None
+        return {
+            "id": r["id"], "purpose": r["purpose"], "email": r["email"],
+            "is_admin": bool(r["is_admin"]), "can_code": bool(r["can_code"]), "can_api": bool(r["can_api"]),
+            "created_by": r["created_by"], "created": r["created"], "expires_at": r["expires_at"],
+        }
+
+    def consume_invite(self, raw_token, used_by):
+        now = time.time()
+        with self.lock:
+            cur = self.db.execute(
+                "UPDATE invites SET used_at=?, used_by=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
+                (now, used_by, _token_hash(raw_token), now))
+            return cur.rowcount > 0
+
+    def list_invites(self):
+        now = time.time()
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id, purpose, email, is_admin, can_code, can_api, created_by, created, expires_at "
+                "FROM invites WHERE used_at IS NULL AND expires_at>? ORDER BY created DESC LIMIT 100", (now,)).fetchall()
+        return [{"id": r["id"], "purpose": r["purpose"], "email": r["email"], "is_admin": bool(r["is_admin"]),
+                 "can_code": bool(r["can_code"]), "can_api": bool(r["can_api"]), "created_by": r["created_by"],
+                 "created": r["created"], "expires_at": r["expires_at"]} for r in rows]
+
+    def revoke_invite(self, iid):
+        with self.lock:
+            return self.db.execute("DELETE FROM invites WHERE id=? AND used_at IS NULL", (iid,)).rowcount > 0
+
+
+# ---------------------------------------------------------------- HTTP controller
+class AuthController:
+    """Handles built-in auth HTTP routes, sessions, SSO callbacks, setup, and admin user management."""
+
+    def __init__(self, data_dir, cfg, *, tele=None, app_store=None, on_disable=None, opener=None, setup_token_path=None):
+        self.cfg = cfg
+        self.store = AuthStore(data_dir, cfg)
+        self.tele = tele
+        self.app_store = app_store
+        self.on_disable = on_disable      # optional callback(email) when a user is disabled/deleted
+        self.opener = opener              # injectable urllib opener for tests
+        self.limiter = RateLimiter()
+        self._oauth_lock = threading.Lock()
+        self._oauth_pending = {}          # state -> {provider, verifier, nonce, next, action, link_uid, invite, at}
+        self._setup_token_path = setup_token_path or hostos.config_path("setup-token")
+        self._setup_token = None
+        if self.needs_setup():
+            self._ensure_setup_token()
+
+    def needs_setup(self):
+        return self.store.user_count() == 0
+
+    def _ensure_setup_token(self):
+        if self._setup_token:
+            return self._setup_token
+        tok = secrets.token_urlsafe(12)
+        self._setup_token = tok
+        try:
+            parent = os.path.dirname(self._setup_token_path)
+            if parent:
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+            fd = os.open(self._setup_token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(tok + "\n")
+        except OSError:
+            pass
+        return tok
+
+    def setup_token(self):
+        return self._setup_token if self.needs_setup() else None
+
+    def _clear_setup_token(self):
+        self._setup_token = None
+        try:
+            if os.path.exists(self._setup_token_path):
+                os.unlink(self._setup_token_path)
+        except OSError:
+            pass
+
+    def existing_store_emails(self):
+        """Emails already present in app.db (e.g. from prior Cloudflare Access use) to offer during setup."""
+        if not self.app_store:
+            return []
+        try:
+            with self.app_store.lock:
+                rows = self.app_store.db.execute(
+                    "SELECT DISTINCT owner FROM settings UNION SELECT DISTINCT owner FROM chats"
+                ).fetchall()
+            return sorted(e for (e,) in rows if normalize_email(e))
+        except Exception:
+            return []
+
+    def _device_name(self, ua):
+        if self.tele:
+            import telemetry as _t
+            return _t.device_of(ua)
+        return "Browser"
+
+    # -- request authentication
+    def authenticate_request(self, h):
+        """Return (user_dict, session_dict) from the request's session cookie, or (None, None)."""
+        cookies = parse_cookies(h.headers.get("Cookie") or "")
+        secure = is_https(h, self.cfg)
+        raw = cookies.get(session_cookie_name(secure)) or cookies.get(SESSION_COOKIE_HTTP) or cookies.get(SESSION_COOKIE_HTTPS)
+        if not raw:
+            return None, None
+        ip, country, ua = h._client()
+        return self.store.authenticate_session(raw, ip, country, ua)
+
+    def _set_session_cookie(self, h, raw_token):
+        secure = is_https(h, self.cfg)
+        ttl = self.store.get_config()["session_days"] * 86400
+        return make_cookie(session_cookie_name(secure), raw_token, max_age=ttl, secure=secure, samesite="Lax")
+
+    def _clear_session_cookies(self, h):
+        cookies = [make_cookie(SESSION_COOKIE_HTTP, "", max_age=0, secure=False, samesite="Lax")]
+        if is_https(h, self.cfg):
+            cookies.append(make_cookie(SESSION_COOKIE_HTTPS, "", max_age=0, secure=True, samesite="Lax"))
+        return cookies
+
+    def _send_json_cookies(self, h, status, obj, cookies=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        h.send_response(status)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("Content-Length", str(len(body)))
+        for k, v in {**h.SECURITY, "Cache-Control": "no-store"}.items():
+            h.send_header(k, v)
+        for c in cookies or []:
+            h.send_header("Set-Cookie", c)
+        h.end_headers()
+        if h.command != "HEAD":
+            h.wfile.write(body)
+
+    def _redirect(self, h, location, cookies=None, status=302):
+        h.send_response(status)
+        h.send_header("Location", location)
+        h.send_header("Content-Length", "0")
+        for k, v in {**h.SECURITY, "Cache-Control": "no-store"}.items():
+            h.send_header(k, v)
+        for c in cookies or []:
+            h.send_header("Set-Cookie", c)
+        h.end_headers()
+
+    def _login_user(self, h, user, method, *, extra_json=None, redirect_to=None, extra_cookies=None):
+        ip, country, ua = h._client()
+        raw, sess = self.store.create_session(user["id"], method, ip, country, ua)
+        if self.tele:
+            self.tele.touch(sess["id"], user["email"], ip, country, ua, None)
+            self.tele.activity(user["email"], "auth.login", {"method": method, "ip": ip}, sess["id"])
+        cookies = [self._set_session_cookie(h, raw), *(extra_cookies or [])]
+        if redirect_to is not None:
+            return self._redirect(h, redirect_to, cookies=cookies)
+        payload = {"ok": True, "user": user, **(extra_json or {})}
+        return self._send_json_cookies(h, 200, payload, cookies=cookies)
+
+    # -- public routes (callable before session auth)
+    def handle_public(self, h, method, path, q, user, sess):
+        """Handle public auth pages, login/register/setup/invite APIs, and SSO redirects.
+        Returns True if handled."""
+        # Auth HTML pages
+        if method == "GET" and path == "/login":
+            if self.needs_setup():
+                self._redirect(h, "/auth/setup")
+                return True
+            if user:
+                self._redirect(h, safe_next((q.get("next") or ["/"])[0]))
+                return True
+            h._static("/login.html", urllib.parse.urlsplit("/login.html"), auth_page=True)
+            return True
+        if method == "GET" and path == "/auth/setup":
+            if not self.needs_setup():
+                self._redirect(h, "/" if user else "/login")
+                return True
+            h._static("/login.html", urllib.parse.urlsplit("/login.html"), auth_page=True)
+            return True
+        if method == "GET" and re.match(r"^/auth/invite/[A-Za-z0-9_-]{12,80}$", path):
+            h._static("/login.html", urllib.parse.urlsplit("/login.html"), auth_page=True)
+            return True
+
+        # SSO start & callback
+        m = re.match(r"^/auth/sso/([a-z0-9_-]+)$", path)
+        if method == "GET" and m:
+            self._sso_start(h, m.group(1), q, user)
+            return True
+        m = re.match(r"^/auth/sso/([a-z0-9_-]+)/callback$", path)
+        if method == "GET" and m:
+            self._sso_callback(h, m.group(1), q)
+            return True
+
+        # Public JSON auth APIs
+        if method == "GET" and path == "/api/auth/status":
+            self._api_status(h, user)
+            return True
+        m = re.match(r"^/api/auth/invite/([A-Za-z0-9_-]{12,80})$", path)
+        if m:
+            if method == "GET":
+                self._api_invite_info(h, m.group(1))
+                return True
+            if method == "POST":
+                if not h._same_origin():
+                    h._json(403, {"error": "Cross-site request refused."})
+                    return True
+                self._api_invite_accept(h, m.group(1))
+                return True
+        if method == "POST" and path in ("/api/auth/setup", "/api/auth/login", "/api/auth/register"):
+            if not h._same_origin():
+                h._json(403, {"error": "Cross-site request refused."})
+                return True
+            if path == "/api/auth/setup":
+                self._api_setup(h)
+            elif path == "/api/auth/login":
+                self._api_login(h)
+            else:
+                self._api_register(h)
+            return True
+        return False
+
+    # -- authenticated routes
+    def handle_authenticated(self, h, method, path, q, user, sess):
+        """Handle /api/auth/* for signed-in users and /api/auth/admin/* for admins.
+        Returns True if handled."""
+        if not path.startswith("/api/auth/"):
+            return False
+        if path.startswith("/api/auth/admin/"):
+            return self._handle_admin(h, method, path, q, user, sess)
+        if method == "POST" and path == "/api/auth/logout":
+            if sess:
+                self.store.revoke_session(sess["id"], user_id=user["id"])
+                if self.tele:
+                    self.tele.activity(user["email"], "auth.logout", None, sess["id"])
+            self._send_json_cookies(h, 200, {"ok": True}, cookies=self._clear_session_cookies(h))
+            return True
+        if method == "GET" and path == "/api/auth/me":
+            sessions = self.store.list_sessions(user["id"], active_only=True)
+            for s in sessions:
+                s["device"] = self._device_name(s.get("ua") or "")
+                s["current"] = bool(sess and s["id"] == sess["id"])
+            cfg = self.store.get_config()
+            h._json(200, {
+                "user": user,
+                "identities": self.store.user_identities(user["id"]),
+                "providers": self.store.enabled_providers(),
+                "password_enabled": cfg["password_enabled"],
+                "sessions": sessions,
+            })
+            return True
+        if method == "POST" and path == "/api/auth/password":
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            cur_pw = str(body.get("current_password") or "")
+            new_pw = str(body.get("new_password") or "")
+            raw_u = self.store._raw_user_by_id(user["id"])
+            if raw_u and raw_u["password_hash"]:
+                if not verify_password(cur_pw, raw_u["password_hash"]):
+                    h._json(400, {"error": "Current password is incorrect."})
+                    return True
+            try:
+                self.store.set_password(user["id"], new_pw, revoke_other_session=sess["id"] if sess else None)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            if self.tele:
+                self.tele.activity(user["email"], "auth.password_change", None, sess["id"] if sess else None)
+            h._json(200, {"ok": True, "has_password": True})
+            return True
+        m = re.match(r"^/api/auth/identities/([a-z0-9_-]+)$", path)
+        if method == "DELETE" and m:
+            try:
+                self.store.unlink_identity(user["id"], m.group(1))
+            except LookupError as e:
+                h._json(404, {"error": str(e)})
+                return True
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            h._json(200, {"ok": True})
+            return True
+        m = re.match(r"^/api/auth/sessions/([a-f0-9]+)$", path)
+        if method == "DELETE" and m:
+            ok = self.store.revoke_session(m.group(1), user_id=user["id"])
+            if not ok:
+                h._json(404, {"error": "Session not found."})
+                return True
+            cookies = self._clear_session_cookies(h) if (sess and m.group(1) == sess["id"]) else None
+            self._send_json_cookies(h, 200, {"ok": True, "self": bool(sess and m.group(1) == sess["id"])}, cookies=cookies)
+            return True
+        if method == "POST" and path == "/api/auth/sessions/revoke-others":
+            n = self.store.revoke_other_sessions(user["id"], sess["id"] if sess else "")
+            h._json(200, {"ok": True, "revoked": n})
+            return True
+        h._json(404, {"error": "Not found."})
+        return True
+
+    # -- public API implementations
+    def _api_status(self, h, user):
+        needs = self.needs_setup()
+        local = is_local_direct(h)
+        cfg = self.store.get_config()
+        out = {
+            "mode": "builtin",
+            "signed_in": bool(user),
+            "needs_setup": needs,
+            "setup_needs_token": needs and not local,
+            "access_mode": cfg["access_mode"],
+            "password_enabled": cfg["password_enabled"],
+            "providers": self.store.enabled_providers(),
+        }
+        if needs and local:
+            out["existing_accounts"] = self.existing_store_emails()
+        h._json(200, out)
+
+    def _api_setup(self, h):
+        if not self.needs_setup():
+            h._json(409, {"error": "Initial setup has already been completed."})
+            return
+        ip, _, _ = h._client()
+        ok, retry = self.limiter.check(f"setup:{ip}", 10, 900)
+        if not ok:
+            h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+            return
+        body = h._json_body(16384)
+        if body is None or not isinstance(body, dict):
+            return
+        if not is_local_direct(h):
+            expected = self._ensure_setup_token()
+            got = str(body.get("setup_token") or "").strip()
+            if not got or not hmac.compare_digest(got, expected):
+                self.limiter.record(f"setup:{ip}", 900)
+                h._json(403, {"error": "Invalid setup token. Check server output or ~/.config/frith/setup-token."})
+                return
+        email = normalize_email(body.get("email"))
+        if not email:
+            h._json(400, {"error": "Enter a valid email address."})
+            return
+        name = str(body.get("name") or "").strip()[:80]
+        password = body.get("password")
+        access_mode = body.get("access_mode") if body.get("access_mode") in ("whitelist", "open") else "whitelist"
+        try:
+            user = self.store.create_user(email, name=name, password=password, is_admin=True, can_code=True, can_api=True)
+        except ValueError as e:
+            h._json(400, {"error": str(e)})
+            return
+        self.store.update_config({"access_mode": access_mode})
+        for w in body.get("whitelist") or []:
+            we = normalize_email(w)
+            if we and we != email:
+                try:
+                    self.store.add_whitelist(we, added_by=email)
+                except ValueError:
+                    pass
+        self._clear_setup_token()
+        self._login_user(h, user, "password", extra_json={"next": "/"})
+
+    def _api_login(self, h):
+        if self.needs_setup():
+            h._json(409, {"error": "Complete initial setup first.", "needs_setup": True})
+            return
+        cfg = self.store.get_config()
+        if not cfg["password_enabled"]:
+            h._json(403, {"error": "Password sign-in is disabled on this server."})
+            return
+        ip, _, _ = h._client()
+        ok, retry = self.limiter.check(f"login-ip:{ip}", 20, 300)
+        if not ok:
+            h._json(429, {"error": f"Too many sign-in attempts. Try again in {retry} s."})
+            return
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        email = normalize_email(body.get("email"))
+        password = str(body.get("password") or "")
+        if not email or not password:
+            h._json(400, {"error": "Enter your email and password."})
+            return
+        ok_acct, retry_acct = self.limiter.check(f"login-acct:{email}", 8, 300)
+        if not ok_acct:
+            h._json(429, {"error": f"Too many failed attempts for this account. Try again in {retry_acct} s."})
+            return
+        user = self.store.check_password(email, password)
+        if not user:
+            self.limiter.record(f"login-ip:{ip}", 300)
+            self.limiter.record(f"login-acct:{email}", 300)
+            h._json(401, {"error": "Incorrect email or password."})
+            return
+        self.limiter.reset(f"login-acct:{email}")
+        self._login_user(h, user, "password", extra_json={"next": safe_next(body.get("next"))})
+
+    def _api_register(self, h):
+        if self.needs_setup():
+            h._json(409, {"error": "Complete initial setup first.", "needs_setup": True})
+            return
+        cfg = self.store.get_config()
+        if not cfg["password_enabled"]:
+            h._json(403, {"error": "Password sign-up is disabled on this server."})
+            return
+        ip, _, _ = h._client()
+        ok, retry = self.limiter.check(f"reg-ip:{ip}", 10, 900)
+        if not ok:
+            h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+            return
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        email = normalize_email(body.get("email"))
+        if not email:
+            h._json(400, {"error": "Enter a valid email address."})
+            return
+        wl = self.store.get_whitelist(email)
+        if cfg["access_mode"] == "whitelist" and not wl:
+            self.limiter.record(f"reg-ip:{ip}", 900)
+            h._json(403, {"error": "This server is invite-only. Ask an admin to whitelist your email or send an invite link."})
+            return
+        if self.store.get_user_by_email(email):
+            self.limiter.record(f"reg-ip:{ip}", 900)
+            h._json(409, {"error": "An account with that email already exists. Try signing in instead."})
+            return
+        try:
+            user = self.store.create_user(
+                email, name=body.get("name") or "", password=body.get("password"),
+                is_admin=bool(wl and wl["is_admin"]), can_code=bool(wl and wl["can_code"]),
+                can_api=bool(wl and wl["can_api"]))
+        except ValueError as e:
+            h._json(400, {"error": str(e)})
+            return
+        self._login_user(h, user, "password", extra_json={"next": safe_next(body.get("next"))})
+
+    def _api_invite_info(self, h, token):
+        inv = self.store.lookup_invite(token)
+        if not inv:
+            h._json(404, {"error": "This link has expired or was already used."})
+            return
+        cfg = self.store.get_config()
+        h._json(200, {
+            "purpose": inv["purpose"],
+            "email": inv["email"],
+            "expires_at": inv["expires_at"],
+            "password_enabled": cfg["password_enabled"] or inv["purpose"] == "reset",
+            "providers": [] if inv["purpose"] == "reset" else self.store.enabled_providers(),
+        })
+
+    def _api_invite_accept(self, h, token):
+        ip, _, _ = h._client()
+        ok, retry = self.limiter.check(f"inv-ip:{ip}", 15, 600)
+        if not ok:
+            h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+            return
+        inv = self.store.lookup_invite(token)
+        if not inv:
+            self.limiter.record(f"inv-ip:{ip}", 600)
+            h._json(404, {"error": "This link has expired or was already used."})
+            return
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        password = body.get("password")
+        if inv["purpose"] == "reset":
+            user = self.store.get_user_by_email(inv["email"])
+            if not user or user["disabled"]:
+                h._json(404, {"error": "Account not found or disabled."})
+                return
+            try:
+                self.store.set_password(user["id"], password)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return
+            self.store.consume_invite(token, user["email"])
+            self._login_user(h, self.store.get_user(user["id"]), "password", extra_json={"next": "/"})
+            return
+
+        # Standard invite acceptance with password
+        email = inv["email"] or normalize_email(body.get("email"))
+        if not email:
+            h._json(400, {"error": "Enter a valid email address."})
+            return
+        if inv["email"] and body.get("email") and normalize_email(body.get("email")) != inv["email"]:
+            h._json(400, {"error": f"This invite is for {inv['email']}."})
+            return
+        existing = self.store.get_user_by_email(email)
+        if existing:
+            h._json(409, {"error": "An account with that email already exists. Sign in instead."})
+            return
+        try:
+            user = self.store.create_user(
+                email, name=body.get("name") or "", password=password,
+                is_admin=inv["is_admin"], can_code=inv["can_code"], can_api=inv["can_api"])
+        except ValueError as e:
+            h._json(400, {"error": str(e)})
+            return
+        self.store.consume_invite(token, email)
+        self._login_user(h, user, "password", extra_json={"next": "/"})
+
+    # -- SSO flow
+    def _sso_error(self, h, message, *, link=False):
+        if link:
+            dest = "/?" + urllib.parse.urlencode({"auth_error": message}) + "#settings"
+        else:
+            dest = "/login?" + urllib.parse.urlencode({"error": message})
+        self._redirect(h, dest, cookies=[make_cookie(OAUTH_STATE_COOKIE, "", max_age=0, secure=is_https(h, self.cfg))])
+
+    def _sso_start(self, h, pid, q, user):
+        prov = PROVIDERS.get(pid)
+        sso_cfg = self.store.get_config()["sso"].get(pid)
+        if not prov or not sso_cfg or not sso_cfg["enabled"]:
+            return self._sso_error(h, "That sign-in provider isn't enabled.")
+        action = (q.get("action") or ["login"])[0]
+        if action == "link":
+            if not user:
+                return self._sso_error(h, "Sign in first to link an account.")
+            nxt = "/#settings"
+        else:
+            action = "login"
+            nxt = safe_next((q.get("next") or ["/"])[0])
+        invite = (q.get("invite") or [""])[0].strip() or None
+        if invite and not self.store.lookup_invite(invite):
+            return self._sso_error(h, "That invite link has expired or was already used.")
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(16)
+        verifier = secrets.token_urlsafe(48)
+        challenge = _b64e(hashlib.sha256(verifier.encode("ascii")).digest())
+        redirect_uri = origin_of(h, self.cfg) + f"/auth/sso/{pid}/callback"
+        now = time.time()
+        with self._oauth_lock:
+            for k in [k for k, v in list(self._oauth_pending.items()) if now - v["at"] > OAUTH_TTL_S]:
+                self._oauth_pending.pop(k, None)
+            if len(self._oauth_pending) > 1000:
+                self._oauth_pending.clear()
+            self._oauth_pending[state] = {
+                "provider": pid, "verifier": verifier, "nonce": nonce, "redirect_uri": redirect_uri,
+                "next": nxt, "action": action, "link_uid": user["id"] if action == "link" else None,
+                "invite": invite, "at": now,
+            }
+        url = prov.authorize_url(sso_cfg["client_id"], redirect_uri, state, challenge)
+        cookie = make_cookie(OAUTH_STATE_COOKIE, nonce, max_age=OAUTH_TTL_S, secure=is_https(h, self.cfg), samesite="Lax")
+        self._redirect(h, url, cookies=[cookie])
+
+    def _sso_callback(self, h, pid, q):
+        prov = PROVIDERS.get(pid)
+        sso_cfg = self.store.get_config()["sso"].get(pid)
+        if not prov or not sso_cfg or not sso_cfg["enabled"]:
+            return self._sso_error(h, "That sign-in provider isn't enabled.")
+        err = (q.get("error_description") or q.get("error") or [""])[0]
+        if err:
+            return self._sso_error(h, f"{prov.name} sign-in was cancelled ({err}).")
+        code = (q.get("code") or [""])[0]
+        state = (q.get("state") or [""])[0]
+        with self._oauth_lock:
+            pending = self._oauth_pending.pop(state, None)
+        cookies = parse_cookies(h.headers.get("Cookie") or "")
+        cookie_nonce = cookies.get(OAUTH_STATE_COOKIE) or ""
+        clear_state = make_cookie(OAUTH_STATE_COOKIE, "", max_age=0, secure=is_https(h, self.cfg), samesite="Lax")
+        if (not code or not pending or pending["provider"] != pid or time.time() - pending["at"] > OAUTH_TTL_S
+                or not hmac.compare_digest(cookie_nonce, pending["nonce"])):
+            return self._sso_error(h, "Sign-in session expired or was invalid. Please try again.")
+        try:
+            prof = prov.exchange_and_profile(
+                sso_cfg["client_id"], sso_cfg["client_secret"], code, pending["redirect_uri"],
+                pending["verifier"], opener=self.opener)
+        except SSOError as e:
+            return self._sso_error(h, str(e), link=pending["action"] == "link")
+
+        # Link flow for an already signed-in user
+        if pending["action"] == "link" and pending["link_uid"]:
+            cur_u, _ = self.authenticate_request(h)
+            if not cur_u or cur_u["id"] != pending["link_uid"]:
+                return self._sso_error(h, "Sign in again to link your account.")
+            try:
+                self.store.link_identity(cur_u["id"], pid, prof["subject"], prof.get("email"), prof.get("username"))
+            except ValueError as e:
+                return self._sso_error(h, str(e), link=True)
+            return self._redirect(h, "/#settings", cookies=[clear_state])
+
+        # Login / invite flow
+        if self.needs_setup():
+            return self._sso_error(h, "Finish initial admin setup first.")
+        user = self.store.find_user_by_identity(pid, prof["subject"])
+        if user:
+            if user["disabled"]:
+                return self._sso_error(h, "This account has been disabled by an admin.")
+            return self._login_user(h, user, pid, redirect_to=pending["next"], extra_cookies=[clear_state])
+
+        if not prof.get("email") or not prof.get("email_verified"):
+            return self._sso_error(h, f"Your {prov.name} account needs a verified email address to sign in.")
+
+        email = prof["email"]
+        existing = self.store.get_user_by_email(email)
+        if existing:
+            if existing["disabled"]:
+                return self._sso_error(h, "This account has been disabled by an admin.")
+            self.store.link_identity(existing["id"], pid, prof["subject"], email, prof.get("username"))
+            return self._login_user(h, existing, pid, redirect_to=pending["next"], extra_cookies=[clear_state])
+
+        # New user via invite, whitelist, or open access
+        inv = self.store.lookup_invite(pending["invite"]) if pending["invite"] else None
+        if inv and inv["purpose"] == "invite":
+            if inv["email"] and inv["email"] != email:
+                return self._sso_error(h, f"This invite is for {inv['email']}, but your {prov.name} email is {email}.")
+            user = self.store.create_user(
+                email, name=prof.get("name") or "", is_admin=inv["is_admin"],
+                can_code=inv["can_code"], can_api=inv["can_api"])
+            self.store.link_identity(user["id"], pid, prof["subject"], email, prof.get("username"))
+            self.store.consume_invite(pending["invite"], email)
+            return self._login_user(h, user, pid, redirect_to=pending["next"], extra_cookies=[clear_state])
+
+        wl = self.store.get_whitelist(email)
+        access_mode = self.store.get_config()["access_mode"]
+        if wl or access_mode == "open":
+            user = self.store.create_user(
+                email, name=prof.get("name") or "",
+                is_admin=bool(wl and wl["is_admin"]), can_code=bool(wl and wl["can_code"]),
+                can_api=bool(wl and wl["can_api"]))
+            self.store.link_identity(user["id"], pid, prof["subject"], email, prof.get("username"))
+            return self._login_user(h, user, pid, redirect_to=pending["next"], extra_cookies=[clear_state])
+
+        return self._sso_error(h, f"No Frith account exists for {email}. Ask an admin to whitelist you or send an invite.")
+
+    # -- admin API (/api/auth/admin/*)
+    def _handle_admin(self, h, method, path, q, user, sess):
+        if not self.store.role_is_admin(user["email"]):
+            h._json(404, {"error": "Not found."})
+            return True
+        if method == "GET" and h.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            h._json(403, {"error": "Cross-site request refused."})
+            return True
+        sub = path[len("/api/auth/admin/"):]
+
+        if method == "GET" and sub == "overview":
+            cfg = self.store.get_config()
+            orig = origin_of(h, self.cfg)
+            sso_pub = {}
+            for pid, p in PROVIDERS.items():
+                sc = cfg["sso"][pid]
+                sso_pub[pid] = {
+                    "name": p.name,
+                    "enabled": sc["configured_enabled"],
+                    "active": sc["enabled"],
+                    "client_id": sc["client_id"],
+                    "secret_set": bool(sc["client_secret"]),
+                    "callback_url": f"{orig}/auth/sso/{pid}/callback",
+                }
+            h._json(200, {
+                "config": {
+                    "access_mode": cfg["access_mode"],
+                    "password_enabled": cfg["password_enabled"],
+                    "session_days": cfg["session_days"],
+                    "sso": sso_pub,
+                },
+                "self_id": user["id"],
+                "users": self.store.list_users(),
+                "whitelist": self.store.list_whitelist(),
+                "invites": self.store.list_invites(),
+            })
+            return True
+
+        if method == "PUT" and sub == "config":
+            body = h._json_body(16384)
+            if body is None or not isinstance(body, dict):
+                return True
+            try:
+                self.store.update_config(body)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            if self.tele:
+                self.tele.activity(user["email"], "auth.config", {"keys": sorted(body.keys())}, sess["id"] if sess else None)
+            h._json(200, {"ok": True})
+            return True
+
+        if method == "POST" and sub == "whitelist":
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            try:
+                entry = self.store.add_whitelist(
+                    body.get("email"), is_admin=bool(body.get("is_admin")),
+                    can_code=bool(body.get("can_code")), can_api=bool(body.get("can_api")),
+                    added_by=user["email"])
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            h._json(201, entry)
+            return True
+
+        m = re.match(r"^whitelist/(.+)$", sub)
+        if method == "DELETE" and m:
+            email = urllib.parse.unquote(m.group(1))
+            if not self.store.remove_whitelist(email):
+                h._json(404, {"error": "Email not on whitelist."})
+                return True
+            h._json(200, {"ok": True})
+            return True
+
+        if method == "POST" and sub == "invites":
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            try:
+                days = max(1, min(30, int(body.get("expires_days") or 7)))
+            except (TypeError, ValueError):
+                days = 7
+            try:
+                raw, meta = self.store.create_invite(
+                    purpose="invite", email=body.get("email") or None,
+                    is_admin=bool(body.get("is_admin")), can_code=bool(body.get("can_code")),
+                    can_api=bool(body.get("can_api")), created_by=user["email"], expires_hours=days * 24)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            url = origin_of(h, self.cfg) + f"/auth/invite/{raw}"
+            if self.tele:
+                self.tele.activity(user["email"], "auth.invite_create", {"email": meta["email"]}, sess["id"] if sess else None)
+            h._json(201, {**meta, "url": url})
+            return True
+
+        m = re.match(r"^invites/([a-f0-9]+)$", sub)
+        if method == "DELETE" and m:
+            if not self.store.revoke_invite(m.group(1)):
+                h._json(404, {"error": "Invite not found."})
+                return True
+            h._json(200, {"ok": True})
+            return True
+
+        m = re.match(r"^users/([A-Za-z0-9_-]+)$", sub)
+        if m:
+            uid = m.group(1)
+            if method == "PUT":
+                body = h._json_body(4096)
+                if body is None or not isinstance(body, dict):
+                    return True
+                try:
+                    updated = self.store.update_user(uid, body, actor_id=user["id"])
+                except LookupError as e:
+                    h._json(404, {"error": str(e)})
+                    return True
+                except ValueError as e:
+                    h._json(400, {"error": str(e)})
+                    return True
+                if updated["disabled"] and self.on_disable:
+                    self.on_disable(updated["email"])
+                if self.tele:
+                    self.tele.activity(user["email"], "auth.user_update", {"target": updated["email"]}, sess["id"] if sess else None)
+                h._json(200, updated)
+                return True
+            if method == "DELETE":
+                try:
+                    gone_email = self.store.delete_user(uid, actor_id=user["id"])
+                except LookupError as e:
+                    h._json(404, {"error": str(e)})
+                    return True
+                except ValueError as e:
+                    h._json(400, {"error": str(e)})
+                    return True
+                if self.on_disable:
+                    self.on_disable(gone_email)
+                if self.tele:
+                    self.tele.activity(user["email"], "auth.user_delete", {"target": gone_email}, sess["id"] if sess else None)
+                h._json(200, {"ok": True})
+                return True
+
+        m = re.match(r"^users/([A-Za-z0-9_-]+)/revoke-sessions$", sub)
+        if method == "POST" and m:
+            target = self.store.get_user(m.group(1))
+            if not target:
+                h._json(404, {"error": "Account not found."})
+                return True
+            n = self.store.revoke_all_sessions(target["id"])
+            h._json(200, {"ok": True, "revoked": n})
+            return True
+
+        m = re.match(r"^users/([A-Za-z0-9_-]+)/reset-link$", sub)
+        if method == "POST" and m:
+            target = self.store.get_user(m.group(1))
+            if not target:
+                h._json(404, {"error": "Account not found."})
+                return True
+            raw, meta = self.store.create_invite(purpose="reset", email=target["email"],
+                                                 created_by=user["email"], expires_hours=24)
+            url = origin_of(h, self.cfg) + f"/auth/invite/{raw}"
+            h._json(201, {**meta, "url": url})
+            return True
+
+        m = re.match(r"^sessions/([a-f0-9]+)$", sub)
+        if method == "DELETE" and m:
+            if not self.store.revoke_session(m.group(1)):
+                h._json(404, {"error": "Session not found."})
+                return True
+            h._json(200, {"ok": True})
+            return True
+
+        h._json(404, {"error": "Not found."})
+        return True
+
+
+# ---------------------------------------------------------------- CLI
+def main(argv=None):
+    here = os.path.dirname(os.path.abspath(__file__))
+    data_dir = os.path.join(here, "data")
+    cfg_path = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
+    cfg = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+    st = AuthStore(data_dir, cfg)
+
+    p = argparse.ArgumentParser(description="Manage Frith built-in accounts.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    ca = sub.add_parser("create-admin", help="Create an admin account")
+    ca.add_argument("email")
+    ca.add_argument("--name", default="")
+    ca.add_argument("--password", default=None)
+
+    inv = sub.add_parser("invite", help="Create a one-time invite link")
+    inv.add_argument("--email", default=None)
+    inv.add_argument("--admin", action="store_true")
+    inv.add_argument("--code", action="store_true")
+    inv.add_argument("--api", action="store_true")
+    inv.add_argument("--days", type=int, default=7)
+
+    rp = sub.add_parser("reset-password", help="Create a password reset link for an account")
+    rp.add_argument("email")
+
+    sub.add_parser("list-users", help="List accounts")
+
+    args = p.parse_args(argv)
+    if args.cmd == "create-admin":
+        pw = args.password
+        if pw is None:
+            pw = getpass.getpass("Password (min 10 chars): ")
+            pw2 = getpass.getpass("Confirm password: ")
+            if pw != pw2:
+                sys.exit("Passwords don't match.")
+        u = st.create_user(args.email, name=args.name, password=pw, is_admin=True, can_code=True, can_api=True)
+        print(f"Created admin account: {u['email']} (id={u['id']})")
+        return 0
+    if args.cmd == "invite":
+        raw, meta = st.create_invite(purpose="invite", email=args.email, is_admin=args.admin,
+                                     can_code=args.code, can_api=args.api, created_by="cli", expires_hours=args.days * 24)
+        base = str(cfg.get("public_url") or f"http://{cfg.get('listen', '127.0.0.1')}:{cfg.get('port', 8090)}").rstrip("/")
+        print(f"{base}/auth/invite/{raw}")
+        return 0
+    if args.cmd == "reset-password":
+        u = st.get_user_by_email(args.email)
+        if not u:
+            sys.exit(f"No account for {args.email}")
+        raw, _ = st.create_invite(purpose="reset", email=u["email"], created_by="cli", expires_hours=24)
+        base = str(cfg.get("public_url") or f"http://{cfg.get('listen', '127.0.0.1')}:{cfg.get('port', 8090)}").rstrip("/")
+        print(f"{base}/auth/invite/{raw}")
+        return 0
+    if args.cmd == "list-users":
+        for u in st.list_users():
+            roles = [r for r, on in (("admin", u["is_admin"]), ("code", u["can_code"]), ("api", u["can_api"])) if on]
+            auths = (["password"] if u["has_password"] else []) + [i["provider"] for i in u["identities"]]
+            status = "disabled" if u["disabled"] else "active"
+            print(f"{u['email']}\t{status}\troles={','.join(roles) or '-'}\tauth={','.join(auths) or '-'}")
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

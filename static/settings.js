@@ -160,13 +160,14 @@
     const status = el("p", "set-status"); status.setAttribute("role", "status");
     head.append(back, h1, status);
     col.append(head, main);
-    main.append(el("p", "set-intro", "These follow your account to every device you sign in on."));
+    main.append(el("p", "set-intro", "Synced across every device signed into your account."));
 
-    // you
+    // account
     const name = el("input"); name.type = "text"; name.maxLength = 80; name.autocomplete = "given-name";
     name.value = s.profile?.name || "";
     name.addEventListener("input", () => set("profile", { name: name.value }));
-    const you = section("You", field("What should Frith call you?", null, name));
+    const authBox = el("div", "auth-account"); authBox.hidden = true;
+    const you = section("Account", field("Your name", null, name), authBox);
     const profiles = profilesSection();
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
     main.append(you, profiles, codeSec);
@@ -178,7 +179,8 @@
     effort.addEventListener("change", () => set("defaults", { effort: effort.value }));
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
-      account = c.user || ""; paintAccount();
+      account = c.user || ""; paintAccount(c.auth_mode);
+      if (c.auth_mode === "builtin") loadAuthAccount(authBox);
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
       if (c.admin) root.querySelectorAll(".admin-row").forEach((r) => { r.hidden = false; });
@@ -186,14 +188,14 @@
     }).catch(() => {});
     const replies = section("Replies",
       field("Thinking", "How long Frith thinks before answering. You can also change this next to the message box.", effort),
-      sw("Web", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
+      sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
     const notes = notificationsSection();
     const openCx = el("button", "btn-quiet", "Open Connectors");
     openCx.type = "button";
     openCx.addEventListener("click", () => window.Connectors?.open());
     const cxRow = el("div", "btn-row"); cxRow.append(openCx);
     const connectorsSec = section("Connectors",
-      el("p", "field-hint", "Apps and tools, skills and plugins Frith can use in your chats. They belong to your account: other people on this Mac choose their own. Type / in the message box to use one."),
+      el("p", "field-hint", "Apps, skills, and plugins Frith can use in your chats. Private to your account — type / in the message box to use one."),
       cxRow);
     connectorsSec.append(skillsWaiting());
     main.append(replies, connectorsSec, notes);
@@ -207,7 +209,7 @@
       labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
       labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
-      sw("Show technical details", "Shows how fast each reply was written (in tokens per second) under it.", d.techDetails === true, (v) => set("display", { techDetails: v })));
+      sw("Show technical details", "Show generation speed (tokens/sec) below each reply.", d.techDetails === true, (v) => set("display", { techDetails: v })));
     main.append(appearance, agents);
 
     // data
@@ -227,15 +229,15 @@
     const image = imageSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");
     main.append(importSec);
-    const data = section("Your data", el("p", "field-hint", "Chats, settings and attachments are stored on your Mac, under your account."), row, acct);
-    const adminLink = el("a", "btn-quiet", "Open the admin dashboard");
+    const data = section("Data", el("p", "field-hint", "Chats, settings, and attachments are stored on this server under your account."), row, acct);
+    const adminLink = el("a", "btn-quiet", "Open admin dashboard");
     adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
     const adminRow = el("div", "btn-row admin-row"); adminRow.append(adminLink); adminRow.hidden = true;
     data.append(adminRow);
     main.append(image, data);
 
-    const nav = sectionNav([["You", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Import", importSec], ["Your data", data]],
+    const nav = sectionNav([["Account", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
+      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Import", importSec], ["Data", data]],
     // the title names the section only once its own heading has gone under the header
     (label, sec) => {
       const h = sec.querySelector("h2");
@@ -246,10 +248,169 @@
     page.append(layout);
     root.append(page);
     nav.attach();
-    function paintAccount() { acct.textContent = account ? `Signed in as ${account}.` : "Signed in on this Mac without an account (Cloudflare Access is off)."; }
+    function paintAccount(mode) {
+      acct.textContent = account
+        ? `Signed in as ${account}.`
+        : (mode === "local" || !mode ? "Local mode (authentication is off)." : "");
+    }
     paintAccount();
 
     statusEl = status;
+  }
+
+  // ---------------------------------------------------------------- built-in auth controls (Settings -> Account)
+  async function loadAuthAccount(host) {
+    let me;
+    try { me = await window.Api.req("GET", "/api/auth/me"); }
+    catch { return; }
+    host.hidden = false;
+    const toast = (m, o) => window.appShell?.toast ? window.appShell.toast(m, o) : null;
+    const fmtAgo = (t) => {
+      if (!t) return "—";
+      const s = Math.max(0, Date.now() / 1000 - t);
+      if (s < 60) return "just now";
+      if (s < 3600) return `${Math.round(s / 60)} min ago`;
+      if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+      return `${Math.round(s / 86400)} d ago`;
+    };
+
+    const signoutRow = el("div", "auth-row");
+    const who = el("div", "auth-meta");
+    who.append(el("span", "field-label", "Signed in as"), el("span", "field-hint", me.user.email));
+    const outBtn = el("button", "btn-quiet", "Sign out");
+    outBtn.type = "button";
+    outBtn.addEventListener("click", async () => {
+      outBtn.disabled = true;
+      try {
+        await window.Api.req("POST", "/api/auth/logout", {});
+        location.href = "/login";
+      } catch (e) { toast(e.message, { error: true }); outBtn.disabled = false; }
+    });
+    signoutRow.append(who, outBtn);
+
+    // Password change / set
+    const pwBlock = el("div", "auth-sub");
+    const pwHead = el("div", "auth-row");
+    const pwMeta = el("div", "auth-meta");
+    pwMeta.append(
+      el("span", "field-label", "Password"),
+      el("span", "field-hint", me.user.has_password ? "Used to sign in directly without SSO." : "Not set. Add one if you want to sign in without SSO."),
+    );
+    const pwToggle = el("button", "btn-quiet small", me.user.has_password ? "Change password" : "Set a password");
+    pwToggle.type = "button";
+    pwHead.append(pwMeta, pwToggle);
+
+    const pwForm = el("form", "auth-pw-form"); pwForm.hidden = true;
+    const curIn = el("input", "input"); curIn.type = "password"; curIn.autocomplete = "current-password"; curIn.placeholder = "Current password";
+    const newIn = el("input", "input"); newIn.type = "password"; newIn.autocomplete = "new-password"; newIn.placeholder = "New password (at least 10 characters)"; newIn.minLength = 10; newIn.required = true;
+    const repIn = el("input", "input"); repIn.type = "password"; repIn.autocomplete = "new-password"; repIn.placeholder = "Confirm new password"; repIn.minLength = 10; repIn.required = true;
+    if (me.user.has_password) pwForm.append(curIn);
+    pwForm.append(newIn, repIn);
+    const pwSave = el("button", "btn-primary small", "Save password"); pwSave.type = "submit";
+    const pwCancel = el("button", "btn-quiet small", "Cancel"); pwCancel.type = "button";
+    pwCancel.addEventListener("click", () => { pwForm.hidden = true; pwForm.reset(); });
+    const pwBtns = el("div", "btn-row"); pwBtns.append(pwSave, pwCancel);
+    pwForm.append(pwBtns);
+    pwToggle.addEventListener("click", () => { pwForm.hidden = !pwForm.hidden; if (!pwForm.hidden) (me.user.has_password ? curIn : newIn).focus(); });
+    pwForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (newIn.value !== repIn.value) { toast("Passwords don't match.", { error: true }); return; }
+      pwSave.disabled = true;
+      try {
+        await window.Api.req("POST", "/api/auth/password", {
+          current_password: me.user.has_password ? curIn.value : "",
+          new_password: newIn.value,
+        });
+        toast("Password saved. Other devices were signed out.");
+        await loadAuthAccount(host);
+      } catch (err) { toast(err.message, { error: true }); pwSave.disabled = false; }
+    });
+    pwBlock.append(pwHead, pwForm);
+
+    const children = [signoutRow, pwBlock];
+
+    // Connected SSO accounts
+    const linked = new Map((me.identities || []).map((i) => [i.provider, i]));
+    const allPids = [...new Set([...(me.providers || []).map((p) => p.id), ...linked.keys()])];
+    if (allPids.length) {
+      const ssoBlock = el("div", "auth-sub");
+      ssoBlock.append(el("span", "field-label", "Connected sign-in accounts"));
+      const pNames = new Map((me.providers || []).map((p) => [p.id, p.name]));
+      const enabledSet = new Set((me.providers || []).map((p) => p.id));
+      for (const pid of allPids) {
+        const id = linked.get(pid);
+        const pname = id?.name || pNames.get(pid) || pid;
+        const row = el("div", "auth-row");
+        const meta = el("div", "auth-meta");
+        meta.append(
+          el("span", "auth-item-title", pname),
+          el("span", "field-hint", id ? (id.username ? `@${id.username}` + (id.email ? ` · ${id.email}` : "") : (id.email || "Linked")) : "Not linked"),
+        );
+        if (id) {
+          const btn = el("button", "btn-quiet small", "Unlink");
+          btn.type = "button";
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              await window.Api.req("DELETE", `/api/auth/identities/${encodeURIComponent(pid)}`);
+              toast(`Unlinked ${pname}.`);
+              await loadAuthAccount(host);
+            } catch (err) { toast(err.message, { error: true }); btn.disabled = false; }
+          });
+          row.append(meta, btn);
+        } else if (enabledSet.has(pid)) {
+          const a = el("a", "btn-quiet small", `Link ${pname}`);
+          a.href = `/auth/sso/${encodeURIComponent(pid)}?action=link`;
+          row.append(meta, a);
+        }
+        ssoBlock.append(row);
+      }
+      children.push(ssoBlock);
+    }
+
+    // Active sessions
+    const sessBlock = el("div", "auth-sub");
+    const sessHead = el("div", "auth-row");
+    sessHead.append(el("span", "field-label", `Active sessions (${(me.sessions || []).length})`));
+    if ((me.sessions || []).length > 1) {
+      const revOthers = el("button", "btn-quiet small", "Sign out other devices");
+      revOthers.type = "button";
+      revOthers.addEventListener("click", async () => {
+        revOthers.disabled = true;
+        try {
+          await window.Api.req("POST", "/api/auth/sessions/revoke-others", {});
+          toast("Signed out other devices.");
+          await loadAuthAccount(host);
+        } catch (err) { toast(err.message, { error: true }); revOthers.disabled = false; }
+      });
+      sessHead.append(revOthers);
+    }
+    sessBlock.append(sessHead);
+    for (const s of me.sessions || []) {
+      const row = el("div", "auth-row");
+      const meta = el("div", "auth-meta");
+      const top = el("div", "auth-sess-top");
+      top.append(el("span", "auth-item-title", s.device || "Browser"));
+      if (s.current) top.append(el("span", "tag ok", "This device"));
+      const detail = [s.ip, `last seen ${fmtAgo(s.last_seen)}`].filter(Boolean).join(" · ");
+      meta.append(top, el("span", "field-hint", detail));
+      const rev = el("button", "btn-quiet small", "Sign out");
+      rev.type = "button";
+      rev.addEventListener("click", async () => {
+        rev.disabled = true;
+        try {
+          const r = await window.Api.req("DELETE", `/api/auth/sessions/${encodeURIComponent(s.id)}`);
+          if (r.self) { location.href = "/login"; return; }
+          toast("Session signed out.");
+          await loadAuthAccount(host);
+        } catch (err) { toast(err.message, { error: true }); rev.disabled = false; }
+      });
+      row.append(meta, rev);
+      sessBlock.append(row);
+    }
+    children.push(sessBlock);
+
+    host.replaceChildren(...children);
   }
   let statusEl = null;
   window.Api.onSettings((cur, st) => {
@@ -277,7 +438,7 @@
       const kept = [...ul.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
       const have = new Set(kept.map((li) => li.dataset.pid));
       waiting.hidden = !ps.length && !kept.length;
-      head.textContent = ps.length ? `Skills waiting for your OK (${ps.length})` : "No more skills are waiting for your OK.";
+      head.textContent = ps.length ? `Pending skills (${ps.length})` : "No pending skills.";
       ul.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
         const li = el("li"); li.dataset.pid = String(x.id);
         li.append(window.Learning.card(x));
@@ -303,7 +464,7 @@
     // what notifies you, per event: a card in the app, a system notification while you're away, both
     const hasCode = document.querySelector('.modes [data-mode="code"]')?.hidden === false;
     const EVENTS = [
-      ["waiting", "Needs your OK", "A Code session wants to run a command, edit a file or install something.", hasCode],
+      ["waiting", "Approval requests", "A Code session requests permission to run a command, edit a file, or install a package.", hasCode],
       ["chat", "Chat replies", "A reply finished while you were in another chat or away.", true],
       ["code", "Code tasks", "A Code session finished its turn.", hasCode],
       ["image", "Images", "Your images are ready.", true],
@@ -340,7 +501,7 @@
     grid.append(body);
     const gridNote = el("p", "field-hint");
     sec.append(h2("Notifications"),
-      el("p", "field-hint", "In app, a card shows what needs you or just finished. System notifications reach this device while you're away from the app, even when it's closed. Each device is set up separately."),
+      el("p", "field-hint", "In-app banners show pending approvals and finished tasks. System notifications reach this device even when the app is closed. Configured per device."),
       state, steps, btns, grid, gridNote);
 
     let isOn = false;   // known before a click: Safari asks for permission only straight from the tap
@@ -438,7 +599,7 @@
     const sec = el("section", "set-section");
     sec.hidden = true;
     const body = el("div", "agent-fields");
-    const intro = el("p", "field-hint", "Use the model from Claude Code, Cursor and other coding tools. Only your account sees this. Anyone with the key can use the model on your Mac, so keep it private.");
+    const intro = el("p", "field-hint", "Use the model from Claude Code, Cursor, and other coding tools. Private to your account. Anyone with this key can use the model, so keep it secret.");
     sec.append(h2("Coding agents"), intro, body);
     let loaded = false;
     sec.load = async () => {
@@ -451,7 +612,7 @@
       paint(info);
     };
     function paint(info) {
-      if (info.own) intro.textContent = "Use the model from Claude Code, Cursor and other coding tools. This key is yours alone: anyone who has it can use the model as you, so keep it private, and make a new one if it gets out.";
+      if (info.own) intro.textContent = "Use the model from Claude Code, Cursor, and other coding tools. This key is unique to your account: keep it secret, and generate a new one if it's exposed.";
       const fields = [];
       if (info.url) fields.push(copyField("Address", `Tools that speak the OpenAI API need ${info.url}/v1. Tools that speak the Anthropic API use it as is.`, info.url));
       fields.push(copyField("API key", "Send it as a bearer token, or as x-api-key for the Anthropic API.", info.key, true));
@@ -460,7 +621,7 @@
       else if (models.length > 1) {
         const box = el("div", "field");
         box.append(el("span", "field-label", "Models"),
-          el("p", "field-hint", "The same model under different names: pick one in your tool. Names that turn on an adapter, like -unfiltered, work with OpenAI-API tools such as Qwen Code, Cursor and Cline, not with Claude Code."));
+          el("p", "field-hint", "The same model under different names: pick one in your tool. Names that turn on an adapter, like -unfiltered, work with OpenAI-API tools such as Qwen Code, Cursor, and Cline, not with Claude Code."));
         for (const m of models) {
           const row = el("div", "copy-row");
           const c = el("button", "btn-quiet", "Copy"); c.type = "button"; c.setAttribute("aria-label", `Copy ${m}`);
@@ -478,23 +639,23 @@
         const box = el("div", "field");
         const row = el("div", "btn-row"); row.append(cc);
         box.append(el("span", "field-label", "Claude Code"),
-          el("p", "field-hint", "Copies an export line with the address, key and model. Paste it into a terminal before running claude."), row);
+          el("p", "field-hint", "Copies an export line with the address, key, and model. Paste it into a terminal before running claude."), row);
         fields.push(box);
       }
       if (info.own) {
         const box = el("div", "field");
         const row = el("div", "btn-row");
-        const b = el("button", "btn-quiet", "Make a new key"); b.type = "button";
+        const b = el("button", "btn-quiet", "Generate new key"); b.type = "button";
         b.onclick = async () => {
-          if (!confirm("Make a new API key? The current one stops working right away, so tools using it need the new one.")) return;
+          if (!confirm("Generate a new API key? The current key stops working immediately, and any tools using it will need the new key.")) return;
           b.disabled = true;
-          try { paint(await window.Api.req("POST", "/api/api-key", {})); window.appShell.toast("New key made. The old one no longer works."); }
-          catch (e) { b.disabled = false; window.appShell.toast(`Couldn't make a new key: ${e.message}`, { error: true }); }
+          try { paint(await window.Api.req("POST", "/api/api-key", {})); window.appShell.toast("New key generated. The old key no longer works."); }
+          catch (e) { b.disabled = false; window.appShell.toast(`Couldn't generate a new key: ${e.message}`, { error: true }); }
         };
         row.append(b);
-        const made = info.created ? `This key was made ${new Date(info.created * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}. ` : "";
-        box.append(el("span", "field-label", "New key"),
-          el("p", "field-hint", `${made}A new key replaces this one everywhere at once.`), row);
+        const made = info.created ? `Created ${new Date(info.created * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}. ` : "";
+        box.append(el("span", "field-label", "Rotate key"),
+          el("p", "field-hint", `${made}Generating a new key replaces the current one immediately.`), row);
         fields.push(box);
       }
       body.replaceChildren(...fields);
@@ -511,7 +672,7 @@
     const save = el("button", "btn-quiet", "Save"); save.type = "button";
     const remove = el("button", "btn-danger", "Remove key"); remove.type = "button";
     const label = el("label", "field-label", "Civitai API key"); label.htmlFor = input.id;
-    const hint = el("p", "field-hint", "Image mode uses it to find and download LoRAs that need a Civitai account. It's kept on your Mac and never shown here again. ");
+    const hint = el("p", "field-hint", "Image mode uses this key to find and download LoRAs that require a Civitai account. Stored on the server and never shown again. ");
     hint.id = "civitai-key-hint";
     const link = el("a", null, "Get a key on civitai.com"); link.href = "https://civitai.com/user/account";
     link.target = "_blank"; link.rel = "noopener noreferrer";
@@ -536,14 +697,14 @@
         const st = await window.Api.req("POST", "/api/image/civitai-key", { key });
         input.value = "";
         paint(st, !st.checked ? "Saved, but Civitai couldn't be reached to check it."
-          : st.user ? `Saved. Civitai knows it as ${st.user}.` : "Saved. Civitai accepted it.");
+          : st.user ? `Saved. Authenticated as ${st.user}.` : "Saved. Civitai accepted the key.");
       } catch (e) { status.textContent = e.message; }
       finally { save.disabled = false; }
     }
     save.onclick = submit;
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
     remove.onclick = async () => {
-      if (!confirm("Remove the Civitai API key from this Mac? Downloads that need a Civitai account will stop working.")) return;
+      if (!confirm("Remove the Civitai API key? Downloads that require a Civitai account will stop working.")) return;
       try { paint(await window.Api.req("DELETE", "/api/image/civitai-key")); }
       catch (e) { status.textContent = e.message; }
     };
@@ -560,7 +721,7 @@
   function profilesSection() {
     const sec = el("section", "set-section");
     sec.append(h2("Profiles"),
-      el("p", "field-hint", "Each profile has its own chats, instructions, knowledge and memory. Switch between them at the top of the chat list; a chat keeps the profile it started with."));
+      el("p", "field-hint", "Each profile has its own chats, instructions, knowledge, and memory. Switch between them at the top of the chat list; a chat keeps the profile it started with."));
     const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
     sec.append(tabs, editor);
 
@@ -597,10 +758,10 @@
       editor.append(el("h3", null, "Profile"), field("Name", null, nm), lora);
 
       const about = el("textarea"); about.rows = 3; about.maxLength = 3000; about.value = p.about || "";
-      about.placeholder = "For example: I'm a designer in New York. I mostly ask about typography, cooking and my Mac.";
+      about.placeholder = "Background, role, or interests you want Frith to keep in mind.";
       about.addEventListener("input", () => setProfile(id, { about: about.value }));
       const instr = el("textarea"); instr.rows = 3; instr.maxLength = 3000; instr.value = p.instructions || "";
-      instr.placeholder = "For example: Keep answers short. Use metric units. When I ask about code, show the full function.";
+      instr.placeholder = "Tone, length, format, or rules Frith should follow.";
       instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
       editor.append(
         field("What should Frith know about you?", "Frith reads this at the start of every chat with this profile.", about),
@@ -626,7 +787,7 @@
     function knowledgeFields(p) {
       const id = p.id;
       const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000; notes.value = p.notes || "";
-      notes.placeholder = "Facts, references or context Frith should have in every chat with this profile.";
+      notes.placeholder = "Facts, references, or context Frith should have in every chat with this profile.";
       notes.addEventListener("input", () => setProfile(id, { notes: notes.value }));
 
       const box = el("div", "field");
@@ -653,7 +814,7 @@
         const total = fs.reduce((n, f) => n + (f.chars || 0), 0);
         hint.textContent = total > KNOWLEDGE_CHARS
           ? `Frith sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
-          : "PDF, Word and text files. Frith has them in every chat with this profile, so long ones make each chat shorter.";
+          : "PDF, Word, and text files. Included in every chat under this profile; large files use more context.";
         addBtn.hidden = fs.length >= 10;
       }
       pick.addEventListener("change", async () => {
@@ -662,7 +823,7 @@
         for (const file of chosen) {
           try {
             const f = await window.Api.upload(file, file.name);
-            if (f.kind !== "document") { window.appShell.toast(`${file.name} isn't a document (PDF, Word or text).`, { error: true }); continue; }
+            if (f.kind !== "document") { window.appShell.toast(`${file.name} isn't a document (PDF, Word, or text).`, { error: true }); continue; }
             setProfile(id, { files: [...files(), { id: f.id, name: f.name, kind: "document", chars: f.chars }].slice(0, 10) });
           } catch (e) { window.appShell.toast(`${file.name}: ${e.message}`, { error: true }); }
         }
@@ -698,7 +859,7 @@
           return li;
         }));
         count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Frith reads them at the start of every chat with this profile.`
-          : "Nothing remembered yet. Memories are short notes about you that Frith reads at the start of every chat with this profile: tell it something in a chat, ask it to remember, or add one here.";
+          : "No memories yet. Ask Frith to remember something in chat, or add one below.";
         clear.hidden = !mems.length;
       }
       async function submit() {
@@ -720,7 +881,7 @@
       const tools = el("div", "btn-row"); tools.append(clear);
 
       // "Ask me before remembering": what Frith wants to remember waits here (and under its reply)
-      const ask = sw("Ask me before remembering", "Frith suggests what to remember or forget, and nothing changes until you say OK. Notes that come up while Frith reads web pages or apps always wait for you.",
+      const ask = sw("Ask me before remembering", "Frith suggests what to remember or forget, and nothing changes until you approve. Suggestions triggered by web pages or apps always require approval.",
         p.review === true, (v) => setProfile(id, { review: v }));
       const waiting = el("div", "mem-waiting");
       const waitHead = el("h4", "mem-waiting-head");
@@ -733,7 +894,7 @@
         const kept = [...waitList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
         const have = new Set(kept.map((li) => li.dataset.pid));
         waiting.hidden = !ps.length && !kept.length;
-        waitHead.textContent = ps.length ? `Waiting for your OK (${ps.length})` : "Nothing else is waiting for your OK.";
+        waitHead.textContent = ps.length ? `Pending review (${ps.length})` : "Nothing pending review.";
         waitList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
           const li = el("li"); li.dataset.pid = String(x.id);
           li.append(window.Learning.card(x, { source: true, onDone: (pp, status, result) => {
@@ -812,7 +973,7 @@
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.repo || p.name), el("span", "field-hint", ` ${p.branch || ""}`));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!confirm(`Remove ${p.repo || p.name}? Its container on the Mac is deleted, with any work that wasn't pushed to GitHub.`)) return;
+          if (!confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`)) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/repos?path=" + encodeURIComponent(p.path)); repos = repos.filter((x) => x !== p); paintRepos(); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
@@ -850,7 +1011,7 @@
           const input = selfRow.querySelector("input"); input.disabled = true;
           try {
             await api("PUT", "/api/code/self", { on: v });
-            window.appShell.toast(v ? `Added. Pick “${status.self_dir.split("/").filter(Boolean).pop()} (this app)” in Code mode.` : "Removed Frith's folder from Code mode.");
+            window.appShell.toast(v ? `Added. Select “${status.self_dir.split("/").filter(Boolean).pop()} (this app)” in Code mode.` : "Removed Frith's folder from Code mode.");
           } catch (e) { input.checked = !v; window.appShell.toast(e.message, { error: true }); }
           finally { input.disabled = false; }
         });
@@ -865,7 +1026,7 @@
         if (p.trust) t.append(el("span", "code-warn", " Trusted: its tools run without asking you."));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!confirm(`Remove the plugin “${p.name}”? Code mode stops using it right away.`)) return;
+          if (!confirm(`Remove the plugin “${p.name}”? Code mode will stop using it immediately.`)) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/plugins/" + encodeURIComponent(p.name)); paintPlugins(items.filter((x) => x !== p)); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
@@ -887,19 +1048,19 @@
     const sbNote = sb ? el("p", "field-hint code-set-sandbox",
       (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
              : "Not sandboxed. ") + sb.detail +
-      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See MAINTENANCE.md, code_sandbox.") : null;
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See docs/linux.md §7 or code_sandbox.py.") : null;
     sec.replaceChildren(h2("Code"),
-      el("p", "field-hint", status.up ? "Qwen Code is running on your Mac." : "Qwen Code isn't running right now."),
+      el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
       ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Folders on your Mac Frith can work in during Code mode. A folder you add is yours: only you can use it until you share it (the people button next to it in Code mode). What it may do there without asking depends on each session's mode (Manual, Auto or Full access). Saving restarts Code mode: sessions in progress stop, their history stays."),
+      el("p", "field-hint", "Local folders Frith can access in Code mode. Folders you add are private until shared via the people button in Code mode. Saving restarts Code mode (active sessions stop; history is preserved)."),
       projList, addRow, el("div", "btn-row", null),
       ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),
-      el("p", "field-hint", "Repos Frith works on in Code mode as if on a cloud machine: each is cloned into its own throwaway container on the Mac (in Library/Caches), never into your folders. Pushes use the Mac's GitHub sign-in. Removing one deletes its container."),
+      el("p", "field-hint", "Repositories cloned into isolated temporary containers (never into your local folders). Pushes use the server's GitHub credentials. Removing a repo deletes its container."),
       repoList, repoRow,
       el("h3", null, "Plugins"),
-      el("p", "field-hint", "Abilities Frith installed in Code mode with your approval."), plugList,
+      el("p", "field-hint", "MCP servers and tools installed in Code mode."), plugList,
       ...(log.childNodes.length ? [el("h3", null, "Recent installs"), log] : []));
     sec.querySelector(".btn-row").append(save);
   }

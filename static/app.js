@@ -24,6 +24,7 @@
   const openSteps = new Set();   // step ids the user expanded
   let loraAvailable = false;
   let signedOut = false;
+  let authMode = "local";
 
   const S = () => window.Api.settings;
 
@@ -356,6 +357,7 @@
   async function refreshConfig() {
     try {
       const c = await window.Api.req("GET", "/api/config");
+      authMode = c.auth_mode || "local";
       modelOnline = !!c.online;
       paintStatus();
       const tip = c.online ? "Model is running" : "Model server is not responding";
@@ -377,10 +379,23 @@
   function noteSignedOut() {
     if (signedOut) return;
     signedOut = true;
+    const go = () => {
+      if (authMode === "builtin") location.href = `/login?next=${encodeURIComponent(location.pathname + location.hash)}`;
+      else location.reload();
+    };
     // stays up with its own button: a Home Screen app has no browser reload button
-    toast("You've been signed out.", { error: true, ms: Infinity, action: { label: "Sign in again", run: () => location.reload() } });
+    toast("You've been signed out.", { error: true, ms: Infinity, action: { label: "Sign in again", run: go } });
   }
   addEventListener("frith:signedout", noteSignedOut);
+  try {
+    const u = new URL(location.href);
+    const authErr = u.searchParams.get("auth_error");
+    if (authErr) {
+      u.searchParams.delete("auth_error");
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+      setTimeout(() => toast(authErr, { error: true, ms: 7000 }), 150);
+    }
+  } catch {}
 
   // ================================================================ chat list
   function saveCache() {
@@ -756,28 +771,19 @@
   }
 
   let greetingSeed = Math.random();
-  const WARM_GREETINGS = [
-    (n) => n ? `Welcome back, ${n}.` : "Welcome in.",
-    (n) => n ? `Good to see you, ${n}.` : "Good to see you.",
-    (n) => n ? `Make yourself at home, ${n}.` : "Make yourself at home.",
-    (n) => n ? `Pull up a chair, ${n}.` : "Pull up a chair.",
-    (n) => n ? `What’s on your mind, ${n}?` : "What’s on your mind?",
-    (n) => n ? `Ready when you are, ${n}.` : "Ready when you are.",
-    (n) => n ? `Where shall we begin, ${n}?` : "Where shall we begin?",
-    (n) => n ? `The door’s open, ${n}.` : "The door’s open.",
-    (n) => n ? `What are we working on, ${n}?` : "What are we working on?",
-  ];
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
-    const timed = h < 5 || h >= 23
-      ? [(n) => n ? `Quiet hours, ${n}.` : "Quiet hours.", (n) => n ? `Still up, ${n}?` : "Burning the midnight oil?"]
-      : h < 12
-        ? [(n) => n ? `Good morning, ${n}.` : "Good morning.", (n) => n ? `A fresh start, ${n}.` : "A fresh start today."]
-        : h < 18
-          ? [(n) => n ? `Good afternoon, ${n}.` : "Good afternoon."]
-          : [(n) => n ? `Good evening, ${n}.` : "Good evening."];
-    const pool = [...WARM_GREETINGS, ...timed];
+    const timed = h >= 5 && h < 12
+      ? (n) => (n ? `Good morning, ${n}` : "Good morning")
+      : h >= 12 && h < 18
+        ? (n) => (n ? `Good afternoon, ${n}` : "Good afternoon")
+        : h >= 18 && h < 23
+          ? (n) => (n ? `Good evening, ${n}` : "Good evening")
+          : null;
+    const pool = timed
+      ? [timed, (n) => (n ? `What are you working on, ${n}?` : "What are you working on?")]
+      : [(n) => (n ? `What are you working on, ${n}?` : "What are you working on?")];
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
   }
@@ -941,7 +947,7 @@
       const s = btn(icon.skill, "", () => window.Connectors?.draftSkillFromChat(chatId));
       s.classList.add("act-label");
       s.removeAttribute("aria-label");   // named by its text
-      s.title = "Write down how this chat's task was done, so Frith can do it the same way next time";
+      s.title = "Turn this chat's workflow into a reusable skill";
       s.append(el("span", null, "Save as skill"));
       a.append(s);
     }
@@ -990,7 +996,7 @@
   const host = (u) => window.Media.host(u) || u;
   // The model's image tools that show as an ordinary step row: [while running, done, failed]
   const IMAGE_LABELS = {
-    image_queue: (a) => a.action === "cancel" ? ["Cancelling images…", "Cancelled images", "Couldn't cancel"]
+    image_queue: (a) => a.action === "cancel" ? ["Canceling images…", "Canceled images", "Couldn't cancel"]
       : ["Checking the image queue…", "Checked the image queue", "Couldn't check the image queue"],
     image_settings: (a, st) => a.set ? ["Changing image settings…", st.summary === "no change" ? "Image settings unchanged" : "Changed image settings", "Couldn't change image settings"]
       : ["Reading image settings…", "Image settings", "Couldn't read image settings"],
@@ -1058,7 +1064,7 @@
       const quiet = ["read_file", "remember", "forget"].includes(st.name);
       if (st.ok === false) {
         // the reason gets its own line and wraps; a summary next to the label would push it off screen
-        sum.append(el("span", "step-error", st.error || "It didn't work."));
+        sum.append(el("span", "step-error", st.error || "Failed."));
       } else {
         const meta = el("span", "step-meta", st.running || quiet ? "" : (st.summary || ""));
         if (meta.textContent) sum.append(meta);
@@ -1407,7 +1413,7 @@
         const r = await fetch(`/api/jobs/${m.jobId}/events?from=${m.seen || 0}`, { signal: f.fetchCtl.signal, cache: "no-store", redirect: "manual" });
         if (r.type === "opaqueredirect" || r.status === 401 || r.status === 403) {
           noteSignedOut();
-          m.reconnecting = "You've been signed out. Sign in again to see it; the reply keeps being written on your Mac.";
+          m.reconnecting = "You've been signed out. Sign in again to reconnect — the reply continues running on the server.";
           schedule();
           break;
         }
@@ -1443,7 +1449,7 @@
         if (err.name === "AbortError") continue;  // woken by reconnectAll(): retry now
         failures++;
         m.reconnecting = failures > 3
-          ? "Can't reach the server. Still trying — the reply keeps being written on your Mac."
+          ? "Can't reach the server. Still retrying — the reply continues running on the server."
           : "Reconnecting…";
         schedule();
         await sleep(Math.min(1000 * 2 ** (failures - 1), 15000), f);
@@ -1630,9 +1636,9 @@
 
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
   const EFFORT_OPTIONS = [
-    { value: "off", label: "Off", desc: "Fastest, no reasoning" },
+    { value: "off", label: "Off", desc: "Fastest, no thinking" },
     { value: "low", label: "Low", desc: "Brief thinking" },
-    { value: "high", label: "High", desc: "Thorough reasoning" },
+    { value: "high", label: "High", desc: "Thorough thinking" },
     { value: "xhigh", label: "Max", desc: "Deepest thinking" },
   ];
   const effortMenu = createPillMenu(els.effortBtn, {
@@ -1671,7 +1677,7 @@
     profileMenu.setDisabled(locked);
     els.profilePill.classList.toggle("spicy", prof.lora > 0 && loraAvailable);
     els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
-      : "Profile for this chat: its instructions, knowledge and memory";
+      : "Profile for this chat: its instructions, knowledge, and memory";
     rowEnds();
   }
   // On phones a composer's pill row scrolls sideways and fades at the right while it continues;

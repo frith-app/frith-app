@@ -84,11 +84,17 @@ HTML, CSS and JavaScript in `static/`.
 ### Image *(optional)*
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
   with a live preview after every step and a gallery per account.
-- SDXL / SD 1.5 checkpoints run through [ComfyUI](https://github.com/comfyanonymous/ComfyUI). On macOS, an SDXL
-  model that also has a [Draw Things](https://drawthings.ai) copy renders through `draw-things-cli` instead: one
-  process per image, about 1.2× faster than ComfyUI and a fifth of the memory. LoRA jobs still go to ComfyUI.
-- FLUX.2 [klein] 9B and Krea 2 Turbo run through a small MLX engine (`mlx_engine.py`, based on
-  [mflux](https://github.com/filipstrand/mflux)), sized to fit next to the LLM.
+- On macOS, [Draw Things](https://drawthings.ai) is the default engine: WAI-Illustrious (SDXL), FLUX.2 [klein]
+  9B and Krea 2 Turbo render through `draw-things-cli`, one process per image, so nothing stays in memory
+  between images. On an M1 Max beside the LLM that's faster than the other engines with the same or less memory
+  (table below).
+- Civitai LoRAs are converted to Draw Things' format as they're added (and once at start for any already there),
+  so LoRA jobs render on Draw Things too. That needs Draw Things' LoRA converter, built from source (below).
+- Each model's own engine stays available for what Draw Things can't do here (a LoRA it couldn't convert, a
+  sampler with no Draw Things match):
+  [ComfyUI](https://github.com/comfyanonymous/ComfyUI) for SDXL / SD 1.5 (and any checkpoint dropped into the
+  models folder), and a small MLX engine (`mlx_engine.py`, based on [mflux](https://github.com/filipstrand/mflux))
+  for FLUX.2 klein and Krea 2. Both are optional on macOS; on Linux, ComfyUI is the engine.
 - Search and install Civitai LoRAs from the UI or from chat. Downloads are hash-checked and limited to
   safetensors files.
 - After a quiet spell the image models are unloaded, giving the memory back to the LLM.
@@ -114,9 +120,9 @@ HTML, CSS and JavaScript in `static/`.
 ```
 browser ──► Cloudflare Access + Tunnel ──► server.py :8090 ──► llama-server :8080   (the model)
                                               │
-                                              ├──► ComfyUI :8188          (SDXL / SD 1.5)   optional
-                                              ├──► mlx_engine.py :8190    (FLUX.2, Krea 2)  optional
-                                              ├──► draw-things-cli        (SDXL, Krea 2)    optional
+                                              ├──► draw-things-cli        (all three, macOS) default
+                                              ├──► ComfyUI :8188          (SDXL / SD 1.5)   LoRAs, Linux
+                                              ├──► mlx_engine.py :8190    (FLUX.2, Krea 2)  LoRAs, optional
                                               ├──► qwen serve :4170       (Code mode)       optional
                                               └──► SearXNG :8888          (web search)      optional
 
@@ -127,8 +133,8 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel.
 
 ## Requirements
 
-- **macOS on Apple Silicon** or **Linux x86-64**. On macOS, services run under launchd and the MLX engine
-  serves FLUX.2 and Krea 2. **On Linux**, see [docs/linux.md](docs/linux.md): systemd user units ship in
+- **macOS on Apple Silicon** or **Linux x86-64**. On macOS, services run under launchd and
+  `draw-things-cli` renders the image models. **On Linux**, see [docs/linux.md](docs/linux.md): systemd user units ship in
   `deploy/systemd/`, image models run through ComfyUI, and there are AMD/ROCm notes. `hostos.py` holds
   the few places where the two differ.
 - Python 3.11+
@@ -246,22 +252,69 @@ Models live in one shared folder, `~/ComfyUI-Shared` by default (the `shared` ke
   checkpoints/   SDXL / SD 1.5 .safetensors (any file here shows up as a model)
   vae/           sdxl-vae-fp16-fix.safetensors
   loras/         Civitai downloads land here
-  mlx/           flux2-klein-9b-8bit/, krea2-turbo-q4/   (mflux saves)
+  mlx/           flux2-klein-9b-8bit/, krea2-turbo-q4/   (mflux saves, only for MLX LoRA jobs)
 ```
+
+Draw Things keeps its own models in the app's folder
+(`~/Library/Containers/com.liuliu.draw-things/Data/Documents/Models`), which the CLI uses too. A model shows
+up when either its Draw Things copy or its own engine's files are there; with only the Draw Things copy, it's
+listed without LoRAs.
 
 - **ComfyUI** on `127.0.0.1:8188`. Point its `extra_model_paths.yaml` at the shared folder. The built-in
   SDXL entry expects `WAI-Nsfw-Illustrious-17.safetensors`. You can change or add models through
   `"models"` in `imagegen.json`, using the same shape as `BUILTIN_MODELS`.
-- **Draw Things** (macOS, optional): install `draw-things-cli` from the
-  [draw-things-community releases](https://github.com/drawthingsai/draw-things-community/releases) (v26.1128 or
-  later for Krea 2; the Homebrew formula can lag behind) and set `drawthings_cli` to it. Then import the SDXL
-  checkpoint in the Draw Things app (check that the prediction objective is right: WAI-Illustrious is epsilon,
-  not v). The built-in SDXL entry expects `waiillustrioussdxl_v170_f16.ckpt` in the app's models folder.
-  - Krea 2 Turbo: `draw-things-cli models ensure --model krea_2_turbo_i4x.ckpt` (12.4 GB with its text encoder
-    and VAE). About 1.1× faster than the MLX engine and far less memory; LoRA jobs stay on MLX.
-  `imagegen.json` keys: `drawthings` (on/off), `drawthings_cli` (path), `drawthings_models` (folder).
-  Samplers without a faithful Draw Things match (and any job with LoRAs) render on ComfyUI.
-- **MLX engine**: give it its own venv (`pip install mlx mflux numpy`) and run
+- **Draw Things** (macOS, the default): the setup wizard installs `draw-things-cli` for you. By hand, download it
+  from the [draw-things-community releases](https://github.com/drawthingsai/draw-things-community/releases)
+  (v26.1128 or later: older builds, including the Homebrew formula's at the time of writing, don't know Krea 2)
+  into `~/.local/bin` and set `drawthings_cli` to it. The Draw Things app isn't needed to render. Then fetch the
+  models:
+  ```bash
+  draw-things-cli models ensure --model flux_2_klein_9b_q6p.ckpt   # FLUX.2 klein 9B, 15.8 GB with text encoder and VAE
+  draw-things-cli models ensure --model krea_2_turbo_i4x.ckpt      # Krea 2 Turbo, 12.4 GB with text encoder and VAE
+  ```
+  WAI-Illustrious is a Civitai checkpoint, so import it once in the Draw Things app and check that the
+  prediction objective is epsilon, not v (a v import gives grey, washed-out images). The built-in entry expects
+  `waiillustrioussdxl_v170_f16.ckpt`.
+  `imagegen.json` keys: `drawthings` (on/off), `drawthings_cli` (path), `drawthings_models` (folder),
+  `drawthings_loras` (convert LoRAs, on by default), `drawthings_lora_converter` (path; empty finds the build
+  below). Samplers without a faithful Draw Things match (SDXL only), LoRAs without a Draw Things copy and CLI
+  start failures go to the model's own engine.
+
+  **LoRAs.** `draw-things-cli` can't read a Civitai `.safetensors` LoRA, and the release ships without Draw
+  Things' LoRA converter. Build it from the source at the CLI's version (needs Xcode; about 10 minutes, ~0.6 GB),
+  adding an executable target for `Apps/LoRAConverter` to `Package.swift` first, since upstream builds it with
+  Bazel only:
+  ```bash
+  git clone --depth 1 --branch v26.1128.0 https://github.com/drawthingsai/draw-things-community.git ~/ComfyUI-Installs/draw-things-community
+  ```
+  ```swift
+  // in Package.swift: products
+  .executable(name: "LoRAConverter", targets: ["LoRAConverter"]),
+  // targets
+  .executableTarget(name: "LoRAConverter",
+    dependencies: ["Diffusion", "ModelOp", "ModelZoo", .product(name: "NNC", package: "s4nnc"),
+                   .product(name: "ArgumentParser", package: "swift-argument-parser")],
+    path: "Apps/LoRAConverter"),
+  ```
+  ```bash
+  cd ~/ComfyUI-Installs/draw-things-community && swift build -c release --product LoRAConverter
+  ```
+  After a restart, the web UI converts every LoRA without a copy, one at a time, into
+  `<name>_lora_f16.ckpt` in Draw Things' models folder, and lists it in `custom_lora.json` (so the app sees it
+  too). The LoRA's `.civitai.json` keeps the copy's file name under `drawthings`, and removing the LoRA removes
+  the copy. `/api` LoRA lists carry each one's state in `drawthings`: `ready`, `queued`, `converting`, `failed`
+  or `unsupported`.
+
+  Measured on an M1 Max 64 GB beside an idle Qwen4 35B, 1024², 2026-12-05/06:
+
+  | Model | Draw Things | Other engine |
+  |---|---|---|
+  | WAI-Illustrious, 18 steps | 37 s, 2.2 GB peak | ComfyUI 46 s, 11 GB |
+  | FLUX.2 klein 9B (6-bit), 4 steps | 42 s, 9.9 GB peak, nothing held between images | MLX 4-bit 56 s, 10 GB first image, ~5 GB kept loaded |
+  | Krea 2 Turbo (4-bit), 8 steps | 130 s, 1.6 GB footprint | MLX 4-bit 147 s, 10 GB |
+
+  Draw Things maps weights from disk, so most of its memory is file-backed and the system can reclaim it.
+- **MLX engine** (optional; for FLUX.2 klein and Krea 2 LoRAs when Draw Things LoRAs are off): give it its own venv (`pip install mlx mflux numpy`) and run
   `python mlx_engine.py` (port 8190).
   - Environment variables `MLX_ENGINE_*` override paths, bits, port and cache size. See the top of the file.
   - Krea 2 needs an 8-bit text encoder, made once with `python mlx_engine.py --krea-te8 <krea2 folder>`.

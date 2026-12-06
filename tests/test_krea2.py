@@ -32,7 +32,8 @@ class Krea2Model(unittest.TestCase):
                    mock.patch.object(imagegen, "LORA_DIR", self.loras),
                    mock.patch.object(imagegen, "GALLERY", self.tmp.name),
                    mock.patch.object(imagegen, "LORA_OWNERS", os.path.join(self.tmp.name, "o.json")),
-                   mock.patch.dict(imagegen.CFG, {"models": {}, "default_model": "wai-illustrious-17"}),
+                   mock.patch.dict(imagegen.CFG, {"models": {}, "default_model": "wai-illustrious-17",
+                                                    "drawthings": False}),   # not this Mac's Draw Things models
                    mock.patch.object(imagegen, "sampler_options",
                                      return_value=(imagegen.FALLBACK_SAMPLERS, imagegen.FALLBACK_SCHEDULERS))]
         for p in patches:

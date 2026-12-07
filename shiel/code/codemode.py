@@ -113,6 +113,12 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
                          daemon=True, name="code-reopen").start()
 
 
+def sync_config(updates):
+    """Apply live config updates (e.g. admins, code_users) into codemode's copy of cfg."""
+    if isinstance(updates, dict):
+        _cfg.update(updates)
+
+
 def setup_subagents():
     """Writes the subagent roles and parallelism budget for the shared Qwen Code daemon (code_subagents.py);
     it reads them when it starts. Never stops the web UI starting. On a computer with no Qwen Code (no

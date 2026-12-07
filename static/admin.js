@@ -8,6 +8,7 @@
   const state = {
     tab: "overview", days: 30, window: 3600, owner: "", measure: "total", live: true,
     feedBefore: null, kind: "", onlyOnline: false, sort: { people: ["last_seen", -1] }, accounts: new Set(),
+    authMode: null, userSearch: "",
   };
   // categorical series colours live in admin.css (--series-1..5), in this order
   const SOURCES = [
@@ -79,6 +80,17 @@
     if (r.status === 404) throw new Error("This account can't open the admin dashboard.");
     if (!r.ok) throw new Error(`The server returned ${r.status}.`);
     return r.json();
+  }
+  async function adminReq(method, path, body) {
+    const init = { method, cache: "no-store", credentials: "same-origin", headers: {} };
+    if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
+    const r = await fetch(`/api/admin/${path}`, init);
+    if (r.status === 401) { location.href = "/login?next=/admin"; throw new Error("Sign in required."); }
+    if (r.status === 404) throw new Error("This account can't open the admin dashboard.");
+    let d = null;
+    try { d = await r.json(); } catch {}
+    if (!r.ok) throw new Error(d?.error || `The server returned ${r.status}.`);
+    return d;
   }
   async function authReq(method, path, body) {
     const init = { method, cache: "no-store", credentials: "same-origin", headers: {} };
@@ -367,7 +379,35 @@
     "code.prompt": ["Sent a Code prompt"], "code.approval": ["Answered a Code approval"], "code.stop": ["Stopped Code"],
     "code.repo_clone": ["Cloned a repository"], "code.repo_remove": ["Removed a repository"],
     "code.plugin_remove": ["Removed a Code plugin"], "code.projects": ["Changed Code projects"],
+    "auth.login": ["Signed in", (d) => [d.method, d.ip].filter(Boolean).join(" · ")],
+    "auth.logout": ["Signed out"],
+    "auth.password_change": ["Changed password"],
+    "auth.config": ["Updated auth settings"],
+    "auth.invite_create": ["Created an invite", (d) => d.email || "any email"],
+    "auth.user_create": ["Created an account", (d) => d.target || ""],
+    "auth.user_update": ["Updated an account", (d) => formatUserChanges(d)],
+    "auth.user_delete": ["Deleted an account", (d) => d.target || ""],
+    "admin.user_update": ["Updated user roles", (d) => formatUserChanges(d)],
+    "admin.user_remove": ["Cleared user roles", (d) => d.target || ""],
+    "admin.api_key_revoke": ["Revoked an API key", (d) => d.target || ""],
+    "admin.policy_update": ["Updated access policy", (d) => {
+      const bits = [];
+      if ("code_all" in d) bits.push(`Code: ${d.code_all ? "everyone" : "selected"}`);
+      if ("api_all" in d) bits.push(`API: ${d.api_all ? "everyone" : "selected"}`);
+      return bits.join(" · ");
+    }],
   };
+  function formatUserChanges(d) {
+    const bits = [];
+    if (d.target) bits.push(d.target);
+    const ch = d.changes || {};
+    const names = { is_admin: "Admin", can_code: "Code", can_api: "API", disabled: "Disabled" };
+    for (const [k, label] of Object.entries(names)) {
+      if (k in ch) bits.push(`${label} ${ch[k] ? "on" : "off"}`);
+    }
+    if ("name" in ch) bits.push("renamed");
+    return bits.join(" · ");
+  }
   function describe(a) {
     const k = KIND[a.kind];
     return { what: k ? k[0] : a.kind, detail: k && k[1] && a.detail ? k[1](a.detail) : "" };
@@ -621,8 +661,9 @@
     table($("sessionsTable"), cols, d.sessions);
   }
 
-  // ------------------------------------------------------------ users & access (built-in auth)
+  // ------------------------------------------------------------ users & access
   let authBanner = null;
+  let rerenderUserTable = null;
   function showAuthNotice(text, copyUrl = null, isError = false) {
     const box = $("authNotice");
     if (!text) { box.hidden = true; box.replaceChildren(); authBanner = null; return; }
@@ -651,9 +692,265 @@
     box.hidden = false;
   }
 
+  function bindUserSearch(totalCount, renderFn) {
+    const search = $("userSearch");
+    rerenderUserTable = renderFn;
+    search.hidden = totalCount < 6;
+    if (search.hidden) {
+      state.userSearch = "";
+      search.value = "";
+    } else if (search.value !== state.userSearch) {
+      search.value = state.userSearch;
+    }
+    renderFn();
+  }
+
+  function makeRoleChecks(opts = {}) {
+    const wrap = el("div", "auth-checks");
+    const mk = (k, label, lockedOn = false) => {
+      const l = el("label", "auth-check" + (lockedOn ? " disabled" : ""));
+      const c = el("input"); c.type = "checkbox"; c.dataset.role = k;
+      if (lockedOn) { c.checked = true; c.disabled = true; }
+      l.append(c, document.createTextNode(lockedOn ? `${label} (everyone)` : label));
+      return [l, c];
+    };
+    const [lA, cA] = mk("is_admin", "Admin", false);
+    const [lC, cC] = mk("can_code", "Code", !!opts.codeAll);
+    const [lK, cK] = mk("can_api", "API", !!opts.apiAll);
+    wrap.append(lA, lC, lK);
+    return {
+      wrap,
+      values: () => ({
+        is_admin: cA.checked,
+        ...(opts.codeAll ? {} : { can_code: cC.checked }),
+        ...(opts.apiAll ? {} : { can_api: cK.checked }),
+      }),
+      reset: () => {
+        cA.checked = false;
+        if (!opts.codeAll) cC.checked = false;
+        if (!opts.apiAll) cK.checked = false;
+      },
+    };
+  }
+
   async function loadUsers() {
+    const cfg = await configReady;
+    const mode = cfg?.auth_mode || state.authMode || "local";
+    if (mode === "builtin") return loadBuiltinUsers();
+    if (mode === "cloudflare") return loadCloudflareUsers();
+    return loadLocalUsers();
+  }
+
+  function loadLocalUsers() {
+    $("usersSummary").textContent = "Local single-user mode";
+    $("userSearch").hidden = true;
+    $("usersSecondaryLeft").hidden = true;
+    $("usersSecondaryRight").hidden = true;
+    showAuthNotice(null);
+    empty($("authUsersTable"), "User management is available when Built-in auth or Cloudflare Access is enabled.");
+  }
+
+  async function loadCloudflareUsers() {
+    const d = await adminReq("GET", "accounts");
+    addAccounts(d.users.map((u) => u.email));
+    $("usersSecondaryLeft").hidden = false;
+    $("usersSecondaryRight").hidden = false;
+    $("usersLeftTitle").textContent = "Add user";
+    $("usersLeftHint").textContent = "Pre-assign roles to an email address before their first sign-in.";
+    $("usersRightTitle").textContent = "Access policy";
+    $("usersRightHint").textContent = "Changes save to webui.json and take effect immediately.";
+
+    const adminCount = d.users.filter((u) => u.is_admin).length;
+    $("usersSummary").textContent = `${d.users.length} account${d.users.length === 1 ? "" : "s"} · ${adminCount} admin${adminCount === 1 ? "" : "s"} · Cloudflare Access`;
+    if (authBanner) showAuthNotice(authBanner.text, authBanner.copyUrl, authBanner.isError);
+
+    const rolePill = (u, field, label) => {
+      const inherited = (field === "can_code" && d.policy.code_all) || (field === "can_api" && d.policy.api_all);
+      const on = !!u[field];
+      const b = el("button", "pill auth-role" + (on ? " on" : "") + (inherited ? " inherited" : ""), label);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(on));
+      if (inherited) {
+        b.disabled = true;
+        b.title = `${label} is enabled for everyone under Access policy.`;
+      } else if (field === "is_admin" && u.email === d.self_email) {
+        b.disabled = true;
+        b.title = "You can't remove your own admin access.";
+      } else if (field === "is_admin" && on && adminCount <= 1) {
+        b.disabled = true;
+        b.title = "Keep at least one admin account.";
+      }
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          await adminReq("PUT", `accounts/${encodeURIComponent(u.email)}`, { [field]: !on });
+          const revokedNote = field === "can_api" && on && u.has_api_key ? " Their personal API key was revoked." : "";
+          showAuthNotice(`${on ? "Removed" : "Granted"} ${label} ${on ? "from" : "to"} ${u.email}.${revokedNote}`);
+          await loadCloudflareUsers();
+        } catch (e) { showAuthNotice(e.message, null, true); b.disabled = false; }
+      });
+      return b;
+    };
+
+    const renderTable = () => {
+      const q = state.userSearch.trim().toLowerCase();
+      const rows = q ? d.users.filter((u) => u.email.toLowerCase().includes(q)) : d.users;
+      if (!rows.length) return empty($("authUsersTable"), q ? "No accounts match that filter." : "No accounts recorded yet.");
+      table($("authUsersTable"), [
+        {
+          label: "Account", cls: "first",
+          cell: (u) => {
+            const c = el("span", "cell-main");
+            const dot = el("span", "dot" + (u.online ? " on" : ""));
+            dot.setAttribute("aria-hidden", "true");
+            const w = el("div", "auth-acct");
+            const top = el("span", "auth-acct-email", u.email);
+            if (u.email === d.self_email) top.append(document.createTextNode(" "), el("span", "tag accent", "You"));
+            if (!u.last_seen) top.append(document.createTextNode(" "), el("span", "tag", "Not signed in yet"));
+            if (u.online) top.append(el("span", "sr-only", " (connected now)"));
+            w.append(top);
+            c.append(dot, w);
+            return c;
+          },
+        },
+        {
+          label: "Permissions",
+          cell: (u) => {
+            const g = el("div", "auth-tags");
+            g.append(rolePill(u, "is_admin", "Admin"), rolePill(u, "can_code", "Code"), rolePill(u, "can_api", "API"));
+            return g;
+          },
+        },
+        {
+          label: "API key",
+          cell: (u) => {
+            if (u.shared_api_key) return el("span", "tag", "Shared key");
+            if (u.has_api_key) {
+              const t = el("span", "tag ok", "Personal key");
+              if (u.api_key_created) t.title = `Created ${dateTime(u.api_key_created)}`;
+              return t;
+            }
+            return el("span", "small-muted", "—");
+          },
+        },
+        { label: "Sessions", num: true, cell: (u) => full(u.sessions) },
+        { label: "Last seen", cls: "tnum", cell: (u) => (u.online ? "Now" : u.last_seen ? ago(u.last_seen) : "Never") },
+        {
+          label: "Actions",
+          cell: (u) => {
+            const g = el("div", "auth-actions");
+            if (u.has_api_key) {
+              const revKey = el("button", "btn small", "Revoke key");
+              revKey.type = "button";
+              revKey.addEventListener("click", async () => {
+                if (!await Dialog.confirm(`Revoke ${u.email}'s personal API key? Existing API clients using it will stop working immediately.`, { title: "Revoke API key", ok: "Revoke", danger: true })) return;
+                revKey.disabled = true;
+                try {
+                  await adminReq("POST", `accounts/${encodeURIComponent(u.email)}/revoke-api-key`, {});
+                  showAuthNotice(`Revoked personal API key for ${u.email}.`);
+                  await loadCloudflareUsers();
+                } catch (e) { showAuthNotice(e.message, null, true); revKey.disabled = false; }
+              });
+              g.append(revKey);
+            }
+            if (u.email !== d.self_email && u.configured) {
+              const clr = el("button", "btn-danger small", "Clear roles");
+              clr.type = "button";
+              if (u.is_admin && adminCount <= 1) {
+                clr.disabled = true;
+                clr.title = "Keep at least one admin account.";
+              }
+              clr.addEventListener("click", async () => {
+                if (!await Dialog.confirm(`Clear all configured roles for ${u.email} and revoke any personal API key? They can still sign in if Cloudflare Access allows them.`, { title: "Clear roles", ok: "Clear roles", danger: true })) return;
+                clr.disabled = true;
+                try {
+                  await adminReq("DELETE", `accounts/${encodeURIComponent(u.email)}`);
+                  showAuthNotice(`Cleared configured roles for ${u.email}.`);
+                  await loadCloudflareUsers();
+                } catch (e) { showAuthNotice(e.message, null, true); clr.disabled = false; }
+              });
+              g.append(clr);
+            }
+            if (!g.childElementCount) g.append(el("span", "small-muted", "—"));
+            return g;
+          },
+        },
+      ], rows);
+    };
+    bindUserSearch(d.users.length, renderTable);
+
+    // Left tile: Assign roles by email
+    const onb = $("authOnboarding");
+    onb.replaceChildren();
+    const addSec = el("div", "auth-sub");
+    addSec.append(el("h3", "auth-sub-title", "Assign roles by email"));
+    const addForm = el("form", "auth-inline-form");
+    const addEmail = el("input", "input"); addEmail.type = "email"; addEmail.placeholder = "person@example.com"; addEmail.required = true;
+    const addRoles = makeRoleChecks({ codeAll: d.policy.code_all, apiAll: d.policy.api_all });
+    const addBtn = el("button", "btn btn-primary small", "Assign roles"); addBtn.type = "submit";
+    const addRow = el("div", "auth-form-row"); addRow.append(addEmail, addBtn);
+    addForm.append(addRow, addRoles.wrap);
+    addForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      addBtn.disabled = true;
+      try {
+        const target = addEmail.value.trim();
+        await adminReq("POST", "accounts", { email: target, ...addRoles.values() });
+        addEmail.value = ""; addRoles.reset();
+        showAuthNotice(`Saved roles for ${target}.`);
+        await loadCloudflareUsers();
+      } catch (err) { showAuthNotice(err.message, null, true); addBtn.disabled = false; }
+    });
+    addSec.append(addForm, el("p", "field-hint", "Cloudflare Access decides who can sign in at all. Use this form to pre-assign Admin, Code, or API access for an email address."));
+    onb.append(addSec);
+
+    // Right tile: Wildcard access policy
+    const cfgBox = $("authConfigBox");
+    cfgBox.replaceChildren();
+    const polForm = el("form", "auth-stack");
+
+    const codeLbl = el("label", "switch-row");
+    const codeCb = el("input", "switch"); codeCb.type = "checkbox"; codeCb.checked = !!d.policy.code_all;
+    const codeTxt = el("span", "switch-text");
+    codeTxt.append(el("span", "field-label", "Allow Code mode for everyone"), el("span", "field-hint", "When off, only accounts with Code enabled above can use Code mode."));
+    codeLbl.append(codeCb, codeTxt);
+    polForm.append(codeLbl);
+
+    const apiLbl = el("label", "switch-row");
+    const apiCb = el("input", "switch"); apiCb.type = "checkbox"; apiCb.checked = !!d.policy.api_all;
+    const apiTxt = el("span", "switch-text");
+    apiTxt.append(el("span", "field-label", "Allow personal API keys for everyone"), el("span", "field-hint", "When off, only accounts with API enabled can hold personal keys (other keys are revoked)."));
+    apiLbl.append(apiCb, apiTxt);
+    polForm.append(apiLbl);
+
+    const saveBtn = el("button", "btn btn-primary", "Save policy");
+    saveBtn.type = "submit";
+    polForm.append(saveBtn);
+    polForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      try {
+        const r = await adminReq("PUT", "policy", { code_all: codeCb.checked, api_all: apiCb.checked });
+        const note = r.revoked_keys ? ` Revoked ${r.revoked_keys} personal API key${r.revoked_keys === 1 ? "" : "s"}.` : "";
+        showAuthNotice(`Saved access policy.${note}`);
+        await loadCloudflareUsers();
+      } catch (err) { showAuthNotice(err.message, null, true); saveBtn.disabled = false; }
+    });
+    cfgBox.append(polForm);
+  }
+
+  async function loadBuiltinUsers() {
     const d = await authReq("GET", "overview");
-    $("usersSummary").textContent = `${d.users.length} account${d.users.length === 1 ? "" : "s"} · ${d.config.access_mode === "open" ? "Open access" : "Whitelist mode"}`;
+    addAccounts(d.users.map((u) => u.email));
+    $("usersSecondaryLeft").hidden = false;
+    $("usersSecondaryRight").hidden = false;
+    $("usersLeftTitle").textContent = "Add & invite accounts";
+    $("usersLeftHint").textContent = "Create accounts directly, pre-approve emails, or generate one-time invite links.";
+    $("usersRightTitle").textContent = "Access & SSO";
+    $("usersRightHint").textContent = "Changes take effect immediately.";
+
+    const activeAdmins = d.users.filter((u) => u.is_admin && !u.disabled).length;
+    $("usersSummary").textContent = `${d.users.length} account${d.users.length === 1 ? "" : "s"} · ${activeAdmins} admin${activeAdmins === 1 ? "" : "s"} · ${d.config.access_mode === "open" ? "Open access" : "Whitelist mode"}`;
     if (authBanner) showAuthNotice(authBanner.text, authBanner.copyUrl, authBanner.isError);
 
     const rolePill = (u, field, label) => {
@@ -661,129 +958,178 @@
       const b = el("button", "pill auth-role" + (on ? " on" : ""), label);
       b.type = "button";
       b.setAttribute("aria-pressed", String(on));
-      if (field === "is_admin" && u.id === d.self_id) b.disabled = true;
+      if (field === "is_admin" && u.id === d.self_id) {
+        b.disabled = true;
+        b.title = "You can't remove your own admin access.";
+      } else if (field === "is_admin" && on && !u.disabled && activeAdmins <= 1) {
+        b.disabled = true;
+        b.title = "Keep at least one active admin account.";
+      }
       b.addEventListener("click", async () => {
         b.disabled = true;
         try {
           await authReq("PUT", `users/${encodeURIComponent(u.id)}`, { [field]: !on });
-          await loadUsers();
+          showAuthNotice(`${on ? "Removed" : "Granted"} ${label} ${on ? "from" : "to"} ${u.email}.`);
+          await loadBuiltinUsers();
         } catch (e) { showAuthNotice(e.message, null, true); b.disabled = false; }
       });
       return b;
     };
 
-    table($("authUsersTable"), [
-      {
-        label: "Account", cls: "first",
-        cell: (u) => {
-          const w = el("div", "auth-acct");
-          const top = el("span", "auth-acct-email", u.email);
-          if (u.id === d.self_id) top.append(document.createTextNode(" "), el("span", "tag accent", "You"));
-          if (u.disabled) top.append(document.createTextNode(" "), el("span", "tag danger", "Disabled"));
-          w.append(top);
-          if (u.name) w.append(el("span", "small-muted", u.name));
-          return w;
+    const renderTable = () => {
+      const q = state.userSearch.trim().toLowerCase();
+      const rows = q ? d.users.filter((u) => u.email.toLowerCase().includes(q) || (u.name || "").toLowerCase().includes(q)) : d.users;
+      if (!rows.length) return empty($("authUsersTable"), q ? "No accounts match that filter." : "No accounts yet.");
+      table($("authUsersTable"), [
+        {
+          label: "Account", cls: "first",
+          cell: (u) => {
+            const w = el("div", "auth-acct");
+            const top = el("span", "auth-acct-email", u.email);
+            if (u.id === d.self_id) top.append(document.createTextNode(" "), el("span", "tag accent", "You"));
+            if (u.disabled) top.append(document.createTextNode(" "), el("span", "tag danger", "Disabled"));
+            w.append(top);
+            if (u.name) w.append(el("span", "small-muted", u.name));
+            return w;
+          },
         },
-      },
-      {
-        label: "Sign-in",
-        cell: (u) => {
-          const g = el("div", "auth-tags");
-          if (u.has_password) g.append(el("span", "tag", "Password"));
-          for (const id of u.identities || []) g.append(el("span", "tag", id.name || id.provider));
-          if (!g.childElementCount) g.append(el("span", "small-muted", "None"));
-          return g;
+        {
+          label: "Sign-in",
+          cell: (u) => {
+            const g = el("div", "auth-tags");
+            if (u.has_password) g.append(el("span", "tag", "Password"));
+            for (const id of u.identities || []) g.append(el("span", "tag", id.name || id.provider));
+            if (!g.childElementCount) g.append(el("span", "small-muted", "None"));
+            return g;
+          },
         },
-      },
-      {
-        label: "Permissions",
-        cell: (u) => {
-          const g = el("div", "auth-tags");
-          g.append(rolePill(u, "is_admin", "Admin"), rolePill(u, "can_code", "Code"), rolePill(u, "can_api", "API"));
-          return g;
+        {
+          label: "Permissions",
+          cell: (u) => {
+            const g = el("div", "auth-tags");
+            g.append(rolePill(u, "is_admin", "Admin"), rolePill(u, "can_code", "Code"), rolePill(u, "can_api", "API"));
+            return g;
+          },
         },
-      },
-      { label: "Sessions", num: true, cell: (u) => full(u.active_sessions) },
-      { label: "Last seen", cls: "tnum", cell: (u) => ago(u.last_seen) },
-      {
-        label: "Actions",
-        cell: (u) => {
-          const g = el("div", "auth-actions");
-          const resetBtn = el("button", "btn small", "Reset link");
-          resetBtn.type = "button";
-          resetBtn.addEventListener("click", async () => {
-            resetBtn.disabled = true;
-            try {
-              const r = await authReq("POST", `users/${encodeURIComponent(u.id)}/reset-link`, {});
-              showAuthNotice(`One-time password reset link for ${u.email} (valid 24 hours):`, r.url);
-              await loadUsers();
-            } catch (e) { showAuthNotice(e.message, null, true); resetBtn.disabled = false; }
-          });
-          g.append(resetBtn);
-
-          if (u.active_sessions > 0) {
-            const kickBtn = el("button", "btn small", "Sign out");
-            kickBtn.type = "button";
-            kickBtn.addEventListener("click", async () => {
-              kickBtn.disabled = true;
+        { label: "Sessions", num: true, cell: (u) => full(u.active_sessions) },
+        { label: "Last seen", cls: "tnum", cell: (u) => ago(u.last_seen) },
+        {
+          label: "Actions",
+          cell: (u) => {
+            const g = el("div", "auth-actions");
+            const nameBtn = el("button", "btn small", "Edit name");
+            nameBtn.type = "button";
+            nameBtn.addEventListener("click", async () => {
+              const next = await Dialog.prompt({
+                title: "Edit display name", label: "Display name", value: u.name || "",
+                placeholder: "Optional name", ok: "Save",
+                validate: (v) => (v.length <= 80 ? "" : "Keep names under 80 characters."),
+              });
+              if (next === null) return;
+              nameBtn.disabled = true;
               try {
-                await authReq("POST", `users/${encodeURIComponent(u.id)}/revoke-sessions`, {});
-                showAuthNotice(`Signed out all devices for ${u.email}.`);
-                await loadUsers();
-              } catch (e) { showAuthNotice(e.message, null, true); kickBtn.disabled = false; }
+                await authReq("PUT", `users/${encodeURIComponent(u.id)}`, { name: next });
+                showAuthNotice(`Updated display name for ${u.email}.`);
+                await loadBuiltinUsers();
+              } catch (e) { showAuthNotice(e.message, null, true); nameBtn.disabled = false; }
             });
-            g.append(kickBtn);
-          }
+            g.append(nameBtn);
 
-          if (u.id !== d.self_id) {
-            const disBtn = el("button", u.disabled ? "btn small" : "btn-danger small", u.disabled ? "Enable" : "Disable");
-            disBtn.type = "button";
-            disBtn.addEventListener("click", async () => {
-              disBtn.disabled = true;
+            const resetBtn = el("button", "btn small", "Reset link");
+            resetBtn.type = "button";
+            resetBtn.addEventListener("click", async () => {
+              resetBtn.disabled = true;
               try {
-                await authReq("PUT", `users/${encodeURIComponent(u.id)}`, { disabled: !u.disabled });
-                showAuthNotice(`${u.disabled ? "Re-enabled" : "Disabled"} ${u.email}.`);
-                await loadUsers();
-              } catch (e) { showAuthNotice(e.message, null, true); disBtn.disabled = false; }
+                const r = await authReq("POST", `users/${encodeURIComponent(u.id)}/reset-link`, {});
+                showAuthNotice(`One-time password reset link for ${u.email} (valid 24 hours):`, r.url);
+                await loadBuiltinUsers();
+              } catch (e) { showAuthNotice(e.message, null, true); resetBtn.disabled = false; }
             });
-            g.append(disBtn);
+            g.append(resetBtn);
 
-            const delBtn = el("button", "btn-danger small", "Delete");
-            delBtn.type = "button";
-            delBtn.addEventListener("click", async () => {
-              if (!await Dialog.confirm(`Delete account ${u.email}? Their sign-in access and sessions will be removed immediately.`, { ok: "Delete", danger: true })) return;
-              delBtn.disabled = true;
-              try {
-                await authReq("DELETE", `users/${encodeURIComponent(u.id)}`);
-                showAuthNotice(`Deleted account ${u.email}.`);
-                await loadUsers();
-              } catch (e) { showAuthNotice(e.message, null, true); delBtn.disabled = false; }
-            });
-            g.append(delBtn);
-          }
-          return g;
+            if (u.active_sessions > 0) {
+              const kickBtn = el("button", "btn small", "Sign out");
+              kickBtn.type = "button";
+              kickBtn.addEventListener("click", async () => {
+                kickBtn.disabled = true;
+                try {
+                  await authReq("POST", `users/${encodeURIComponent(u.id)}/revoke-sessions`, {});
+                  showAuthNotice(`Signed out all devices for ${u.email}.`);
+                  await loadBuiltinUsers();
+                } catch (e) { showAuthNotice(e.message, null, true); kickBtn.disabled = false; }
+              });
+              g.append(kickBtn);
+            }
+
+            if (u.id !== d.self_id) {
+              const disBtn = el("button", u.disabled ? "btn small" : "btn-danger small", u.disabled ? "Enable" : "Disable");
+              disBtn.type = "button";
+              disBtn.addEventListener("click", async () => {
+                disBtn.disabled = true;
+                try {
+                  await authReq("PUT", `users/${encodeURIComponent(u.id)}`, { disabled: !u.disabled });
+                  showAuthNotice(`${u.disabled ? "Re-enabled" : "Disabled"} ${u.email}.`);
+                  await loadBuiltinUsers();
+                } catch (e) { showAuthNotice(e.message, null, true); disBtn.disabled = false; }
+              });
+              g.append(disBtn);
+
+              const delBtn = el("button", "btn-danger small", "Delete");
+              delBtn.type = "button";
+              delBtn.addEventListener("click", async () => {
+                if (!await Dialog.confirm(`Delete account ${u.email}? Their sign-in access and sessions will be removed immediately.`, { ok: "Delete", danger: true })) return;
+                delBtn.disabled = true;
+                try {
+                  await authReq("DELETE", `users/${encodeURIComponent(u.id)}`);
+                  showAuthNotice(`Deleted account ${u.email}.`);
+                  await loadBuiltinUsers();
+                } catch (e) { showAuthNotice(e.message, null, true); delBtn.disabled = false; }
+              });
+              g.append(delBtn);
+            }
+            return g;
+          },
         },
-      },
-    ], d.users);
+      ], rows);
+    };
+    bindUserSearch(d.users.length, renderTable);
 
-    // Whitelist & invites panel
+    // Add & invite accounts panel
     const onb = $("authOnboarding");
     onb.replaceChildren();
 
-    const makeRoleChecks = () => {
-      const wrap = el("div", "auth-checks");
-      const mk = (k, label) => {
-        const l = el("label", "auth-check");
-        const c = el("input"); c.type = "checkbox"; c.dataset.role = k;
-        l.append(c, document.createTextNode(label));
-        return [l, c];
-      };
-      const [lA, cA] = mk("is_admin", "Admin");
-      const [lC, cC] = mk("can_code", "Code");
-      const [lK, cK] = mk("can_api", "API");
-      wrap.append(lA, lC, lK);
-      return { wrap, values: () => ({ is_admin: cA.checked, can_code: cC.checked, can_api: cK.checked }), reset: () => { cA.checked = cC.checked = cK.checked = false; } };
-    };
+    // Direct create account form
+    const anySsoActive = Object.values(d.config.sso || {}).some((s) => s.active);
+    const createSec = el("div", "auth-sub");
+    createSec.append(el("h3", "auth-sub-title", "Create account"));
+    const createForm = el("form", "auth-inline-form");
+    const cEmail = el("input", "input"); cEmail.type = "email"; cEmail.placeholder = "person@example.com"; cEmail.required = true;
+    const cName = el("input", "input"); cName.type = "text"; cName.placeholder = "Display name (optional)"; cName.maxLength = 80;
+    const cPw = el("input", "input"); cPw.type = "password"; cPw.autocomplete = "new-password";
+    cPw.placeholder = anySsoActive ? "Password (optional if using SSO)" : "Password (min 10 chars)";
+    if (!anySsoActive) cPw.required = true;
+    const cRoles = makeRoleChecks();
+    const cBtn = el("button", "btn btn-primary small", "Create account"); cBtn.type = "submit";
+    const cRow1 = el("div", "auth-form-row"); cRow1.append(cEmail, cName);
+    const cRow2 = el("div", "auth-form-row"); cRow2.append(cPw, cBtn);
+    createForm.append(cRow1, cRow2, cRoles.wrap);
+    createForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      cBtn.disabled = true;
+      try {
+        const created = await authReq("POST", "users", {
+          email: cEmail.value.trim(),
+          name: cName.value.trim(),
+          password: cPw.value || null,
+          ...cRoles.values(),
+        });
+        cEmail.value = ""; cName.value = ""; cPw.value = ""; cRoles.reset();
+        showAuthNotice(`Created account ${created.email}.`);
+        await loadBuiltinUsers();
+      } catch (err) { showAuthNotice(err.message, null, true); cBtn.disabled = false; }
+    });
+    createSec.append(createForm);
+    onb.append(createSec);
 
     // Invite form
     const invSec = el("div", "auth-sub");
@@ -792,7 +1138,7 @@
     const invEmail = el("input", "input"); invEmail.type = "email"; invEmail.placeholder = "Lock to email (optional)";
     const invDays = el("input", "input auth-days"); invDays.type = "number"; invDays.min = "1"; invDays.max = "30"; invDays.value = "7"; invDays.title = "Expires in days";
     const invRoles = makeRoleChecks();
-    const invBtn = el("button", "btn btn-primary small", "Create invite"); invBtn.type = "submit";
+    const invBtn = el("button", "btn small", "Create invite"); invBtn.type = "submit";
     const invRow = el("div", "auth-form-row"); invRow.append(invEmail, invDays, invBtn);
     invForm.append(invRow, invRoles.wrap);
     invForm.addEventListener("submit", async (e) => {
@@ -802,7 +1148,7 @@
         const r = await authReq("POST", "invites", { email: invEmail.value.trim() || null, expires_days: Number(invDays.value) || 7, ...invRoles.values() });
         invEmail.value = ""; invRoles.reset();
         showAuthNotice(`Invite link created${r.email ? ` for ${r.email}` : ""}:`, r.url);
-        await loadUsers();
+        await loadBuiltinUsers();
       } catch (err) { showAuthNotice(err.message, null, true); invBtn.disabled = false; }
     });
     invSec.append(invForm);
@@ -819,7 +1165,7 @@
         const rev = el("button", "btn-quiet small", "Revoke"); rev.type = "button";
         rev.addEventListener("click", async () => {
           rev.disabled = true;
-          try { await authReq("DELETE", `invites/${encodeURIComponent(inv.id)}`); await loadUsers(); }
+          try { await authReq("DELETE", `invites/${encodeURIComponent(inv.id)}`); await loadBuiltinUsers(); }
           catch (err) { showAuthNotice(err.message, null, true); rev.disabled = false; }
         });
         li.append(left, rev);
@@ -846,7 +1192,7 @@
         await authReq("POST", "whitelist", { email: wlEmail.value.trim(), ...wlRoles.values() });
         wlEmail.value = ""; wlRoles.reset();
         showAuthNotice("Added to whitelist.");
-        await loadUsers();
+        await loadBuiltinUsers();
       } catch (err) { showAuthNotice(err.message, null, true); wlBtn.disabled = false; }
     });
     wlSec.append(wlForm);
@@ -861,7 +1207,7 @@
         const rem = el("button", "btn-quiet small", "Remove"); rem.type = "button";
         rem.addEventListener("click", async () => {
           rem.disabled = true;
-          try { await authReq("DELETE", `whitelist/${encodeURIComponent(w.email)}`); await loadUsers(); }
+          try { await authReq("DELETE", `whitelist/${encodeURIComponent(w.email)}`); await loadBuiltinUsers(); }
           catch (err) { showAuthNotice(err.message, null, true); rem.disabled = false; }
         });
         li.append(left, rem);
@@ -958,7 +1304,7 @@
           sso: ssoPatch,
         });
         showAuthNotice("Saved authentication settings.");
-        await loadUsers();
+        await loadBuiltinUsers();
       } catch (err) { showAuthNotice(err.message, null, true); saveBtn.disabled = false; }
     });
     cfgBox.append(cfgForm);
@@ -972,7 +1318,7 @@
     const ks = $("kind");
     const have = new Set([...ks.options].map((o) => o.value));
     const groups = new Set(d.kinds.map((k) => k.kind.split(".")[0]));
-    for (const g of groups) if (!have.has(g)) { const o = el("option", null, { chat: "Chat", session: "Sign-ins", image: "Images", code: "Code", file: "Uploads", settings: "Settings", memory: "Memory", profile: "Profiles", data: "Exports" }[g] || g); o.value = g; ks.append(o); }
+    for (const g of groups) if (!have.has(g)) { const o = el("option", null, { chat: "Chat", session: "Sign-ins", image: "Images", code: "Code", file: "Uploads", settings: "Settings", memory: "Memory", profile: "Profiles", data: "Exports", auth: "Users & access", admin: "Admin" }[g] || g); o.value = g; ks.append(o); }
     feedDay = feedItems($("feed"), d.activity, { append: more, lastDay: more ? feedDay : null });
     state.feedBefore = d.activity.length ? d.activity[d.activity.length - 1].id : null;
     $("moreFeed").hidden = d.activity.length < 100;
@@ -1367,6 +1713,7 @@
   seg("sysWindow", "w", state.window, (v) => { state.window = Number(v); refresh(); });
   seg("measure", "m", state.measure, (v) => { state.measure = v; refresh(); });
   $("account").addEventListener("change", (e) => { state.owner = e.target.value; state.feedBefore = null; refresh(); });
+  $("userSearch").addEventListener("input", (e) => { state.userSearch = e.target.value; if (rerenderUserTable) rerenderUserTable(); });
   $("kind").addEventListener("change", (e) => { state.kind = e.target.value; state.feedBefore = null; refresh(); });
   $("onlyOnline").addEventListener("change", (e) => { state.onlyOnline = e.target.checked; refresh(); });
   $("live").addEventListener("change", (e) => { state.live = e.target.checked; if (state.live) refresh(true); });
@@ -1397,10 +1744,15 @@
   }, 5000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.live) refresh(true); });
 
-  // reveal the Users tab when built-in auth is enabled
-  fetch("/api/config", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((c) => {
-    if (c?.auth_mode === "builtin") { $("usersTab").hidden = false; tabsEdge(); }
-  }).catch(() => {});
+  // reveal the Users tab when built-in auth or Cloudflare Access is enabled
+  const configReady = fetch("/api/config", { cache: "no-store", credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((c) => {
+      state.authMode = c?.auth_mode || "local";
+      if (state.authMode === "builtin" || state.authMode === "cloudflare") { $("usersTab").hidden = false; tabsEdge(); }
+      return c;
+    })
+    .catch(() => null);
   // theme: the account's Theme setting, like the app
   fetch("/api/settings", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((s) => {
     const t = s?.display?.theme;

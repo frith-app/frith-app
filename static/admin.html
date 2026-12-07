@@ -142,23 +142,24 @@
       <header class="panel-head">
         <h2>Accounts</h2>
         <span class="hint" id="usersSummary"></span>
+        <input type="search" class="input auth-search" id="userSearch" placeholder="Filter accounts…" aria-label="Filter accounts" hidden>
       </header>
       <div class="auth-notice" id="authNotice" role="status" hidden></div>
       <div class="table-wrap" id="authUsersTable" data-skel="table:4"></div>
     </article>
 
-    <article class="tile panel c7">
+    <article class="tile panel c7" id="usersSecondaryLeft">
       <header class="panel-head">
-        <h2>Whitelist &amp; invites</h2>
-        <span class="hint">Pre-approve emails or generate one-time invite links.</span>
+        <h2 id="usersLeftTitle">Whitelist &amp; invites</h2>
+        <span class="hint" id="usersLeftHint">Pre-approve emails or generate one-time invite links.</span>
       </header>
       <div class="auth-stack" id="authOnboarding"></div>
     </article>
 
-    <article class="tile panel c5">
+    <article class="tile panel c5" id="usersSecondaryRight">
       <header class="panel-head">
-        <h2>Access &amp; SSO</h2>
-        <span class="hint">Changes take effect immediately.</span>
+        <h2 id="usersRightTitle">Access &amp; SSO</h2>
+        <span class="hint" id="usersRightHint">Changes take effect immediately.</span>
       </header>
       <div class="auth-stack" id="authConfigBox"></div>
     </article>

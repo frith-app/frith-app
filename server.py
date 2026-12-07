@@ -194,6 +194,34 @@ def check_listen_safety(cfg, auth_mode):
 
 
 CFG = load_config()
+CFG_LOCK = threading.Lock()
+
+
+def save_config_updates(updates):
+    """Update CFG in-place, sync dependent modules, and atomically persist changed keys to CONFIG_PATH."""
+    if not isinstance(updates, dict) or not updates:
+        return
+    with CFG_LOCK:
+        path = CONFIG_PATH
+        doc = {}
+        if path and os.path.exists(path):
+            with open(path) as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                doc = loaded
+        doc.update(updates)
+        if path:
+            parent = os.path.dirname(os.path.abspath(path))
+            if parent:
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(doc, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        CFG.update(updates)
+        codemode.sync_config(updates)
 try:
     with open(KEY_PATH) as f:
         API_KEY = f.readline().strip()
@@ -2188,6 +2216,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "PUT", path, {}, self._auth_user, self._auth_session):
             return
+        if admin.handle(self, "PUT", path, {}, email, self._admin_ctx()):
+            return
         if codemode.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
         if CONN.handle(self, "PUT", path, {}, email, owner, self._json_body):
@@ -2234,6 +2264,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "DELETE", path, {}, self._auth_user, self._auth_session):
             return
+        if admin.handle(self, "DELETE", path, {}, email, self._admin_ctx()):
+            return
         if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "DELETE", path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query),
@@ -2263,6 +2295,7 @@ class Handler(BaseHTTPRequestHandler):
     def _admin_ctx(self):
         return {"tele": TELE, "cfg": CFG, "auth": AUTH, "api_key": read_api_key, "jobs": JOBS, "jobs_lock": JOBS_LOCK,
                 "imagegen": imagegen, "codemode": codemode, "data_dir": DATA_DIR,
+                "store": STORE, "api_keys": API_KEYS, "save_config": save_config_updates,
                 "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
 
     def _delete_profile(self, owner, pid):

@@ -497,7 +497,8 @@ class Wired(unittest.TestCase):
         self.assertEqual(e.status, 200, e.body)
         b = e.body
         self.assertEqual(set(b), {"environment", "changes", "session", "context", "usage", "breakdown", "tools",
-                          "connectors"})
+                          "connectors", "tasks"})
+        self.assertEqual(b["tasks"], [])
         env = b["environment"]
         self.assertEqual((env["kind"], env["path"], env["project"], env["name"], env["branch"], env["base_branch"],
                           env["is_git"], env["dirty"], env["upstream"], env["ahead"], env["behind"]),

@@ -178,9 +178,32 @@
       if (c.admin) adminItem.hidden = adminGroup.hidden = false;
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
+    const MID_DESC = {
+      queue: "Add your message to the queue above the composer and send it automatically when the current reply finishes.",
+      steer: "Send at the next safe step: lets a running tool finish, stops extra steps or streaming, and continues with your message.",
+      interrupt: "Stop the current reply immediately and send your new message right away.",
+    };
+    const midMode = ["queue", "steer", "interrupt"].includes(s.defaults?.midSession) ? s.defaults.midSession : "queue";
+    const midHint = el("p", "field-hint", MID_DESC[midMode]);
+    const midChoice = choice("midSession", [["queue", "Queue"], ["steer", "Steer"], ["interrupt", "Interrupt"]], midMode, (v) => {
+      midHint.textContent = MID_DESC[v] || MID_DESC.queue;
+      set("defaults", { midSession: v });
+    });
+    const midField = labelled("When sending while replying", midChoice);
+    midField.insertBefore(midHint, midChoice);
+    const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
+    const modKey = isMac ? "⌘" : "Ctrl+";
+    const altKey = isMac ? "⌥" : "Alt+";
+    const midShortcuts = el("p", "field-hint",
+      `Shortcuts while replying: Enter follows the mode above · ${altKey}Enter queues · Shift+${altKey}Enter steers · ${modKey}Enter interrupts and sends now · ↑ edits the last queued message · Esc stops the reply.`);
     const replies = section("Replies",
       field("Thinking", "How long Shiel thinks before answering. You can also change this next to the message box.", effort),
-      sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
+      sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })),
+      el("h3", null, "Mid-session messaging"),
+      midField,
+      sw("Hold queue when stopped", "Keep queued messages waiting if you stop a reply early instead of sending the next one right away.", s.defaults?.pauseQueueOnStop !== false, (v) => set("defaults", { pauseQueueOnStop: v })),
+      sw("Up arrow edits queue", "Pressing the up arrow in an empty message box pulls the last queued message back to edit.", s.defaults?.upArrowEditsQueue !== false, (v) => set("defaults", { upArrowEditsQueue: v })),
+      midShortcuts);
     const notes = notificationsSection();
     const openCx = el("button", "btn-quiet", "Open Connectors");
     openCx.type = "button";
@@ -248,7 +271,7 @@
 
     const nav = sectionNav([
       ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
-      ["Shiel", "Replies", replies, "How long Shiel thinks, and web search"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
+      ["Shiel", "Replies", replies, "Thinking level, web search, and mid-session queue"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
       ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
       ["Data", "Obsidian Vault", vault, "Connect a vault or create a private one on the Shiel host"],
       ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],

@@ -86,7 +86,8 @@ def load_definitions(path=DEFS_PATH, extra=None):
     files {relative path: JSON object or text} written into the agent's Shiel-owned home before
     each launch, mode (the ask-for-everything session mode id Shiel holds it to), capabilities
     {"images", "resume"}, normalize (code_agents spec overrides), guarded (config folder or file
-    names to guard in projects), notes. Templates: {home} the agent's home for the session's owner,
+    names to guard in projects), tasks_method (optional extension method that lists the session's
+    running background tasks, answering in Qwen Code's task-status shape), notes. Templates: {home} the agent's home for the session's owner,
     {base_url} {api_key} {model} from Shiel's API proxy, {project} the session's folder.
     """
     try:
@@ -925,6 +926,15 @@ class AcpAdapter:
                 rpc.respond(entry[0], {"outcome": {"outcome": "cancelled"}})
                 self._emit(s, {"type": "resolved", "rid": rid, "allowed": False})
         return True
+
+    def tasks(self, sid):
+        """The agent's running background processes, for agents whose definition says how to ask."""
+        method = self.defn.get("tasks_method")
+        s = self._sess(sid) if method else None
+        rpc = s and s.rpc
+        if not (rpc and rpc.alive):
+            return []
+        return code_agents.qwen_tasks(rpc.request(method, {"sessionId": s.agent_sid}, timeout=5))
 
     def set_model(self, sid, model):
         """Switches the session's active model, persisting it for future restarts and best-effort

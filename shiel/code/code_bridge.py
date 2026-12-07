@@ -432,6 +432,14 @@ class Hub:
         stop = getattr(self.adapter_for(sid), "cancel_agent", None)
         return bool(stop and stop(sid, tool_id))
 
+    def tasks(self, sid):
+        """Processes still running for a session, if its agent can say. Never fails the caller."""
+        try:
+            f = getattr(self.adapter_for(sid), "tasks", None)
+            return f(sid) if f else []
+        except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
+            return []
+
     def answer(self, sid, rid, allow, who):
         s = self.get(sid)
         if not s:

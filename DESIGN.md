@@ -176,6 +176,7 @@ Categorical charts, the side-panel context grid, and resource bars share one hue
 ### Spacing & Concentric Radii
 
 - **4px spacing scale:** `--s1` (`0.25rem` / 4px), `--s2` (`0.5rem` / 8px), `--s3` (`0.75rem` / 12px), `--s4` (`1rem` / 16px), `--s5` (`1.25rem` / 20px), `--s6` (`1.5rem` / 24px), `--s8` (`2rem` / 32px), `--s10` (`2.5rem` / 40px), `--s12` (`3rem` / 48px), `--s16` (`4rem` / 64px).
+- **Agent actions (Chat and Code):** tool steps and thought rows are `--step-h` (`1.5rem`) tall and stack with no gap, including across Code's separate messages; a run of them sits `--s3` from the reply text. Phones keep `2.5rem` rows for touch.
 - **Layout tokens:** `--gap: 6px`, `--bar-h: 3rem`, `--col: 38rem`, `--drawer: 17.5rem`. Keep spacing tight inside groups, generous between groups, and larger above a heading than below it.
 - **Radius scale:** `--r-tile: 20px`, `--r-card: 14px`, `--r-ctl: 10px`, `--r-sm: 6px`, `--r-pill: 999px`.
 - **Concentric rule (`inner = outer - padding`):**

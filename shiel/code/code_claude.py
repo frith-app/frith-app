@@ -285,6 +285,7 @@ class _Sess:
         self.ended = False
         self.perms = {}            # perm_rid -> (control_request_id, tool_input, tool_name)
         self.tools = {}            # tool_use_id -> merged dict
+        self.tasks = {}            # task_id -> running background task; replaced whole, never edited in place
         self.stream_blocks = {}    # (msg_id, index) -> {"id", "name", "json_buf", "parent"}
         self.streamed_text = set() # (msg_id, index) that already streamed deltas
         self.files = {}            # attachmentId -> {"media_type", "data", "name"}
@@ -480,6 +481,7 @@ class ClaudeAdapter:
             env = {k: os.environ[k] for k in _PASS_ENV if k in os.environ}
             env.update(
                 PATH=path, PWD=project, HOME=own, TMPDIR=s.tmp, GIT_TERMINAL_PROMPT="0",
+                CLAUDE_CODE_TMPDIR=s.tmp,   # it ignores TMPDIR, and the sandbox refuses its /tmp/claude-<uid>
                 CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING="1",
                 DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1",
             )
@@ -549,6 +551,7 @@ class ClaudeAdapter:
                 exe=cmd, path_dirs=path.split(os.pathsep),
                 relay_dir=os.path.join(self.state_dir, "relay"),
             )
+            s.tasks = {}
             proc = _StreamProc(
                 argv, env, project,
                 on_message=lambda msg: self._on_message(s, proc, msg),
@@ -574,6 +577,16 @@ class ClaudeAdapter:
         if s.tmp:
             shutil.rmtree(s.tmp, ignore_errors=True)
         s.tmp = None
+
+    def tasks(self, sid):
+        """Background commands and subagents still running. They live in the session's process."""
+        s = self._sess(sid)
+        proc = s and s.proc
+        if not (proc and proc.alive):
+            return []
+        now = time.time()
+        return [code_agents.task_entry(tid, t["kind"], t["label"], t["command"], now - t["started"])
+                for tid, t in s.tasks.items()]
 
     def protection(self, sid=None):
         s = self._sess(sid) if sid else None
@@ -1117,6 +1130,20 @@ class ClaudeAdapter:
             if out:
                 f["content"] = [{"type": "text", "text": out[:2000]}]
             self._emit(s, f)
+        elif sub == "background_tasks_changed":
+            # the whole live set every time, so a missed start or finish can't leave a ghost behind
+            tasks = {}
+            for t in msg.get("tasks") or []:
+                if isinstance(t, dict) and t.get("task_id") and not t.get("ambient"):
+                    tid = str(t["task_id"])
+                    tasks[tid] = s.tasks.get(tid) or {"kind": t.get("task_type"), "label": t.get("description"),
+                                                      "command": None, "started": time.time()}
+            s.tasks = tasks
+        elif sub == "task_started":
+            tid = str(msg.get("task_id") or "")
+            command = (s.tools.get(str(msg.get("tool_use_id") or "")) or {}).get("command")
+            if command and tid in s.tasks:
+                s.tasks = {**s.tasks, tid: {**s.tasks[tid], "command": command}}
         elif sub == "compact_boundary":
             self._emit(s, {"type": "notice", "text": "Claude Code compacted earlier conversation context."})
 

@@ -35,6 +35,7 @@ from shiel.ops import telemetry
 # Replies, uploads and queued images are recorded where they happen, with more detail.
 ACTIONS = [
     ("POST", r"/api/jobs/:id/cancel", "chat.stop"),
+    ("POST", r"/api/jobs/:id/steer", "chat.steer"),
     ("DELETE", r"/api/chats/:id", "chat.delete"),
     ("DELETE", r"/api/chats", "chat.delete_all"),
     ("GET", r"/api/export", "data.export"),

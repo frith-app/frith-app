@@ -11,11 +11,13 @@
 </p>
 
 <p align="center">
+  <a href="https://shiel.app">Website</a> ·
+  <a href="https://docs.shiel.app">Docs</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-you-get">Features</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#configuration">Configuration</a> ·
-  <a href="#documentation">Docs</a> ·
+  <a href="#documentation">Reference</a> ·
   <a href="#contributing">Contributing</a>
 </p>
 
@@ -32,7 +34,7 @@ HTML, CSS and JavaScript in `static/`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-chat-dark.png">
-  <img alt="Shiel's chat screen: the sidebar on the left, the doorway mark and the line &quot;Make yourself at home.&quot; in the middle, and the message box below." src="docs/assets/screenshot-chat-light.png">
+  <img alt="Shiel's chat screen: the sidebar on the left, the doorway mark and the heading &quot;What are you working on?&quot; in the middle, and the message box below." src="docs/assets/screenshot-chat-light.png">
 </picture>
 
 ## Highlights
@@ -845,6 +847,8 @@ DESIGN.md          the Shiel design system
 
 | Read | For |
 |---|---|
+| [docs.shiel.app](https://docs.shiel.app) | The documentation site: setup, every feature, your own domain and troubleshooting |
+| [shiel.app](https://shiel.app) | The website, with a live tour of Chat, Image and Code |
 | [docs/linux.md](docs/linux.md) | Running Shiel on Linux: GPU drivers, systemd units, ComfyUI, Code sandbox |
 | [docs/linux-fixes.md](docs/linux-fixes.md) | The Linux install review: each issue, its fix, and how to check it |
 | [desktop/README.md](desktop/README.md) | Shiel Desktop: architecture, offline mirror, building |

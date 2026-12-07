@@ -12,6 +12,8 @@ conversations stay on your machine; only the web searches, pages and connectors 
 
 <p>
   <a href="https://github.com/shiel-app/shiel-app"><b>Get Shiel →</b></a> ·
+  <a href="https://shiel.app">shiel.app</a> ·
+  <a href="https://docs.shiel.app">docs.shiel.app</a> ·
   <a href="https://github.com/shiel-app/shiel-app#quick-start">Quick start</a> ·
   <a href="https://github.com/shiel-app/shiel-app/blob/main/docs/linux.md">Linux guide</a> ·
   <a href="https://github.com/shiel-app/shiel-app/blob/main/DESIGN.md">Design system</a>
@@ -71,6 +73,8 @@ Or download **Shiel Desktop** and click *Set up this computer*.
 | Repository | What it is |
 |---|---|
 | [**shiel-app**](https://github.com/shiel-app/shiel-app) | The Shiel app: server, web UI, installers and desktop client |
+| [**shiel.app**](https://shiel.app) | The website |
+| [**docs.shiel.app**](https://docs.shiel.app) | The documentation |
 
 </details>
 

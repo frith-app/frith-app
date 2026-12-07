@@ -335,7 +335,11 @@ def estimate_model_memory(spec_or_dict, catalog=None):
     est_ram = float(d.get("est_ram_gb") or 0.0)
     est_total = float(d.get("est_total_gb") or 0.0)
 
-    if est_vram <= 0.0 or est_total <= 0.0:
+    if engine == "external":
+        # Someone else's server holds the weights: Shiel neither loads nor frees them, so only
+        # explicit estimates count (a guess here made admission refuse every turn).
+        est_total = est_total or round(est_vram + est_ram, 2)
+    elif est_vram <= 0.0 or est_total <= 0.0:
         file_bytes = _path_size_bytes(path)
         if file_bytes > 0:
             weights_gb = file_bytes / (1024.0 ** 3)
@@ -345,8 +349,6 @@ def estimate_model_memory(spec_or_dict, catalog=None):
             params = float(cat_entry.get("sizeParams") or cat_entry.get("params") or 8.0)
             bpw = _quant_bpw(f"{model_id} {os.path.basename(path)}", cat)
             weights_gb = params * bpw / 8.0
-        elif engine == "external":
-            weights_gb = 0.0
         else:
             weights_gb = 4.0
 
@@ -369,9 +371,7 @@ def estimate_model_memory(spec_or_dict, catalog=None):
             kv_model = cat_entry
         else:
             kv_model = {"kvKB": 64}
-        kv_gb = 0.0 if (engine == "external" and weights_gb == 0.0) else setup_plan.kv_cache_gb(
-            kv_model, ctx_k, parallel
-        )
+        kv_gb = setup_plan.kv_cache_gb(kv_model, ctx_k, parallel)
 
         computed_total = round(weights_gb + kv_gb, 2)
         if est_total <= 0.0:

@@ -298,14 +298,20 @@ def can_fit(
     safety_margin_gb=None,
     extra_used_vram_gb=0.0,
     extra_used_ram_gb=0.0,
+    committed_vram_gb=0.0,
+    committed_ram_gb=0.0,
 ):
     """Determine whether a model requiring `(need_vram_gb, need_ram_gb)` fits safely.
 
-    - Unified memory (macOS): checks both `0.85 * metal_budget_gb - wired_gb` and
-      `avail_ram_gb + 0.8 * cached_gb - safety_margin`.
+    - `extra_used_*`: memory already claimed that `snap` can't show yet (a model still loading).
+    - `committed_*`: everything the caller holds, loading ones included. `snap` may or may not
+      show it (macOS unwires an idle model's buffers), so it is never added to measured usage:
+      it only has to fit the capacity alongside the new need.
+    - Unified memory (macOS): checks both `0.85 * metal_budget_gb` minus the larger of wired and
+      committed, and `avail_ram_gb + 0.8 * cached_gb - safety_margin`.
     - Discrete GPU (Linux/Windows): checks dedicated `vram_free_gb - vram_margin` and
-      `avail_ram_gb - ram_margin`. On Windows, strictly uses dedicated VRAM and never
-      counts WDDM shared system RAM as VRAM.
+      `avail_ram_gb - ram_margin`, then committed against the totals. On Windows, strictly uses
+      dedicated VRAM and never counts WDDM shared system RAM as VRAM.
 
     Returns `(fits: bool, reason: str)`.
     """
@@ -315,51 +321,57 @@ def can_fit(
     need_ram = max(0.0, float(need_ram_gb or 0.0))
     extra_vram = max(0.0, float(extra_used_vram_gb or 0.0))
     extra_ram = max(0.0, float(extra_used_ram_gb or 0.0))
+    held_vram = max(0.0, float(committed_vram_gb or 0.0))
+    held_ram = max(0.0, float(committed_ram_gb or 0.0))
 
     if snap.unified:
         margin = float(safety_margin_gb) if safety_margin_gb is not None else 2.0
-        total_need = need_vram + need_ram + extra_vram + extra_ram
-        metal_headroom = max(0.0, 0.85 * snap.metal_budget_gb - snap.wired_gb)
-        if total_need > metal_headroom:
+        need = need_vram + need_ram
+        pending = extra_vram + extra_ram
+        in_use = max(snap.wired_gb + pending, held_vram + held_ram)
+        metal_headroom = max(0.0, 0.85 * snap.metal_budget_gb - in_use)
+        if need > metal_headroom:
             return (
                 False,
-                f"requires {total_need:.2f} GB, exceeding Metal wired headroom ({metal_headroom:.2f} GB)",
+                f"requires {need:.2f} GB, exceeding Metal wired headroom ({metal_headroom:.2f} GB)",
             )
-        ram_headroom = max(0.0, snap.avail_ram_gb + snap.cached_gb * 0.8 - margin)
-        if total_need > ram_headroom:
+        ram_headroom = max(0.0, snap.avail_ram_gb + snap.cached_gb * 0.8 - margin - pending)
+        if need > ram_headroom:
             return (
                 False,
-                f"requires {total_need:.2f} GB, exceeding available unified RAM ({ram_headroom:.2f} GB)",
+                f"requires {need:.2f} GB, exceeding available unified RAM ({ram_headroom:.2f} GB)",
             )
         return (
             True,
-            f"fits unified memory ({total_need:.2f} GB <= {min(metal_headroom, ram_headroom):.2f} GB headroom)",
+            f"fits unified memory ({need:.2f} GB <= {min(metal_headroom, ram_headroom):.2f} GB headroom)",
         )
 
     vram_margin = float(safety_margin_gb) if safety_margin_gb is not None else 0.5
     ram_margin = float(safety_margin_gb) if safety_margin_gb is not None else 1.5
-    total_vram_need = need_vram + extra_vram
-    total_ram_need = need_ram + extra_ram
 
-    vram_headroom = max(0.0, snap.vram_free_gb - vram_margin)
-    if total_vram_need > 0 and total_vram_need > vram_headroom:
+    vram_headroom = max(0.0, snap.vram_free_gb - vram_margin - extra_vram)
+    if held_vram > 0:
+        vram_headroom = min(vram_headroom, max(0.0, snap.vram_total_gb - vram_margin - held_vram))
+    if need_vram > 0 and need_vram > vram_headroom:
         note = " (dedicated VRAM only; WDDM shared RAM excluded)" if snap.platform == "windows" else ""
         return (
             False,
-            f"requires {total_vram_need:.2f} GB VRAM, exceeding free dedicated VRAM ({vram_headroom:.2f} GB){note}",
+            f"requires {need_vram:.2f} GB VRAM, exceeding free dedicated VRAM ({vram_headroom:.2f} GB){note}",
         )
 
-    ram_headroom = max(0.0, snap.avail_ram_gb - ram_margin)
-    if total_ram_need > 0 and total_ram_need > ram_headroom:
+    ram_headroom = max(0.0, snap.avail_ram_gb - ram_margin - extra_ram)
+    if held_ram > 0:
+        ram_headroom = min(ram_headroom, max(0.0, snap.total_ram_gb - ram_margin - held_ram))
+    if need_ram > 0 and need_ram > ram_headroom:
         return (
             False,
-            f"requires {total_ram_need:.2f} GB RAM, exceeding available system RAM ({ram_headroom:.2f} GB)",
+            f"requires {need_ram:.2f} GB RAM, exceeding available system RAM ({ram_headroom:.2f} GB)",
         )
 
     return (
         True,
-        f"fits discrete memory (VRAM {total_vram_need:.2f}/{vram_headroom:.2f} GB, "
-        f"RAM {total_ram_need:.2f}/{ram_headroom:.2f} GB)",
+        f"fits discrete memory (VRAM {need_vram:.2f}/{vram_headroom:.2f} GB, "
+        f"RAM {need_ram:.2f}/{ram_headroom:.2f} GB)",
     )
 
 

@@ -768,6 +768,93 @@ class TestModelBroker(unittest.TestCase):
             finally:
                 broker.shutdown()
 
+    def test_external_endpoint_is_admitted_when_its_server_already_fills_memory(self):
+        """A llama-server run by launchd, with no models.json: Shiel loads nothing for it, so
+        memory admission must not refuse its turns (every request was a 503)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proxy_path = os.path.join(tmp, "api-proxy.json")
+            with open(proxy_path, "w", encoding="utf-8") as f:
+                json.dump({"upstream": "http://127.0.0.1:8080",
+                           "models": {"qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]}}}, f)
+            store = RegistryStore(
+                config_path=os.path.join(tmp, "models.json"),
+                stack_path=os.path.join(tmp, "stack.json"),
+                webui_path=os.path.join(tmp, "webui.json"),
+                api_proxy_path=proxy_path,
+            )
+            broker = ModelBroker(store, snapshot_fn=lambda: _mac_64gb_snapshot(wired_gb=40.0))
+            try:
+                with broker.acquire_turn("qwen4-35b-a3b", timeout_s=5.0) as lease:
+                    self.assertEqual(lease.endpoint_url, "http://127.0.0.1:8080")
+            finally:
+                broker.shutdown()
+
+    def _two_model_broker(self, tmp, worker, snapshot_for, a_gb, b_gb):
+        """A broker whose memory snapshot includes the loaded models, as a real one does."""
+        reg = _write_registry(
+            tmp,
+            models=[
+                {"id": "model-a", "engine": "llama", "est_vram_gb": a_gb, "est_total_gb": a_gb},
+                {"id": "model-b", "engine": "llama", "est_vram_gb": b_gb, "est_total_gb": b_gb},
+            ],
+        )
+        sizes = {"model-a": a_gb, "model-b": b_gb}
+        return ModelBroker(
+            reg,
+            worker_factory=lambda _spec: worker,
+            snapshot_fn=lambda: snapshot_for(sum(sizes[m] for m in list(worker.loaded))),
+        )
+
+    def test_loaded_model_already_in_the_snapshot_is_not_counted_twice(self):
+        cases = {
+            "discrete": (lambda used: _gpu_24gb_snapshot(vram_used_gb=0.5 + used), 12.0, 8.0),
+            "unified": (lambda used: _mac_64gb_snapshot(wired_gb=4.0 + used), 30.0, 8.0),
+        }
+        for name, (snapshot_for, a_gb, b_gb) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                worker = _FakeWorker()
+                broker = self._two_model_broker(tmp, worker, snapshot_for, a_gb, b_gb)
+                try:
+                    broker.acquire_turn("model-a").release()
+                    broker.acquire_turn("model-b", timeout_s=5.0).release()
+                    self.assertEqual(set(worker.loaded), {"model-a", "model-b"})
+                    self.assertEqual(broker.status()["stats"]["swaps"], 0)
+                finally:
+                    broker.shutdown()
+
+    def test_image_job_that_fits_beside_a_measured_model_needs_no_yield(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = _FakeWorker()
+            broker = self._two_model_broker(
+                tmp, worker, lambda used: _gpu_24gb_snapshot(vram_used_gb=0.5 + used), 12.0, 8.0)
+            try:
+                broker.acquire_turn("model-a").release()
+                with broker.acquire_gpu("imagegen", 8.0, timeout_s=5.0) as lease:
+                    self.assertFalse(lease.exclusive)
+                self.assertIn("model-a", worker.loaded)
+            finally:
+                broker.shutdown()
+
+    def test_a_model_still_loading_keeps_its_memory_reserved(self):
+        """It isn't in the snapshot yet: with 8 GB already used by another process, a second
+        10 GB load must wait rather than start beside it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = _FakeWorker()
+            worker.load_gate = threading.Event()
+            broker = self._two_model_broker(
+                tmp, worker, lambda used: _gpu_24gb_snapshot(vram_used_gb=8.0 + used), 10.0, 10.0)
+            try:
+                a = threading.Thread(target=lambda: broker.acquire_turn("model-a", timeout_s=5.0).release())
+                a.start()
+                time.sleep(0.05)
+                with self.assertRaises(LeaseTimeoutError):
+                    broker.acquire_turn("model-b", timeout_s=0.3)
+                self.assertNotIn("model-b", worker.loaded)
+            finally:
+                worker.load_gate.set()
+                a.join(timeout=3.0)
+                broker.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

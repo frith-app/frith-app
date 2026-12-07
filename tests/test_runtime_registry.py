@@ -283,6 +283,8 @@ class RegistryStoreTests(unittest.TestCase):
             self.assertEqual(models[0].id, "qwen4-35b-a3b")
             self.assertEqual(models[0].engine, "external")
             self.assertEqual(models[0].upstream_url, "http://127.0.0.1:8080")
+            # Someone else's server holds the weights: Shiel allocates nothing for it.
+            self.assertEqual((models[0].est_vram_gb, models[0].est_ram_gb, models[0].est_total_gb), (0.0, 0.0, 0.0))
 
             spec, lora, resolved_id = store.resolve("qwen4-35b-a3b-unfiltered")
             self.assertIsNotNone(spec)

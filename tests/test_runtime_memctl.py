@@ -127,6 +127,21 @@ class CanFitAndLoadModeTests(unittest.TestCase):
         self.assertFalse(ok_extra)
         self.assertIn("Metal", reason)
 
+    def test_can_fit_committed_models_are_a_floor_not_an_addition(self):
+        def mac(wired):
+            return memctl.MemorySnapshot(platform="mac", unified=True, total_ram_gb=64.0, avail_ram_gb=40.0,
+                                         cached_gb=20.0, wired_gb=wired, metal_budget_gb=48.0)  # 40.8 GB cap
+
+        # Measured already (wired) or not (an idle model can be unwired): counted once either way.
+        self.assertTrue(memctl.can_fit(8.0, snap=mac(32.0), committed_vram_gb=30.0)[0])
+        self.assertTrue(memctl.can_fit(8.0, snap=mac(4.0), committed_vram_gb=30.0)[0])
+        self.assertFalse(memctl.can_fit(12.0, snap=mac(4.0), committed_vram_gb=30.0)[0])
+
+        card = memctl.MemorySnapshot(platform="linux", unified=False, total_ram_gb=64.0, avail_ram_gb=48.0,
+                                     vram_total_gb=24.0, vram_used_gb=12.5, vram_free_gb=11.5)
+        self.assertTrue(memctl.can_fit(8.0, snap=card, committed_vram_gb=12.0)[0])
+        self.assertFalse(memctl.can_fit(8.0, snap=card, committed_vram_gb=18.0)[0])  # more than the card holds
+
     def test_can_fit_discrete_windows_strict_dedicated_vram(self):
         snap = memctl.MemorySnapshot(
             platform="windows",

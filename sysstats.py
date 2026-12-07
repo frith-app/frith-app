@@ -283,17 +283,44 @@ def disk_io():
 
 
 # ------------------------------------------------------------------ disk space
+_dmg_cache = (0.0, set())
+
+
+def dmg_mounts():
+    """Mountpoints of attached disk images (.dmg), via `hdiutil info`; cached briefly."""
+    global _dmg_cache
+    import time
+    now = time.time()
+    if now - _dmg_cache[0] < 15:
+        return _dmg_cache[1]
+    found = set()
+    try:
+        import plistlib
+        import subprocess
+        r = subprocess.run(["hdiutil", "info", "-plist"], capture_output=True, timeout=5)
+        for img in plistlib.loads(r.stdout).get("images", []):
+            for ent in img.get("system-entities", []):
+                mp = ent.get("mount-point")
+                if mp:
+                    found.add(os.path.realpath(mp))
+    except Exception:
+        pass
+    _dmg_cache = (now, found)
+    return found
+
+
 def mounts():
     """[(mountpoint, label)] of the volumes worth showing."""
     if hostos.IS_MAC:
         out = []
         boot = "Macintosh HD"
+        dmgs = dmg_mounts()
         try:
             for n in sorted(os.listdir("/Volumes")):
                 p = os.path.join("/Volumes", n)
                 if os.path.islink(p) and os.path.realpath(p) == "/":
                     boot = n
-                elif os.path.ismount(p) and not n.startswith("."):
+                elif os.path.ismount(p) and not n.startswith(".") and os.path.realpath(p) not in dmgs:
                     out.append((p, n))
         except OSError:
             pass

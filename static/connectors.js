@@ -59,7 +59,7 @@
     const t = el("h2", "title", "Connectors"); t.id = "cxTitle";
     h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Shiel can use in your chats. Private to your account."));
     const back = el("a", "icon-btn cx-back-page"); back.href = "#"; back.innerHTML = ICON.back;
-    back.setAttribute("aria-label", "Back"); back.addEventListener("click", (e) => { e.preventDefault(); close(); });
+    back.setAttribute("aria-label", "Back"); back.dataset.tooltip = "Back"; back.addEventListener("click", (e) => { e.preventDefault(); close(); });
     head.append(back, h);
     tabs = el("nav", "cx-tabs segmented scroll-x"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Connectors");
     for (const [id, label] of TABS) {
@@ -286,7 +286,7 @@
     const row = el("div", "cx-row cx-item is-link");
     const warn = needsYou(s);
     const more = el("button", "icon-btn cx-more"); more.type = "button"; more.innerHTML = ICON.chev;
-    more.setAttribute("aria-label", `Details for ${s.title}`); more.dataset.fk = `more-${s.id}`;
+    more.setAttribute("aria-label", `Details for ${s.title}`); more.dataset.tooltip = "Details"; more.dataset.fk = `more-${s.id}`;
     more.onclick = () => showDetail(s.id);
     const meta = [`/${s.id}`, !s.enabled ? s.description : s.status === "ok" ? statusText(s) : warn ? s.error : s.description].filter(Boolean).join(" · ");
     const canSignIn = s.enabled && s.status === "needs_auth" && s.auth === "oauth";
@@ -311,7 +311,7 @@
     if (k.kind === "skill") {
       // a .zip of the skill's folder, to unzip into ~/.claude/skills (or another app's skills folder)
       const ex = el("button", "icon-btn cx-export"); ex.type = "button"; ex.innerHTML = ICON.down;
-      ex.setAttribute("aria-label", `Export ${k.name}`); ex.title = "Export as a .zip for Claude Code and other apps";
+      ex.setAttribute("aria-label", `Export ${k.name}`); ex.dataset.tooltip = "Export";
       ex.dataset.fk = `exk-${k.id}`;
       ex.onclick = async () => {
         if (ex.disabled) return;
@@ -321,7 +321,7 @@
       };
       row.append(ex);
     }
-    const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`);
+    const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`); rm.dataset.tooltip = "Remove";
     rm.dataset.fk = `rmk-${k.id}`;
     rm.onclick = async () => {
       if (!await Dialog.confirm(`Remove ${k.name}?`, { ok: "Remove", danger: true })) return;
@@ -509,7 +509,7 @@
   function copyRow(text, label) {
     const row = el("div", "copy-row cx-copy");
     const v = el("code", "copy-value", text);
-    const b = el("button", "icon-btn"); b.type = "button"; b.innerHTML = ICON.copy; b.setAttribute("aria-label", label); b.title = label;
+    const b = el("button", "icon-btn"); b.type = "button"; b.innerHTML = ICON.copy; b.setAttribute("aria-label", label); b.dataset.tooltip = "Copy";
     b.onclick = async () => {
       try { await navigator.clipboard.writeText(text); }
       catch { const ta = el("textarea"); ta.value = text; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
@@ -1152,7 +1152,7 @@
     const t = el("h2", "title", "Save as a skill"); t.id = "cxSkTitle";
     h.append(t, el("p", "cx-sub", "Turn this chat's workflow into a reusable skill. Nothing is saved until you click Save."));
     const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
-    close.setAttribute("aria-label", "Close"); close.onclick = () => closeDraft();
+    close.setAttribute("aria-label", "Close"); close.dataset.tooltip = "Close"; close.onclick = () => closeDraft();
     head.append(h, close);
     sk.body = el("div", "cx-sk-body");
     sk.body.setAttribute("aria-live", "polite");

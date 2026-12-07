@@ -44,10 +44,10 @@
         <span class="brand-name">Shiel</span>
       </span>
     </span>
-    <button class="icon-btn on-ground only-narrow" id="openDrawer" aria-label="Open chat list">
+    <button class="icon-btn on-ground only-narrow" id="openDrawer" aria-label="Open chat list" data-tooltip="Open sidebar">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
     </button>
-    <button type="button" class="icon-btn on-ground sp-toggle" id="sidebarToggle" aria-label="Sidebar" aria-pressed="true" aria-controls="drawer" title="Hide sidebar">
+    <button type="button" class="icon-btn on-ground sp-toggle" id="sidebarToggle" aria-label="Sidebar" aria-pressed="true" aria-controls="drawer" data-tooltip="Hide sidebar">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="M9.5 4.5v15"/><rect class="sp-fill" x="5" y="6.5" width="3" height="11" rx="1" stroke="none"/></svg>
     </button>
     <nav class="modes" aria-label="Mode">
@@ -61,11 +61,11 @@
       <span class="model-name" id="modelName">Status</span>
       <span class="model-off" id="modelOff" hidden>Offline</span>
     </div>
-    <button class="icon-btn on-ground list-only" id="newChatTop" aria-label="New chat" title="New chat">
+    <button class="icon-btn on-ground list-only" id="newChatTop" aria-label="New chat" data-tooltip="New chat">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span class="new-top-label">New</span>
     </button>
-    <button type="button" class="icon-btn on-ground sp-toggle" id="panelToggle" aria-label="Session panel" aria-pressed="false" aria-controls="sidePanel" title="Show session panel">
+    <button type="button" class="icon-btn on-ground sp-toggle" id="panelToggle" aria-label="Session panel" aria-pressed="false" aria-controls="sidePanel" data-tooltip="Show panel">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="M14.5 4.5v15"/><rect class="sp-fill" x="16" y="6.5" width="3" height="11" rx="1" stroke="none"/></svg>
     </button>
   </header>
@@ -73,7 +73,7 @@
   <aside class="drawer" id="drawer" aria-labelledby="drawerTitle">
     <div class="drawer-head">
       <h2 class="drawer-title" id="drawerTitle">Chats</h2>
-      <button class="icon-btn only-narrow" id="closeDrawer" aria-label="Close chat list">
+      <button class="icon-btn only-narrow" id="closeDrawer" aria-label="Close chat list" data-tooltip="Close">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
@@ -90,12 +90,12 @@
     <div class="drawer-code" id="drawerCode"></div>
     <div class="drawer-image" id="drawerImage"></div>
     <div class="drawer-foot">
-      <button type="button" class="drawer-item connectors-btn" id="connectorsBtn" aria-label="Connectors: apps, skills, and plugins" title="Apps, skills, and plugins (or type /)">
+      <button type="button" class="drawer-item connectors-btn" id="connectorsBtn" aria-label="Connectors: apps, skills, and plugins">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>
         <span class="drawer-item-label">Connectors</span>
         <span class="connectors-dot" aria-hidden="true"></span>
       </button>
-      <button type="button" class="drawer-item archive-btn" id="archiveBtn" aria-label="Archive: chats and sessions you put away" title="Archived chats and sessions">
+      <button type="button" class="drawer-item archive-btn" id="archiveBtn" aria-label="Archive: chats and sessions you put away">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>
         <span class="drawer-item-label">Archive</span>
       </button>
@@ -115,7 +115,7 @@
   <main class="main">
     <!-- phone widths, Chat and Code with an existing chat / session: round "Session details" button at the top right
          of the response window; it opens #sidePanel as a card (sidepanel.js) -->
-    <button type="button" class="icon-btn panel-info" id="panelInfo" aria-label="Session details" title="Session details" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidePanel">
+    <button type="button" class="icon-btn panel-info" id="panelInfo" aria-label="Session details" data-tooltip="Session details" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidePanel">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.25"/><path d="M12 7.75v.01"/></svg>
     </button>
     <section class="view" data-view="chat" id="view-chat">
@@ -144,18 +144,17 @@
           <textarea id="input" rows="1" placeholder="Ask Shiel, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
           <div class="controls">
             <div class="tools">
-            <label class="icon-btn attach" aria-label="Attach photos, videos, or files" title="Attach photos, videos, or files">
+            <label class="icon-btn attach" aria-label="Attach photos, videos, or files" data-tooltip="Attach files">
               <input type="file" id="fileInput" multiple hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
             </label>
-            <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false" title="How long Shiel thinks before answering">
+            <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
               <span class="lbl">Thinking</span>
               <span class="menu-val">High</span>
               <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <button type="button" class="pill toggle" id="webToggle" aria-pressed="true"
-                    title="Let Shiel search the web, read pages, and show photos and videos" aria-label="Web search">
+            <button type="button" class="pill toggle" id="webToggle" aria-pressed="true" aria-label="Web search">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>Search
             </button>
             <button type="button" class="pill menu-pill profile-pill" id="profilePill" aria-label="Profile" aria-haspopup="listbox" aria-expanded="false" hidden>
@@ -164,7 +163,7 @@
               <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             </div>
-            <button type="submit" class="send" id="send" aria-label="Send" disabled>
+            <button type="submit" class="send" id="send" aria-label="Send" data-tooltip="Send" disabled>
               <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
               <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
             </button>
@@ -193,10 +192,10 @@
   <aside class="sidepanel" id="sidePanel" aria-labelledby="sidePanelTitle">
     <header class="sp-head">
       <h2 class="sp-title" id="sidePanelTitle">Details</h2>
-      <button type="button" class="icon-btn sp-head-btn" id="sidePanelRefresh" aria-label="Refresh" title="Refresh">
+      <button type="button" class="icon-btn sp-head-btn" id="sidePanelRefresh" aria-label="Refresh" data-tooltip="Refresh">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 11-2.6-5.9"/><path d="M20 4.5v4.6h-4.6"/></svg>
       </button>
-      <button type="button" class="icon-btn sp-head-btn" id="sidePanelClose" aria-label="Close panel" title="Close panel">
+      <button type="button" class="icon-btn sp-head-btn" id="sidePanelClose" aria-label="Close panel" data-tooltip="Close panel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>

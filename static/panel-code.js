@@ -88,7 +88,7 @@
     // a file is clickable only when the transcript really shows its diff
     const canJump = !!window.CodeView?.hasFile?.(path);
     const r = el(canJump ? "button" : "div", "pc-file-row");
-    if (canJump) { r.type = "button"; r.title = `Show ${path} in the session`; r.onclick = () => window.CodeView.revealFile(path); }
+    if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => window.CodeView.revealFile(path); }
     else r.title = path;
     const s = el("span", "pc-st s-" + (st === "?" ? "q" : st), st);
     s.title = (STATUS[st] || "") + (f.staged ? ", staged" : "");

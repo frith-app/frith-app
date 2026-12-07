@@ -42,7 +42,7 @@
     if (t.delegate?.isolation) sum.append(h("span", { class: "sa-tag", text: "own worktree", title: "Works on its own copy of the project" }));
     sum.append(h("span", { class: "sa-meta", text: meta }));
     if (live(t) && env.stop && t.perm?.state !== "pending") {   // before its launch is approved there is nothing to stop
-      sum.append(h("button", { type: "button", class: "sa-stop", text: "Stop", title: "Stop this subagent only", onclick: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.disabled = true; env.stop(t); } }));
+      sum.append(h("button", { type: "button", class: "sa-stop", text: "Stop", onclick: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.disabled = true; env.stop(t); } }));
     }
     d.append(sum);
     const body = h("div", { class: "sa-body" });

@@ -249,21 +249,21 @@
       pb.setAttribute("aria-hidden", "true");
       pb.removeAttribute("aria-disabled");
       pb.setAttribute("aria-pressed", "false");
-      pb.title = "Show panel";
+      window.Tooltip?.set(pb, "Show panel");
     } else if (forced) {                // Image Create: always open
       pb.removeAttribute("aria-hidden");
       pb.setAttribute("aria-disabled", "true");
       pb.setAttribute("aria-pressed", "true");
-      pb.title = "Generation controls";
+      window.Tooltip?.set(pb, "Generation controls");
     } else {
       pb.removeAttribute("aria-hidden");
       pb.removeAttribute("aria-disabled");
       pb.setAttribute("aria-pressed", String(!!want));
-      pb.title = `${want ? "Hide" : "Show"} session panel (${MOD}.)`;
+      window.Tooltip?.set(pb, want ? "Hide panel" : "Show panel");
     }
     const sb = els.sidebarBtn;
     sb.setAttribute("aria-pressed", String(sidebarShown));
-    sb.title = `${sidebarShown ? "Hide" : "Show"} sidebar (${MOD}B)`;
+    window.Tooltip?.set(sb, sidebarShown ? "Hide sidebar" : "Show sidebar");
     if (w && body.dataset.mode === "image" && body.dataset.page === "settings") sb.setAttribute("aria-hidden", "true");
     else sb.removeAttribute("aria-hidden");
     root.dataset.sidebar = sidebarShown ? "shown" : "hidden";

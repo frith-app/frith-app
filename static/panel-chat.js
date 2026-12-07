@@ -57,7 +57,6 @@
     else if (isNum(d.auto_compact_at)) out.push(el("p", "pc-note", `Earlier messages are summarized automatically past ${fmtN(d.auto_compact_at)} tokens.`));
     const b = el("button", "sp-more", "Compact now");
     b.type = "button";
-    b.title = "Summarize the conversation so far into one message, to free up the context window";
     b.disabled = !!S.chat.busy;
     b.onclick = () => {
       const input = document.getElementById("input");

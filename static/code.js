@@ -145,7 +145,7 @@
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
     els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel", enterkeyhint: "send", "aria-label": "Message" });
-    els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
+    els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
     els.wherePill = h("button", { type: "button", class: "pill menu-pill code-where-pill", "aria-label": "Repository for this session", "aria-haspopup": "listbox", "aria-expanded": "false" },
@@ -184,7 +184,7 @@
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
-    els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", title: "Attach photos or files (up to 8 MB each)", html: ICON.clip }, els.file);
+    els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", "data-tooltip": "Attach files", html: ICON.clip }, els.file);
     els.files = h("div", { class: "attachments", hidden: true });
     els.modePill = h("button", { type: "button", class: "pill menu-pill code-mode-pill", "aria-label": "Permission mode", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
@@ -194,8 +194,7 @@
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
     });
-    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
-      title: "How much Shiel thinks before acting" },
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
       heading: "Thinking",
@@ -203,8 +202,7 @@
       value: DEFAULT_PREFS.effort,
       onSelect: (v) => setPrefs({ effort: v }),
     });
-    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true,
-      title: "Use the unfiltered adapter for this session" }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
+    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
     els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
@@ -292,7 +290,6 @@
       // a fork glyph while a worktree is chosen: its own branch is cut from this one
       if (els.branchPill.dataset.env !== envChoice) els.branchPill.firstChild.replaceWith(svg(envChoice === "worktree" ? ICON.fork : ICON.branch));
       els.branchPill.dataset.env = envChoice;
-      els.branchPill.title = !sel ? "" : envChoice === "worktree" ? `New worktree branch from ${sel}` : `Branch ${sel}`;
     }
     paintRowEnd();
   }
@@ -342,7 +339,6 @@
     els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: a.description || "" })));
     els.agentMenu.setValue(st.agent || "");
     els.agentPill.hidden = !many || !!st.sid;
-    els.agentPill.title = agentOf(st.agent)?.description || "";
     const a = agentOf(st.agent);
     els.emptyAgent.hidden = !many || !a?.description;
     els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
@@ -390,7 +386,6 @@
     els.whereMenu.setValue(st.project || "");
     els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
     const p = projectOf(st.project);
-    els.wherePill.title = p ? repoLabel(p) + (st.sid ? "" : "\nChange repository or where it works") : "Repository for the new session";
     paintBranch();
     if (!st.sid && p?.git === true && !st.branches[p.path]) loadBranches(p.path);
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
@@ -426,7 +421,6 @@
     if (pr) {
       els.headProt.textContent = pr.on ? "Protected" : "Not protected";
       els.headProt.classList.toggle("ok", !!pr.on); els.headProt.classList.toggle("signal", !pr.on);
-      els.headProt.title = pr.label;
       els.headProtWhy.textContent = pr.detail;
     } else els.headProtWhy.hidden = true;
     if (st.sid) emitCode("state");   // the side panel shows the warnings the header no longer does
@@ -442,8 +436,6 @@
       .map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })));
     els.modeMenu.setValue(p.mode); els.effortMenu.setValue(p.effort);
     els.modePill.classList.toggle("spicy", p.mode === "full");
-    els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
-    if (st.maxMode !== "full") els.modePill.title += `${els.modePill.title ? "\n" : ""}An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
     // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
     const caps = capsNow();
     els.attach.hidden = !!caps && !caps.images;
@@ -681,7 +673,7 @@
       const items = shown.filter((s) => s.project === p.path).sort((a, b) => !!b.pinned - !!a.pinned);
       if (q && !items.length) continue;
       const closed = st.collapsed.has(p.path) && !q;
-      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
+      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed) });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
       if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
       // who can use it: a lock when it's only yours, people when others can too
@@ -689,19 +681,18 @@
       toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
         h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
-      if (p.container) toggle.title = `GitHub repo in a temporary container: ${p.path}`;
       toggle.onclick = () => {
         if (st.collapsed.has(p.path)) st.collapsed.delete(p.path); else st.collapsed.add(p.path);
         localStorage.setItem("code.collapsed", JSON.stringify([...st.collapsed]));
         paintSessions();
       };
-      const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, title: `New session in ${repoLabel(p)}` });
+      const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, "data-tooltip": "New session" });
       add.onclick = () => newSession(p.path);
       const row = h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle);
       if (p.manage) {
         const open = st.sharing === p.path;
         const share = h("button", { type: "button", class: "code-repo-add code-repo-share", html: ICON.people,
-          "aria-label": `Share ${repoLabel(p)} (now: ${p.who})`, title: `Share: ${p.who}`, "aria-expanded": String(open) });
+          "aria-label": `Share ${repoLabel(p)} (now: ${p.who})`, "data-tooltip": "Share", "aria-expanded": String(open) });
         share.onclick = () => { st.sharing = open ? null : p.path; paintSessions(); if (!open) els.list.querySelector(".code-share [aria-checked=\"true\"]")?.focus(); };
         row.append(share);
       }
@@ -785,14 +776,14 @@
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
-    const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
+    const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, "data-tooltip": "Delete" });
     del.onclick = () => deleteSessions([s.id]);
     // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
     const more = h("button", { type: "button", class: "chat-more", html: ICON.more,
-      "aria-label": `More for "${s.title || "New session"}"` });
+      "aria-label": `More for "${s.title || "New session"}"`, "data-tooltip": "More" });
     more.setAttribute("aria-haspopup", "menu");
     more.onclick = () => { const r = more.getBoundingClientRect(); sessionMenu([s.id], { x: r.right - 200, y: r.bottom + 4 }); };
-    const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, title: "Archive" });
+    const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, "data-tooltip": "Archive" });
     arc.onclick = (e) => { e.preventDefault(); archiveSessions([s.id], true); };
     row.append(a, h("span", { class: "chat-tools" }, arc, del, more));
     const m = window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null);
@@ -1107,10 +1098,10 @@
           if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
           // the same tools as a Chat message: copy and edit, and here also Rewind
           const a = h("div", { class: "actions user-actions" });
-          if (it.text.trim()) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(it.text.trim(), b)));
+          if (it.text.trim()) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(it.text.trim(), b), "Copy"));
           if (canRewind) {
-            a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it)));
-            a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it)));
+            a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it), "Edit"));
+            a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it), "Rewind"));
           }
           if (a.children.length) m.append(a);
           return m;
@@ -1124,10 +1115,10 @@
         if (!reply && !caps.fork) continue;
         keep(it, sigOf(it, reply, !!caps.fork, st.busy), () => {
           const a = h("div", { class: "actions" });
-          if (reply) a.append(actBtn(ICON.copy, "Copy reply", (b) => copyText(reply, b)));
+          if (reply) a.append(actBtn(ICON.copy, "Copy reply", (b) => copyText(reply, b), "Copy"));
           if (caps.fork) {
-            const b = actBtn(ICON.branch, "Fork from here", () => forkAt(it));
-            if (st.busy) { b.disabled = true; b.title = "Wait for the reply to finish to fork"; }
+            const b = actBtn(ICON.branch, "Fork from here", () => forkAt(it), "Fork");
+            if (st.busy) b.disabled = true;
             a.append(b);
           }
           return h("div", { class: "msg assistant" }, a);
@@ -1439,8 +1430,8 @@
   }
 
   // ---------------------------------------------------------------- message tools: copy, edit, rewind, fork
-  function actBtn(svgText, label, fn) {
-    const b = h("button", { type: "button", title: label, "aria-label": label, html: svgText });
+  function actBtn(svgText, label, fn, tooltip = label) {
+    const b = h("button", { type: "button", "data-tooltip": tooltip, "aria-label": label, html: svgText });
     b.onclick = (e) => { e.preventDefault(); fn(b); };
     return b;
   }
@@ -1564,6 +1555,7 @@
   function paintSend() {
     els.send.classList.toggle("busy", st.busy);
     els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
+    window.Tooltip?.set(els.send, st.busy ? "Stop" : "Send");
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
     els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));

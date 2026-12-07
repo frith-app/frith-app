@@ -58,6 +58,7 @@ from shiel.code import code_policy
 from shiel.code import code_sandbox
 from shiel.code import code_subagents
 import hostos
+from shiel.chat import compaction
 from shiel.chat import store as store_mod
 from shiel.ops import telemetry
 
@@ -87,7 +88,8 @@ _title_tried = set()  # sessions already given a try at a title this run
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _env_store = None     # code_env.EnvStore: which sessions run in a worktree (None until first used)
 _github_token = None  # owner -> the token of their connected GitHub account (or None), to clone private repos
-_connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...]}
+_connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...], "skills": [...]}
+_slash_fn = None      # (owner, email, text) -> {"kind", "name", "content"} | None
 _lock = threading.Lock()
 _env_lock = threading.Lock()
 _models_lock = threading.Lock()
@@ -96,13 +98,14 @@ _MODELS_TTL = 15.0
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
 
 
-def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None):
-    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store, _connectors_fn
+def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None, slash_fn=None):
+    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store, _connectors_fn, _slash_fn
     shutdown()
     _env_store = None
     _notifier = notifier
     _github_token = github_token
     _connectors_fn = connectors_fn
+    _slash_fn = slash_fn
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
@@ -243,6 +246,33 @@ class FilePrefs:
                 d.pop(next(iter(d)))
             tmp = self.path + ".tmp"
             try:
+                with open(tmp, "w") as f:
+                    json.dump(d, f)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+
+class FileSummaries(FilePrefs):
+    """Pending compaction summaries keyed by session id; survives a server restart until the next prompt."""
+
+    def get(self, sid):
+        with self.lock:
+            v = self._read().get(sid)
+        return v if isinstance(v, str) and v else None
+
+    def put(self, sid, summary):
+        with self.lock:
+            d = self._read()
+            d.pop(sid, None)
+            if summary:
+                d[sid] = str(summary)
+                while len(d) > self.LIMIT:
+                    d.pop(next(iter(d)))
+            tmp = self.path + ".tmp"
+            try:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
                 with open(tmp, "w") as f:
                     json.dump(d, f)
                 os.chmod(tmp, 0o600)
@@ -527,7 +557,8 @@ def agents():
                 cfg_fn=lambda: _cfg, connectors_fn=_connectors_fn,
             )
         else:
-            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box)
+            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box,
+                                            connectors_fn=_connectors_fn)
     return out
 
 
@@ -585,6 +616,7 @@ def hub():
         if _hub is None:
             _hub = code_bridge.Hub(agents(), on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
+                                   summaries=FileSummaries(os.path.join(code_home(), "compact-summaries.json")),
                                    models=code_models(_cfg), ceiling=_session_ceiling, agent_of=_agent_of,
                                    cwd_of=_cwd_of, prepare_cwd=_prepare_cwd)
         return _hub
@@ -1436,7 +1468,18 @@ def handle(h, method, path, query, email, owner, read_json):
                         if p_err:
                             return h._json(400, {"error": p_err}) or True
                         hub().set_prefs(sid, p_patch)
+                    focus = compaction.code_command(text) if text else None
+                    if focus is not None:
+                        if files:
+                            return h._json(400, {"error": "Send /compact without attachments."}) or True
+                        return h._json(200, hub().compact(
+                            sid, focus, display_text=text,
+                            on_new=lambda src, _s: _compact_new_session(owner, src, _s))) or True
+                    exp = _slash_fn(owner, email or "", text) if (text.startswith("/") and _slash_fn) else None
                     _auto_title(sid, text, owner)
+                    if exp:
+                        expanded = text + "\n\n<!-- shiel:slash -->\n" + exp["content"]
+                        return h._json(200, hub().prompt(sid, expanded[:100000], files, display_text=text)) or True
                     return h._json(200, hub().prompt(sid, text[:100000], files)) or True
                 if action in ("settings", "prefs"):
                     patch, err = _validate_prefs_patch(body)
@@ -1518,6 +1561,20 @@ def handle(h, method, path, query, email, owner, read_json):
     except RuntimeError as e:
         m = re.match(r"sessions/([\w-]{8,80})", sub)
         return h._json(502, {"error": f"{_label(m.group(1) if m else None)} refused: {e}"}) or True
+
+
+def _compact_new_session(owner, src, _summary):
+    new = hub().open_new(src.project, src.prefs, _session_ceiling(src.id), src.agent, owner=owner, cwd=src.cwd)
+    if src.cwd:
+        rec = _env_rec(src.id)
+        if rec:
+            envs().put(new.id, rec)
+    _claim(new.id, owner, src.project, src.agent)
+    if _store:
+        title = (_store.code_meta([src.id]).get(src.id) or {}).get("title") or _titles.get(src.id)
+        if title:
+            _store.set_auto_code_title(new.id, title)
+    return new
 
 
 def _fork(h, hb, src, body, owner):

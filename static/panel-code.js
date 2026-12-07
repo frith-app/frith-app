@@ -189,7 +189,15 @@
   }
   function contextUsage(d) {
     const diagram = C.contextDiagram(d.breakdown, d.context?.size);
-    return diagram ? section("Context window", null, diagram) : contextMeter(d);
+    const sec = diagram ? section("Context window", null, diagram) : contextMeter(d);
+    if (sec && S.code.sid) {
+      const b = el("button", "sp-more", "Compact now");
+      b.type = "button";
+      b.disabled = !!S.code.busy || S.code.alive === false;
+      b.onclick = () => window.CodeView?.prefill?.("/compact ");
+      sec.append(b);
+    }
+    return sec;
   }
 
   function tokens(d) {

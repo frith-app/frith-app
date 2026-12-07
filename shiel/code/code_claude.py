@@ -448,7 +448,48 @@ class ClaudeAdapter:
         agents_path = os.path.join(home, "agents.json")
         has_agents = code_subagents.install_claude(agents_path, cfg, cfg.get("upstream"))
         plugin_dirs = [d for d in (conn.get("plugin_dirs") or []) if isinstance(d, str) and os.path.isdir(d)] if isinstance(conn, dict) else []
+        skills = [sk for sk in (conn.get("skills") or []) if isinstance(sk, dict) and os.path.isdir(str(sk.get("dir") or ""))] if isinstance(conn, dict) else []
+        shiel_plugin = self._sync_plugin(home, skills)
+        if shiel_plugin:
+            skill_dirs = {os.path.realpath(str(sk["dir"])) for sk in skills}
+            plugin_dirs = [d for d in plugin_dirs if os.path.realpath(d) not in skill_dirs] + [shiel_plugin]
         return spath, mpath, (agents_path if has_agents else None), plugin_dirs
+
+    @staticmethod
+    def _sync_plugin(home, skills):
+        """Packages enabled Connectors skills and commands as one Claude Code plugin folder under `home`."""
+        pdir = os.path.join(home, "shiel-plugin")
+        if not skills:
+            shutil.rmtree(pdir, ignore_errors=True)
+            return None
+        tmp = os.path.join(home, "shiel-plugin.tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(os.path.join(tmp, ".claude-plugin"), mode=0o700, exist_ok=True)
+        with open(os.path.join(tmp, ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "shiel-connectors", "version": "1.0.0", "description": "Shiel Connectors skills and commands"}, f)
+        for sk in skills:
+            src = str(sk["dir"])
+            name = re.sub(r"[^a-z0-9_-]+", "-", str(sk.get("name") or sk.get("id") or "skill").lower()).strip("-") or "skill"
+            if sk.get("kind") == "command":
+                cmd_file = os.path.join(src, "COMMAND.md")
+                if os.path.isfile(cmd_file):
+                    cdir = os.path.join(tmp, "commands")
+                    os.makedirs(cdir, mode=0o700, exist_ok=True)
+                    shutil.copy2(cmd_file, os.path.join(cdir, f"{name}.md"))
+            else:
+                sdir = os.path.join(tmp, "skills", name)
+                os.makedirs(sdir, mode=0o700, exist_ok=True)
+                for root_d, dirs, fnames in os.walk(src):
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    rel_d = os.path.relpath(root_d, src)
+                    dst_d = sdir if rel_d == "." else os.path.join(sdir, rel_d)
+                    os.makedirs(dst_d, mode=0o700, exist_ok=True)
+                    for fn in fnames:
+                        if not fn.startswith("."):
+                            shutil.copy2(os.path.join(root_d, fn), os.path.join(dst_d, fn))
+        shutil.rmtree(pdir, ignore_errors=True)
+        os.replace(tmp, pdir)
+        return pdir
 
     @staticmethod
     def _read_mcp_file(path):
@@ -687,6 +728,7 @@ class ClaudeAdapter:
                 raise RuntimeError("Shiel is still working on the last message. Wait for it, or press Stop.")
             proc = self._ensure_proc(s)
             content = []
+            disp_texts = []
             for b in blocks:
                 ref = s.files.pop(b.get("attachmentId"), None) if isinstance(b, dict) and b.get("attachmentId") else None
                 if ref:
@@ -697,9 +739,11 @@ class ClaudeAdapter:
                     self._emit(s, {"type": "user_chunk", "text": "", "file": {"name": ref["name"], "image": True}})
                 elif isinstance(b, dict) and b.get("type") == "text":
                     txt = str(b.get("text") or "")
+                    disp = str(b.get("display_text") if b.get("display_text") is not None else txt)
                     content.append({"type": "text", "text": txt})
-                    self._emit(s, {"type": "user_chunk", "text": txt})
-            text = next((b["text"] for b in content if b["type"] == "text" and b["text"].strip()), "")
+                    disp_texts.append(disp)
+                    self._emit(s, {"type": "user_chunk", "text": disp})
+            text = next((t for t in disp_texts if t.strip()), "")
             if text and not s.meta.get("title"):
                 s.meta["title"] = text.strip().splitlines()[0][:80]
             s.meta["updated"] = time.time()
@@ -716,6 +760,23 @@ class ClaudeAdapter:
             s.prompting = False
             raise AgentDown(str(e)) from e
         return {}
+
+    def compact(self, sid, focus="", display_text=None):
+        """Triggers Claude Code's native /compact command on this session."""
+        s = self._live(sid)
+        if s.ended:
+            raise RuntimeError("This session has ended. Start a new session to keep going.")
+        if not s.user_uuids and not s.resume_session:
+            if display_text:
+                self._emit(s, {"type": "user_chunk", "text": display_text})
+            self._emit(s, {"type": "notice", "text": "Nothing to compact yet."})
+            self._emit(s, {"type": "turn_end", "reason": "complete"})
+            return {"empty": True}
+        cmd = "/compact" + (f" {focus}" if focus else "")
+        blk = {"type": "text", "text": cmd}
+        if display_text:
+            blk["display_text"] = display_text
+        return self.prompt(sid, [blk])
 
     def attach(self, sid, data, ctype, name):
         s = self._live(sid)

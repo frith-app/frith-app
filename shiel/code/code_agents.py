@@ -485,6 +485,18 @@ def _agent_identity(meta):
     return {"name": a["agentName"].rsplit("/", 1)[-1][:64], "depth": _count(a.get("depth"))}
 
 
+_SUMMARY_PREFIX_RE = re.compile(r"^\s*<conversation_summary>[\s\S]*?</conversation_summary>\s*")
+_SLASH_SUFFIX_RE = re.compile(r"\n\n<!-- shiel:slash -->[\s\S]*$")
+
+
+def strip_prompt_wrappers(text):
+    """Removes Shiel's server-added context summary or slash expansion before showing a user message."""
+    if not isinstance(text, str) or not text:
+        return text
+    text = _SUMMARY_PREFIX_RE.sub("", text)
+    return _SLASH_SUFFIX_RE.sub("", text)
+
+
 def _user_file(c):
     uri = c.get("uri") or _dict(c.get("resource")).get("uri") or ""
     name = c.get("name") or c.get("attachmentId") or os.path.basename(str(uri).rstrip("/")) \
@@ -607,7 +619,8 @@ class QwenAdapter:
         return st == 200 and (sid in (r.get("removed") or []) or sid in (r.get("notFound") or []))
 
     def prompt(self, sid, blocks):
-        st, r = self.http.call("POST", f"/session/{sid}/prompt", {"prompt": blocks}, headers=self._hdr(sid))
+        clean = [{k: v for k, v in b.items() if k != "display_text"} if isinstance(b, dict) else b for b in blocks]
+        st, r = self.http.call("POST", f"/session/{sid}/prompt", {"prompt": clean}, headers=self._hdr(sid))
         if st not in (200, 202):
             raise RuntimeError(_err(r, st))
         return r or {}
@@ -729,7 +742,7 @@ class QwenAdapter:
             if su == "agent_thought_chunk":
                 return [] if parent else [{"type": "thought_chunk", "text": text}]
             if su == "user_message_chunk":
-                f = {"type": "user_chunk", "text": text}
+                f = {"type": "user_chunk", "text": strip_prompt_wrappers(text)}
                 if isinstance(env.get("promptId"), str):
                     f["pid"] = env["promptId"]
                     if "########" not in env["promptId"]:     # the daemon's own turns are named that way

@@ -1,6 +1,6 @@
 @echo off
 REM Double-click launcher for Windows Explorer.
-REM Runs Frith's one-click installer and opens the Setup Wizard in your browser.
+REM Runs Shiel's one-click installer and opens the Setup Wizard in your browser.
 setlocal
 set "HERE=%~dp0"
 if exist "%HERE%install.ps1" (

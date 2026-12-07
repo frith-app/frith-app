@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
-<title>Frith</title>
+<title>Shiel</title>
 <defs>
 <linearGradient id="fg" x1="0" y1="39" x2="0" y2="177" gradientUnits="userSpaceOnUse">
 <stop offset="0" stop-color="#56A3FB"/>
@@ -60,7 +60,11 @@
 <stop offset="0.917" stop-color="#000D1F" stop-opacity="0.0000"/>
 <stop offset="1.000" stop-color="#000D1F" stop-opacity="0.0000"/>
 </radialGradient>
+<clipPath id="c">
+<rect width="300" height="300" rx="67.5"/>
+</clipPath>
 </defs>
+<g clip-path="url(#c)">
 <rect width="300" height="300" fill="url(#wv)"/>
 <rect width="300" height="219" fill="url(#wr)"/>
 <g transform="translate(42 42)">
@@ -70,4 +74,5 @@
 <path d="M54 93a54 54 0 0 1 108 0z" fill="url(#fr)"/>
 </g>
 <rect y="219" width="300" height="81" fill="#FFFFFF"/>
+</g>
 </svg>

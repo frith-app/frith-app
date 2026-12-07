@@ -1,5 +1,5 @@
 name: release
-# Push a tag v<VERSION> (e.g. v0.1.0-beta.1) to build Frith Desktop for macOS, Windows and
+# Push a tag v<VERSION> (e.g. v0.1.0-beta.1) to build Shiel Desktop for macOS, Windows and
 # Linux and publish it as a GitHub Release. Tags with a pre-release suffix (-alpha/-beta/-rc)
 # are published as pre-releases. Notes come from the tag's section in CHANGELOG.md.
 on:
@@ -52,7 +52,7 @@ jobs:
           ref: ${{ needs.verify.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
-          pattern: frith-desktop-*
+          pattern: shiel-desktop-*
           path: artifacts
       - name: Collect release files
         run: |
@@ -60,9 +60,9 @@ jobs:
           find artifacts -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
                -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} dist/ \;
           # the installers attached to the release install that release, not main
-          sed 's|FRITH_REPO_BRANCH:-main|FRITH_REPO_BRANCH:-${{ needs.verify.outputs.tag }}|' install.sh > dist/install.sh
+          sed 's|SHIEL_REPO_BRANCH:-main|SHIEL_REPO_BRANCH:-${{ needs.verify.outputs.tag }}|' install.sh > dist/install.sh
           sed 's|} else { "main" }|} else { "${{ needs.verify.outputs.tag }}" }|' install.ps1 > dist/install.ps1
-          grep -q 'FRITH_REPO_BRANCH:-${{ needs.verify.outputs.tag }}' dist/install.sh
+          grep -q 'SHIEL_REPO_BRANCH:-${{ needs.verify.outputs.tag }}' dist/install.sh
           grep -q '"${{ needs.verify.outputs.tag }}" }' dist/install.ps1
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -la dist
@@ -75,7 +75,7 @@ jobs:
           awk -v v="$v" '
             /^## / { if (on) exit; if (index($0, "[" v "]") || index($0, " " v)) { on = 1; next } }
             on { print }' CHANGELOG.md > notes.md
-          test -s notes.md || echo "Frith $v" > notes.md
+          test -s notes.md || echo "Shiel $v" > notes.md
           cat notes.md
       - name: Publish
         env:
@@ -88,5 +88,5 @@ jobs:
             gh release upload "$tag" dist/* --clobber
             gh release edit "$tag" --notes-file notes.md $pre
           else
-            gh release create "$tag" dist/* --title "Frith $v" --notes-file notes.md --verify-tag $pre
+            gh release create "$tag" dist/* --title "Shiel $v" --notes-file notes.md --verify-tag $pre
           fi

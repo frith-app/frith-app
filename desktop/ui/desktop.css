@@ -1,40 +1,40 @@
-/* Frith Desktop overlay stylesheet — strictly follows DESIGN.md tokens & surface contracts. */
+/* Shiel Desktop overlay stylesheet — strictly follows DESIGN.md tokens & surface contracts. */
 
 /* macOS frameless Overlay titlebar: drag on the ground topbar, leave traffic-light clearance on left */
-body.frith-desktop .topbar {
+body.shiel-desktop .topbar {
   -webkit-app-region: drag;
   user-select: none;
 }
-body.frith-desktop .topbar :is(button, a, input, select, .modes, .desk-pill, .desk-pop) {
+body.shiel-desktop .topbar :is(button, a, input, select, .modes, .desk-pill, .desk-pop) {
   -webkit-app-region: no-drag;
 }
-body.frith-desktop.platform-macos .topbar .brand {
+body.shiel-desktop.platform-macos .topbar .brand {
   padding-left: 4.5rem;
 }
 /* Sidebar hidden (sidepanel.js sets html[data-sidebar="hidden"]): the brand column collapses to just the
    traffic-light clearance, so the Show sidebar button stays first at the top-left, clear of the lights. */
-html[data-sidebar="hidden"] body.frith-desktop.platform-macos .topbar .brand {
+html[data-sidebar="hidden"] body.shiel-desktop.platform-macos .topbar .brand {
   width: 4.5rem;
   padding-left: 4.5rem;
 }
 /* ...so the sidebar button sits that much right of the work area's left edge (sidebar shown: the brand
    column is the drawer's width, as on the web); the Image section switch under the strip follows it */
-html[data-sidebar="hidden"] body.frith-desktop.platform-macos .shell {
+html[data-sidebar="hidden"] body.shiel-desktop.platform-macos .shell {
   --sbtn-inset: 4.5rem;
 }
 /* A narrow window has no brand column: the menu button would sit under the traffic lights */
 @media (max-width: 860px) {
-  body.frith-desktop.platform-macos .topbar {
+  body.shiel-desktop.platform-macos .topbar {
     padding-left: 4.5rem;
   }
 }
 /* the side-panel buttons and the panel itself are never part of the drag region. (The round
    #panelInfo button of narrow windows lives in .main, below the strip, so it is outside the drag
    region too; the rule is explicit anyway.) */
-body.frith-desktop .topbar .sp-toggle,
-body.frith-desktop .sidepanel,
-body.frith-desktop .panel-info,
-body.frith-desktop .sp-scrim {
+body.shiel-desktop .topbar .sp-toggle,
+body.shiel-desktop .sidepanel,
+body.shiel-desktop .panel-info,
+body.shiel-desktop .sp-scrim {
   -webkit-app-region: no-drag;
 }
 

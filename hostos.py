@@ -1,8 +1,8 @@
-"""What differs between the operating systems Frith runs on: macOS and Linux (x86-64).
+"""What differs between the operating systems Shiel runs on: macOS and Linux (x86-64).
 
 Everything OS-specific goes through here, so the other modules don't test sys.platform themselves:
-- CONFIG_DIR: config and secrets. $FRITH_CONFIG_DIR, else $XDG_CONFIG_HOME/frith on Linux, else
-  ~/.config/frith on macOS. An install from before the rename keeps its qwen4 folder (and its
+- CONFIG_DIR: config and secrets. $SHIEL_CONFIG_DIR, else $XDG_CONFIG_HOME/shiel on Linux, else
+  ~/.config/shiel on macOS. An install from before the rename keeps its qwen4 folder (and its
   QWEN4_* variables, and its qwen4 service names) until it is moved: see env() and LEGACY.
 - cache_dir(name): per-app cache folders (~/Library/Caches on macOS, $XDG_CACHE_HOME on Linux).
 - restart_service(name): restarts a background service by name with launchctl (launchd agents) or
@@ -30,15 +30,15 @@ def _xdg(var, default):
 
 
 def env(name, default=None):
-    """An environment override: FRITH_<name>, else QWEN4_<name> (the name before the rename), else default."""
-    return os.environ.get("FRITH_" + name) or os.environ.get("QWEN4_" + name) or default
+    """An environment override: SHIEL_<name>, else QWEN4_<name> (the name before the rename), else default."""
+    return os.environ.get("SHIEL_" + name) or os.environ.get("QWEN4_" + name) or default
 
 
 def config_dir():
     if env("CONFIG_DIR"):
         return os.path.expanduser(env("CONFIG_DIR"))
     base = _xdg("XDG_CONFIG_HOME", ".config") if IS_LINUX else os.path.join(HOME, ".config")
-    new, old = os.path.join(base, "frith"), os.path.join(base, "qwen4")
+    new, old = os.path.join(base, "shiel"), os.path.join(base, "qwen4")
     return old if not os.path.isdir(new) and os.path.isdir(old) else new
 
 
@@ -59,8 +59,8 @@ def cache_dir(name):
 
 # Service names the docs and deploy/ files use, per service manager.
 SERVICE_NAMES = {
-    "code": {"launchd": "local.frith.code", "systemd": "frith-code"},
-    "webui": {"launchd": "local.frith.app", "systemd": "frith-app"},
+    "code": {"launchd": "local.shiel.code", "systemd": "shiel-code"},
+    "webui": {"launchd": "local.shiel.app", "systemd": "shiel-app"},
 }
 # The names from before the rename, used while only they are installed.
 LEGACY = {

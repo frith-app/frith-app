@@ -57,7 +57,7 @@
     const head = el("header", "cx-head");
     const h = el("div", "cx-heading");
     const t = el("h2", "title", "Connectors"); t.id = "cxTitle";
-    h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Frith can use in your chats. Private to your account."));
+    h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Shiel can use in your chats. Private to your account."));
     const back = el("a", "icon-btn cx-back-page"); back.href = "#"; back.innerHTML = ICON.back;
     back.setAttribute("aria-label", "Back"); back.addEventListener("click", (e) => { e.preventDefault(); close(); });
     head.append(back, h);
@@ -237,7 +237,7 @@
     if (!loaded) { body.replaceChildren(loadingLine()); return; }
     if (!data.servers.length && !data.skills.length && !data.plugins.length) {
       body.replaceChildren(empty("Nothing connected yet",
-        "Add an app like Notion or Linear, or a skill like PDF, and Frith can use it in any chat.",
+        "Add an app like Notion or Linear, or a skill like PDF, and Shiel can use it in any chat.",
         [button("btn-primary", "Browse apps", () => setTab("apps")), button("btn-quiet", "Browse skills", () => setTab("skills"))]));
       return;
     }
@@ -429,7 +429,7 @@
         list.append(r);
       }
       d.append(section("Tools", s.tools.length,
-        el("p", "cx-hint", "Always allow runs a tool automatically. Ask requires your approval in chat. Never hides the tool from Frith."), list));
+        el("p", "cx-hint", "Always allow runs a tool automatically. Ask requires your approval in chat. Never hides the tool from Shiel."), list));
     }
     if (s.prompts.length) {
       const list = el("div", "cx-tools");
@@ -464,7 +464,7 @@
     }
     d.append(conn);
 
-    const danger = section("Remove", null, el("p", "cx-hint", `Frith stops using ${s.title} and its sign-in is deleted.`));
+    const danger = section("Remove", null, el("p", "cx-hint", `Shiel stops using ${s.title} and its sign-in is deleted.`));
     const rm = button("btn-danger", `Remove ${s.title}`, async () => {
       if (!await Dialog.confirm(`Remove ${s.title}? Its sign-in is deleted too.`, { ok: "Remove", danger: true })) return;
       await req("DELETE", `/api/connectors/servers/${s.id}`); detailId = null; await load(); toast(`Removed ${s.title}.`);
@@ -476,10 +476,10 @@
     body.replaceChildren(d);
   }
 
-  // When Frith may use a tool: Ask / Always allow / Never (auto / ask / off on the server)
+  // When Shiel may use a tool: Ask / Always allow / Never (auto / ask / off on the server)
   function policyControl(s, t) {
     const seg = el("div", "segmented cx-policy");
-    seg.setAttribute("role", "radiogroup"); seg.setAttribute("aria-label", `When Frith uses ${t.name}`);
+    seg.setAttribute("role", "radiogroup"); seg.setAttribute("aria-label", `When Shiel uses ${t.name}`);
     const opts = [["ask", "Ask"], ["auto", "Always allow"], ["off", "Never"]];
     const paint = () => { for (const b of seg.children) { const on = b.dataset.v === t.policy; b.setAttribute("aria-checked", String(on)); b.classList.toggle("on", on); b.tabIndex = on ? 0 : -1; } };
     const set = async (v) => {
@@ -603,7 +603,7 @@
   // here), and /oauth-done.html brings the person straight back to the Connectors panel.
   async function signIn(id) {
     const { url } = await req("POST", `/api/connectors/servers/${id}/auth`, {});
-    try { sessionStorage.setItem("frith.cx.auth", id); } catch {}
+    try { sessionStorage.setItem("shiel.cx.auth", id); } catch {}
     location.assign(url);
   }
   // back from a sign-in that happened in this window: say how it went
@@ -771,7 +771,7 @@
         list.append(row);
       }
       if (d.results.length) out.push(list);
-      out.push(el("p", "cx-foot", "In Chat mode, Frith follows a skill's instructions without executing bundled scripts."));
+      out.push(el("p", "cx-foot", "In Chat mode, Shiel follows a skill's instructions without executing bundled scripts."));
       results.replaceChildren(...out);
     }
     fill();
@@ -1133,7 +1133,7 @@
   const pretty = (s) => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } };
 
   // ------------------------------------------------------------ save a chat as a skill
-  // Frith writes down how a chat's task was done (a minute or two on a local model), you read and edit it,
+  // Shiel writes down how a chat's task was done (a minute or two on a local model), you read and edit it,
   // and nothing is kept until you press Save. Opened from a chat's menu: Connectors.draftSkillFromChat(id).
   const sk = { dlg: null, body: null, run: 0, source: null, dirty: false, writing: false };
   const POLL_MS = 2500, GIVE_UP_MS = 6 * 60 * 1000;
@@ -1189,7 +1189,7 @@
       let r = await req("POST", "/api/connectors/skills/draft", sk.source);
       // still writing: ask again every few seconds (a long request would be cut off on the way)
       while (r?.pending) {
-        if (Date.now() - started > GIVE_UP_MS) throw new Error("Frith is taking too long to write this draft.");
+        if (Date.now() - started > GIVE_UP_MS) throw new Error("Shiel is taking too long to write this draft.");
         await new Promise((ok) => setTimeout(ok, POLL_MS));
         if (run !== sk.run) return;
         r = await req("GET", `/api/connectors/skills/draft/${encodeURIComponent(r.draft_id)}`);
@@ -1200,7 +1200,7 @@
     } catch (e) {
       if (run !== sk.run) return;
       sk.writing = false;
-      draftFailed(e.message || "Frith couldn't write the draft.");
+      draftFailed(e.message || "Shiel couldn't write the draft.");
     }
   }
 
@@ -1241,7 +1241,7 @@
     name.input.value = d.name || ""; name.input.maxLength = 64; name.input.spellcheck = false;
     name.input.addEventListener("input", showName); showName();
     const when = input("When to use", "textarea", "For example: when I ask to organize a folder of invoices.", true,
-      "One or two sentences. Frith reads this to decide when the skill applies.");
+      "One or two sentences. Shiel reads this to decide when the skill applies.");
     when.input.value = d.description || ""; when.input.rows = 3; when.input.maxLength = 1024;
     when.input.classList.add("cx-sk-text");
     const steps = input("Instructions", "textarea", "", true,
@@ -1257,8 +1257,8 @@
       formError(f, "");
       const n = toSkillName(name.input.value), desc = toDescription(when.input.value), body = steps.input.value.trim();
       if (!validate([[name, n ? null : "Give the skill a name."],
-        [when, desc ? null : "Say when Frith should use it."],
-        [steps, body ? null : "Write the steps Frith should follow."]])) return;
+        [when, desc ? null : "Say when Shiel should use it."],
+        [steps, body ? null : "Write the steps Shiel should follow."]])) return;
       save.disabled = true; save.textContent = "Saving…";
       try {
         const content = `---\nname: ${n}\ndescription: "${desc}"\n---\n\n${body}\n`;
@@ -1266,7 +1266,7 @@
         sk.dirty = false;
         sk.dlg.close();
         await load();
-        toast(`Saved /${k.name}. Frith will use it when a request fits.`);
+        toast(`Saved /${k.name}. Shiel will use it when a request fits.`);
       } catch (err) {
         formError(f, err.message || "Couldn't save. Try again.");
       } finally {

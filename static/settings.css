@@ -3,7 +3,7 @@
    Inside the tile: a section rail on the left and a content column (sticky header with the two-tone
    title, then the sections). Narrow (container < 44rem): the header, then a sticky strip of pills,
    then the sections, full width.
-   Shared components (fields, segmented, switch, buttons, copy rows) come from frith.css; this file
+   Shared components (fields, segmented, switch, buttons, copy rows) come from shiel.css; this file
    adds layout and settings-only modifiers. Rules are scoped to #view-settings so they also win over
    older surface rules for the same class names. */
 
@@ -340,7 +340,7 @@
   #view-settings .copy-row .copy-value { flex-basis: 100%; }
 }
 
-/* touch: 40px targets (16px field text on phones comes from frith.css) */
+/* touch: 40px targets (16px field text on phones comes from shiel.css) */
 @media (pointer: coarse) {
   #view-settings .kn-files .icon-btn, #view-settings .mem-list .icon-btn { width: 2.5rem; height: 2.5rem; margin-right: -.5rem; }
   #view-settings .btn-quiet, #view-settings .btn-primary, #view-settings .btn-danger { min-height: 2.5rem; }

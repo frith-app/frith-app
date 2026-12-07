@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
@@ -122,7 +122,7 @@ class QwenCodeSettings(Base):
         doc = self.run_code_install()
         self.assertEqual(doc["security"]["auth"]["selectedType"], "openai")
         self.assertEqual(doc["modelProviders"]["openai"], [
-            {"id": "qwen4-35b-a3b", "name": "Frith", "baseUrl": "http://127.0.0.1:8080/v1", "envKey": "FRITH_MODEL_KEY"}])
+            {"id": "qwen4-35b-a3b", "name": "Shiel", "baseUrl": "http://127.0.0.1:8080/v1", "envKey": "SHIEL_MODEL_KEY"}])
         self.assertEqual(doc["model"]["name"], "qwen4-35b-a3b")
         # subagent roles and their budget, as the web UI writes them at start
         self.assertIn("maxParallelAgents", doc["agents"])
@@ -145,7 +145,7 @@ class QwenCodeSettings(Base):
         self.assertEqual(ids, ["gpt-x", "qwen4-35b-a3b"])
         mine = doc["modelProviders"]["openai"][1]
         self.assertEqual(mine["baseUrl"], "http://127.0.0.1:8081/v1")
-        self.assertEqual(mine["envKey"], "FRITH_MODEL_KEY")
+        self.assertEqual(mine["envKey"], "SHIEL_MODEL_KEY")
         self.assertEqual(mine["generationConfig"], {"timeout": 9})
         self.assertEqual(doc["model"], {"name": "qwen4-35b-a3b", "maxSessionTurns": 50})
 

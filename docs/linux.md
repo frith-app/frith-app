@@ -8,8 +8,8 @@ paths and service manager by itself (`hostos.py`), so no Python edits are needed
 |---|---|---|
 | Services | launchd agents | systemd user units from `deploy/systemd/` ([below](#4-services-systemd)) |
 | Image models | Draw Things (default), ComfyUI / `mlx_engine.py` | ComfyUI for SDXL / SD 1.5, FLUX.2 klein, and Krea 2 Turbo ([below](#6-image-generation)) |
-| Code mode | restarts `local.frith.code` with `launchctl`; Seatbelt sandbox | restarts `frith-code` with `systemctl --user`; `bubblewrap` sandbox ([below](#7-code-mode)) |
-| Config dir | `~/.config/frith` | `$XDG_CONFIG_HOME/frith` (normally the same `~/.config/frith`) |
+| Code mode | restarts `local.shiel.code` with `launchctl`; Seatbelt sandbox | restarts `shiel-code` with `systemctl --user`; `bubblewrap` sandbox ([below](#7-code-mode)) |
+| Config dir | `~/.config/shiel` | `$XDG_CONFIG_HOME/shiel` (normally the same `~/.config/shiel`) |
 
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
 Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included where they differ.
@@ -22,7 +22,7 @@ Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included
   ```bash
   sudo usermod -aG render,video $USER
   ```
-  (This is required for **both** Vulkan and ROCm: when systemd starts `frith-server` at boot via
+  (This is required for **both** Vulkan and ROCm: when systemd starts `shiel-server` at boot via
   `enable-linger` before anyone logs in, `/dev/dri/renderD*` is only accessible to the `render` group.)
   - **Vulkan** needs only Mesa's RADV driver, which Ubuntu ships. Check with `vulkaninfo --summary` from the
     `vulkan-tools` package.
@@ -82,14 +82,14 @@ Shrink the context to match, for example `-c 65536 -np 2`. Raise it for as long 
 A starting command (adjust the paths):
 
 ```bash
-mkdir -p ~/.config/frith && openssl rand -hex 32 > ~/.config/frith/api-key && chmod 600 ~/.config/frith/api-key
+mkdir -p ~/.config/shiel && openssl rand -hex 32 > ~/.config/shiel/api-key && chmod 600 ~/.config/shiel/api-key
 ```
 
 ```bash
-~/llama.cpp/build-vulkan/bin/llama-server -m ~/models/model.gguf --mmproj ~/models/mmproj.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 -c 65536 -np 2 --host 127.0.0.1 --port 8080 --api-key-file ~/.config/frith/api-key
+~/llama.cpp/build-vulkan/bin/llama-server -m ~/models/model.gguf --mmproj ~/models/mmproj.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 -c 65536 -np 2 --host 127.0.0.1 --port 8080 --api-key-file ~/.config/shiel/api-key
 ```
 
-`--alias` is the name the web UI sends. To use another name, set it in `~/.config/frith/webui.json`, along
+`--alias` is the name the web UI sends. To use another name, set it in `~/.config/shiel/webui.json`, along
 with the name the page shows:
 
 ```json
@@ -107,14 +107,14 @@ sudo apt install python3-venv git
 ```
 
 ```bash
-git clone https://github.com/frith-app/frith-app.git ~/.local/share/frith-app && cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+git clone https://github.com/frith-app/frith-app.git ~/.local/share/shiel-app && cd ~/.local/share/shiel-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
 ```
 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open
 <http://127.0.0.1:8090>.
 
 **Reaching a headless box.** Keep `"listen": "127.0.0.1"` in `webui.json` and connect over an SSH tunnel
-(`ssh -L 8090:127.0.0.1:8090 your-host`), Tailscale, Cloudflare Access, or Frith's built-in auth. Frith
+(`ssh -L 8090:127.0.0.1:8090 your-host`), Tailscale, Cloudflare Access, or Shiel's built-in auth. Shiel
 refuses to bind a non-loopback address without authentication (every visitor would be an admin with Code mode
 and local stdio MCP access) unless you explicitly set `"allow_open_admin": true` in `webui.json`. For the
 same reason, a server with no sign-in only answers requests addressed to `localhost`/`127.0.0.1` that carry no
@@ -124,14 +124,14 @@ auth or Cloudflare Access (or extra names in `"allowed_hosts"`).
 ## 4. Services (systemd)
 
 User units replace the launchd agents. `deploy/systemd/` has one per service, written for the repo at
-`~/.local/share/frith-app` and config in `~/.config/frith`:
+`~/.local/share/shiel-app` and config in `~/.config/shiel`:
 
 | Unit | Runs | Needs |
 |---|---|---|
-| `frith-server.service` | llama-server on :8080 | `~/.config/frith/llama-server.env` (copy `llama-server.env.example`) |
-| `frith-app.service` | `server.py` on :8090 | the venv from step 3 |
-| `frith-apiproxy.service` | `api_proxy.py` on :8081 (optional; needed for Code mode) | `~/.config/frith/api-proxy.json` (optional; has defaults) |
-| `frith-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
+| `shiel-server.service` | llama-server on :8080 | `~/.config/shiel/llama-server.env` (copy `llama-server.env.example`) |
+| `shiel-app.service` | `server.py` on :8090 | the venv from step 3 |
+| `shiel-apiproxy.service` | `api_proxy.py` on :8081 (optional; needed for Code mode) | `~/.config/shiel/api-proxy.json` (optional; has defaults) |
+| `shiel-code.service` | `qwen serve` on :4170 (optional) | Qwen Code ([section 7](#7-code-mode)) |
 | `comfyui.service` | ComfyUI on :8188 (optional) | ComfyUI in `~/ComfyUI` with its own venv ([section 6](#6-image-generation)) |
 
 Stop the manual `llama-server` and `server.py` from sections 2–3 before enabling the units (otherwise the
@@ -140,17 +140,17 @@ in the paths in `llama-server.env` (add `--mmproj /path/to/mmproj.gguf` to `EXTR
 input):
 
 ```bash
-mkdir -p ~/.config/systemd/user && cp ~/.local/share/frith-app/deploy/systemd/*.service ~/.config/systemd/user/
+mkdir -p ~/.config/systemd/user && cp ~/.local/share/shiel-app/deploy/systemd/*.service ~/.config/systemd/user/
 ```
 
 ```bash
-cp ~/.local/share/frith-app/deploy/systemd/llama-server.env.example ~/.config/frith/llama-server.env
+cp ~/.local/share/shiel-app/deploy/systemd/llama-server.env.example ~/.config/shiel/llama-server.env
 ```
 
 Then enable the ones you use, and let them run without anyone logged in:
 
 ```bash
-systemctl --user daemon-reload && systemctl --user enable --now frith-server frith-app
+systemctl --user daemon-reload && systemctl --user enable --now shiel-server shiel-app
 ```
 
 ```bash
@@ -160,17 +160,17 @@ sudo loginctl enable-linger $USER
 Logs go to the journal, so there's no `~/Library/Logs`:
 
 ```bash
-journalctl --user -u frith-app -f
+journalctl --user -u shiel-app -f
 ```
 
-Restarting a service: `systemctl --user restart frith-app`.
+Restarting a service: `systemctl --user restart shiel-app`.
 
 ## 5. Web search, API proxy, Cloudflare
 
 These work the same as on macOS.
 
 - **SearXNG** runs well in Docker on port 8888, with `formats: [html, json]` in its settings.
-- **The API proxy** needs `~/.config/frith/api-proxy.json` (the example is at the top of `api_proxy.py`).
+- **The API proxy** needs `~/.config/shiel/api-proxy.json` (the example is at the top of `api_proxy.py`).
 - **Cloudflare:** install `cloudflared` from Cloudflare's apt repository. `cloudflared service install`
   sets it up as a system service.
 
@@ -190,7 +190,7 @@ systemctl --user enable --now comfyui
 ```
 
 `comfyui.service` starts ComfyUI on `127.0.0.1:8188` with `--base-directory ~/ComfyUI-Shared --preview-method taesd --preview-size 512`,
-so its models, temp, and output folders match Frith automatically without `extra_model_paths.yaml`. (If you
+so its models, temp, and output folders match Shiel automatically without `extra_model_paths.yaml`. (If you
 run ComfyUI yourself without `--base-directory`, set every folder type in `extra_model_paths.yaml`:
 `checkpoints`, `vae`, `loras`, `diffusion_models`, `text_encoders`, and `vae_approx`.)
 
@@ -207,8 +207,8 @@ checkpoint produces NaN/black images in fp16). An SDXL checkpoint needs about 7�
 - `diffusion_models/flux-2-klein-9b-fp8.safetensors` from [black-forest-labs/FLUX.2-klein-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8) *(gated on Hugging Face — accept the license and sign in with a Hugging Face token)*
 - `text_encoders/qwen_3_8b_fp8mixed.safetensors` and `vae/flux2-vae.safetensors` from [Comfy-Org/Flux-2-Klein-9B](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B)
 
-Frith detects them and runs FLUX.2 klein through ComfyUI automatically (no `imagegen.json` needed). To use
-different filenames or quants (for example bf16), override `"files"` in `~/.config/frith/imagegen.json`:
+Shiel detects them and runs FLUX.2 klein through ComfyUI automatically (no `imagegen.json` needed). To use
+different filenames or quants (for example bf16), override `"files"` in `~/.config/shiel/imagegen.json`:
 
 ```json
 {
@@ -235,9 +235,9 @@ license.
 - `text_encoders/qwen3vl_4b_fp8_scaled.safetensors`
 - `vae/qwen_image_vae.safetensors`
 
-Frith detects them and runs Krea 2 Turbo (and Krea 2 LoRAs) natively on ComfyUI using ComfyUI's `krea2` CLIP
+Shiel detects them and runs Krea 2 Turbo (and Krea 2 LoRAs) natively on ComfyUI using ComfyUI's `krea2` CLIP
 loader (make sure your ComfyUI checkout is up to date). To use another quant such as `krea2_turbo_bf16.safetensors`
-or `qwen3vl_4b_bf16.safetensors`, override `"files"` under `"krea2-turbo"` in `~/.config/frith/imagegen.json`.
+or `qwen3vl_4b_bf16.safetensors`, override `"files"` under `"krea2-turbo"` in `~/.config/shiel/imagegen.json`.
 Krea 2 Turbo is under the Krea 2 Community License.
 
 `mlx_engine.py` and its `MLX_ENGINE_*` settings are Apple Silicon only; leave the MLX engine out on Linux.
@@ -246,7 +246,7 @@ Krea 2 Turbo is under the Krea 2 Community License.
 
 Qwen Code runs on Linux. Install Node.js 20+ via `nvm` or NodeSource (Ubuntu 24.04's apt `nodejs` is 18, which
 is too old, and **avoid the `snap` package** — snap binaries cannot run inside the `bubblewrap` sandbox).
-`deploy/frith-code.sh`, `qwen-acp`, and stdio MCP servers automatically pick up `nvm` (default alias or
+`deploy/shiel-code.sh`, `qwen-acp`, and stdio MCP servers automatically pick up `nvm` (default alias or
 newest), `fnm`, `volta`, `mise`, `asdf`, and `~/.local/bin` on `PATH`. Then install Qwen Code into its own
 folder:
 
@@ -254,9 +254,9 @@ folder:
 npm install --prefix ~/.local/share/qwen-code @qwen-code/qwen-code
 ```
 
-Create the daemon's bearer token and point Qwen Code's `~/.config/qwen-code/settings.json` at Frith's model
-API (`127.0.0.1:8081/v1` via `frith-apiproxy`, or `127.0.0.1:8080/v1` for `llama-server` directly;
-`deploy/frith-code.sh` exports `FRITH_MODEL_KEY` from `~/.config/frith/api-key`):
+Create the daemon's bearer token and point Qwen Code's `~/.config/qwen-code/settings.json` at Shiel's model
+API (`127.0.0.1:8081/v1` via `shiel-apiproxy`, or `127.0.0.1:8080/v1` for `llama-server` directly;
+`deploy/shiel-code.sh` exports `SHIEL_MODEL_KEY` from `~/.config/shiel/api-key`):
 
 ```bash
 mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/server-token && chmod 600 ~/.config/qwen-code/server-token
@@ -267,7 +267,7 @@ mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/serve
   "security": {"auth": {"selectedType": "openai"}},
   "modelProviders": {
     "openai": [
-      {"id": "qwen4-35b-a3b", "name": "Frith", "baseUrl": "http://127.0.0.1:8081/v1", "envKey": "FRITH_MODEL_KEY"}
+      {"id": "qwen4-35b-a3b", "name": "Shiel", "baseUrl": "http://127.0.0.1:8081/v1", "envKey": "SHIEL_MODEL_KEY"}
     ]
   },
   "model": {"name": "qwen4-35b-a3b"}
@@ -275,21 +275,21 @@ mkdir -p ~/.config/qwen-code && openssl rand -hex 32 > ~/.config/qwen-code/serve
 ```
 
 Enable the API proxy (on `:8081`, used by both Qwen Code and `qwen-acp`) and the Qwen Code daemon.
-`deploy/frith-code.sh` (what `frith-code.service` runs) reads `~/.config/qwen-code/projects.json` and passes
+`deploy/shiel-code.sh` (what `shiel-code.service` runs) reads `~/.config/qwen-code/projects.json` and passes
 each project to `qwen serve` as a `--workspace`:
 
 ```bash
-systemctl --user enable --now frith-apiproxy frith-code
+systemctl --user enable --now shiel-apiproxy shiel-code
 ```
 
 On Linux the web UI:
 
-- restarts the daemon with `systemctl --user restart frith-code` after you add or change a project
+- restarts the daemon with `systemctl --user restart shiel-code` after you add or change a project
   (`"code_service"` in `webui.json` names another unit; `null` turns restarts off);
 - clones GitHub repos into `~/.cache/qwen-code/containers` (`"code_containers"` overrides it).
 
 **Per-session sandboxed agents (`qwen-acp`).** If you enable ACP agents in `webui.json`
-(`"code_agents": {"enabled": ["qwen", "qwen-acp"]}`, which also uses `frith-apiproxy.service`), Frith
+(`"code_agents": {"enabled": ["qwen", "qwen-acp"]}`, which also uses `shiel-apiproxy.service`), Shiel
 sandboxes each agent process with `bubblewrap` (`bwrap`). Install it:
 
 ```bash
@@ -298,7 +298,7 @@ sudo apt install bubblewrap
 
 Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor by default, which causes `bwrap` to fail
 with `setting up uid map: Permission denied` (leaving agents unprotected, or refusing to start under
-`code_sandbox.mode: "required"`). Grant `bwrap` an AppArmor profile and restart Frith:
+`code_sandbox.mode: "required"`). Grant `bwrap` an AppArmor profile and restart Shiel:
 
 ```bash
 sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
@@ -311,13 +311,13 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 }
 EOF
 sudo systemctl reload apparmor
-systemctl --user restart frith-app
+systemctl --user restart shiel-app
 ```
 
-Check that Frith sees the sandbox:
+Check that Shiel sees the sandbox:
 
 ```bash
-~/.local/share/frith-app/venv/bin/python ~/.local/share/frith-app/code_sandbox.py status
+~/.local/share/shiel-app/venv/bin/python ~/.local/share/shiel-app/code_sandbox.py status
 ```
 
 It should print `bwrap`. (The shared `qwen serve` daemon's `code_sandbox.daemon` option is macOS Seatbelt
@@ -325,7 +325,7 @@ only; on Linux, use `qwen-acp` for sandboxed sessions.)
 
 ## 8. Checklist
 
-- [ ] `llama-server` answers `curl -H "Authorization: Bearer $(cat ~/.config/frith/api-key)" 127.0.0.1:8080/v1/models`
+- [ ] `llama-server` answers `curl -H "Authorization: Bearer $(cat ~/.config/shiel/api-key)" 127.0.0.1:8080/v1/models`
 - [ ] Chat replies and web search work at `127.0.0.1:8090`
 - [ ] VRAM has room for the image model with the LLM loaded (`nvidia-smi` or `amd-smi`)
 - [ ] An SDXL render finishes in Image mode

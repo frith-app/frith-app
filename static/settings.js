@@ -159,7 +159,7 @@
     name.addEventListener("input", () => set("profile", { name: name.value }));
     const authBox = el("div", "auth-account"); authBox.hidden = true;
     const profiles = profilesSection();
-    profiles.querySelector(".profile-tabs").before(field("Your name", "What Frith calls you.", name));
+    profiles.querySelector(".profile-tabs").before(field("Your name", "What Shiel calls you.", name));
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
     main.append(profiles, codeSec);
 
@@ -171,7 +171,7 @@
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount(c.auth_mode);
-      if (c.version) { verText.textContent = "Frith " + c.version; checkUpd.hidden = false; }
+      if (c.version) { verText.textContent = "Shiel " + c.version; checkUpd.hidden = false; }
       if (c.auth_mode === "builtin") loadAuthAccount(authBox);
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
@@ -179,7 +179,7 @@
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     const replies = section("Replies",
-      field("Thinking", "How long Frith thinks before answering. You can also change this next to the message box.", effort),
+      field("Thinking", "How long Shiel thinks before answering. You can also change this next to the message box.", effort),
       sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
     const notes = notificationsSection();
     const openCx = el("button", "btn-quiet", "Open Connectors");
@@ -187,7 +187,7 @@
     openCx.addEventListener("click", () => window.Connectors?.open());
     const cxRow = el("div", "btn-row"); cxRow.append(openCx);
     const connectorsSec = section("Connectors",
-      el("p", "field-hint", "Apps, skills, and plugins Frith can use in your chats. Private to your account — type / in the message box to use one."),
+      el("p", "field-hint", "Apps, skills, and plugins Shiel can use in your chats. Private to your account — type / in the message box to use one."),
       cxRow);
     connectorsSec.append(skillsWaiting());
     main.append(replies, connectorsSec, notes);
@@ -226,7 +226,7 @@
         updState.textContent = "";
         if (r.error) updState.textContent = r.error;
         else if (r.update_available && r.latest) {
-          updState.append("Frith " + r.latest + " is available — run ", el("code", null, "frith update"));
+          updState.append("Shiel " + r.latest + " is available — run ", el("code", null, "shiel update"));
           if (r.url) {
             const a = el("a", null, "Release notes"); a.href = r.url; a.target = "_blank"; a.rel = "noopener noreferrer";
             updState.append(" · ", a);
@@ -247,8 +247,8 @@
 
     const nav = sectionNav([
       ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
-      ["Frith", "Replies", replies, "How long Frith thinks, and web search"], ["Frith", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Frith", "Connectors", connectorsSec, "Apps, skills and plugins Frith can use"], ["Frith", "Image", image, "Civitai key for downloading LoRAs"],
-      ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Frith from other coding tools"],
+      ["Shiel", "Replies", replies, "How long Shiel thinks, and web search"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
+      ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
       ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],
     page, (label) => { pageName = label; delete page.dataset.sub; retitle(); });
     // admins get a link out to the dashboard at the end of the menu
@@ -540,16 +540,16 @@
         toggle.hidden = true; return;
       }
       if (P.needsInstall) {
-        state.textContent = "On iPhone and iPad, notifications work in the Frith app on your Home Screen (iOS 16.4 or later)."; state.dataset.state = "attention";
+        state.textContent = "On iPhone and iPad, notifications work in the Shiel app on your Home Screen (iOS 16.4 or later)."; state.dataset.state = "attention";
         stepsFor(["In Safari, tap the Share button.", "Choose Add to Home Screen, then Add.",
-          "Open Frith from your Home Screen and come back here to turn notifications on."]);
+          "Open Shiel from your Home Screen and come back here to turn notifications on."]);
         systemColumn(false, "System notifications need the Home Screen app.");
         toggle.hidden = true; return;
       }
       const st = await P.status();
       if (st.permission === "denied") {
         state.textContent = "Notifications are blocked for this site."; state.dataset.state = "attention";
-        stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Frith, and allow notifications."
+        stepsFor([P.isIOS ? "Open the Settings app, then Notifications, then Shiel, and allow notifications."
           : "Allow notifications for this site in your browser's site settings, then reload the page."]);
         systemColumn(false, "System notifications are blocked for this site.");
         toggle.hidden = true; return;
@@ -796,19 +796,19 @@
         p.lora > 0, (v) => setProfile(id, { lora: v ? 1 : 0 }));
       lora.classList.add("adapter-row"); lora.hidden = !loraAvailable;
       const about = el("textarea"); about.rows = 3; about.maxLength = 3000; about.value = p.about || "";
-      about.placeholder = "Background, role, or interests you want Frith to keep in mind.";
+      about.placeholder = "Background, role, or interests you want Shiel to keep in mind.";
       about.addEventListener("input", () => setProfile(id, { about: about.value }));
       const instr = el("textarea"); instr.rows = 3; instr.maxLength = 3000; instr.value = p.instructions || "";
-      instr.placeholder = "Tone, length, format, or rules Frith should follow.";
+      instr.placeholder = "Tone, length, format, or rules Shiel should follow.";
       instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
 
       const groups = el("div", "pf-groups");
       groups.append(
-        group("info", "Personal info", "Name, unfiltered adapter, what Frith knows about you, and your instructions", [field("Name", null, nm), lora,
-          field("What should Frith know about you?", "Frith reads this at the start of every chat with this profile.", about),
-          field("Instructions", "Tone, length, format, anything Frith should always or never do.", instr)]),
-        group("knowledge", "Knowledge", "Notes and documents Frith reads in every chat", knowledgeFields(p)),
-        group("memory", "Memory", "What Frith remembers across chats, and what it suggests remembering", memoryFields(p)));
+        group("info", "Personal info", "Name, unfiltered adapter, what Shiel knows about you, and your instructions", [field("Name", null, nm), lora,
+          field("What should Shiel know about you?", "Shiel reads this at the start of every chat with this profile.", about),
+          field("Instructions", "Tone, length, format, anything Shiel should always or never do.", instr)]),
+        group("knowledge", "Knowledge", "Notes and documents Shiel reads in every chat", knowledgeFields(p)),
+        group("memory", "Memory", "What Shiel remembers across chats, and what it suggests remembering", memoryFields(p)));
       editor.append(groups);
 
       if (profilesList().length > 1) {
@@ -828,7 +828,7 @@
     function knowledgeFields(p) {
       const id = p.id;
       const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000; notes.value = p.notes || "";
-      notes.placeholder = "Facts, references, or context Frith should have in every chat with this profile.";
+      notes.placeholder = "Facts, references, or context Shiel should have in every chat with this profile.";
       notes.addEventListener("input", () => setProfile(id, { notes: notes.value }));
 
       const box = el("div", "field");
@@ -854,7 +854,7 @@
         }));
         const total = fs.reduce((n, f) => n + (f.chars || 0), 0);
         hint.textContent = total > KNOWLEDGE_CHARS
-          ? `Frith sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
+          ? `Shiel sees the first ${KNOWLEDGE_CHARS.toLocaleString()} characters in every chat and reads the rest when it needs to.`
           : "PDF, Word, and text files. Included in every chat under this profile; large files use more context.";
         addBtn.hidden = fs.length >= 10;
       }
@@ -882,7 +882,7 @@
       const box = el("div", "memory-box");
       const list = el("ul", "mem-list");
       const count = el("p", "field-hint");
-      const input = el("input", "input"); input.type = "text"; input.maxLength = 300; input.placeholder = "Add something for Frith to remember";
+      const input = el("input", "input"); input.type = "text"; input.maxLength = 300; input.placeholder = "Add something for Shiel to remember";
       input.setAttribute("aria-label", "New memory");
       const add = el("button", "btn-quiet", "Add"); add.type = "button";
       const clear = el("button", "btn-danger", "Forget everything"); clear.type = "button";
@@ -899,8 +899,8 @@
           li.append(el("span", null, m.text), rm);
           return li;
         }));
-        count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Frith reads them at the start of every chat with this profile.`
-          : "No memories yet. Ask Frith to remember something in chat, or add one below.";
+        count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Shiel reads them at the start of every chat with this profile.`
+          : "No memories yet. Ask Shiel to remember something in chat, or add one below.";
         clear.hidden = !mems.length;
       }
       async function submit() {
@@ -921,8 +921,8 @@
       const addRow = el("div", "mem-add"); addRow.append(input, add);
       const tools = el("div", "btn-row"); tools.append(clear);
 
-      // "Ask me before remembering": what Frith wants to remember waits here (and under its reply)
-      const ask = sw("Ask me before remembering", "Frith suggests what to remember or forget, and nothing changes until you approve. Suggestions triggered by web pages or apps always require approval.",
+      // "Ask me before remembering": what Shiel wants to remember waits here (and under its reply)
+      const ask = sw("Ask me before remembering", "Shiel suggests what to remember or forget, and nothing changes until you approve. Suggestions triggered by web pages or apps always require approval.",
         p.review === true, (v) => setProfile(id, { review: v }));
       const waiting = el("div", "mem-waiting");
       const waitHead = el("h4", "mem-waiting-head");
@@ -952,7 +952,7 @@
 
       box.append(ask, waiting, count, list, addRow, tools);
       box.hidden = p.memory === false;
-      const toggle = sw("Remember across chats", "Frith saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
+      const toggle = sw("Remember across chats", "Shiel saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
         p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
       count.textContent = "Loading…";
       window.Api.listMemories(id).then((r) => { mems = r; paint(); }).catch((e) => { count.textContent = `Couldn't load memories: ${e.message}`; });
@@ -1046,13 +1046,13 @@
     // Admins only: the web UI's own folder as a project, to have Qwen Code work on this app
     let selfRow = null;
     if (status.admin && status.self_dir) {
-      selfRow = sw("Work in Frith's own folder",
-        `Adds ${status.self_dir} as a project, so Frith can change this app itself in Code mode. Only admins see it. Changes to its code take effect when Frith restarts.`,
+      selfRow = sw("Work in Shiel's own folder",
+        `Adds ${status.self_dir} as a project, so Shiel can change this app itself in Code mode. Only admins see it. Changes to its code take effect when Shiel restarts.`,
         status.projects.some((p) => p.self), async (v) => {
           const input = selfRow.querySelector("input"); input.disabled = true;
           try {
             await api("PUT", "/api/code/self", { on: v });
-            window.appShell.toast(v ? `Added. Select “${status.self_dir.split("/").filter(Boolean).pop()} (this app)” in Code mode.` : "Removed Frith's folder from Code mode.");
+            window.appShell.toast(v ? `Added. Select “${status.self_dir.split("/").filter(Boolean).pop()} (this app)” in Code mode.` : "Removed Shiel's folder from Code mode.");
           } catch (e) { input.checked = !v; window.appShell.toast(e.message, { error: true }); }
           finally { input.disabled = false; }
         });
@@ -1060,7 +1060,7 @@
 
     const plugList = el("ul", "code-set-list");
     const paintPlugins = (items) => {
-      if (!items.length) { plugList.replaceChildren(el("li", "field-hint", "None yet. Ask Frith in Code mode to find one for something it can't do.")); return; }
+      if (!items.length) { plugList.replaceChildren(el("li", "field-hint", "None yet. Ask Shiel in Code mode to find one for something it can't do.")); return; }
       plugList.replaceChildren(...items.map((p) => {
         const li = el("li");
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.name), el("span", "field-hint", ` ${[p.command, ...(p.args || [])].join(" ")}`));
@@ -1089,12 +1089,12 @@
     const sbNote = sb ? el("p", "field-hint code-set-sandbox",
       (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
              : "Not sandboxed. ") + sb.detail +
-      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Frith docs.") : null;
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Shiel docs.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
       ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),
-      el("p", "field-hint", "Local folders Frith can access in Code mode. Folders you add are private until shared via the people button in Code mode. Saving restarts Code mode (active sessions stop; history is preserved)."),
+      el("p", "field-hint", "Local folders Shiel can access in Code mode. Folders you add are private until shared via the people button in Code mode. Saving restarts Code mode (active sessions stop; history is preserved)."),
       projList, addRow, el("div", "btn-row", null),
       ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),

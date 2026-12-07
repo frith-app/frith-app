@@ -1,7 +1,7 @@
 // Side panel, Chat mode: "Context". What the open chat is carrying into its next reply: how full the
 // model's window is, token usage, the settings, memories, documents and skills it loaded.
 // Read-only. Data: GET /api/chat-context (see the contract in the worker brief); it is refetched
-// when the open chat, its profile or its running state changes (app.js's "frith:chatstate" event
+// when the open chat, its profile or its running state changes (app.js's "shiel:chatstate" event
 // {id, profile, busy}), so a finished reply refreshes the numbers.
 (() => {
   "use strict";
@@ -245,7 +245,7 @@
     S.timer = setTimeout(load, ms);
   }
 
-  addEventListener("frith:chatstate", (e) => {
+  addEventListener("shiel:chatstate", (e) => {
     const d = e.detail || {};
     const changedChat = d.id !== S.chat.id || d.profile !== S.chat.profile;
     S.chat = { id: d.id || null, profile: d.profile || null, busy: !!d.busy };

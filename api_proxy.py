@@ -17,9 +17,9 @@ Token counts of each reply are recorded for the web UI's admin dashboard (teleme
 source "api" for requests that came through Cloudflare (the public API), "code" for local
 ones (Qwen Code on this Mac), under the account whose key was used.
 
-Standard library only. Config: ~/.config/frith/api-proxy.json (FRITH_API_PROXY_CONFIG overrides)
+Standard library only. Config: ~/.config/shiel/api-proxy.json (SHIEL_API_PROXY_CONFIG overrides)
   {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080",
-   "api_key_path": "~/.config/frith/api-key",   (optional) llama-server's key, for account keys
+   "api_key_path": "~/.config/shiel/api-key",   (optional) llama-server's key, for account keys
    "models": {
      "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
      "qwen4-35b-a3b-unfiltered": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
@@ -128,7 +128,7 @@ def add_aliases(listing, models):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "frith-api-proxy"
+    server_version = "shiel-api-proxy"
     sys_version = ""
 
     def log_message(self, fmt, *args):
@@ -324,13 +324,13 @@ def main():
     try:
         read_master_key(key_path)
     except OSError:
-        d = os.path.dirname(key_path) or "~/.config/frith"
+        d = os.path.dirname(key_path) or "~/.config/shiel"
         sys.exit(f"Missing llama-server API key at {key_path}. "
                  f"Create one with: mkdir -p {d} && openssl rand -hex 32 > {key_path} && chmod 600 {key_path}")
     httpd = make_server(cfg["listen"], cfg["port"], cfg)
     httpd.tele = telemetry.get(cfg.get("telemetry_db"))
     httpd.keys = api_keys.KeyFile(os.path.expanduser(cfg["keys_path"]) if cfg.get("keys_path") else api_keys.PATH)
-    print(f"frith-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
+    print(f"shiel-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
           f"[{', '.join(cfg['models']) or 'no model names'}]", flush=True)
     httpd.serve_forever()
 

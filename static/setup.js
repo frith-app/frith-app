@@ -1,4 +1,4 @@
-/* Frith first-run setup wizard.
+/* Shiel first-run setup wizard.
    Connects to setup_server.py (/api/setup/*) automatically when served live, and falls back to
    mocked prototype preview mode when opened statically or with ?prototype=1. */
 (() => {
@@ -13,8 +13,8 @@
   const ext = (href, label) => `<a href="${href}" target="_blank" rel="noopener">${label}${ico("ext")}</a>`;
 
   // ------------------------------------------------------------------ fallback prototype data
-  const LINUX_PATHS = [["Settings", "~/.config/frith"], ["App and data", "~/.local/share/frith-app"],
-    ["Models", "~/.local/share/frith-app/models"], ["Logs", "journalctl --user -u frith-app"]];
+  const LINUX_PATHS = [["Settings", "~/.config/shiel"], ["App and data", "~/.local/share/shiel-app"],
+    ["Models", "~/.local/share/shiel-app/models"], ["Logs", "journalctl --user -u shiel-app"]];
   const LLAMA_NOTE = { ok: false, t: "No llama.cpp yet", d: "Setup downloads it for you" };
   const NO_NODE = { k: "node", t: "No Node.js", d: "Code mode needs Node.js 20 or newer", fixT: "Node.js 22.12", fixD: "Ready for Code mode" };
   const NO_DOCKER = { k: "docker", t: "No Docker", d: "Only needed to run SearXNG web search here", fixT: "Docker 27.3", fixD: "Setup can run SearXNG search in it" };
@@ -28,9 +28,9 @@
         { ok: true, t: "Tailscale", d: "Signed in to your tailnet" }, LLAMA_NOTE, { ok: false, t: "No Draw Things CLI", d: "Setup can install it for images" }, NO_DOCKER],
       has: { ollama: true, node: true, tailscale: true, xcode: true }, accel: "mac",
       llama: { build: "macOS arm64, Metal", mb: 34 }, torch: "PyTorch for Apple Silicon (MPS)",
-      svc: "launchd agent", svcPath: "~/Library/LaunchAgents/local.frith.app.plist",
-      paths: [["Settings", "~/.config/frith"], ["App and data", "~/.local/share/frith-app"],
-        ["Models", "~/.local/share/frith-app/models"], ["Logs", "~/Library/Logs/frith"]],
+      svc: "launchd agent", svcPath: "~/Library/LaunchAgents/local.shiel.app.plist",
+      paths: [["Settings", "~/.config/shiel"], ["App and data", "~/.local/share/shiel-app"],
+        ["Models", "~/.local/share/shiel-app/models"], ["Logs", "~/Library/Logs/shiel"]],
       ip: "192.168.1.23", tailscaleDns: "macbook.your-tailnet.ts.net",
       ollamaTags: [{ tag: "qwen3:30b-a3b", gb: 18.6 }, { tag: "gemma3:27b", gb: 17.4 }],
       defaults: { model: "qwen4-35b-a3b", ctx: 128, parallel: 2, images: ["wai", "flux2"], comfy: "install" },
@@ -44,7 +44,7 @@
         NO_NODE, LLAMA_NOTE],
       has: { comfy: true, docker: true }, accel: "cuda", flaky: true,
       llama: { build: "Linux x64, CUDA 12", mb: 612 }, torch: "PyTorch for CUDA 12.8",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/shiel-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.40", ollamaTags: [],
       defaults: { model: "qwen4-35b-a3b", ctx: 64, parallel: 2, images: ["wai", "flux2"], comfy: "existing" },
     },
@@ -57,7 +57,7 @@
         { k: "rocm", t: "No ROCm", d: "Image generation on this GPU needs it", fixT: "ROCm 6.4", fixD: "Image generation can use the GPU" }, NO_DOCKER, LLAMA_NOTE],
       has: { node: true }, accel: "rocm",
       llama: { build: "Linux x64, Vulkan", mb: 41 }, torch: "PyTorch for ROCm 6.4",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/shiel-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.41", ollamaTags: [],
       defaults: { model: "qwen4-35b-a3b", ctx: 64, parallel: 2, images: ["wai"], comfy: "install" },
     },
@@ -69,7 +69,7 @@
       found: [{ ok: false, t: "No GPU for models", d: "Models run on the processor" }, NO_NODE, NO_DOCKER, LLAMA_NOTE],
       has: {}, accel: "cpu",
       llama: { build: "Linux x64, CPU", mb: 28 }, torch: "PyTorch for CPU",
-      svc: "systemd user unit", svcPath: "~/.config/systemd/user/frith-app.service", paths: LINUX_PATHS,
+      svc: "systemd user unit", svcPath: "~/.config/systemd/user/shiel-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.52", ollamaTags: [],
       defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
     },
@@ -442,7 +442,7 @@
         ? { id: "mmproj", what: "Use your existing image reader", detail: p.local.mmproj.path, gb: 0 }
         : { id: "mmproj", what: "Download the image reader", detail: "mmproj GGUF, lets the model see pictures you upload", gb: 0.9 });
       if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: 0.35 });
-      a.push({ id: "key", what: "Create a local model key", detail: "Generated on this computer and kept in ~/.config/frith/api-key" });
+      a.push({ id: "key", what: "Create a local model key", detail: "Generated on this computer and kept in ~/.config/shiel/api-key" });
     } else if (S.backend === "ollama") {
       a.push({ id: "ollama", what: "Connect to Ollama", detail: `Model ${S.ollamaTag} on http://127.0.0.1:11434` });
     } else {
@@ -451,7 +451,7 @@
     if (usesComfy()) {
       if (S.comfy === "install") a.push({ id: "comfy", what: "Install ComfyUI", detail: `In ~/ComfyUI with its own Python environment and ${mc.torch}`, gb: 4.6 });
       else if (S.comfy === "existing") a.push({ id: "comfy", what: "Connect to your ComfyUI", detail: "Port 8188, sharing ~/ComfyUI-Shared/models" });
-      else if (S.comfy === "folder") a.push({ id: "comfy", what: "Use your ComfyUI folder", detail: `${S.comfyDir}: Frith shares its models folder` });
+      else if (S.comfy === "folder") a.push({ id: "comfy", what: "Use your ComfyUI folder", detail: `${S.comfyDir}: Shiel shares its models folder` });
       else a.push({ id: "comfy", what: "Connect to ComfyUI", detail: S.comfyUrl });
     }
     if (usesDt()) {
@@ -472,10 +472,10 @@
     if (S.api) a.push({ id: "api", what: "Turn on the model API proxy", detail: "Port 8081, with per-account keys from Settings" });
     if (S.access === "cloudflare") a.push({ id: "cf", what: "Enable Cloudflare Access verification", detail: S.cfDomain });
     if (S.access === "tailscale") a.push({ id: "ts", what: "Turn on tailscale serve", detail: `HTTPS at https://${mc.tailscaleDns || mc.host + ".tailnet.ts.net"}` });
-    a.push({ id: "save", what: "Save your Frith configuration", detail: "~/.config/frith/webui.json and stack.json" });
-    if (S.autostart) a.push({ id: "svc", what: `Set up ${mc.svc}`, detail: `${mc.svcPath}, so Frith starts with your computer` });
-    else a.push({ id: "svc", what: "Start Frith in the background", detail: "Run frith start or frith stop anytime" });
-    a.push({ id: "start", what: "Start everything and verify it answers", detail: "Checks Frith on http://127.0.0.1:8090" });
+    a.push({ id: "save", what: "Save your Shiel configuration", detail: "~/.config/shiel/webui.json and stack.json" });
+    if (S.autostart) a.push({ id: "svc", what: `Set up ${mc.svc}`, detail: `${mc.svcPath}, so Shiel starts with your computer` });
+    else a.push({ id: "svc", what: "Start Shiel in the background", detail: "Run shiel start or shiel stop anytime" });
+    a.push({ id: "start", what: "Start everything and verify it answers", detail: "Checks Shiel on http://127.0.0.1:8090" });
     return a;
   }
   const downloadGb = () => actions().reduce((s, x) => s + (x.gb || 0), 0);
@@ -623,7 +623,7 @@
       const tsMore = has("tailscale")
         ? `<p class="field-hint">Setup turns on <code>tailscale serve</code>, so your devices open <code>https://${esc(tsDns)}</code> with automatic HTTPS (supports mobile PWA &amp; push notifications).</p>`
         : `<p class="why">${ico("alert")}<span>Tailscale isn't signed in on this computer yet.</span></p>${howto("tailscale", { open: true, after: `<p>${recheck("tailscale")}</p>` })}`;
-      return head("Who can use it", "Pick who can open Frith. Everything stays private on your own hardware. You can change this later.") + `
+      return head("Who can use it", "Pick who can open Shiel. Everything stays private on your own hardware. You can change this later.") + `
         <fieldset class="group"><legend class="sr-only">Access</legend><div class="choices">
           ${choice("access", "local", "Only this computer", `Open it at <code>http://127.0.0.1:8090</code>. Nobody else can reach it, so there's no sign-in needed.`, { checked: S.access === "local", tag: "Simplest", tagCls: "accent" })}
           ${choice("access", "tailscale", "My Tailscale network (phones &amp; laptops)", "Private HTTPS across your devices, at home or away, with automatic app install and notifications.", { checked: S.access === "tailscale", tag: has("tailscale") ? "Found" : "", tagCls: "ok", more: S.access === "tailscale" ? tsMore : "" })}
@@ -634,7 +634,7 @@
     chat() {
       const mc = M(), m = chatModel(), oTags = ollamaTags();
       const backends = `<fieldset class="group"><legend class="group-title">Where it runs</legend><div class="choices">
-        ${choice("backend", "managed", "Download llama.cpp for me", `The ${esc(mc.llama.build)} build, ${mc.llama.mb} MB. Frith starts and stops it automatically.`, { checked: S.backend === "managed", tag: "Recommended", tagCls: "accent" })}
+        ${choice("backend", "managed", "Download llama.cpp for me", `The ${esc(mc.llama.build)} build, ${mc.llama.mb} MB. Shiel starts and stops it automatically.`, { checked: S.backend === "managed", tag: "Recommended", tagCls: "accent" })}
         ${mc.has.ollama && oTags.length ? choice("backend", "ollama", "Use Ollama", "Use a model Ollama already has pulled — instant setup, zero extra download.", { checked: S.backend === "ollama", tag: "Found", tagCls: "ok" }) : ""}
         ${choice("backend", "server", "Use a model server I already run", "llama-server, LM Studio, vLLM, or anything with an OpenAI-style API.", {
           checked: S.backend === "server",
@@ -702,7 +702,7 @@
       const ask = `<fieldset class="group"><legend class="group-title">Set up image generation?</legend><div class="choices">
         ${choice("wantImages", "yes", "Yes, set it up", "Draw in the Image tab, and let the chat model make pictures when you ask.", {
           checked: S.wantImages, why: mc.accel === "cpu" ? "Without a GPU, one picture takes several minutes." : "" })}
-        ${choice("wantImages", "no", "Not now", "Skip it for now. You can add images anytime later by running frith setup.", { checked: !S.wantImages })}
+        ${choice("wantImages", "no", "Not now", "Skip it for now. You can add images anytime later by running shiel setup.", { checked: !S.wantImages })}
       </div></fieldset>`;
       if (!S.wantImages) return head("Images", "Make pictures from a description, on this computer.") + ask;
 
@@ -771,7 +771,7 @@
         <section class="group"><div class="panel">
           ${sw("code", "Code mode", "Lets the model work in folders you pick: file edits go ahead, commands wait for your OK.", { disabled: !has("node") || mc.osKind === "windows", why: mc.osKind === "windows" ? "Code mode daemon currently supports macOS and Linux." : (has("node") ? "" : "Needs Node.js 20 or newer."), more: mc.osKind === "windows" ? "" : codeMore })}
           ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI API.")}
-          ${sw("autostart", "Start with the computer", `Adds a ${esc(mc.svc)} so Frith starts automatically. Without it, run <code>frith start</code> whenever you want.`)}
+          ${sw("autostart", "Start with the computer", `Adds a ${esc(mc.svc)} so Shiel starts automatically. Without it, run <code>shiel start</code> whenever you want.`)}
         </div></section>
         <fieldset class="group"><legend class="group-title">Web search</legend>
           ${searxRec ? `<p class="group-hint">You turned on the Unfiltered adapter, so SearXNG is recommended: it asks many engines at once and filters nothing itself.</p>` : ""}
@@ -823,20 +823,20 @@
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
       return `<div class="done-hero">
-          <span class="done-door" aria-hidden="true"><img src="frith-glyph-light.svg" alt="" width="132" height="162"></span>
-          <h2 class="display hero">Frith <span class="dim">is running</span></h2>
+          <span class="done-door" aria-hidden="true"><img src="shiel-glyph-light.svg" alt="" width="132" height="162"></span>
+          <h2 class="display hero">Shiel <span class="dim">is running</span></h2>
           <p class="lead">${EMBEDDED
-            ? "Your local Frith workspace is ready right inside this app."
+            ? "Your local Shiel workspace is ready right inside this app."
             : `Open it at <code>${esc(host)}</code>. ${S.access === "local" ? "Bookmark it, or add it to your Dock or Home Screen from the browser's menu." : "Share that address with the people who'll use it."}`}</p>
           <p class="done-go">${EMBEDDED
-            ? `<button type="button" class="btn-ground btn-lg" data-act="open-embedded">Open Frith ${ico("arrow")}</button>`
-            : `<a class="btn-ground btn-lg" href="${esc(host)}" target="_blank" rel="noopener">Open Frith ${ico("ext")}</a>`}</p>
+            ? `<button type="button" class="btn-ground btn-lg" data-act="open-embedded">Open Shiel ${ico("arrow")}</button>`
+            : `<a class="btn-ground btn-lg" href="${esc(host)}" target="_blank" rel="noopener">Open Shiel ${ico("ext")}</a>`}</p>
         </div>
         <div class="done-facts">
           <section class="group"><h3 class="group-title">Running now</h3><dl class="services">${svcs.map(([n, w]) => `<div class="kv"><dt><span class="on" aria-hidden="true"></span>${esc(n)}</dt><dd class="num">${esc(w)}</dd></div>`).join("")}</dl></section>
           <section class="group"><h3 class="group-title">Where things live</h3><dl class="paths">${mc.paths.map(([k, v]) => `<div class="kv"><dt>${esc(k)}</dt><dd><code>${esc(v)}</code></dd></div>`).join("")}</dl></section>
         </div>
-        <p class="group-hint">Anytime you want to open Frith again, change models, or add features, run <code>frith</code> or <code>frith setup</code>.</p>`;
+        <p class="group-hint">Anytime you want to open Shiel again, change models, or add features, run <code>shiel</code> or <code>shiel setup</code>.</p>`;
     },
   };
 
@@ -1370,7 +1370,7 @@
         backBtn.id = "backToApp";
         backBtn.type = "button";
         backBtn.className = "btn-ground-quiet small";
-        backBtn.textContent = "Back to Frith";
+        backBtn.textContent = "Back to Shiel";
         backBtn.addEventListener("click", () => { location.href = "/"; });
         top.append(backBtn);
       }
@@ -1416,7 +1416,7 @@
       const pane = $("#pane");
       if (pane) {
         pane.innerHTML = `<div class="pane-col setup-unreachable"><h2 class="title">Can't reach the setup service</h2>
-          <p>Frith's setup wizard runs on this computer. Start it with <code>frith setup</code> (or reopen Frith Desktop), then try again.</p>
+          <p>Shiel's setup wizard runs on this computer. Start it with <code>shiel setup</code> (or reopen Shiel Desktop), then try again.</p>
           <button type="button" class="btn-ground" id="setupRetry">Try again</button></div>`;
         $("#setupRetry").addEventListener("click", () => location.reload());
       }

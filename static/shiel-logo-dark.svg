@@ -1,18 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
-<title>Frith</title>
+<title>Shiel</title>
 <defs>
 <linearGradient id="fg" x1="0" y1="39" x2="0" y2="177" gradientUnits="userSpaceOnUse">
 <stop offset="0" stop-color="#56A3FB"/>
 <stop offset="0.12" stop-color="#73ABFD"/>
-<stop offset="0.286" stop-color="#A8BAF9"/>
-<stop offset="0.395" stop-color="#C4C3F1"/>
-<stop offset="0.489" stop-color="#D9CAE8"/>
-<stop offset="0.547" stop-color="#E0CCDF"/>
-<stop offset="0.62" stop-color="#EBCFD6"/>
-<stop offset="0.764" stop-color="#F2C8BE"/>
-<stop offset="0.837" stop-color="#F1C2B0"/>
-<stop offset="0.946" stop-color="#E8B499"/>
-<stop offset="1" stop-color="#E0AC8E"/>
+<stop offset="0.322" stop-color="#B3BDF8"/>
+<stop offset="0.467" stop-color="#D6CAEB"/>
+<stop offset="0.62" stop-color="#EFD2D9"/>
+<stop offset="0.779" stop-color="#F9CDC0"/>
+<stop offset="0.844" stop-color="#F8C6B2"/>
+<stop offset="0.931" stop-color="#F1B99D"/>
+<stop offset="1" stop-color="#E9AD8A"/>
 </linearGradient>
 <linearGradient id="fs" x1="54" y1="0" x2="162" y2="0" gradientUnits="userSpaceOnUse">
 <stop offset="0.0000" stop-opacity="0.068"/>
@@ -40,39 +38,34 @@
 <stop offset="1.0000" stop-opacity="0.068"/>
 </radialGradient>
 <linearGradient id="wv" x1="0" y1="0" x2="0" y2="219" gradientUnits="userSpaceOnUse">
-<stop offset="0.000" stop-color="#FFFFFE"/>
-<stop offset="0.200" stop-color="#FFFEFE"/>
-<stop offset="0.400" stop-color="#FFFFFF"/>
-<stop offset="0.600" stop-color="#FFFFFF"/>
-<stop offset="0.800" stop-color="#FFFFFF"/>
-<stop offset="1.000" stop-color="#FDFCFC"/>
+<stop offset="0.000" stop-color="#35353B"/>
+<stop offset="0.200" stop-color="#333338"/>
+<stop offset="0.400" stop-color="#313135"/>
+<stop offset="0.600" stop-color="#2F2F32"/>
+<stop offset="0.800" stop-color="#2E2E31"/>
+<stop offset="1.000" stop-color="#29292B"/>
 </linearGradient>
-<radialGradient id="wr" cx="0" cy="0" r="240" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 219) scale(1 1.2500)">
-<stop offset="0" stop-color="#000D1F" stop-opacity="0.0947"/>
-<stop offset="0.250" stop-color="#000D1F" stop-opacity="0.0947"/>
-<stop offset="0.333" stop-color="#000D1F" stop-opacity="0.0880"/>
-<stop offset="0.417" stop-color="#000D1F" stop-opacity="0.0692"/>
-<stop offset="0.500" stop-color="#000D1F" stop-opacity="0.0476"/>
-<stop offset="0.583" stop-color="#000D1F" stop-opacity="0.0291"/>
-<stop offset="0.667" stop-color="#000D1F" stop-opacity="0.0139"/>
-<stop offset="0.750" stop-color="#000D1F" stop-opacity="0.0043"/>
-<stop offset="0.833" stop-color="#000D1F" stop-opacity="0.0012"/>
-<stop offset="0.917" stop-color="#000D1F" stop-opacity="0.0000"/>
-<stop offset="1.000" stop-color="#000D1F" stop-opacity="0.0000"/>
+<radialGradient id="wr" cx="0" cy="0" r="240" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 150) scale(1 0.8333)">
+<stop offset="0" stop-color="#FFFFFF" stop-opacity="0.0211"/>
+<stop offset="0.250" stop-color="#FFFFFF" stop-opacity="0.0211"/>
+<stop offset="0.333" stop-color="#FFFFFF" stop-opacity="0.0178"/>
+<stop offset="0.417" stop-color="#FFFFFF" stop-opacity="0.0137"/>
+<stop offset="0.500" stop-color="#FFFFFF" stop-opacity="0.0098"/>
+<stop offset="0.583" stop-color="#FFFFFF" stop-opacity="0.0068"/>
+<stop offset="0.667" stop-color="#FFFFFF" stop-opacity="0.0058"/>
+<stop offset="0.750" stop-color="#FFFFFF" stop-opacity="0.0025"/>
+<stop offset="0.833" stop-color="#FFFFFF" stop-opacity="0.0012"/>
+<stop offset="0.917" stop-color="#FFFFFF" stop-opacity="0.0015"/>
+<stop offset="1.000" stop-color="#FFFFFF" stop-opacity="0.0000"/>
 </radialGradient>
-<clipPath id="c">
-<rect width="300" height="300" rx="67.5"/>
-</clipPath>
 </defs>
-<g clip-path="url(#c)">
 <rect width="300" height="300" fill="url(#wv)"/>
 <rect width="300" height="219" fill="url(#wr)"/>
 <g transform="translate(42 42)">
-<path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#FFFFFF"/>
+<path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#191919"/>
 <path d="M54 177V93a54 54 0 0 1 108 0v84z" fill="url(#fg)"/>
 <path d="M54 177V93h108v84z" fill="url(#fs)"/>
 <path d="M54 93a54 54 0 0 1 108 0z" fill="url(#fr)"/>
 </g>
-<rect y="219" width="300" height="81" fill="#FFFFFF"/>
-</g>
+<rect y="219" width="300" height="81" fill="#191919"/>
 </svg>

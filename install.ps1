@@ -1,17 +1,17 @@
-# Frith one-click bootstrap installer for Windows (PowerShell).
+# Shiel one-click bootstrap installer for Windows (PowerShell).
 #
 # Usage (one-line install, no administrator rights required):
 #   irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
 #
 # Flags:
-#   -BootstrapOnly   Install uv/Python/repo/venv and the `frith` command, then exit (used by Frith Desktop)
+#   -BootstrapOnly   Install uv/Python/repo/venv and the `shiel` command, then exit (used by Shiel Desktop)
 #   -NoOpen          Start the Setup Wizard without auto-opening a browser
 #   -Listen <addr>   Bind address for the Setup Wizard (default 127.0.0.1)
 #   -Port <num>      Port for the Setup Wizard (default 8099)
-#   -AppDir <path>   Install directory (default %LOCALAPPDATA%\Frith\app)
+#   -AppDir <path>   Install directory (default %LOCALAPPDATA%\Shiel\app)
 #
-# Re-running it updates an existing install to $env:FRITH_REPO_BRANCH (a branch or a tag); venv,
-# models, bin, data and jobs are kept. `frith update` does this for the newest release.
+# Re-running it updates an existing install to $env:SHIEL_REPO_BRANCH (a branch or a tag); venv,
+# models, bin, data and jobs are kept. `shiel update` does this for the newest release.
 
 param(
     [switch]$BootstrapOnly,
@@ -23,14 +23,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoOwner  = if ($env:FRITH_REPO_OWNER)  { $env:FRITH_REPO_OWNER }  else { "frith-app" }
-$RepoName   = if ($env:FRITH_REPO_NAME)   { $env:FRITH_REPO_NAME }   else { "frith-app" }
-$RepoBranch = if ($env:FRITH_REPO_BRANCH) { $env:FRITH_REPO_BRANCH } else { "main" }
+$RepoOwner  = if ($env:SHIEL_REPO_OWNER)  { $env:SHIEL_REPO_OWNER }  else { "frith-app" }
+$RepoName   = if ($env:SHIEL_REPO_NAME)   { $env:SHIEL_REPO_NAME }   else { "frith-app" }
+$RepoBranch = if ($env:SHIEL_REPO_BRANCH) { $env:SHIEL_REPO_BRANCH } else { "main" }
 
-$FrithRoot = Join-Path $env:LOCALAPPDATA "Frith"
-$BinDir    = Join-Path $FrithRoot "bin"
+$ShielRoot = Join-Path $env:LOCALAPPDATA "Shiel"
+$BinDir    = Join-Path $ShielRoot "bin"
 if (-not $AppDir) {
-    $AppDir = if ($env:FRITH_APP_DIR) { $env:FRITH_APP_DIR } else { Join-Path $FrithRoot "app" }
+    $AppDir = if ($env:SHIEL_APP_DIR) { $env:SHIEL_APP_DIR } else { Join-Path $ShielRoot "app" }
 }
 
 function Say($msg)  { Write-Host "`n==> $msg" -ForegroundColor Cyan }
@@ -48,8 +48,8 @@ if ($ScriptDir -and (Test-Path (Join-Path $ScriptDir "server.py")) -and (Test-Pa
 }
 $AppDir = $AppDir.TrimEnd('\', '/')
 
-# 1a. Serialize concurrent bootstraps of the same install dir (Frith Desktop runs one in the
-#     background while the Setup Wizard's "Prepare Frith runtime" step may start another).
+# 1a. Serialize concurrent bootstraps of the same install dir (Shiel Desktop runs one in the
+#     background while the Setup Wizard's "Prepare Shiel runtime" step may start another).
 #     Atomic directory-create lock holding our PID; stale when that PID is gone or no PID after 15 s.
 #     setup_apply.py reads the same files (see bootstrap_lock_paths()):
 #       <parent>\.<name>.bootstrap.lock\pid   present while a bootstrap runs
@@ -92,7 +92,7 @@ while ($true) {
             continue
         }
         if (-not $WaitedForOther) {
-            Say "Waiting for another Frith setup step that is preparing $AppDir"
+            Say "Waiting for another Shiel setup step that is preparing $AppDir"
             $WaitedForOther = $true
         }
         Start-Sleep -Milliseconds 500
@@ -108,13 +108,13 @@ try {
 if ($WaitedForOther -and $BootstrapOnly -and $PrevStatus -eq "ok" -and (Test-Path (Join-Path $AppDir "venv\Scripts\python.exe"))) {
     Set-Content -Path $StatusFile -Value "ok" -Encoding ASCII
     Release-BootstrapLock
-    Note "Frith runtime was already prepared at $AppDir"
+    Note "Shiel runtime was already prepared at $AppDir"
     exit 0
 }
 
-# Top-level entries of $AppDir that hold what Frith made at run time, never replaced by an update:
+# Top-level entries of $AppDir that hold what Shiel made at run time, never replaced by an update:
 # the Python environment, downloaded models and llama.cpp binaries, chat data and jobs.
-$RuntimeEntries = @("venv", ".venv", "models", "bin", "data", "jobs", "logs", "node_modules", ".frith-ref", ".frith-files")
+$RuntimeEntries = @("venv", ".venv", "models", "bin", "data", "jobs", "logs", "node_modules", ".shiel-ref", ".shiel-files")
 
 function Test-RuntimeEntry($name) {
     if (-not $name -or $name -eq "." -or $name -eq ".." -or $name.Contains("/") -or $name.Contains("\")) { return $true }
@@ -147,10 +147,10 @@ function Update-GitCheckout {
 }
 
 # Download $RepoBranch as a zip and put its code into $AppDir. On an existing install the code from
-# the old archive (listed in .frith-files) and the new one is replaced; runtime folders stay.
+# the old archive (listed in .shiel-files) and the new one is replaced; runtime folders stay.
 function Install-Archive {
-    $TmpZip = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N") + ".zip")
-    $TmpDir = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N"))
+    $TmpZip = Join-Path $env:TEMP ("shiel-" + [guid]::NewGuid().ToString("N") + ".zip")
+    $TmpDir = Join-Path $env:TEMP ("shiel-" + [guid]::NewGuid().ToString("N"))
     try {
         $ZipUrl = "https://github.com/$RepoOwner/$RepoName/archive/$RepoBranch.zip"   # a branch or a tag
         Note "Fetching $ZipUrl"
@@ -158,13 +158,13 @@ function Install-Archive {
         Expand-Archive -Path $TmpZip -DestinationPath $TmpDir -Force
         $Inner = Get-ChildItem -Path $TmpDir -Directory | Select-Object -First 1
         if (-not $Inner -or -not (Test-Path (Join-Path $Inner.FullName "server.py"))) {
-            throw "Downloaded archive did not contain Frith."
+            throw "Downloaded archive did not contain Shiel."
         }
         New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
         $NewNames = @(Get-ChildItem -Force -Path $Inner.FullName | ForEach-Object { $_.Name })
         if (Test-Path (Join-Path $AppDir "server.py")) {
             $Names = @($NewNames)
-            $Manifest = Join-Path $AppDir ".frith-files"
+            $Manifest = Join-Path $AppDir ".shiel-files"
             if (Test-Path $Manifest) { $Names += @(Get-Content $Manifest) }
             foreach ($name in ($Names | Sort-Object -Unique)) {
                 if (Test-RuntimeEntry $name) { continue }
@@ -173,7 +173,7 @@ function Install-Archive {
             }
         }
         Copy-Item -Path (Join-Path $Inner.FullName "*") -Destination $AppDir -Recurse -Force
-        Set-Content -Path (Join-Path $AppDir ".frith-files") -Value $NewNames -Encoding ASCII
+        Set-Content -Path (Join-Path $AppDir ".shiel-files") -Value $NewNames -Encoding ASCII
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpDir
@@ -181,25 +181,25 @@ function Install-Archive {
 }
 
 if ($UseScriptDir) {
-    Say "Using Frith folder at $AppDir"
+    Say "Using Shiel folder at $AppDir"
 } else {
     $HasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
     $CodeUpdated = $true
     if ((Test-Path (Join-Path $AppDir ".git")) -and $HasGit) {
-        Say "Updating Frith in $AppDir to $RepoBranch"
+        Say "Updating Shiel in $AppDir to $RepoBranch"
         $CodeUpdated = Update-GitCheckout
     } elseif (Test-Path (Join-Path $AppDir ".git")) {
         Note "$AppDir is a git checkout but git isn't available; leaving it as it is."
         $CodeUpdated = $false
     } else {
-        if (Test-Path (Join-Path $AppDir "server.py")) { Say "Updating Frith in $AppDir to $RepoBranch" } else { Say "Downloading Frith into $AppDir" }
+        if (Test-Path (Join-Path $AppDir "server.py")) { Say "Updating Shiel in $AppDir to $RepoBranch" } else { Say "Downloading Shiel into $AppDir" }
         Install-Archive
     }
     if ($CodeUpdated) {
-        Set-Content -Path (Join-Path $AppDir ".frith-ref") -Value $RepoBranch -Encoding ASCII   # the branch or tag this install came from
+        Set-Content -Path (Join-Path $AppDir ".shiel-ref") -Value $RepoBranch -Encoding ASCII   # the branch or tag this install came from
     }
     $InstalledVersion = if (Test-Path (Join-Path $AppDir "VERSION")) { (Get-Content -Raw (Join-Path $AppDir "VERSION")).Trim() } else { "(unknown version)" }
-    Note "Frith $InstalledVersion in $AppDir"
+    Note "Shiel $InstalledVersion in $AppDir"
 }
 
 # 2. Ensure uv (standalone Python manager)
@@ -220,13 +220,13 @@ if (-not $UvCmd) {
 $VenvDir = Join-Path $AppDir "venv"
 $VenvPy  = Join-Path $VenvDir "Scripts\python.exe"
 
-Say "Setting up Frith's private Python environment"
+Say "Setting up Shiel's private Python environment"
 if ($UvCmd) {
     if (-not (Test-Path $VenvPy)) {
         & $UvCmd.Source venv --python 3.12 $VenvDir
     }
     & $UvCmd.Source pip install --python $VenvPy -r (Join-Path $AppDir "requirements.txt")
-    if ($LASTEXITCODE -ne 0) { throw "Installing Frith's Python packages failed (uv exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "Installing Shiel's Python packages failed (uv exit $LASTEXITCODE)." }
 } else {
     $PyCmd = Get-Command python -ErrorAction SilentlyContinue
     if (-not $PyCmd) { throw "Python 3.11+ was not found and uv could not be installed. Install Python 3.12 from python.org and re-run." }
@@ -234,13 +234,13 @@ if ($UvCmd) {
         & $PyCmd.Source -m venv $VenvDir
     }
     & $VenvPy -m pip install -r (Join-Path $AppDir "requirements.txt")
-    if ($LASTEXITCODE -ne 0) { throw "Installing Frith's Python packages failed (pip exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "Installing Shiel's Python packages failed (pip exit $LASTEXITCODE)." }
 }
 
-# 4. Install the `frith` command wrapper
-Say "Installing the 'frith' command in $BinDir\frith.cmd"
-$Wrapper = "@echo off`r`n`"$VenvPy`" -I `"$AppDir\frithctl.py`" %*`r`n"
-Set-Content -Path (Join-Path $BinDir "frith.cmd") -Value $Wrapper -Encoding ASCII
+# 4. Install the `shiel` command wrapper
+Say "Installing the 'shiel' command in $BinDir\shiel.cmd"
+$Wrapper = "@echo off`r`n`"$VenvPy`" -I `"$AppDir\shielctl.py`" %*`r`n"
+Set-Content -Path (Join-Path $BinDir "shiel.cmd") -Value $Wrapper -Encoding ASCII
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $UserPath -or ($UserPath -notlike "*$BinDir*")) {
@@ -266,12 +266,12 @@ Release-BootstrapLock
 }
 
 if ($BootstrapOnly) {
-    Note "Frith runtime ready at $AppDir"
+    Note "Shiel runtime ready at $AppDir"
     exit 0
 }
 
 # 5. Launch the interactive web Setup Wizard
-Say "Opening the Frith Setup Wizard"
+Say "Opening the Shiel Setup Wizard"
 $WizardArgs = @("-I", (Join-Path $AppDir "setup_server.py"), "--listen", $Listen, "--port", "$Port")
 if (-not $NoOpen -and $Listen -eq "127.0.0.1") {
     $WizardArgs += "--open"

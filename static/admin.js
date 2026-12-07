@@ -1290,7 +1290,7 @@
     if (tab === "system") scope = state.host || "";
     $("headTitle").firstChild.textContent = `${TAB_NAMES[tab]} `;
     $("headScope").textContent = scope;
-    document.title = `${TAB_NAMES[tab]} · Admin · Frith`;
+    document.title = `${TAB_NAMES[tab]} · Admin · Shiel`;
   }
 
   let busy = false, queued = null;   // queued: "quiet" or "loud" (a loud refresh dims while it waits)
@@ -1376,7 +1376,7 @@
   }));
   exportLink($("exportUsage"), "usage"); exportLink($("exportSessions"), "sessions");
   exportLink($("exportActivity"), "activity"); exportLink($("exportRequests"), "requests");
-  // the tab row fades at its right edge while there is more to scroll to (.scroll-x in frith.css)
+  // the tab row fades at its right edge while there is more to scroll to (.scroll-x in shiel.css)
   const tabsEl = $("tabs");
   function tabsEdge() {
     tabsEl.classList.toggle("scrolled", tabsEl.scrollLeft > 2);

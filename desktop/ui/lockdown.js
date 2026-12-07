@@ -1,13 +1,13 @@
-// Frith Desktop: no browser right-click menu on the app's own UI.
+// Shiel Desktop: no browser right-click menu on the app's own UI.
 // The native menu stays where it helps: in text fields (cut / copy / paste / spelling) and over
 // a selection inside conversation text (copy / look up). Everywhere else, including every image,
 // it's suppressed, so there's no "Save Image As…", "Reload" or "Inspect" on the chrome.
-// Frith's own context menus call preventDefault themselves and keep working: this listener
+// Shiel's own context menus call preventDefault themselves and keep working: this listener
 // runs in the bubble phase and never stops propagation. Paired with lockdown.css.
 (() => {
   "use strict";
-  if (window.__frithLockdown) return;
-  window.__frithLockdown = true;
+  if (window.__shielLockdown) return;
+  window.__shielLockdown = true;
 
   const EDITABLE = 'input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, [contenteditable]:not([contenteditable="false"])';
   const READABLE = ".msg .bubble, .msg .body, .msg .error-text, .thinking .thoughts, .code-out, .img-lightbox .lb-prompt, .img-lightbox .lb-neg";

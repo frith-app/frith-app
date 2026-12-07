@@ -29,7 +29,7 @@
     let r;
     try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
     if (r.status === 401) {
-      dispatchEvent(new Event("frith:signedout"));
+      dispatchEvent(new Event("shiel:signedout"));
       throw Object.assign(new Error("You've been signed out."), { status: 401, signedOut: true });
     }
     let data = null;
@@ -82,7 +82,7 @@
   function loadSettings() {
     const fromServer = window.Api?.settings?.image;
     let local = {};
-    try { local = JSON.parse(localStorage.getItem("frith.image.v1")) || {}; } catch {}
+    try { local = JSON.parse(localStorage.getItem("shiel.image.v1")) || {}; } catch {}
     // cfg.settings: the server's view of the current model's values (over its defaults)
     s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {}, cfg.settings || {});
     if (!cfg.models?.some((m) => m.id === s.model)) s.model = cfg.model.id;
@@ -112,7 +112,7 @@
   function save() {
     const out = {};
     for (const k of SYNC_KEYS) out[k] = s[k];
-    try { localStorage.setItem("frith.image.v1", JSON.stringify(out)); } catch {}
+    try { localStorage.setItem("shiel.image.v1", JSON.stringify(out)); } catch {}
     clearTimeout(saveT);
     saveT = setTimeout(() => { try { window.Api?.setSettings?.({ image: out }); } catch {} }, 600);
   }
@@ -227,7 +227,7 @@
       createEl.innerHTML = "";
       if (/no image model is installed/i.test(e.message || "")) {
         createEl.append(h("div", { class: "img-empty" }, h("h2", { class: "title", text: "No image model yet" }),
-          h("p", { text: "Image mode needs an image model on this computer. Run frith setup (or open setup from Frith Desktop) and choose one, then come back." }),
+          h("p", { text: "Image mode needs an image model on this computer. Run shiel setup (or open setup from Shiel Desktop) and choose one, then come back." }),
           h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Check again")));
         return;
       }
@@ -471,13 +471,13 @@
   // a collapsible group of the controls tile; remembers whether it was open
   function section(key, title, openByDefault, ...body) {
     let open = openByDefault;
-    try { const v = localStorage.getItem(`frith.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
+    try { const v = localStorage.getItem(`shiel.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
     const d = h("details", { class: `setup-sec sec-${key}`, open: open || null },
       h("summary", {}, h("span", { class: "sec-row" },
         h("span", { class: "row-lbl", text: title }), h("span", { class: "sum" }),
         h("span", { class: "chev", "aria-hidden": "true", html: ICON.right }))),
       h("div", { class: "sec-body" }, ...body));
-    d.addEventListener("toggle", () => { try { localStorage.setItem(`frith.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
+    d.addEventListener("toggle", () => { try { localStorage.setItem(`shiel.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
     return d;
   }
 
@@ -603,7 +603,7 @@
         const pet = () => { clearTimeout(dog); dog = setTimeout(() => ctl.abort(), 40000); };  // server pings every 15 s
         pet();
         const r = await fetch("/api/image/stream", { cache: "no-store", signal: ctl.signal });
-        if (r.status === 401) { clearTimeout(dog); dispatchEvent(new Event("frith:signedout")); return; }
+        if (r.status === 401) { clearTimeout(dog); dispatchEvent(new Event("shiel:signedout")); return; }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const reader = r.body.getReader(), dec = new TextDecoder();
         let buf = "";
@@ -659,7 +659,7 @@
     const img = $(".stage-img", ctl.stage), empty = $(".stage-empty", ctl.stage), bar = $(".stage-bar span", ctl.stage);
     const status = $(".stage-status", ctl.stage), actions = $(".stage-actions", ctl.stage);
     const frame = $(".stage-frame", ctl.stage);
-    // the status line: plain text, or the lit doorway and a sweeping label while Frith is drawing
+    // the status line: plain text, or the lit doorway and a sweeping label while Shiel is drawing
     const say = (t, live) => status.replaceChildren(...(live
       ? [h("span", { class: "door live sm", "aria-hidden": "true" }), h("span", { class: "live-text on-stage", text: t })]
       : t ? [t] : []));
@@ -1064,7 +1064,7 @@
   function usePrompt(prompt) {
     if (s) { s.prompt = prompt; save(); syncControls(); }
     else {
-      try { const l = JSON.parse(localStorage.getItem("frith.image.v1")) || {}; l.prompt = prompt; localStorage.setItem("frith.image.v1", JSON.stringify(l)); } catch {}
+      try { const l = JSON.parse(localStorage.getItem("shiel.image.v1")) || {}; l.prompt = prompt; localStorage.setItem("shiel.image.v1", JSON.stringify(l)); } catch {}
       const img = window.Api?.settings?.image;
       if (img && window.Api.setSettings) window.Api.setSettings({ image: { ...img, prompt } });
     }

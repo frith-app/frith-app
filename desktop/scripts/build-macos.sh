@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build Frith.app and a compressed .dmg without Tauri's bundle_dmg.sh, which
+# Build Shiel.app and a compressed .dmg without Tauri's bundle_dmg.sh, which
 # drives Finder over AppleScript and hangs ~120 s in non-interactive shells
 # (CI, ssh, agents).
 #
 # Output:
-#   src-tauri/target/release/bundle/macos/Frith.app
-#   src-tauri/target/release/bundle/dmg/Frith_<version>_<arch>.dmg
+#   src-tauri/target/release/bundle/macos/Shiel.app
+#   src-tauri/target/release/bundle/dmg/Shiel_<version>_<arch>.dmg
 #
 # Extra args are passed to `tauri build`. Host-arch builds only: with --target
 # the bundle lands under target/<triple>/ and this script will not find it.

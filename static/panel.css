@@ -1,7 +1,7 @@
 /* Session panel content (panel-chat.js "Context", panel-code.js "Environment"). The shell and the
    shared .sp-* pieces live in sidepanel.css; this file adds only .pc-* extras and the small
    hook the Code view uses (the diff highlight).
-   Tokens only: both themes come from frith.css. */
+   Tokens only: both themes come from shiel.css. */
 
 /* ---------------------------------------------------------------- text roles */
 .pc-num { font-family: var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -119,7 +119,7 @@ body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #
 }
 
 /* ---------------------------------------------------------------- context window diagram */
-/* the shared hue wheel (frith.css --wheel-*): hue steps of 45deg, odd steps lighter, a second lap paler */
+/* the shared hue wheel (shiel.css --wheel-*): hue steps of 45deg, odd steps lighter, a second lap paler */
 :root { --pc-w-a: 1; }
 :root[data-theme="dark"] { --pc-w-a: .9; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --pc-w-a: .9; } }

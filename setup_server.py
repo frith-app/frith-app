@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Localhost HTTP server for Frith's interactive Setup Wizard.
+"""Localhost HTTP server for Shiel's interactive Setup Wizard.
 
 Standard library only (runs immediately after bootstrap, even before optional packages).
 Listens on 127.0.0.1 by default, guards every API route with a one-time session token
@@ -37,17 +37,17 @@ import setup_plan  # noqa: E402
 
 
 def default_install_dir():
-    """Where install.sh / install.ps1 put Frith by default (mirrors setup.rs::default_install_dir)."""
+    """Where install.sh / install.ps1 put Shiel by default (mirrors setup.rs::default_install_dir)."""
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        return os.path.join(base, "Frith", "app")
-    return os.path.join(os.path.expanduser("~"), ".local", "share", "frith-app")
+        return os.path.join(base, "Shiel", "app")
+    return os.path.join(os.path.expanduser("~"), ".local", "share", "shiel-app")
 
 
 def resolve_app_dir(override=None):
-    """The real Frith install dir. The wizard may run from Frith Desktop's bundled copy (a read-only
+    """The real Shiel install dir. The wizard may run from Shiel Desktop's bundled copy (a read-only
     resources folder), so HERE is only the app dir when it is a full checkout."""
-    for cand in (override, os.environ.get("FRITH_APP_DIR")):
+    for cand in (override, os.environ.get("SHIEL_APP_DIR")):
         if cand and cand.strip():
             return os.path.abspath(os.path.expanduser(cand.strip()))
     if os.path.isfile(os.path.join(HERE, "server.py")):
@@ -56,9 +56,9 @@ def resolve_app_dir(override=None):
 
 
 def resolve_static_dir(override=None):
-    """static/ next to this file (repo checkout), else $FRITH_SETUP_STATIC_DIR, else ../static
-    (Frith Desktop bundle layout: <resources>/wizard/setup_server.py + <resources>/static/)."""
-    cands = [override, os.environ.get("FRITH_SETUP_STATIC_DIR"), os.path.join(HERE, "static"),
+    """static/ next to this file (repo checkout), else $SHIEL_SETUP_STATIC_DIR, else ../static
+    (Shiel Desktop bundle layout: <resources>/wizard/setup_server.py + <resources>/static/)."""
+    cands = [override, os.environ.get("SHIEL_SETUP_STATIC_DIR"), os.path.join(HERE, "static"),
              os.path.join(os.path.dirname(HERE), "static")]
     for cand in cands:
         if cand and os.path.isfile(os.path.join(cand, "setup.html")):
@@ -67,7 +67,7 @@ def resolve_static_dir(override=None):
 
 
 STATIC_DIR = resolve_static_dir()
-COOKIE_NAME = "frith_setup"
+COOKIE_NAME = "shiel_setup"
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -94,7 +94,7 @@ class SetupState:
         if async_probe:
             # Report "ready" before the ~0.3–0.5 s hardware probe finishes; the first
             # /api/setup/state request waits for it.
-            threading.Thread(target=self._probe_bg, daemon=True, name="frith-probe").start()
+            threading.Thread(target=self._probe_bg, daemon=True, name="shiel-probe").start()
         else:
             self.probe = self.probe_fn()
 
@@ -212,7 +212,7 @@ def run_connectivity_test(kind, body, catalog):
         if len(aud) < 16:
             return {"ok": False, "message": "AUD tag looks too short."}
         try:
-            req = urllib.request.Request(f"https://{domain}/cdn-cgi/access/certs", headers={"User-Agent": "Frith-Setup/1.0"})
+            req = urllib.request.Request(f"https://{domain}/cdn-cgi/access/certs", headers={"User-Agent": "Shiel-Setup/1.0"})
             with urllib.request.urlopen(req, timeout=6) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if isinstance(data.get("keys"), list) and data["keys"]:
@@ -371,7 +371,7 @@ def make_handler(state):
                     self.end_headers()
                     return
                 if not self._authed():
-                    self._send(403, b"Open the Frith setup link shown in your terminal (it includes a one-time token).\n", "text/plain")
+                    self._send(403, b"Open the Shiel setup link shown in your terminal (it includes a one-time token).\n", "text/plain")
                     return
                 self._serve_static("setup.html")
                 return
@@ -535,7 +535,7 @@ def start_server(listen="127.0.0.1", port=8099, state=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Frith interactive setup wizard")
+    ap = argparse.ArgumentParser(description="Shiel interactive setup wizard")
     ap.add_argument("--listen", default="127.0.0.1", help="Bind address (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8099, help="Port (default 8099, auto-fallback if busy)")
     ap.add_argument("--open", action="store_true", help="Open the setup wizard in your default browser")
@@ -544,9 +544,9 @@ def main(argv=None):
                     help="Exit when stdin reaches EOF (the launching app closed its pipe or died)")
     ap.add_argument("--config-dir", default=None, help="Override config directory")
     ap.add_argument("--app-dir", default=None,
-                    help="Frith install dir (default: $FRITH_APP_DIR, this checkout, or the standard per-user dir)")
+                    help="Shiel install dir (default: $SHIEL_APP_DIR, this checkout, or the standard per-user dir)")
     ap.add_argument("--static-dir", default=None, help="Directory holding setup.html (default: auto-detect)")
-    ap.add_argument("--bootstrap-script", default=None, help="install.sh / install.ps1 used by 'Prepare Frith runtime'")
+    ap.add_argument("--bootstrap-script", default=None, help="install.sh / install.ps1 used by 'Prepare Shiel runtime'")
     args = ap.parse_args(argv)
 
     global STATIC_DIR
@@ -573,7 +573,7 @@ def main(argv=None):
                           "app_dir": state.paths["app_dir"]}), flush=True)
     else:
         print("", flush=True)
-        print("  Frith Setup Wizard is ready.", flush=True)
+        print("  Shiel Setup Wizard is ready.", flush=True)
         print(f"  Open: {url}", flush=True)
         if args.listen == "0.0.0.0":
             print(f"  (From another machine on your network: http://{state.probe.get('ip', 'THIS-IP')}:{actual_port}/setup?t={state.token})", flush=True)

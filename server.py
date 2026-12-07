@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frith: a minimal web app server for a local llama-server model.
+"""Shiel: a minimal web app server for a local llama-server model.
 
 - Serves the static chat UI from ./static
 - Runs each reply as a background job on the server, so generation continues
@@ -12,7 +12,7 @@
   header on every request and rejects anything without a valid token
   (defence in depth behind the Access policy at Cloudflare's edge)
 
-Standard library only. Config: ~/.config/frith/webui.json
+Standard library only. Config: ~/.config/shiel/webui.json
   {
     "listen": "127.0.0.1", "port": 8090,
     "upstream": "http://127.0.0.1:8080",
@@ -189,7 +189,7 @@ def check_listen_safety(cfg, auth_mode):
         return None
     return (f"Refusing to listen on {host!r} without authentication: every visitor would have full admin "
             f"access (including Code mode and local stdio MCP servers). Keep \"listen\": \"127.0.0.1\" and "
-            f"reach Frith via SSH tunnel, Tailscale, Cloudflare Access, or built-in auth — or set "
+            f"reach Shiel via SSH tunnel, Tailscale, Cloudflare Access, or built-in auth — or set "
             f"\"allow_open_admin\": true in {CONFIG_PATH} if you really want an open admin server.")
 
 
@@ -519,7 +519,7 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
     model server can reuse its cache of the conversation. The time goes on each user message.
     ctx is the chat's frozen memory and skills blocks (chat_context)."""
-    p = (f"You are Frith, a helpful multimodal assistant running on the user's own hardware. "
+    p = (f"You are Shiel, a helpful multimodal assistant running on the user's own hardware. "
          f"The model behind you is {CFG['model_name']}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
          "documents. Format answers in Markdown. Write math in LaTeX between $...$ (inline) or $$...$$ "
@@ -1422,7 +1422,7 @@ class Job:
                        "earlier message to shorten it.")
         except Exception as e:
             if not self.cancelled:
-                status, err = "error", ("Couldn't reach the model server. Check that it's running (frith status), then try again."
+                status, err = "error", ("Couldn't reach the model server. Check that it's running (shiel status), then try again."
                                         if isinstance(e, ConnectionRefusedError) else "Lost the connection to the model server.")
                 sys.stderr.write(f"job {self.id}: {type(e).__name__}: {e}\n")
         finally:
@@ -1473,7 +1473,7 @@ class Job:
         if status == "error":
             body = f"The reply stopped: {err}" if err else "The reply stopped with an error."
         else:
-            body = notify_snippet(text) or "Frith finished replying."
+            body = notify_snippet(text) or "Shiel finished replying."
         NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
 
     def _store_title(self, chat):
@@ -1806,13 +1806,13 @@ SANDBOX_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; img-
 
 
 PUBLIC_STATIC = {
-    "/frith.css", "/login.css", "/login.js", "/manifest.webmanifest",
+    "/shiel.css", "/login.css", "/login.js", "/manifest.webmanifest",
     "/favicon.ico", "/favicon-16-light.png", "/favicon-16-dark.png",
     "/favicon-32-light.png", "/favicon-32-dark.png",
     "/icon.svg", "/icon-180.png", "/icon-192.png", "/icon-512.png",
     "/icon-maskable-512.png", "/apple-touch-icon.png", "/badge-96.png",
-    "/frith-mark.svg", "/frith-mark-light.svg", "/frith-mark-dark.svg",
-    "/frith-glyph-light.svg", "/frith-glyph-dark.svg",
+    "/shiel-mark.svg", "/shiel-mark-light.svg", "/shiel-mark-dark.svg",
+    "/shiel-glyph-light.svg", "/shiel-glyph-dark.svg",
 }
 
 
@@ -1821,7 +1821,7 @@ def _is_public_static(path):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "frith"
+    server_version = "shiel"
     SECURITY = SECURITY_HEADERS
     sys_version = ""
 
@@ -1925,7 +1925,7 @@ class Handler(BaseHTTPRequestHandler):
             # 127.0.0.1 (forwarding headers) or a DNS-rebinding page (a foreign Host) would otherwise get
             # every account's chats, the admin dashboard and Code mode.
             self._tele = (None, None)
-            self._send(403, b"Forbidden: this Frith server has no sign-in, so it only answers this computer "
+            self._send(403, b"Forbidden: this Shiel server has no sign-in, so it only answers this computer "
                             b"(localhost). To reach it from elsewhere, turn on built-in sign-in "
                             b"(\"auth_mode\": \"builtin\") or Cloudflare Access.\n", "text/plain")
             return False, None
@@ -2052,7 +2052,7 @@ class Handler(BaseHTTPRequestHandler):
                               ensure_ascii=False, indent=1).encode()
             return self._send(200, body, "application/json", {
                 "Cache-Control": "no-store",
-                "Content-Disposition": f'attachment; filename="frith-chats-{datetime.now():%Y-%m-%d}.json"'})
+                "Content-Disposition": f'attachment; filename="shiel-chats-{datetime.now():%Y-%m-%d}.json"'})
         if path == "/api/chat-context":
             cid, pid = (q.get("chat") or [""])[0], (q.get("profile") or [""])[0]
             chat = STORE.get_chat(owner, cid) if cid else None
@@ -2582,7 +2582,7 @@ if __name__ == "__main__":
         mode = f"Cloudflare Access required ({VERIFIER.team})"
     else:
         mode = "no auth (local only)"
-    print(f"frith {__version__} on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
+    print(f"shiel {__version__} on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
     if AUTH is not None and AUTH.needs_setup():
         tok = AUTH.setup_token()
         print(f"initial admin setup: open http://{CFG['listen']}:{CFG['port']}/auth/setup "

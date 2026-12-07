@@ -1,5 +1,5 @@
-/* Frith app shell: the ground, the strip, the drawer, the views' frame, notices and activity marks.
-   Tokens and shared components come from frith.css. What happens inside a view lives in that view's
+/* Shiel app shell: the ground, the strip, the drawer, the views' frame, notices and activity marks.
+   Tokens and shared components come from shiel.css. What happens inside a view lives in that view's
    stylesheet: chat.css (thread, messages, composer, media), settings.css, image.css, code.css. */
 
 /* ------------------------------------------------------------------- page */

@@ -9,7 +9,7 @@ Two things live here, both plain `git` run without a shell:
 Safety rules for everything below
   - git is always run as an argument list: `git -C <path> <safety flags> <command>`, with short timeouts.
   - Only two kinds of folder are ever inspected: a registered project (the caller checked) and a worktree
-    Frith made itself (its path is generated here, recorded in a server-side file, and checked to sit directly
+    Shiel made itself (its path is generated here, recorded in a server-side file, and checked to sit directly
     inside the worktrees folder before it is used).
   - A project's own git config and hooks are not trusted: reading flags turn off hooks and the file-system
     monitor (`core.hooksPath=/dev/null`, `core.fsmonitor=false`), external diff and text conversion drivers are
@@ -19,7 +19,7 @@ Safety rules for everything below
 
 Worktrees are created under `<cache>/Qwen Code/worktrees/<project>-<id>` (code_home() itself is hidden from
 agents by the sandbox, and projects inside it are refused by check_project). They are never deleted by
-Frith when their session is deleted: they may hold the user's only copy of the work and the branch they
+Shiel when their session is deleted: they may hold the user's only copy of the work and the branch they
 made. Only a worktree that has just been created, whose session then failed to start, is rolled back.
 """
 import json
@@ -52,7 +52,7 @@ _LETTER = {"M": "M", "T": "M", "A": "A", "D": "D", "R": "R", "C": "A"}
 
 
 class EnvError(Exception):
-    """A problem with an environment, worded for the person using Frith."""
+    """A problem with an environment, worded for the person using Shiel."""
 
 
 # ---------------------------------------------------------------- running git
@@ -236,7 +236,7 @@ def check_branch(project, name):
     """Why name can't be a new branch of the repo at project (plain words), else None."""
     if not isinstance(name, str) or not _BRANCH.fullmatch(name) or ".." in name or "//" in name \
             or name.endswith(("/", ".", ".lock")) or "/." in name:
-        return ("Use a branch name with letters, numbers and . _ - /, like frith/fix-login.")
+        return ("Use a branch name with letters, numbers and . _ - /, like shiel/fix-login.")
     rc, out, _ = git(project, "check-ref-format", "--branch", name)
     if rc != 0 or out.decode("utf-8", "replace").strip() != name:
         return "Git doesn't accept that as a branch name. Try letters, numbers and dashes, like fix-login."
@@ -292,7 +292,7 @@ def switch_branch(project, name):
     if rc != 0:
         raise EnvError("Couldn't read this repository's status, so it wasn't switched to another branch.")
     if out.strip():
-        raise EnvError(f"This folder has uncommitted changes, so Frith can't switch it to {name}. Commit or stash "
+        raise EnvError(f"This folder has uncommitted changes, so Shiel can't switch it to {name}. Commit or stash "
                        "them first, or start the session in a Worktree.")
     args = ("switch", "--track", "-c", name, f"origin/{name}") if remote else ("switch", name)
     rc, _, err = git(project, *args, timeout=CREATE_TIMEOUT)
@@ -329,7 +329,7 @@ def create_worktree(project, root, branch=None, base=None):
         raise EnvError("This repository has no commits yet, so there is nothing to branch from. Make a first "
                        "commit, or start the session with Local.")
     short = secrets.token_hex(4)
-    name = branch if branch not in (None, "") else f"frith/{short}"
+    name = branch if branch not in (None, "") else f"shiel/{short}"
     why = check_branch(project, name)
     if why:
         raise EnvError(why)
@@ -595,7 +595,7 @@ def _tool_entry(name, f):
 
 
 def transcript(frames):
-    """Reads Frith frames (newest MAX_FRAMES, newest MAX_CHARS of text, MAX_SECONDS) into
+    """Reads Shiel frames (newest MAX_FRAMES, newest MAX_CHARS of text, MAX_SECONDS) into
     {"messages", "tool_results", "tools", "connectors", "truncated"}: token estimates of the user's and
     assistant's text and of tool calls (inputs and outputs), and the tools and connectors used.
     Steps a subagent took (frames with a "parent") count in tools and connectors but not in the main context."""

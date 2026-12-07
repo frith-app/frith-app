@@ -1,6 +1,6 @@
 // Side panel, Code mode: "Environment". Where the open session works (folder or worktree, branch,
 // permissions), which files it changed, how full its context is, and the session's token usage.
-// Data: GET /api/code/sessions/<sid>/environment?project=<path>. code.js sends "frith:codestate"
+// Data: GET /api/code/sessions/<sid>/environment?project=<path>. code.js sends "shiel:codestate"
 // {sid, project, busy, alive, reason} when a session opens or closes, when it starts or stops
 // working, and (throttled) when a step that can change files finishes.
 (() => {
@@ -8,7 +8,7 @@
   const C = window.PanelCommon;
   const { el, isNum, fmtN, full, clampPct, fmtPct, section, row, num, chip, empty, meter, collapsible } = C;
   const tidy = (p) => String(p || "").replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
-  // a long path keeps its start and its end: ~/Developer/…/projects/frith
+  // a long path keeps its start and its end: ~/Developer/…/projects/shiel
   function midTrunc(s, max = 40) {
     if (s.length <= max) return s;
     const head = Math.ceil((max - 1) * 0.4), tail = max - 1 - head;
@@ -254,7 +254,7 @@
     S.timer = setTimeout(load, wait);
   }
 
-  addEventListener("frith:codestate", (e) => {
+  addEventListener("shiel:codestate", (e) => {
     const d = e.detail || {};
     const was = S.code;
     S.code = codeOf(d);

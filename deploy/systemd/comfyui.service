@@ -1,7 +1,7 @@
 # ComfyUI on 127.0.0.1:8188, for Image mode. Optional. Assumes ComfyUI in ~/ComfyUI with its own venv
-# and shared models/temp/output under ~/ComfyUI-Shared (matching Frith's default imagegen.json).
+# and shared models/temp/output under ~/ComfyUI-Shared (matching Shiel's default imagegen.json).
 [Unit]
-Description=ComfyUI image engine for Frith
+Description=ComfyUI image engine for Shiel
 
 [Service]
 WorkingDirectory=%h/ComfyUI

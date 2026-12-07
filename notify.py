@@ -12,7 +12,7 @@ Web Push (RFC 8030 / 8291 / 8292)
   an encrypted push, unless one of the account's pages was in use in the last PRESENCE_S
   seconds (the user is looking already). iPhone and iPad deliver pushes only to web apps added
   to the Home Screen (iOS/iPadOS 16.4+); Android and desktop browsers deliver to any tab's
-  service worker. Keys: ~/.config/frith/vapid.json (made on first use).
+  service worker. Keys: ~/.config/shiel/vapid.json (made on first use).
 
 Routes (signed-in, same-origin):
   GET  /api/activity?v=N              {"v", "items": [...]} (waits for a change past v)
@@ -256,7 +256,7 @@ class Notifier:
             if changed or state in ("done", "error", "waiting"):
                 self._bump()
                 self._save_soon()
-            title_now, url_now = it.get("title") or "Frith", it.get("url") or "/"
+            title_now, url_now = it.get("title") or "Shiel", it.get("url") or "/"
         if push:
             self.push(owner, push, title_now, body or "", url_now, tag=key)
 
@@ -390,7 +390,7 @@ class Notifier:
     def _post(self, s, msg):
         key, pub = self.vapid()
         body = encrypt(json.dumps(msg, ensure_ascii=False).encode(), s["p256dh"], s["auth"])
-        subject = s.get("origin") if str(s.get("origin", "")).startswith("https://") else "mailto:frith@invalid.example"
+        subject = s.get("origin") if str(s.get("origin", "")).startswith("https://") else "mailto:shiel@invalid.example"
         req = urllib.request.Request(s["endpoint"], data=body, method="POST", headers={
             "TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm",
             "Content-Type": "application/octet-stream",
@@ -473,7 +473,7 @@ def handle(h, method, path, query, owner, n, read_json):
         ep = str(b.get("endpoint") or "")
         if not n.subscription(owner, ep):
             return h._json(404, {"error": "This device isn't subscribed. Turn notifications on first."}) or True
-        n.push(owner, "test", "Notifications are on", "You'll be notified here when Frith needs approval or finishes a task.",
+        n.push(owner, "test", "Notifications are on", "You'll be notified here when Shiel needs approval or finishes a task.",
                "/#settings", tag="test", endpoint=ep, force=True)
         return h._json(200, {"ok": True}) or True
     return h._json(404, {"error": "Not found."}) or True

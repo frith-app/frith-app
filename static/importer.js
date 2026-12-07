@@ -274,11 +274,11 @@
     const box = el("div", "imp-step");
     const bits = headline(rep, false);
     const same = n(rep, "chats", "unchanged") + n(rep, "notes", "unchanged") + n(rep, "skills", "unchanged") + n(rep, "servers", "unchanged");
-    const h = el("p", "imp-head imp-sum", bits.length ? `Ready to import ${bits.join(", ")}.` : same ? "Everything in this file is already in Frith." : "Nothing in this file can be imported.");
+    const h = el("p", "imp-head imp-sum", bits.length ? `Ready to import ${bits.join(", ")}.` : same ? "Everything in this file is already in Shiel." : "Nothing in this file can be imported.");
     h.tabIndex = -1; h.dataset.focus = "";
     box.append(h);
     const extra = [];
-    if (same) extra.push(`${plural(same, "item")} already in Frith will be skipped`);
+    if (same) extra.push(`${plural(same, "item")} already in Shiel will be skipped`);
     if (rep.summary?.not_brought) extra.push(`${plural(rep.summary.not_brought, "item")} can't be imported (see below)`);
     if (extra.length) box.append(el("p", "field-hint", extra.join("; ") + "."));
     box.append(el("p", "field-hint", `From ${j.file || "your file"}. Nothing has been changed yet.`));
@@ -293,7 +293,7 @@
       for (const u of rep.users) {
         const lab = el("label", "imp-map-row");
         const inp = el("input", "input"); inp.type = "email"; inp.value = u.email || ""; inp.placeholder = "name@example.com";
-        inp.setAttribute("aria-label", `Frith account for ${u.name || u.email || u.id}`);
+        inp.setAttribute("aria-label", `Shiel account for ${u.name || u.email || u.id}`);
         accounts[u.id] = inp.value;
         inp.addEventListener("input", () => { accounts[u.id] = inp.value.trim(); });
         lab.append(el("span", null, u.name || u.email || u.id), inp);
@@ -338,9 +338,9 @@
       next.append(li);
     };
     const chats = n(rep, "chats", "new", "updated");
-    if (chats) add(`${plural(chats, "chat")} ${chats === 1 ? "is" : "are"} in your chat list, marked “Imported from ${rep.label}”. Frith can find them when you mention them.`);
+    if (chats) add(`${plural(chats, "chat")} ${chats === 1 ? "is" : "are"} in your chat list, marked “Imported from ${rep.label}”. Shiel can find them when you mention them.`);
     const notes = n(rep, "notes", "new");
-    if (notes) add(`${plural(notes, "note")} ${notes === 1 ? "is" : "are"} pending review. Frith won't use ${notes === 1 ? "it" : "them"} until you approve.`, "Review notes",
+    if (notes) add(`${plural(notes, "note")} ${notes === 1 ? "is" : "are"} pending review. Shiel won't use ${notes === 1 ? "it" : "them"} until you approve.`, "Review notes",
       () => { window.Learning?.jump?.(); window.SettingsView?.show?.(".mem-waiting:not([hidden])"); });
     const skills = n(rep, "skills", "new", "updated") + n(rep, "commands", "new", "updated");
     if (skills) add(`${plural(skills, "skill")} ${skills === 1 ? "is" : "are"} pending review. ${skills === 1 ? "It stays" : "They stay"} disabled until you add ${skills === 1 ? "it" : "them"}.`, "Review skills",

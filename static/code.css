@@ -254,7 +254,7 @@
 .code-ln.hunk .code-ln-s { color: var(--on-stage-muted); font: 400 var(--t-xs)/1.6 var(--font); letter-spacing: 0; }
 
 /* ======================================================================== approval card */
-/* Needs your OK: the one moment Frith waits for you. A raised block pinned above the message box,
+/* Needs your OK: the one moment Shiel waits for you. A raised block pinned above the message box,
    the signal dot breathing, the request in plain words, the exact command or change on a stage. */
 .code-pending { max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
 .code-card {

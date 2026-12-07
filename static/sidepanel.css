@@ -1,10 +1,10 @@
-/* Frith side panel: the show/hide buttons in the strip and the right-hand panel (sidepanel.js).
+/* Shiel side panel: the show/hide buttons in the strip and the right-hand panel (sidepanel.js).
    Wide screens (min-width 861px): the panel is a tile beside the work area, ONE column for every mode.
    Phones (max-width 860px): the strip buttons stay away; a round info button (#panelInfo) at the top
    right of the response window opens the same panel as a bottom CARD over its own scrim. Tokens come
-   from frith.css.
+   from shiel.css.
 
-   One persistent panel: its open state is a single saved preference (localStorage frith.panel). Switching
+   One persistent panel: its open state is a single saved preference (localStorage shiel.panel). Switching
    Chat / Code / Image Create does not move the column; the panes cross-fade (.sp-leaving fades out in place,
    .sp-in rises 6px and fades in; the title does the same with .sp-title-ghost / .sp-in). It only exists when
    there is something to show: an existing chat, an open Code session, or Image Create (where it is forced

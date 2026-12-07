@@ -1,6 +1,6 @@
-"""Unit and integration tests for Frith's one-click installer & setup wizard.
+"""Unit and integration tests for Shiel's one-click installer & setup wizard.
 
-Covers hwprobe.py, setup_plan.py, setup_apply.py, setup_server.py, and frithctl.py.
+Covers hwprobe.py, setup_plan.py, setup_apply.py, setup_server.py, and shielctl.py.
 Standard library only — runs hermetically with temporary directories and local mock HTTP servers.
 """
 import hashlib
@@ -37,7 +37,7 @@ def _probe_mac_64():
         "host": "macbook", "ip": "192.168.1.20", "disk": 400.0, "accel": "mac",
         "llamaTarget": "mac-arm64", "llama": {"build": "macOS arm64, Metal", "mb": 34},
         "torch": "PyTorch for Apple Silicon (MPS)", "svc": "launchd agent",
-        "svcPath": "~/Library/LaunchAgents/local.frith.app.plist",
+        "svcPath": "~/Library/LaunchAgents/local.shiel.app.plist",
         "pools": [{"id": "main", "label": "Unified memory", "gb": 64.0, "sys": 8.0}],
         "has": {"ollama": True, "node": True, "tailscale": True},
         "details": {"drawthings_bin": ""}, "ollamaTags": [{"tag": "qwen3:30b-a3b", "gb": 18.6}],
@@ -52,7 +52,7 @@ def _probe_rtx_4090():
         "host": "desktop", "ip": "192.168.1.40", "disk": 1000.0, "accel": "cuda",
         "llamaTarget": "linux-cuda", "llama": {"build": "Linux x64, CUDA 12", "mb": 612},
         "torch": "PyTorch for CUDA 12.4", "svc": "systemd user unit",
-        "svcPath": "~/.config/systemd/user/frith-app.service",
+        "svcPath": "~/.config/systemd/user/shiel-app.service",
         "pools": [
             {"id": "vram", "label": "GPU memory", "gb": 24.0, "sys": 0.8},
             {"id": "ram", "label": "System RAM", "gb": 64.0, "sys": 6.0},
@@ -68,7 +68,7 @@ def _probe_cpu_8gb():
         "host": "minipc", "ip": "192.168.1.50", "disk": 80.0, "accel": "cpu",
         "llamaTarget": "linux-cpu", "llama": {"build": "Linux x64, CPU", "mb": 28},
         "torch": "PyTorch for CPU", "svc": "systemd user unit",
-        "svcPath": "~/.config/systemd/user/frith-app.service",
+        "svcPath": "~/.config/systemd/user/shiel-app.service",
         "pools": [{"id": "ram", "label": "System RAM", "gb": 8.0, "sys": 3.0}],
         "has": {}, "details": {}, "ollamaTags": [], "tailscaleDns": "",
         "defaults": {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"},
@@ -185,7 +185,7 @@ class TestSetupPlan(unittest.TestCase):
                     self.assertTrue(ex["tooSmall"])
                     self.assertEqual(fit, "no")
                     self.assertIn("Ollama", err)
-                    self.assertIn("Frith server", err)
+                    self.assertIn("Shiel server", err)
                     plan = setup_plan.build_plan(p, ex, CATALOG)  # the setup page still builds a plan
                     self.assertIn("actions", plan)
                     continue
@@ -307,13 +307,13 @@ class TestSetupApply(unittest.TestCase):
                 setup_apply.extract_archive(zpath, os.path.join(td, "out"))
 
     def test_service_templates(self):
-        xml = setup_apply.render_launchd_plist("local.frith.app", ["/usr/bin/python3", "server.py"], "/tmp/w.log", "/app", {"FRITH_CONFIG_DIR": "/cfg"})
+        xml = setup_apply.render_launchd_plist("local.shiel.app", ["/usr/bin/python3", "server.py"], "/tmp/w.log", "/app", {"SHIEL_CONFIG_DIR": "/cfg"})
         parsed = plistlib.loads(xml)
-        self.assertEqual(parsed["Label"], "local.frith.app")
-        self.assertEqual(parsed["EnvironmentVariables"]["FRITH_CONFIG_DIR"], "/cfg")
+        self.assertEqual(parsed["Label"], "local.shiel.app")
+        self.assertEqual(parsed["EnvironmentVariables"]["SHIEL_CONFIG_DIR"], "/cfg")
 
-        unit = setup_apply.render_systemd_unit("Frith", "/app/venv/bin/python /app/server.py", "/app", env={"FRITH_CONFIG_DIR": "/cfg"})
-        self.assertIn('Environment="FRITH_CONFIG_DIR=/cfg"', unit)
+        unit = setup_apply.render_systemd_unit("Shiel", "/app/venv/bin/python /app/server.py", "/app", env={"SHIEL_CONFIG_DIR": "/cfg"})
+        self.assertIn('Environment="SHIEL_CONFIG_DIR=/cfg"', unit)
         self.assertIn("ExecStart=/app/venv/bin/python /app/server.py", unit)
 
     def test_install_job_writes_config_and_retries(self):
@@ -396,7 +396,7 @@ class TestSetupServer(unittest.TestCase):
                 r = conn.getresponse()
                 r.read()
                 self.assertEqual(r.status, 302)
-                self.assertIn("frith_setup=secret-tok-123", r.getheader("Set-Cookie") or "")
+                self.assertIn("shiel_setup=secret-tok-123", r.getheader("Set-Cookie") or "")
                 self.assertIn("HttpOnly", r.getheader("Set-Cookie") or "")
                 conn.close()
 
@@ -465,8 +465,8 @@ class TestSetupServer(unittest.TestCase):
 
 
 # ====================================================================================
-# Runtime handoff: wizard opens before Frith's venv exists (bundled wizard, FRITH_APP_DIR,
-# "Prepare Frith runtime" step, install.sh/install.ps1 bootstrap lock).
+# Runtime handoff: wizard opens before Shiel's venv exists (bundled wizard, SHIEL_APP_DIR,
+# "Prepare Shiel runtime" step, install.sh/install.ps1 bootstrap lock).
 # ====================================================================================
 
 def _make_runtime(app_dir, status="ok"):
@@ -487,10 +487,10 @@ def _dead_pid():
 
 class TestRuntimeHandoff(unittest.TestCase):
     def test_lock_paths_match_install_scripts(self):
-        lock, status, log = setup_apply.bootstrap_lock_paths("/home/u/.local/share/frith-app/")
-        self.assertEqual(lock, "/home/u/.local/share/.frith-app.bootstrap.lock")
-        self.assertEqual(status, "/home/u/.local/share/.frith-app.bootstrap.status")
-        self.assertEqual(log, "/home/u/.local/share/.frith-app.bootstrap.log")
+        lock, status, log = setup_apply.bootstrap_lock_paths("/home/u/.local/share/shiel-app/")
+        self.assertEqual(lock, "/home/u/.local/share/.shiel-app.bootstrap.lock")
+        self.assertEqual(status, "/home/u/.local/share/.shiel-app.bootstrap.status")
+        self.assertEqual(log, "/home/u/.local/share/.shiel-app.bootstrap.log")
         with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
             self.assertIn('LOCK_BASE="$(dirname "$APP_DIR")/.$(basename "$APP_DIR").bootstrap"', f.read())
         with open(os.path.join(ROOT, "install.ps1"), encoding="utf-8") as f:
@@ -498,7 +498,7 @@ class TestRuntimeHandoff(unittest.TestCase):
 
     def test_runtime_ready_and_bootstrap_lock_states(self):
         with tempfile.TemporaryDirectory() as td:
-            app = os.path.join(td, "frith-app")
+            app = os.path.join(td, "shiel-app")
             self.assertFalse(setup_apply.runtime_ready(app))          # nothing yet
             _make_runtime(app, status=None)
             self.assertTrue(setup_apply.runtime_ready(app))           # legacy install, no status file
@@ -524,13 +524,13 @@ class TestRuntimeHandoff(unittest.TestCase):
 
     def test_prepare_runtime_waits_for_inflight_bootstrap(self):
         with tempfile.TemporaryDirectory() as td:
-            app = os.path.join(td, "frith-app")
+            app = os.path.join(td, "shiel-app")
             lock, status_file, log_file = setup_apply.bootstrap_lock_paths(app)
             os.mkdir(lock)
             with open(os.path.join(lock, "pid"), "w") as f:
                 f.write(str(os.getpid()))
             with open(log_file, "w") as f:
-                f.write("\x1b[1m==>\x1b[0m Setting up Frith's private Python environment\n")
+                f.write("\x1b[1m==>\x1b[0m Setting up Shiel's private Python environment\n")
 
             def finish():
                 time.sleep(0.3)
@@ -547,14 +547,14 @@ class TestRuntimeHandoff(unittest.TestCase):
             t0 = time.time()
             setup_apply.prepare_runtime(app, "/nonexistent/install.sh", lines.append, popen=no_popen, poll_s=0.05)
             self.assertGreaterEqual(time.time() - t0, 0.25)
-            self.assertTrue(any("Waiting for Frith Desktop" in ln for ln in lines))
-            self.assertTrue(any("Setting up Frith's private Python environment" in ln for ln in lines))
+            self.assertTrue(any("Waiting for Shiel Desktop" in ln for ln in lines))
+            self.assertTrue(any("Setting up Shiel's private Python environment" in ln for ln in lines))
             self.assertTrue(setup_apply.runtime_ready(app))
 
     @unittest.skipIf(sys.platform == "win32", "bash script")
     def test_prepare_runtime_runs_script_and_surfaces_failure(self):
         with tempfile.TemporaryDirectory() as td:
-            app = os.path.join(td, "frith-app")
+            app = os.path.join(td, "shiel-app")
             bad = os.path.join(td, "bad.sh")
             with open(bad, "w") as f:
                 f.write('echo "==> Installing uv"\necho "uv: network unreachable" >&2\nexit 3\n')
@@ -570,7 +570,7 @@ class TestRuntimeHandoff(unittest.TestCase):
                     '[[ "$1" == "--bootstrap-only" && "$2" == "--app-dir" ]] || exit 9\n'
                     'mkdir -p "$3/venv/bin" && touch "$3/venv/bin/python" "$3/server.py"\n'
                     'echo ok > "$(dirname "$3")/.$(basename "$3").bootstrap.status"\n'
-                    'echo "==> Frith runtime ready"\n'
+                    'echo "==> Shiel runtime ready"\n'
                 )
             # A previous failure is retried, not trusted.
             _, status_file, _ = setup_apply.bootstrap_lock_paths(app)
@@ -591,11 +591,11 @@ class TestRuntimeHandoff(unittest.TestCase):
 
             def failing(app_dir, script, log):
                 order.append(("runtime", app_dir))
-                raise RuntimeError("Preparing the Frith runtime failed (exit 1): no network")
+                raise RuntimeError("Preparing the Shiel runtime failed (exit 1): no network")
 
             job = setup_apply.InstallJob(plan, probe, CATALOG, paths=paths, runtime={"script": None, "prepare": failing})
             self.assertEqual([i["kind"] for i in job.snapshot()["items"]], ["runtime", "noop"])
-            self.assertEqual(job.snapshot()["items"][0]["what"], "Prepare Frith runtime")
+            self.assertEqual(job.snapshot()["items"][0]["what"], "Prepare Shiel runtime")
             job.start()
             for _ in range(100):
                 if not job.snapshot()["running"]:
@@ -621,7 +621,7 @@ class TestRuntimeHandoff(unittest.TestCase):
 
     def test_setup_state_adds_runtime_step_only_when_needed(self):
         with tempfile.TemporaryDirectory() as td:
-            app = os.path.join(td, "frith-app")
+            app = os.path.join(td, "shiel-app")
             paths = setup_apply.default_paths(app_dir=app, config_dir=os.path.join(td, "cfg"), home=td)
             st = setup_server.SetupState(paths=paths, catalog=CATALOG, probe_fn=_probe_mac_64, token="t",
                                          async_probe=True, bootstrap_script="/x/install.sh")
@@ -635,25 +635,25 @@ class TestRuntimeHandoff(unittest.TestCase):
             self.assertIsNone(st.job_factory(plan, st.probe).runtime)
 
     def test_resolve_app_dir_and_static_dir(self):
-        old = os.environ.pop("FRITH_APP_DIR", None)
+        old = os.environ.pop("SHIEL_APP_DIR", None)
         try:
             self.assertEqual(setup_server.resolve_app_dir("/tmp/x-app"), os.path.abspath("/tmp/x-app"))
-            os.environ["FRITH_APP_DIR"] = "/tmp/env-app"
+            os.environ["SHIEL_APP_DIR"] = "/tmp/env-app"
             self.assertEqual(setup_server.resolve_app_dir(), os.path.abspath("/tmp/env-app"))
             self.assertEqual(setup_server.resolve_app_dir("/tmp/cli-app"), os.path.abspath("/tmp/cli-app"))
-            del os.environ["FRITH_APP_DIR"]
+            del os.environ["SHIEL_APP_DIR"]
             self.assertEqual(setup_server.resolve_app_dir(), ROOT)  # running from a checkout
         finally:
-            os.environ.pop("FRITH_APP_DIR", None)
+            os.environ.pop("SHIEL_APP_DIR", None)
             if old is not None:
-                os.environ["FRITH_APP_DIR"] = old
+                os.environ["SHIEL_APP_DIR"] = old
         self.assertEqual(setup_server.resolve_static_dir(), os.path.join(ROOT, "static"))
         with tempfile.TemporaryDirectory() as td:
             open(os.path.join(td, "setup.html"), "w").close()
             self.assertEqual(setup_server.resolve_static_dir(td), os.path.abspath(td))
 
-    def test_bundled_wizard_runs_with_frith_app_dir(self):
-        """Frith Desktop layout: <res>/wizard/*.py + <res>/static/, app dir not created yet."""
+    def test_bundled_wizard_runs_with_shiel_app_dir(self):
+        """Shiel Desktop layout: <res>/wizard/*.py + <res>/static/, app dir not created yet."""
         bundled = ["setup_server.py", "setup_apply.py", "setup_plan.py", "hwprobe.py", "hostos.py",
                    "gguf_header.py", "catalog.json"]
         with tempfile.TemporaryDirectory() as td:
@@ -665,9 +665,9 @@ class TestRuntimeHandoff(unittest.TestCase):
                     dst.write(src.read())
             with open(os.path.join(res, "static", "setup.html"), "w") as f:
                 f.write("<html>bundled wizard</html>")
-            app = os.path.join(td, "apps", "frith-app")
-            env = {k: v for k, v in os.environ.items() if not k.startswith("FRITH_")}
-            env["FRITH_APP_DIR"] = app
+            app = os.path.join(td, "apps", "shiel-app")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("SHIEL_")}
+            env["SHIEL_APP_DIR"] = app
             t0 = time.time()
             proc = subprocess.Popen(
                 [sys.executable, "-I", os.path.join(res, "wizard", "setup_server.py"), "--port", "0", "--json-ready",

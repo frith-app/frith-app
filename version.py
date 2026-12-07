@@ -1,4 +1,4 @@
-"""Frith's version, read from the VERSION file at the repo root.
+"""Shiel's version, read from the VERSION file at the repo root.
 
 VERSION is the one place the version is written; scripts/set_version.py copies it into the
 desktop app's package.json, tauri.conf.json and Cargo.toml. Releases are tagged v<VERSION>.

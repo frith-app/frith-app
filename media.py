@@ -1,4 +1,4 @@
-"""Media helpers for Frith.
+"""Media helpers for Shiel.
 
 proxy_image: fetches a remote image for the page (so the page's CSP can stay
              img-src 'self', and the user's IP/cookies never reach image hosts).

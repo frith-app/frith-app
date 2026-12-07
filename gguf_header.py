@@ -1,4 +1,4 @@
-"""Minimal GGUF metadata reader and memory-fit facts for Frith's setup wizard.
+"""Minimal GGUF metadata reader and memory-fit facts for Shiel's setup wizard.
 
 Parses the key/value metadata section at the start of a GGUF file (versions 1-3) from a
 byte prefix, so setup can read a few hundred KB over HTTP Range instead of the whole model.

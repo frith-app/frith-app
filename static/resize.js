@@ -3,8 +3,8 @@
 // Widths are the custom properties --drawer and --panel; this file only ever sets them as inline styles on
 // .shell (and removes them again), so the stylesheet defaults stay the source of the default widths.
 // Two role="separator" handles are children of .shell, positioned over the gutters from the live rects of the
-// tiles (a short rAF loop follows the grid while it animates). Preferences: localStorage frith.drawerW /
-// frith.panelW (px integers). A window too narrow for a stored width shrinks it temporarily, never the preference.
+// tiles (a short rAF loop follows the grid while it animates). Preferences: localStorage shiel.drawerW /
+// shiel.panelW (px integers). A window too narrow for a stored width shrinks it temporarily, never the preference.
 (() => {
   "use strict";
   const root = document.documentElement;
@@ -13,8 +13,8 @@
 
   const MIN_MAIN = 352;   // 22rem: the work area never gets narrower than this
   const SIDES = {
-    drawer: { key: "frith.drawerW", prop: "--drawer", min: 224, max: 448, label: "Resize sidebar", id: "drawer" },
-    panel:  { key: "frith.panelW",  prop: "--panel",  min: 256, max: 512, label: "Resize side panel", id: "sidePanel" },
+    drawer: { key: "shiel.drawerW", prop: "--drawer", min: 224, max: 448, label: "Resize sidebar", id: "drawer" },
+    panel:  { key: "shiel.panelW",  prop: "--panel",  min: 256, max: 512, label: "Resize side panel", id: "sidePanel" },
   };
   const mq = matchMedia("(min-width: 861px)");
 

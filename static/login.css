@@ -1,5 +1,5 @@
 /* Sign-in, initial admin setup, and invite/reset screens.
-   Builds on frith.css: a single --tile centered on --ground, no nested cards. */
+   Builds on shiel.css: a single --tile centered on --ground, no nested cards. */
 
 body {
   min-height: 100vh;

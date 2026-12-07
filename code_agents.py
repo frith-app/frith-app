@@ -1,4 +1,4 @@
-"""Coding agents behind Code mode, and the one interface Frith drives them through.
+"""Coding agents behind Code mode, and the one interface Shiel drives them through.
 
 code_bridge.Hub, codemode.py and static/code.js know nothing about any one agent: everything
 agent-specific (transport, session routes, event envelopes, tool names and argument keys,
@@ -17,11 +17,11 @@ Adapter interface
     health()           (up, version); never raises
 
     open(project, prefs, owner=None[, cwd=]) -> (sid, cwd)    a new session working in project for owner
-                                             (the account that creates it; Frith passes it when known).
+                                             (the account that creates it; Shiel passes it when known).
                                              cwd, only passed for a worktree session: the folder the agent
                                              works in, while the session stays filed under project
     load(sid, project) -> (history, cwd)     an existing session made live again; history is
-                                             Frith frames (permission frames already answered
+                                             Shiel frames (permission frames already answered
                                              carry "settled": True, so they are shown, not voted on)
     list(project) -> [{"id", "title", "updatedAt", "busy", "live"}]
     delete(sid, project) -> bool             ends it and deletes its history (a session never
@@ -40,7 +40,7 @@ Adapter interface
     set_model(sid, model), set_option(sid, key, value)    key from capabilities["options"]
     answer(sid, rid, allow) -> bool          a one-time Allow or Reject; "always" options are never
                                              offered or chosen
-    events(sid, stopped)                     iterator of Frith frames, reconnecting as needed, until
+    events(sid, stopped)                     iterator of Shiel frames, reconnecting as needed, until
                                              the session ends (session_end) or stopped() is true
     normalize(raw_tool) -> code_policy.Intent
   Optional project/plugin hooks: add_project(path) -> True | False (needs a restart) | None (down),
@@ -48,7 +48,7 @@ Adapter interface
     changes_plugins(command) -> bool (an approved command changed the agent's plugins)
   Errors: AgentDown when the agent can't be reached; RuntimeError(message) when it refuses.
 
-Frith frames (what events() and load() yield; the Hub numbers and keeps them, the page draws them)
+Shiel frames (what events() and load() yield; the Hub numbers and keeps them, the page draws them)
 ------------
     {"type": "message_chunk", "text"}              the agent's reply, streamed
     {"type": "thought_chunk", "text"}
@@ -71,7 +71,7 @@ Frith frames (what events() and load() yield; the Hub numbers and keeps them, th
     {"type": "sub_chunk", "parent", "text"}         a subagent's reply, streamed; parent is the id of the tool call
                                                     that started it (tool frames of its steps carry "parent" too,
                                                     and "agent": {"name", "depth"}; a launch carries "delegate")
-    {"type": "notice", "text"}                      something Frith did on the user's behalf, in plain words
+    {"type": "notice", "text"}                      something Shiel did on the user's behalf, in plain words
     {"type": "bad_frame"}                           something the adapter couldn't read
     {"type": "usage", "prompt", "cached", "completion", "calls"}    tokens one or more model calls used (the
                                                     Hub adds them up for the session panel; never stored or shown)
@@ -254,7 +254,7 @@ def normalize_qwen(tc):
     """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
     intent = normalize_acp(tc, QWEN_SPEC)
     if intent.tool == "agent":
-        # starting a subagent: code_policy approves Frith's own roles and asks about any other
+        # starting a subagent: code_policy approves Shiel's own roles and asks about any other
         raw = _dict(_dict(tc).get("rawInput"))
         kind = str(raw.get("subagent_type") or "general-purpose")
         intent.subagent = kind
@@ -280,12 +280,12 @@ def _content(items):
 
 
 def qwen_tool(tc, tid):
-    """A Frith tool frame from a Qwen tool_call / tool_call_update / permission toolCall."""
+    """A Shiel tool frame from a Qwen tool_call / tool_call_update / permission toolCall."""
     return acp_tool(tc, tid, QWEN_SPEC)
 
 
 def acp_tool(tc, tid, spec):
-    """A Frith tool frame from an ACP tool_call / tool_call_update / permission toolCall."""
+    """A Shiel tool frame from an ACP tool_call / tool_call_update / permission toolCall."""
     tc = _dict(tc)
     f = {"type": "tool", "id": tid}
     for k in ("title", "kind", "status"):
@@ -351,7 +351,7 @@ class _Live:
 
 
 class QwenAdapter:
-    """Qwen Code's daemon (`qwen serve`, HTTP + SSE), one per Frith; see deploy/frith-code.sh."""
+    """Qwen Code's daemon (`qwen serve`, HTTP + SSE), one per Shiel; see deploy/shiel-code.sh."""
     name = "qwen"
     label = "Qwen Code"
     description = "The standard helper, always on and shared by everyone here."
@@ -545,7 +545,7 @@ class QwenAdapter:
                     yield from frames
 
     def _convert(self, live, env, settled=(), dedupe=True):
-        """Frith frames for one Qwen envelope ({"id", "type", "data"})."""
+        """Shiel frames for one Qwen envelope ({"id", "type", "data"})."""
         if dedupe and isinstance(env.get("id"), int):
             if env["id"] <= live.last_id:
                 return []   # already have it (replay after reconnect)

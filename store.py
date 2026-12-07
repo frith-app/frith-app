@@ -1,4 +1,4 @@
-"""Per-account storage for Frith: settings, chats, uploaded files and memories.
+"""Per-account storage for Shiel: settings, chats, uploaded files and memories.
 
 An account is the Cloudflare Access email of the request ("local" when Access is off).
 Everything lives under ./data: app.db (sqlite) and files/<account-hash>/<file-id>.
@@ -217,7 +217,7 @@ class Store:
             CREATE INDEX IF NOT EXISTS chat_msgs_chat ON chat_msgs(owner, chat_id);
             CREATE TABLE IF NOT EXISTS chat_index (
                 owner TEXT NOT NULL, chat_id TEXT NOT NULL, hash TEXT, PRIMARY KEY (owner, chat_id));
-            -- Things Frith (or later an import, or a team library) suggests keeping, waiting for a
+            -- Things Shiel (or later an import, or a team library) suggests keeping, waiting for a
             -- person's OK. kind is open-ended (memory | forget | skill | ...), payload is JSON for it,
             -- target_id what it acts on (a memory id for forget). flagged: it came up while outside
             -- material (web pages, apps) was in play, so it may carry a planted instruction.

@@ -4,7 +4,7 @@
 
   // Match the saved theme preference if available.
   try {
-    const raw = localStorage.getItem("frith.cache.v2");
+    const raw = localStorage.getItem("shiel.cache.v2");
     const t = raw && JSON.parse(raw)?.settings?.display?.theme;
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch {}
@@ -96,8 +96,8 @@
 
   // ---------------------------------------------------------------- initial setup
   function renderSetup(status) {
-    document.title = "Set up Frith · Frith";
-    titleEl.textContent = "Set up Frith";
+    document.title = "Set up Shiel · Shiel";
+    titleEl.textContent = "Set up Shiel";
     subEl.textContent = "Create the first admin account and choose who can join this server.";
 
     const form = el("form", "auth-form");
@@ -105,7 +105,7 @@
     if (status.setup_needs_token) {
       tokenInput = textInput("text", "setup_token", "Paste setup token", "off", { required: true });
       form.append(field("Setup token", tokenInput,
-        "Printed in server output and saved in ~/.config/frith/setup-token."));
+        "Printed in server output and saved in ~/.config/shiel/setup-token."));
     }
 
     const emailIn = textInput("email", "email", "you@example.com", "email", { required: true });
@@ -195,13 +195,13 @@
       showError(params.get("error") || "");
       const stack = el("div", "auth-body-stack");
       const isSignup = mode === "register";
-      document.title = (isSignup ? "Create account" : "Sign in") + " · Frith";
+      document.title = (isSignup ? "Create account" : "Sign in") + " · Shiel";
       titleEl.textContent = isSignup ? "Create account" : "Sign in";
       subEl.textContent = isSignup
         ? (status.access_mode === "open"
             ? "Create an account with a password or sign in with a linked provider."
             : "If an admin added your email to the whitelist, set a password below or continue with SSO.")
-        : "Sign in to your Frith workspace.";
+        : "Sign in to your Shiel workspace.";
 
       if (status.password_enabled && status.access_mode === "open") {
         const tabs = el("div", "segmented auth-tabs");
@@ -292,13 +292,13 @@
     }
 
     const isReset = info.purpose === "reset";
-    document.title = (isReset ? "Reset password" : "Accept invite") + " · Frith";
+    document.title = (isReset ? "Reset password" : "Accept invite") + " · Shiel";
     titleEl.textContent = isReset ? "Reset password" : "You're invited";
     subEl.textContent = isReset
       ? `Choose a new password for ${info.email}.`
       : (info.email
-          ? `Create your Frith account for ${info.email} using SSO or a password.`
-          : "Create your Frith account using SSO or a password.");
+          ? `Create your Shiel account for ${info.email} using SSO or a password.`
+          : "Create your Shiel account using SSO or a password.");
 
     const stack = el("div", "auth-body-stack");
     const sso = !isReset ? ssoButtons(info.providers, { inviteToken: token }) : null;

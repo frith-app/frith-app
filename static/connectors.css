@@ -1,6 +1,6 @@
 /* Connectors: the panel (what you have, the directories, an app's details, add your own), the
    composer's slash menu, the "needs your OK" prompt and app steps in replies, and the page a sign-in
-   window lands on. Built on frith.css tokens and shared components.
+   window lands on. Built on shiel.css tokens and shared components.
 
    The panel is a TILE that takes the chat tile's place on a wide screen (the drawer and the strip stay
    in view under a black scrim), and a full-height tile inset by the gutter on a phone. Inside it, one
@@ -196,7 +196,7 @@
 .cx-danger > .btn-danger { margin-top: var(--s4); }
 .cx-copy .copy-value { white-space: pre-wrap; }
 
-/* tools: the name in mono, what it does, and when Frith may use it */
+/* tools: the name in mono, what it does, and when Shiel may use it */
 .cx-tools { display: flex; flex-direction: column; }
 .cx-tool { position: relative; display: flex; align-items: center; gap: var(--s5); padding: var(--s3) 0; }
 .cx-tool + .cx-tool { border-top: 1px solid var(--line); }

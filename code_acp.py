@@ -4,15 +4,15 @@ stdio), one agent process per session, behind the adapter interface in code_agen
 
 Agents are data, not code: code_agents.json (plus "code_agents": {"definitions": [...]} in
 webui.json) says how to launch each one, the settings that make it ask before every tool, how to
-point it at the local model through Frith's API proxy with the session owner's own key, and how
+point it at the local model through Shiel's API proxy with the session owner's own key, and how
 to read its tool calls (load_definitions documents the fields).
 
-Frith's policy is the only gate
+Shiel's policy is the only gate
 -------------------------------
 - initialize declares no fs and no terminal capability, so the agent uses its own tools, and
   those ask through session/request_permission. fs/* and terminal/* calls get an error.
 - A definition's launch flags and settings put the agent in its ask-for-everything mode ("mode");
-  when the agent reports another mode (session/new's modes, current_mode_update) Frith sets it
+  when the agent reports another mode (session/new's modes, current_mode_update) Shiel sets it
   back, and ends the session if it can't.
 - Every permission request becomes a permission frame with a code_policy.Intent (the definition's
   "normalize" spec; tool calls are merged with what the agent already said about them), and the
@@ -21,7 +21,7 @@ Frith's policy is the only gate
 
 Lifecycle
 ---------
-- A session's process starts with the session. Stopped (idle, or Frith restarted), it starts again
+- A session's process starts with the session. Stopped (idle, or Shiel restarted), it starts again
   at the next prompt for agents that can pick a session up (session/resume, else session/load);
   for agents that can't, the session ends (session_end, resumable False) and its history stays.
 - Idle processes (no prompt running, nothing waiting for an answer) stop after idle_minutes.
@@ -36,7 +36,7 @@ Journal
 Every frame yielded is kept per session in <state>/<agent>/journal/<sid>.jsonl (+ <sid>.json meta),
 bounded at JOURNAL_FRAMES (text chunks merged, oldest dropped with a history_trimmed marker), so
 reopening a session replays its history for any agent and list() needs no agent. Session ids are
-Frith's own; the agent's session id is in the meta.
+Shiel's own; the agent's session id is in the meta.
 """
 import atexit
 import base64
@@ -83,11 +83,11 @@ def load_definitions(path=DEFS_PATH, extra=None):
     A definition: id, label, description (one plain line for the picker), verified (bool: driven
     end to end on a real install), protocol "acp", command (a name on PATH) and find (paths tried
     first), args, path (extra PATH globs, e.g. for node), version_args, env {NAME: template},
-    files {relative path: JSON object or text} written into the agent's Frith-owned home before
-    each launch, mode (the ask-for-everything session mode id Frith holds it to), capabilities
+    files {relative path: JSON object or text} written into the agent's Shiel-owned home before
+    each launch, mode (the ask-for-everything session mode id Shiel holds it to), capabilities
     {"images", "resume"}, normalize (code_agents spec overrides), guarded (config folder or file
     names to guard in projects), notes. Templates: {home} the agent's home for the session's owner,
-    {base_url} {api_key} {model} from Frith's API proxy, {project} the session's folder.
+    {base_url} {api_key} {model} from Shiel's API proxy, {project} the session's folder.
     """
     try:
         with open(path) as f:
@@ -158,7 +158,7 @@ class Pool:
                 raise AgentBusy(f"You already have {mine} coding sessions working. Stop one, or wait a few "
                                 "minutes until one goes quiet, then try again.")
             if len(self.procs) >= self.limits["total"]:
-                raise AgentBusy("Frith is running as many coding sessions as it can right now. "
+                raise AgentBusy("Shiel is running as many coding sessions as it can right now. "
                                 "Try again in a few minutes.")
             self.procs[key] = owner
 
@@ -199,7 +199,7 @@ class Rpc:
         self.waiting = {}          # id -> callback(result, error)
         self.err = collections.deque()
         self.err_n = 0
-        self.why = None            # set when Frith stops it: "idle" | "delete" | "shutdown" | "mode"
+        self.why = None            # set when Shiel stops it: "idle" | "delete" | "shutdown" | "mode"
         self.dead = False
         self.proc = None
         self.err_reader = None
@@ -282,7 +282,7 @@ class Rpc:
                 if not line:
                     break
                 if len(line) > MAX_LINE and not line.endswith(b"\n"):
-                    self.err.append(b"\nFrith: the agent sent a message too large to read.\n")
+                    self.err.append(b"\nShiel: the agent sent a message too large to read.\n")
                     self._kill()
                     break
                 try:
@@ -306,7 +306,7 @@ class Rpc:
                     self.on_notify(msg["method"], params)
             except Exception:  # noqa: BLE001  (one odd message must not stop the session)
                 if "id" in msg:
-                    self.respond(msg["id"], error={"code": -32603, "message": "Frith couldn't handle this."})
+                    self.respond(msg["id"], error={"code": -32603, "message": "Shiel couldn't handle this."})
             return
         with self.lock:
             cb = self.waiting.pop(msg.get("id"), None)
@@ -538,7 +538,7 @@ class _Sess:
         self.gen = 0               # bumped when the session is loaded again: older event readers stop
         self.rpc = None
         self.prompting = False
-        self.loading = False       # session/load replays history; Frith has it already
+        self.loading = False       # session/load replays history; Shiel has it already
         self.ended = False         # can't be continued
         self.perms = {}            # rid -> (JSON-RPC id, options)
         self.tools = {}            # toolCallId -> what the agent said about it so far
@@ -579,7 +579,7 @@ class AcpAdapter:
         self.credentials = credentials      # owner -> {"base_url", "api_key", "model"}
         self.pool = pool or Pool()
         # code_sandbox.Box: every launch runs inside it (None: a Box with the defaults and no
-        # knowledge of Frith's folders - tests and callers that don't configure one)
+        # knowledge of Shiel's folders - tests and callers that don't configure one)
         self.sandbox = sandbox or code_sandbox.Box(code_sandbox.settings({}))
         self.sessions = {}
         self.lock = threading.Lock()
@@ -649,7 +649,7 @@ class AcpAdapter:
                 s.cond.notify_all()
 
     def home(self, owner):
-        """The agent's Frith-owned config folder for an account (never the user's own ~/.<agent>)."""
+        """The agent's Shiel-owned config folder for an account (never the user's own ~/.<agent>)."""
         h = hashlib.sha256(str(owner).encode()).hexdigest()[:16]
         d = os.path.join(self.state_dir, "users", h)
         os.makedirs(d, mode=0o700, exist_ok=True)
@@ -662,7 +662,7 @@ class AcpAdapter:
             raise AgentDown(f"{self.label} isn't installed on this computer.")
         creds = self.credentials(owner) if self.credentials else {}
         if not creds.get("api_key"):
-            raise RuntimeError("Frith couldn't get a model key for your account. Ask an admin to check Settings, Coding agents.")
+            raise RuntimeError("Shiel couldn't get a model key for your account. Ask an admin to check Settings, Coding agents.")
         self.sandbox.check()
         key = (self.name, s.sid)
         self.pool.reserve(key, owner)
@@ -707,7 +707,7 @@ class AcpAdapter:
             init = rpc.request("initialize", {"protocolVersion": PROTOCOL_VERSION,
                                               "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
                                                                      "terminal": False},
-                                              "clientInfo": {"name": "frith", "title": "Frith", "version": "1"}}, timeout=60)
+                                              "clientInfo": {"name": "shiel", "title": "Shiel", "version": "1"}}, timeout=60)
             if init.get("protocolVersion") != PROTOCOL_VERSION:
                 raise RuntimeError(f"{self.label} speaks a different version of the agent protocol.")
             self.agent_caps = init.get("agentCapabilities") if isinstance(init.get("agentCapabilities"), dict) else {}
@@ -747,7 +747,7 @@ class AcpAdapter:
             rpc.request("session/set_mode", {"sessionId": s.agent_sid, "modeId": want}, timeout=30)
         except (AgentDown, RuntimeError):
             rpc.stop("mode")
-            raise RuntimeError(f"{self.label} wouldn't agree to ask before acting, so Frith stopped it.")
+            raise RuntimeError(f"{self.label} wouldn't agree to ask before acting, so Shiel stopped it.")
 
     # -- sessions
     def open(self, project, prefs=None, owner=None, cwd=None):
@@ -849,7 +849,7 @@ class AcpAdapter:
             raise RuntimeError("This session has ended. Start a new session to keep going.")
         with s.start_lock:
             if s.prompting:
-                raise RuntimeError("Frith is still working on the last message. Wait for it, or press Stop.")
+                raise RuntimeError("Shiel is still working on the last message. Wait for it, or press Stop.")
             if not (s.rpc and s.rpc.alive):
                 self._restart(s)
             out = []
@@ -1006,13 +1006,13 @@ class AcpAdapter:
 
     def _mode_lost(self, s, rpc):
         self._emit(s, {"type": "notice", "text": f"{self.label} switched itself to a mode that doesn't ask first, "
-                                                 "so Frith stopped it."})
+                                                 "so Shiel stopped it."})
         rpc.stop("mode")
 
     def _request(self, s, rpc, method, jid, p):
         if method != "session/request_permission":
             what = "file or terminal access" if method.startswith(("fs/", "terminal/")) else method
-            rpc.respond(jid, error={"code": -32601, "message": f"Frith doesn't offer {what}; use your own tools."})
+            rpc.respond(jid, error={"code": -32601, "message": f"Shiel doesn't offer {what}; use your own tools."})
             return
         options = p.get("options") if isinstance(p.get("options"), list) else []
         tc = p.get("toolCall") if isinstance(p.get("toolCall"), dict) else {}
@@ -1024,12 +1024,12 @@ class AcpAdapter:
         merged.update({k: v for k, v in tc.items() if v is not None})
         s.last = time.time()
         if not code_policy.pick_option(options, True):
-            # only "always" (or nothing) to allow it with: Frith never gives standing permission
+            # only "always" (or nothing) to allow it with: Shiel never gives standing permission
             no = code_policy.pick_option(options, False)
             rpc.respond(jid, {"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}})
             title = str(merged.get("title") or "do something")[:120]
             self._emit(s, {"type": "notice", "text": f"Denied “{title}”: {self.label} only offered permanent approval, "
-                                                     "and Frith only grants one-time approval."})
+                                                     "and Shiel only grants one-time approval."})
             return
         rid = f"p{jid}"
         s.perms[rid] = (jid, options)

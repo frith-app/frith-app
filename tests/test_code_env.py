@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import code_agents  # noqa: E402
 import code_bridge  # noqa: E402
 import code_env  # noqa: E402
@@ -254,7 +254,7 @@ class Worktrees(Tmp):
         wt = code_env.create_worktree(self.repo, self.wts)
         self.assertTrue(code_env.confined(wt["path"], self.wts))
         self.assertTrue(os.path.isfile(os.path.join(wt["path"], "a.txt")))
-        self.assertRegex(wt["branch"], r"^frith/[0-9a-f]{8}$")
+        self.assertRegex(wt["branch"], r"^shiel/[0-9a-f]{8}$")
         self.assertEqual((wt["base_branch"], len(wt["head"])), ("main", 7))
         self.assertEqual(g(wt["path"], "symbolic-ref", "--short", "HEAD"), wt["branch"])
         self.assertTrue(os.path.basename(wt["path"]).startswith("proj-"))

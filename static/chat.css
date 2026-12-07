@@ -1,5 +1,5 @@
 /* The chat view: thread, every kind of message content, and the composer.
-   Built on frith.css tokens and shared components; nothing here depends on shell rules.
+   Built on shiel.css tokens and shared components; nothing here depends on shell rules.
 
    Layout
    - Desktop (>= 861px): the view itself is ONE tile. The thread scrolls inside it (with a soft fade
@@ -95,10 +95,10 @@
 }
 .empty-mark + .empty-mark { margin-top: 0; }
 /* with the title bar above it, the empty state centres in the space below the bar */
-.empty .frith-def {
+.empty .shiel-def {
   margin: 0 0 var(--s6);
 }
-.empty .frith-def-gloss { margin: 0; font-size: var(--t-sm); line-height: 1.5; letter-spacing: var(--track-body); color: var(--ink-2); }
+.empty .shiel-def-gloss { margin: 0; font-size: var(--t-sm); line-height: 1.5; letter-spacing: var(--track-body); color: var(--ink-2); }
 .empty h1 {
   margin: 0;
   font-size: clamp(var(--t-2xl), 6vw, var(--t-3xl)); font-weight: 600; line-height: 1.04;
@@ -122,7 +122,7 @@
 .msg.assistant + .msg.user { margin-top: var(--s10); }   /* a new turn: more air */
 .msg.user + .msg.assistant { margin-top: var(--s3); }     /* the question's action row already spaces it */
 
-/* icons inside messages and the composer share frith's one voice */
+/* icons inside messages and the composer share shiel's one voice */
 :where(.msg, .composer, .lightbox, .vplayer) :is(button, summary, label, a, span) > svg {
   width: 1.125rem; height: 1.125rem; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
@@ -162,7 +162,7 @@
   animation: door-lit 1.8s ease-in-out infinite alternate;
 }
 .body.pending:empty::after { margin-left: 0; }
-/* a lit thinking row or running step already says Frith is at work: one doorway at a time */
+/* a lit thinking row or running step already says Shiel is at work: one doorway at a time */
 :is(.slot-thinking, .slot-steps):has(.live) ~ .body.pending:empty::after { display: none; }
 .body.pending:has(> :last-child:not(p, ul, ol, h1, h2, h3, h4))::after { display: block; margin: 0; }
 
@@ -664,7 +664,7 @@
 .column > .note.center { margin-top: 30vh; }
 
 /* ======================================================================== waiting for your OK */
-/* a note Frith asked to remember (or forget): under the reply that asked, and in Settings → Memory
+/* a note Shiel asked to remember (or forget): under the reply that asked, and in Settings → Memory
    (learning.js). One raised card; the signal dot says it's waiting on you. */
 .slot-learn { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s4); }
 .slot-learn:empty { display: none; }
@@ -907,7 +907,7 @@
   .chat-title-busy .live-text { display: none; }
   .empty { padding-bottom: 10vh; }
   .empty-mark { width: 7.5rem; height: 7.5rem; margin: 0 0 calc(var(--s5) - 7.5rem * 27 / 216) calc(7.5rem * -42 / 216); }
-  .empty .frith-def { margin-bottom: var(--s5); }
+  .empty .shiel-def { margin-bottom: var(--s5); }
   .empty > p { font-size: var(--t-base); }
 
   :is(#view-chat, #view-code) > .composer {

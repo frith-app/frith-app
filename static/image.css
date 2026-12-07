@@ -4,7 +4,7 @@
    side-panel provider); image.js moves those nodes there and back. The section switch (.img-bar) is the first
    row of the centre column, under the strip, lined up with the mode switch above it. On a phone (and when a
    slot is missing) they stay in the view: stage, queue, controls stacked.
-   Gallery = pictures straight on the ground, LoRAs = one tile, the lightbox = black with an info tile. Built on frith.css
+   Gallery = pictures straight on the ground, LoRAs = one tile, the lightbox = black with an info tile. Built on shiel.css
    tokens and its shared components (.btn, .chip, .tag, .input, .switch, .icon-btn, .door, .live-text);
    nothing here redefines them. Chat's image steps (.img-step, .qstep, .tag-step) are at the end. */
 
@@ -302,7 +302,7 @@
 .stage-offline-title { margin: 0; font: 600 var(--t-lg)/1.25 var(--font-display); letter-spacing: var(--track-lg); color: var(--on-stage); text-wrap: balance; }
 .stage-offline-text { margin: 0 0 var(--s3); color: var(--on-stage-muted); font-size: var(--t-sm); line-height: 1.5; text-wrap: balance; }
 
-/* progress: a thin dawn line along the bottom of the frame, only while Frith is drawing */
+/* progress: a thin dawn line along the bottom of the frame, only while Shiel is drawing */
 .stage-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
 .stage-frame.live .stage-bar { background: var(--stage-line); }
 .stage-bar span {

@@ -1,12 +1,12 @@
-"""`frith uninstall`: work out what Frith put on this computer, and remove it.
+"""`shiel uninstall`: work out what Shiel put on this computer, and remove it.
 
 plan() only looks; remove() acts on what plan() returned. Every path is checked before it is listed
 and again before it is deleted: it must lie inside the home folder (or %LOCALAPPDATA% on Windows), it
-must not be the home folder or one of the shared folders Frith installs into (~/.config, ~/.local/bin,
+must not be the home folder or one of the shared folders Shiel installs into (~/.config, ~/.local/bin,
 ~/Library/LaunchAgents, ...), and a symlink is removed as a link, never followed.
 
-Qwen Code and ComfyUI are removed only when Frith installed them: setup_apply writes a
-`.installed-by-frith` marker into the folders it creates for them.
+Qwen Code and ComfyUI are removed only when Shiel installed them: setup_apply writes a
+`.installed-by-shiel` marker into the folders it creates for them.
 
 Standard library only.
 """
@@ -16,30 +16,30 @@ import shutil
 import subprocess
 import sys
 
-MARKER = ".installed-by-frith"   # setup_apply.INSTALL_MARKER
-SEARXNG_CONTAINER = "frith-searxng"
+MARKER = ".installed-by-shiel"   # setup_apply.INSTALL_MARKER
+SEARXNG_CONTAINER = "shiel-searxng"
 
 
 def write_marker(*dirs):
-    """Record that Frith installed what is in these folders (as setup_apply does)."""
+    """Record that Shiel installed what is in these folders (as setup_apply does)."""
     for d in dirs:
         with open(os.path.join(d, MARKER), "w", encoding="utf-8") as f:
-            f.write("Installed by Frith's setup wizard; `frith uninstall` removes this folder.\n")
+            f.write("Installed by Shiel's setup wizard; `shiel uninstall` removes this folder.\n")
 
 
 def _norm(p):
     return os.path.normcase(os.path.normpath(os.path.abspath(p)))
 
 
-def frith_root(paths):
-    """%LOCALAPPDATA%\\Frith on Windows (holds app, bin\\frith.cmd and logs)."""
+def shiel_root(paths):
+    """%LOCALAPPDATA%\\Shiel on Windows (holds app, bin\\shiel.cmd and logs)."""
     return os.path.dirname(paths["logs_dir"])
 
 
 def allowed_roots(paths, platform):
     roots = [paths["home"]]
     if platform == "win32":
-        roots.append(os.path.dirname(frith_root(paths)))   # %LOCALAPPDATA%
+        roots.append(os.path.dirname(shiel_root(paths)))   # %LOCALAPPDATA%
     return [_norm(r) for r in roots]
 
 
@@ -56,7 +56,7 @@ def protected(paths, platform):
             paths["local_bin"], paths["launch_agents"], paths["systemd_user"],
             os.path.dirname(paths["systemd_user"])]
     if platform == "win32":
-        keep += [os.path.dirname(frith_root(paths)), os.path.join(frith_root(paths), "bin")]
+        keep += [os.path.dirname(shiel_root(paths)), os.path.join(shiel_root(paths), "bin")]
     out = {_norm(k) for k in keep if k}
     for k in list(out):   # drive roots on Windows ("C:\\")
         out.add(os.path.splitdrive(k)[0] + os.sep)
@@ -120,10 +120,10 @@ def _docker_has_container(run):
 
 
 def plan(paths, platform=None, keep_config=False, run=subprocess.run, docker=True):
-    """What `frith uninstall` would remove: (items, refused, kept).
+    """What `shiel uninstall` would remove: (items, refused, kept).
 
     items:   [{"kind", "path"/"name", "what", "size"}] in removal order
-    refused: [(path, reason)] paths that looked like Frith's but failed check_path
+    refused: [(path, reason)] paths that looked like Shiel's but failed check_path
     kept:    [(path, why)] things left in place on purpose
     """
     platform = platform or sys.platform
@@ -134,7 +134,7 @@ def plan(paths, platform=None, keep_config=False, run=subprocess.run, docker=Tru
             return
         if need_marker and not (os.path.isdir(path) and not os.path.islink(path)
                                 and os.path.isfile(os.path.join(path, MARKER))):
-            kept.append((path, "not installed by Frith"))
+            kept.append((path, "not installed by Shiel"))
             return
         why = check_path(path, paths, platform)
         if why:
@@ -144,19 +144,19 @@ def plan(paths, platform=None, keep_config=False, run=subprocess.run, docker=Tru
 
     # 1. services
     if platform == "darwin":
-        for plist in sorted(glob.glob(os.path.join(paths["launch_agents"], "local.frith.*.plist"))):
+        for plist in sorted(glob.glob(os.path.join(paths["launch_agents"], "local.shiel.*.plist"))):
             label = os.path.basename(plist)[:-len(".plist")]
             add_path("launchd", plist, f"launchd agent {label}", label=label)
     elif platform == "win32":
         try:
-            has_task = run(["schtasks", "/Query", "/TN", "Frith"], capture_output=True, text=True,
+            has_task = run(["schtasks", "/Query", "/TN", "Shiel"], capture_output=True, text=True,
                            check=False, timeout=15).returncode == 0
         except (OSError, subprocess.SubprocessError):
             has_task = False
         if has_task:
-            items.append({"kind": "schtask", "name": "Frith", "what": 'Scheduled task "Frith" (starts Frith at sign-in)', "size": 0})
+            items.append({"kind": "schtask", "name": "Shiel", "what": 'Scheduled task "Shiel" (starts Shiel at sign-in)', "size": 0})
     else:
-        for unit in sorted(glob.glob(os.path.join(paths["systemd_user"], "frith-*"))):
+        for unit in sorted(glob.glob(os.path.join(paths["systemd_user"], "shiel-*"))):
             add_path("systemd", unit, f"systemd user unit {os.path.basename(unit)}", unit=os.path.basename(unit))
 
     # 2. the SearXNG container the wizard started
@@ -166,21 +166,21 @@ def plan(paths, platform=None, keep_config=False, run=subprocess.run, docker=Tru
             items.append({"kind": "docker", "name": SEARXNG_CONTAINER, "docker": d,
                           "what": f"Docker container {SEARXNG_CONTAINER} (web search)", "size": 0})
 
-    # 3. the `frith` command, logs
+    # 3. the `shiel` command, logs
     if platform == "win32":
-        add_path("file", os.path.join(frith_root(paths), "bin", "frith.cmd"), "The frith command")
+        add_path("file", os.path.join(shiel_root(paths), "bin", "shiel.cmd"), "The shiel command")
     else:
-        add_path("file", os.path.join(paths["local_bin"], "frith"), "The frith command")
+        add_path("file", os.path.join(paths["local_bin"], "shiel"), "The shiel command")
     logs = paths["logs_dir"]
     if platform not in ("darwin", "win32") and os.path.basename(logs) == "logs" \
-            and os.path.basename(os.path.dirname(logs)) == "frith":
-        logs = os.path.dirname(logs)   # ~/.local/state/frith
+            and os.path.basename(os.path.dirname(logs)) == "shiel":
+        logs = os.path.dirname(logs)   # ~/.local/state/shiel
     add_path("dir", logs, "Logs")
 
-    # 4. Qwen Code and ComfyUI, when Frith installed them
-    add_path("dir", paths.get("qwen_prefix"), "Qwen Code (installed by Frith)", need_marker=True)
-    add_path("dir", paths.get("qwen_home"), "Qwen Code settings (created by Frith)", need_marker=True)
-    add_path("dir", paths.get("comfy_dir"), "ComfyUI (installed by Frith)", need_marker=True)
+    # 4. Qwen Code and ComfyUI, when Shiel installed them
+    add_path("dir", paths.get("qwen_prefix"), "Qwen Code (installed by Shiel)", need_marker=True)
+    add_path("dir", paths.get("qwen_home"), "Qwen Code settings (created by Shiel)", need_marker=True)
+    add_path("dir", paths.get("comfy_dir"), "ComfyUI (installed by Shiel)", need_marker=True)
     shared = paths.get("comfy_shared")
     if shared and os.path.isdir(shared):
         kept.append((shared, f"shared image models ({human(tree_size(shared))}); delete it yourself if nothing else uses it"))
@@ -195,22 +195,22 @@ def plan(paths, platform=None, keep_config=False, run=subprocess.run, docker=Tru
     # 6. the app itself (last: this command runs from it)
     app = paths["app_dir"]
     if os.path.isdir(app) and not (os.path.isfile(os.path.join(app, "server.py"))
-                                   or os.path.isfile(os.path.join(app, "frithctl.py"))):
-        refused.append((app, "doesn't look like a Frith folder"))
+                                   or os.path.isfile(os.path.join(app, "shielctl.py"))):
+        refused.append((app, "doesn't look like a Shiel folder"))
     else:
         note = " (a git checkout: local changes go too)" if os.path.isdir(os.path.join(app, ".git")) else ""
-        add_path("dir", app, "Frith app, its Python environment and downloaded models" + note, app=True)
+        add_path("dir", app, "Shiel app, its Python environment and downloaded models" + note, app=True)
         parent, name = os.path.dirname(app.rstrip(os.sep)), os.path.basename(app.rstrip(os.sep))
         for suffix in (".bootstrap.status", ".bootstrap.log", ".bootstrap.lock"):
             add_path("file", os.path.join(parent, f".{name}{suffix}"), "Installer status file")
     if platform == "win32":
-        kept.append((os.path.join(frith_root(paths), "bin"), "uv and the PATH entry the installer added"))
+        kept.append((os.path.join(shiel_root(paths), "bin"), "uv and the PATH entry the installer added"))
     return items, refused, kept
 
 
 def describe(items, refused, kept, out=print):
     total = 0
-    out("Frith uninstall will remove:")
+    out("Shiel uninstall will remove:")
     for it in items:
         size = it.get("size") or 0
         total += size
@@ -238,7 +238,7 @@ def _rm(path, paths, platform):
 
 
 def _defer_windows_delete(paths_to_delete, popen=subprocess.Popen):
-    """cmd.exe can't delete the folder Python and frith.cmd are running from; do it once we've exited."""
+    """cmd.exe can't delete the folder Python and shiel.cmd are running from; do it once we've exited."""
     parts = ["ping -n 4 127.0.0.1 >nul"]
     for p in paths_to_delete:
         parts.append(f'rmdir /s /q "{p}"' if os.path.isdir(p) else f'del /f /q "{p}"')
@@ -271,7 +271,7 @@ def remove(items, paths, platform=None, run=subprocess.run, out=print, popen=sub
                     continue
             elif kind == "docker":
                 run([it["docker"], "rm", "-f", it["name"]], capture_output=True, check=False)
-            elif platform == "win32" and (it.get("app") or it["path"].lower().endswith("frith.cmd")):
+            elif platform == "win32" and (it.get("app") or it["path"].lower().endswith("shiel.cmd")):
                 deferred.append(it["path"])
                 continue
             else:

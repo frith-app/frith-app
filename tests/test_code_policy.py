@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import code_agents  # noqa: E402
 import code_policy as cp  # noqa: E402
 import store  # noqa: E402
@@ -218,7 +218,7 @@ class Modes(unittest.TestCase):
                   "npm publish", "ssh host", "git push", "qwen mcp add x -- npx -y y", "rm -rf ${HOME}/x",
                   "echo $(cat /etc/passwd)", "bash -c 'ls /'", "bad 'quote", "echo x>/etc/x", "cat</etc/passwd",
                   "python3 -c 'import os'", "node -e 'x'", "perl -pe s/a/b/ f", "make --prefix=/usr/local",
-                  "systemctl --user stop frith-app", "systemd-run true", "loginctl enable-linger me",
+                  "systemctl --user stop shiel-app", "systemd-run true", "loginctl enable-linger me",
                   "xdg-open http://x", "gio open f", "gsettings set a b c", "dconf write /a/b 1",
                   "setsid sleep 1", "pkexec ls", "nmcli dev status", "at now", "busctl list"):
             self.assertFalse(cp.decide(cmd(c), self.P, "auto"), c)

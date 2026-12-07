@@ -481,11 +481,11 @@ def _read_skills(bundle, home, profile):
         bundle["skills"].append(k)
     if skipped_builtin:
         bundle["skipped"].append({"kind": "skill", "name": _n(skipped_builtin, "built-in Hermes skill"),
-                                  "reason": "They come with Hermes itself; Frith has its own.", "count": skipped_builtin})
+                                  "reason": "They come with Hermes itself; Shiel has its own.", "count": skipped_builtin})
     if code_files:
         bundle["skipped"].append({"kind": "skill", "name": _n(len(code_files), "script or code file") + " in skills "
                                   f"({', '.join(code_files[:3])}{'…' if len(code_files) > 3 else ''})",
-                                  "reason": "Frith never imports executable code from another app. The skills' instructions "
+                                  "reason": "Shiel never imports executable code from another app. The skills' instructions "
                                             "were imported; scripts they call won't run.", "count": len(code_files)})
 
 
@@ -664,7 +664,7 @@ def _read_config(bundle, home, profile):
     qc = yaml_section(text, "quick_commands")
     if isinstance(qc, dict) and qc:
         bundle["skipped"].append({"kind": "command", "name": _n(len(qc), "quick command") + f" ({', '.join(list(qc)[:3])})",
-                                  "reason": "Quick commands run shell snippets on the computer. Frith never imports "
+                                  "reason": "Quick commands run shell snippets on the computer. Shiel never imports "
                                             "executable code from another app.", "count": len(qc)})
 
 
@@ -682,18 +682,18 @@ def _read_other(bundle, home, profile):
         for j in jobs[:100]:
             bundle["skipped"].append({"kind": "scheduled", "name": clip(j.get("name") or j.get("prompt") or j.get("id")
                                                                        or "A scheduled job", 120) + where,
-                                      "reason": "Scheduled jobs aren't imported: Frith doesn't run tasks on a "
+                                      "reason": "Scheduled jobs aren't imported: Shiel doesn't run tasks on a "
                                                 "schedule. Its prompt is still in the chats it ran in."})
     pd = os.path.join(home, "plugins")
     plugs = sorted(x for x in os.listdir(pd) if not x.startswith(".")) if os.path.isdir(pd) else []
     if plugs:
         bundle["skipped"].append({"kind": "plugin", "name": _n(len(plugs), "plugin") + f" ({', '.join(plugs[:3])}){where}",
-                                  "reason": "Plugins are executable code. Frith never imports code from another app; look "
+                                  "reason": "Plugins are executable code. Shiel never imports code from another app; look "
                                             "for a matching app in Connectors.", "count": len(plugs)})
     soul = os.path.join(home, "SOUL.md")
     if os.path.isfile(soul) and os.path.getsize(soul) > 0:
         bundle["skipped"].append({"kind": "profile", "name": f"Personality (SOUL.md){where}",
-                                  "reason": "Frith doesn't take instructions from imported files. Copy what you want "
+                                  "reason": "Shiel doesn't take instructions from imported files. Copy what you want "
                                             "into the profile's instructions in Settings yourself."})
 
 

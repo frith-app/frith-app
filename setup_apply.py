@@ -1,9 +1,9 @@
-"""Resumable, checksum-verified installer engine for Frith's setup wizard.
+"""Resumable, checksum-verified installer engine for Shiel's setup wizard.
 
 Runs the action plan produced by `setup_plan.build_plan()`:
   - Downloads prebuilt llama.cpp binaries and Hugging Face GGUF models with HTTP Range resume
     and SHA-256 verification before atomic rename.
-  - Writes ~/.config/frith/webui.json, api-key, stack.json, llama-server.env, imagegen.json,
+  - Writes ~/.config/shiel/webui.json, api-key, stack.json, llama-server.env, imagegen.json,
     api-proxy.json, and optional Qwen Code / SearXNG / Tailscale configs.
   - Installs and starts OS user services (launchd on macOS, systemd --user on Linux,
     Task Scheduler + launchers on Windows) — never runs sudo.
@@ -35,7 +35,7 @@ import hostos
 import setup_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-USER_AGENT = "Frith-Setup/1.0"
+USER_AGENT = "Shiel-Setup/1.0"
 
 
 def default_paths(app_dir=None, config_dir=None, home=None):
@@ -44,11 +44,11 @@ def default_paths(app_dir=None, config_dir=None, home=None):
     app = os.path.abspath(app_dir or HERE)
     cfg = os.path.abspath(config_dir or hostos.config_dir())
     if sys.platform == "darwin":
-        logs = os.path.join(h, "Library", "Logs", "frith")
+        logs = os.path.join(h, "Library", "Logs", "shiel")
     elif sys.platform == "win32":
-        logs = os.path.join(os.environ.get("LOCALAPPDATA", os.path.join(h, "AppData", "Local")), "Frith", "logs")
+        logs = os.path.join(os.environ.get("LOCALAPPDATA", os.path.join(h, "AppData", "Local")), "Shiel", "logs")
     else:
-        logs = os.path.join(h, ".local", "state", "frith", "logs")
+        logs = os.path.join(h, ".local", "state", "shiel", "logs")
     return {
         "home": h,
         "app_dir": app,
@@ -89,16 +89,16 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-# Written into folders the wizard installs (Qwen Code, ComfyUI); `frith uninstall` (uninstaller.py, same
-# name) removes such a folder only when it holds this file. Kept here: Frith Desktop bundles this module alone.
-INSTALL_MARKER = ".installed-by-frith"
+# Written into folders the wizard installs (Qwen Code, ComfyUI); `shiel uninstall` (uninstaller.py, same
+# name) removes such a folder only when it holds this file. Kept here: Shiel Desktop bundles this module alone.
+INSTALL_MARKER = ".installed-by-shiel"
 
 
-def _mark_installed_by_frith(*dirs):
+def _mark_installed_by_shiel(*dirs):
     for d in dirs:
         try:
             with open(os.path.join(d, INSTALL_MARKER), "w", encoding="utf-8") as f:
-                f.write("Installed by Frith's setup wizard; `frith uninstall` removes this folder.\n")
+                f.write("Installed by Shiel's setup wizard; `shiel uninstall` removes this folder.\n")
         except OSError:
             pass
 
@@ -126,9 +126,9 @@ def normalize_searx_url(url):
     return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc, path, "", ""))
 
 
-def merge_qwen_settings(path, model_id, base_url, env_key="FRITH_MODEL_KEY"):
-    """Points Qwen Code's settings.json at Frith's model: an OpenAI-style provider entry (key read from the
-    env_key variable, which deploy/frith-code.sh exports), selected as the model, with the openai auth
+def merge_qwen_settings(path, model_id, base_url, env_key="SHIEL_MODEL_KEY"):
+    """Points Qwen Code's settings.json at Shiel's model: an OpenAI-style provider entry (key read from the
+    env_key variable, which deploy/shiel-code.sh exports), selected as the model, with the openai auth
     type. Merges into an existing file: other keys and providers stay; an entry with the same id is
     updated in place. A file that doesn't parse is left for the user to fix (RuntimeError)."""
     doc = {}
@@ -141,7 +141,7 @@ def merge_qwen_settings(path, model_id, base_url, env_key="FRITH_MODEL_KEY"):
         if not isinstance(doc, dict):
             raise RuntimeError(f"{path} isn't a JSON object; fix or remove it, then retry")
     base = str(base_url or "").rstrip("/")
-    entry = {"id": model_id, "name": "Frith", "baseUrl": base if base.endswith("/v1") else base + "/v1",
+    entry = {"id": model_id, "name": "Shiel", "baseUrl": base if base.endswith("/v1") else base + "/v1",
              "envKey": env_key}
     sec = doc["security"] if isinstance(doc.get("security"), dict) else {}
     auth = sec["auth"] if isinstance(sec.get("auth"), dict) else {}
@@ -659,9 +659,9 @@ def _python_bin(app_dir):
     return sys.executable
 
 
-# ------------------------------------------------------------------ Frith runtime (bootstrap) handoff
+# ------------------------------------------------------------------ Shiel runtime (bootstrap) handoff
 #
-# The wizard can open before Frith's own venv exists (Frith Desktop runs setup_server.py on any
+# The wizard can open before Shiel's own venv exists (Shiel Desktop runs setup_server.py on any
 # Python 3.11+ while `install.sh --bootstrap-only` / `install.ps1 -BootstrapOnly` runs in the
 # background). install.sh/install.ps1 own a portable mkdir lock next to the app dir; we only ever
 # observe it, and run the bootstrap script ourselves (which takes the same lock) when needed.
@@ -735,7 +735,7 @@ def read_bootstrap_status(app_dir):
 
 
 def runtime_ready(app_dir):
-    """The full Frith runtime (repo + private venv) is installed and no bootstrap is mid-flight."""
+    """The full Shiel runtime (repo + private venv) is installed and no bootstrap is mid-flight."""
     if not os.path.isfile(os.path.join(app_dir, "server.py")):
         return False
     if not any(os.path.isfile(os.path.join(app_dir, r)) for r in ("venv/bin/python", "venv/Scripts/python.exe")):
@@ -748,9 +748,9 @@ def runtime_ready(app_dir):
 
 
 def find_bootstrap_script(app_dir, extra_dirs=()):
-    """Locate install.sh (POSIX) / install.ps1 (Windows): $FRITH_BOOTSTRAP_SCRIPT, bundle, app dir."""
+    """Locate install.sh (POSIX) / install.ps1 (Windows): $SHIEL_BOOTSTRAP_SCRIPT, bundle, app dir."""
     name = "install.ps1" if sys.platform == "win32" else "install.sh"
-    env = os.environ.get("FRITH_BOOTSTRAP_SCRIPT", "").strip()
+    env = os.environ.get("SHIEL_BOOTSTRAP_SCRIPT", "").strip()
     if env and os.path.isfile(env):
         return env
     for d in (*extra_dirs, HERE, os.path.dirname(HERE), app_dir):
@@ -771,16 +771,16 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s=3 * 3600):
-    """Ensure Frith's repo + venv exist at `app_dir` before steps that need them.
+    """Ensure Shiel's repo + venv exist at `app_dir` before steps that need them.
 
-    1. If another process (Frith Desktop) holds the bootstrap lock, wait for it, relaying its
+    1. If another process (Shiel Desktop) holds the bootstrap lock, wait for it, relaying its
        "==>" progress lines from the shared log file.
     2. If the runtime is then ready, return. Otherwise (never ran, failed, or crashed) run the
        bootstrap script ourselves and raise with its last output lines if it fails.
     """
     _, _, log_file = bootstrap_lock_paths(app_dir)
     if bootstrap_in_progress(app_dir):
-        log("Waiting for Frith Desktop to finish preparing the Frith runtime…")
+        log("Waiting for Shiel Desktop to finish preparing the Shiel runtime…")
         deadline = time.time() + wait_timeout_s
         pos = 0
         while bootstrap_in_progress(app_dir):
@@ -796,16 +796,16 @@ def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s
             except OSError:
                 pass
             if time.time() > deadline:
-                raise RuntimeError("Timed out waiting for the Frith runtime to finish installing.")
+                raise RuntimeError("Timed out waiting for the Shiel runtime to finish installing.")
             time.sleep(poll_s)
     if runtime_ready(app_dir):
-        log("  Frith runtime is ready.")
+        log("  Shiel runtime is ready.")
         return
     prev = read_bootstrap_status(app_dir)
     if prev.startswith("fail"):
         log(f"  Earlier runtime preparation failed ({prev}); trying again.")
     if not script:
-        raise RuntimeError("Frith's bootstrap script (install.sh / install.ps1) was not found next to the wizard.")
+        raise RuntimeError("Shiel's bootstrap script (install.sh / install.ps1) was not found next to the wizard.")
     cmd = bootstrap_command(script, app_dir)
     log(f"  Running {os.path.basename(script)} (bootstrap only) for {app_dir}")
     popen = popen or subprocess.Popen
@@ -821,7 +821,7 @@ def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s
     rc = proc.wait()
     if rc != 0 or not runtime_ready(app_dir):
         last = next((t for t in reversed(tail) if t), "")
-        raise RuntimeError(f"Preparing the Frith runtime failed (exit {rc})" + (f": {last}" if last else "."))
+        raise RuntimeError(f"Preparing the Shiel runtime failed (exit {rc})" + (f": {last}" if last else "."))
 
 
 # ------------------------------------------------------------------ Install runner
@@ -831,8 +831,8 @@ class InstallJob:
 
     def __init__(self, plan, probe, catalog, paths=None, run_cmd=None, fetch_json=None, downloader=None,
                  runtime=None):
-        """`runtime`: when the Frith repo/venv may not exist yet, a dict {"script": path-or-None,
-        optional "prepare": callable(app_dir, script, log)} — prepends a "Prepare Frith runtime" step
+        """`runtime`: when the Shiel repo/venv may not exist yet, a dict {"script": path-or-None,
+        optional "prepare": callable(app_dir, script, log)} — prepends a "Prepare Shiel runtime" step
         that waits for (or runs) the bootstrap before any step that needs the venv."""
         self.runtime = runtime
         self.plan = plan
@@ -861,8 +861,8 @@ class InstallJob:
         ]
         if runtime is not None:
             self.items.insert(0, {
-                "id": "runtime", "kind": "runtime", "what": "Prepare Frith runtime",
-                "detail": "Frith's private Python environment (no admin needed)", "gb": 0.0,
+                "id": "runtime", "kind": "runtime", "what": "Prepare Shiel runtime",
+                "detail": "Shiel's private Python environment (no admin needed)", "gb": 0.0,
                 "params": {}, "state": "wait", "p": 0.0, "err": "", "tries": 0,
             })
         self.log = []
@@ -922,7 +922,7 @@ class InstallJob:
             if self._running:
                 return False
             self._running = True
-        self._thread = threading.Thread(target=self._run_from, args=(from_index,), daemon=True, name="frith-install")
+        self._thread = threading.Thread(target=self._run_from, args=(from_index,), daemon=True, name="shiel-install")
         self._thread.start()
         return True
 
@@ -933,7 +933,7 @@ class InstallJob:
             self.items[index]["state"] = "wait"
             self.items[index]["err"] = ""
             self._running = True
-        self._thread = threading.Thread(target=self._run_from, args=(index,), daemon=True, name="frith-retry")
+        self._thread = threading.Thread(target=self._run_from, args=(index,), daemon=True, name="shiel-retry")
         self._thread.start()
         return True
 
@@ -1148,7 +1148,7 @@ class InstallJob:
         shared = os.path.join(self.paths["comfy_shared"], "models")
         for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
             os.makedirs(os.path.join(shared, sub), exist_ok=True)
-        cloned = not os.path.isdir(cdir)   # a ComfyUI the user already had is never marked as Frith's
+        cloned = not os.path.isdir(cdir)   # a ComfyUI the user already had is never marked as Shiel's
         if cloned:
             git = shutil.which("git")
             if not git:
@@ -1177,7 +1177,7 @@ class InstallJob:
             raise RuntimeError(r.stderr.strip()[-300:] or "ComfyUI requirements install failed")
         self._write_comfy_extra_paths(cdir, shared)
         if cloned:
-            _mark_installed_by_frith(cdir)   # `frith uninstall` removes ComfyUI only when Frith cloned it
+            _mark_installed_by_shiel(cdir)   # `shiel uninstall` removes ComfyUI only when Shiel cloned it
 
     def _do_comfy_link(self, idx, p):
         cdir = os.path.expanduser(p["dir"])
@@ -1191,14 +1191,14 @@ class InstallJob:
         if os.path.exists(yaml_path):
             with open(yaml_path, encoding="utf-8", errors="replace") as f:
                 text = f.read()
-            if re.search(r"(?m)^frith:", text):
+            if re.search(r"(?m)^shiel:", text):
                 return
-            # keep the user's own entries and add Frith's shared folder, where setup downloads the models
+            # keep the user's own entries and add Shiel's shared folder, where setup downloads the models
             mode, lead = "a", ("\n" if text and not text.endswith("\n") else "")
         with open(yaml_path, mode, encoding="utf-8") as f:
             f.write(
                 lead +
-                f"frith:\n"
+                f"shiel:\n"
                 f"  base_path: {shared_models}\n"
                 f"  checkpoints: checkpoints\n"
                 f"  vae: vae\n"
@@ -1310,7 +1310,7 @@ class InstallJob:
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "npm install failed").strip()[-300:])
         qhome = self.paths["qwen_home"]
-        fresh_home = not os.path.isdir(qhome)   # an existing Qwen Code setup stays on `frith uninstall`
+        fresh_home = not os.path.isdir(qhome)   # an existing Qwen Code setup stays on `shiel uninstall`
         os.makedirs(qhome, exist_ok=True)
         tok = os.path.join(qhome, "server-token")
         if not os.path.isfile(tok):
@@ -1334,7 +1334,7 @@ class InstallJob:
             pass
         except (OSError, ValueError) as e:
             self._log(f"  subagent roles not written: {e}")
-        _mark_installed_by_frith(prefix, *([qhome] if fresh_home else []))
+        _mark_installed_by_shiel(prefix, *([qhome] if fresh_home else []))
 
     def _do_searxng_docker(self, idx, p):
         docker = shutil.which("docker")
@@ -1352,9 +1352,9 @@ class InstallJob:
                 "    - html\n"
                 "    - json\n"
             )
-        self.run_cmd([docker, "rm", "-f", "frith-searxng"], capture_output=True, check=False)
+        self.run_cmd([docker, "rm", "-f", "shiel-searxng"], capture_output=True, check=False)
         r = self.run_cmd([
-            docker, "run", "-d", "--name", "frith-searxng", "--restart", "unless-stopped",
+            docker, "run", "-d", "--name", "shiel-searxng", "--restart", "unless-stopped",
             "-p", f"127.0.0.1:{p.get('port', 8888)}:8080",
             "-v", f"{sdir}:/etc/searxng:rw",
             "searxng/searxng:latest",
@@ -1506,18 +1506,18 @@ class InstallJob:
 
         services = []
         if stack.get("backend") == "managed" and stack.get("model_path"):
-            services.append(("server", "local.frith.server", "frith-server", "llama-server (Frith's model)",
+            services.append(("server", "local.shiel.server", "shiel-server", "llama-server (Shiel's model)",
                              llama_server_args(stack, self.paths), os.path.join(self.paths["logs_dir"], "llama-server.log")))
-        services.append(("app", "local.frith.app", "frith-app", "Frith web workspace",
+        services.append(("app", "local.shiel.app", "shiel-app", "Shiel web workspace",
                          [py, "-I", os.path.join(app_dir, "server.py")], os.path.join(self.paths["logs_dir"], "webui.log")))
         if stack.get("api"):
-            services.append(("apiproxy", "local.frith.apiproxy", "frith-apiproxy", "Frith model API proxy",
+            services.append(("apiproxy", "local.shiel.apiproxy", "shiel-apiproxy", "Shiel model API proxy",
                              [py, "-I", os.path.join(app_dir, "api_proxy.py")], os.path.join(self.paths["logs_dir"], "apiproxy.log")))
         if stack.get("code") and os_kind != "windows":
-            services.append(("code", "local.frith.code", "frith-code", "Qwen Code daemon for Frith",
-                             [os.path.join(app_dir, "deploy", "frith-code.sh")], os.path.join(self.paths["logs_dir"], "code.log")))
+            services.append(("code", "local.shiel.code", "shiel-code", "Qwen Code daemon for Shiel",
+                             [os.path.join(app_dir, "deploy", "shiel-code.sh")], os.path.join(self.paths["logs_dir"], "code.log")))
 
-        env = {"FRITH_CONFIG_DIR": self.paths["config_dir"]}
+        env = {"SHIEL_CONFIG_DIR": self.paths["config_dir"]}
         if autostart and os_kind == "mac" and shutil.which("launchctl"):
             os.makedirs(self.paths["launch_agents"], exist_ok=True)
             uid = os.getuid()
@@ -1545,7 +1545,7 @@ class InstallJob:
             if shutil.which("loginctl"):
                 r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False)
                 if getattr(r, "returncode", 0) != 0:
-                    self._log("  couldn't turn on lingering; Frith stops when you log out. "
+                    self._log("  couldn't turn on lingering; Shiel stops when you log out. "
                               "Run: sudo loginctl enable-linger $USER")
             return
 
@@ -1563,9 +1563,9 @@ class InstallJob:
         _write_json(pid_file, pids)
 
         if autostart and os_kind == "windows":
-            frith_cmd = os.path.join(os.path.dirname(self.paths["logs_dir"]), "bin", "frith.cmd")
-            if os.path.isfile(frith_cmd):
-                self.run_cmd(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", "Frith", "/TR", f'"{frith_cmd}" start'],
+            shiel_cmd = os.path.join(os.path.dirname(self.paths["logs_dir"]), "bin", "shiel.cmd")
+            if os.path.isfile(shiel_cmd):
+                self.run_cmd(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", "Shiel", "/TR", f'"{shiel_cmd}" start'],
                              capture_output=True, check=False)
 
     def _do_health_check(self, idx, p):
@@ -1581,4 +1581,4 @@ class InstallJob:
             except Exception as e:
                 last_err = str(e)
             time.sleep(1.0)
-        raise RuntimeError(f"Frith did not answer at {webui_url} within 45 s ({last_err}). Check the logs and retry.")
+        raise RuntimeError(f"Shiel did not answer at {webui_url} within 45 s ({last_err}). Check the logs and retry.")

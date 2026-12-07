@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frith Desktop runtime/size regression check.
+"""Shiel Desktop runtime/size regression check.
 
 Collects:
   * Rust release benchmarks (desktop/src-tauri/tests/runtime_bench.rs): gateway boot,
@@ -7,7 +7,7 @@ Collects:
   * hwprobe.probe_machine() latency (cold = first call in a fresh process, warm = median)
   * setup_server.py time-to-ready and idle RSS
   * release binary / .app / .dmg / .deb sizes when they exist
-  * optional (--with-app): idle RSS of the frith-desktop binary itself (needs a display)
+  * optional (--with-app): idle RSS of the shiel-desktop binary itself (needs a display)
 
 and compares them with ceilings in scripts/bench_baseline.json (per platform, falling back
 to "default"). Exits 1 if any metric is over its ceiling.
@@ -135,7 +135,7 @@ def setup_server_bench(results, runs=3):
     ready, rss = [], []
     for _ in range(runs):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, FRITH_APP_DIR=ROOT, HOME=os.environ.get("HOME", tmp))
+            env = dict(os.environ, SHIEL_APP_DIR=ROOT, HOME=os.environ.get("HOME", tmp))
             t0 = time.perf_counter()
             p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "setup_server.py"),
                                   "--listen", "127.0.0.1", "--port", "0", "--json-ready"],
@@ -175,11 +175,11 @@ def file_size(path):
 
 def size_bench(results):
     rel = os.path.join(TAURI, "target", "release")
-    exe = "frith-desktop.exe" if plat() == "windows" else "frith-desktop"
+    exe = "shiel-desktop.exe" if plat() == "windows" else "shiel-desktop"
     bundle = os.path.join(rel, "bundle")
     # Measure the binary that ships. `cargo test --release` (run above) relinks
-    # target/release/frith-desktop without stripping, so prefer the bundled copy.
-    shipped = [os.path.join(bundle, "macos", "Frith.app", "Contents", "MacOS", exe)]
+    # target/release/shiel-desktop without stripping, so prefer the bundled copy.
+    shipped = [os.path.join(bundle, "macos", "Shiel.app", "Contents", "MacOS", exe)]
     deb_root = os.path.join(bundle, "deb")
     if os.path.isdir(deb_root):
         for name in sorted(os.listdir(deb_root)):
@@ -204,17 +204,17 @@ def size_bench(results):
 
 def app_rss_bench(results, settle=5.0):
     rel = os.path.join(TAURI, "target", "release")
-    exe = os.path.join(rel, "frith-desktop.exe" if plat() == "windows" else "frith-desktop")
+    exe = os.path.join(rel, "shiel-desktop.exe" if plat() == "windows" else "shiel-desktop")
     if not os.path.isfile(exe):
         print("! no release binary; skipping app RSS", file=sys.stderr)
         return
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, FRITH_DESKTOP_NO_PREWARM="1", HOME=home)
+        env = dict(os.environ, SHIEL_DESKTOP_NO_PREWARM="1", HOME=home)
         p = subprocess.Popen([exe], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(settle)
             if p.poll() is not None:
-                print("! frith-desktop exited early (no display?); skipping app RSS", file=sys.stderr)
+                print("! shiel-desktop exited early (no display?); skipping app RSS", file=sys.stderr)
                 return
             r = rss_kb(p.pid)
             if r:

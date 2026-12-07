@@ -1,6 +1,6 @@
-# Frith Design System
+# Shiel Design System
 
-Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus `/admin`, `/setup`, and OAuth callback pages) built with plain HTML, CSS, and JavaScript in `static/` with no build step. The single source of truth for all design tokens, base styles, and shared components is `static/frith.css`, which every page links first.
+Shiel is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus `/admin`, `/setup`, and OAuth callback pages) built with plain HTML, CSS, and JavaScript in `static/` with no build step. The single source of truth for all design tokens, base styles, and shared components is `static/shiel.css`, which every page links first.
 
 ---
 
@@ -22,7 +22,7 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
    - **Green** (`--ok`, `--ok-dot`, `--ok-soft`): ok / online / completed / diff additions only.
    - **Red** (`--danger`, `--danger-soft`, `--syn-del`): destructive actions and errors only.
    - *(One authored brand exception: Setup's `done` step turns `.pane` into a cobalt poster tile using `--accent` and white `--on-accent` text.)*
-5. **The lit doorway.** Frith's mark is a doorway. The dawn gradient (`--dawn` / `--dawn-h`) is reserved exclusively for the brand artwork (`frith-glyph-dark.svg`, `frith-mark-light.svg`, `frith-mark-dark.svg`) and live "Frith is present / working right now" indicators: `.door` (`.door.live`), streaming reply cursor (`.body.pending::after`), running `.act-mark` / `.act-dot`, Image `.stage-bar` / `.q-bar`, and `.live-text` sweep. Never use the dawn gradient on buttons, headings, or decorative surfaces.
+5. **The lit doorway.** Shiel's mark is a doorway. The dawn gradient (`--dawn` / `--dawn-h`) is reserved exclusively for the brand artwork (`shiel-glyph-dark.svg`, `shiel-mark-light.svg`, `shiel-mark-dark.svg`) and live "Shiel is present / working right now" indicators: `.door` (`.door.live`), streaming reply cursor (`.body.pending::after`), running `.act-mark` / `.act-dot`, Image `.stage-bar` / `.q-bar`, and `.live-text` sweep. Never use the dawn gradient on buttons, headings, or decorative surfaces.
 
 ---
 
@@ -37,10 +37,10 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 | `--mono` | `ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace` | Code blocks, inline code, file paths, branch names, keys, commands, and logs only. Never decorative. |
 | `--font-serif` | `"Iowan Old Style", "Charter", "Bitstream Charter", "Source Serif 4", Georgia, serif` | Optional assistant-reply reading font when `:root[data-font="serif"]` is active (`--reply-font`). |
 
-- **Automatic vs. explicit voice switching:** `frith.css` sets `font-family: var(--font-display)` and `font-variant-numeric: lining-nums proportional-nums` on `h1, h2, h3, .display, .title, .heading, .figure`. If you render large text (`≥ 20px`) on another selector, apply `var(--font-display)` explicitly; if you use `h1`–`h3` below `20px` (e.g., reply `h3`, Settings subheadings, Welcome list row titles, Admin `.strip h1`), explicitly set `font-family: var(--font)`.
+- **Automatic vs. explicit voice switching:** `shiel.css` sets `font-family: var(--font-display)` and `font-variant-numeric: lining-nums proportional-nums` on `h1, h2, h3, .display, .title, .heading, .figure`. If you render large text (`≥ 20px`) on another selector, apply `var(--font-display)` explicitly; if you use `h1`–`h3` below `20px` (e.g., reply `h3`, Settings subheadings, Welcome list row titles, Admin `.strip h1`), explicitly set `font-family: var(--font)`.
 - **Two-tone headlines:** `.display .dim` and `.title .dim` render the second phrase at the same size in `--muted` (e.g., `Settings <span class="dim">Appearance</span>`).
 - **Stylistic sets (`@font-feature-values`) — NEVER use `font-feature-settings`:**
-  `frith.css` binds stylistic sets per typeface:
+  `shiel.css` binds stylistic sets per typeface:
   ```css
   @font-feature-values "Uncut Sans" { @styleset { plain-one: 5; } } /* footless 1 */
   @font-feature-values "Inter"      { @styleset { round-quotes: 3; } }
@@ -51,10 +51,10 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
   - **NEVER use `tabular-nums` on Uncut Sans:** Uncut Sans's tabular figures lack the plain `1` and space widely like a typewriter. Big standalone numbers (`.figure`, Admin `.kpi .value`, `.work-group h3 .n`) stay in Uncut Sans with `lining-nums proportional-nums`.
   - Numbers that align in tables, columns, timestamps, counters, or tick in place (`time`, `.num`, `.tnum`, units like `.kpi .unit`) must be **Inter** (`var(--font)`) with `font-variant-numeric: tabular-nums`. In prose markdown tables (`chat.css`), only `.al-right` and `.al-center` cells get `tabular-nums` so prose columns avoid widened hyphens.
 - **Monospace ligatures & the `font:` shorthand pitfall:**
-  `frith.css` sets `code, kbd, pre, samp { font-family: var(--mono); font-variant-ligatures: none; }` so operators like `===`, `!==`, and `=>` remain distinct characters.
+  `shiel.css` sets `code, kbd, pre, samp { font-family: var(--mono); font-variant-ligatures: none; }` so operators like `===`, `!==`, and `=>` remain distinct characters.
   **CSS pitfall:** The CSS `font:` shorthand (for example, `font: 400 var(--t-sm)/1.6 var(--mono);`) resets all omitted font sub-properties—including `font-variant-ligatures`—to `normal`. Even if `font-variant-ligatures: none` was inherited or declared earlier on the rule (such as `.body pre code { font: inherit; }` overriding `code`, or `font:` appearing after `font-variant-ligatures: none`), the `font:` shorthand silently re-enables ligatures. Always declare `font-variant-ligatures: none` *after* any `font:` shorthand on `--mono` code, terminal output, diff, and log rules—or set `font-family`, `font-size`, `font-weight`, and `line-height` as separate properties.
 
-### Type Scale & Tracking (`static/frith.css`)
+### Type Scale & Tracking (`static/shiel.css`)
 
 | Token | Size | Tracking Token | Value | Typical Use |
 |---|---|---|---|---|
@@ -80,15 +80,15 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 
 ### Dual Theme Mechanism
 
-`frith.css` applies themes through two matching selectors so explicit overrides (`light` / `dark`) and `"system"` preference work identically without FOUC:
+`shiel.css` applies themes through two matching selectors so explicit overrides (`light` / `dark`) and `"system"` preference work identically without FOUC:
 
 - Light defaults live on `:root` (`color-scheme: light`).
 - Dark values live in both `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ... } }` (`color-scheme: dark`).
 - `app.js` (`applyDisplay()`) updates `document.documentElement.dataset.theme`, `dataset.resolvedTheme`, `dataset.font`, `dataset.size`, and syncs `<meta name="theme-color">` (`#0A0A0B` light, `#000000` dark).
-- Brand marks inside tiles toggle via `.brand-light` / `.brand-dark` (defined in `frith.css`); artwork on `--ground` uses dark-surface SVGs (`frith-glyph-dark.svg`) directly without those classes.
+- Brand marks inside tiles toggle via `.brand-light` / `.brand-dark` (defined in `shiel.css`); artwork on `--ground` uses dark-surface SVGs (`shiel-glyph-dark.svg`) directly without those classes.
 - Never write theme-specific rules in a surface stylesheet unless unavoidable; if unavoidable, cover both `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }`. Never hard-code hex values in surface stylesheets (only `#000` / `#fff` inside media overlays and lightboxes).
 
-### Complete Color & Effect Tokens (`static/frith.css`)
+### Complete Color & Effect Tokens (`static/shiel.css`)
 
 | Category | Token | Light (`:root`) | Dark (`[data-theme="dark"]` / `prefers-color-scheme: dark`) | Role |
 |---|---|---|---|---|
@@ -144,7 +144,7 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 - **Syntax & Dawn Tokens (theme-invariant):**
   - Syntax on `--stage`: `--syn-kw: #8FA8FF`, `--syn-str: #6FD6A2`, `--syn-num: #FF9A62`, `--syn-fn: #C3B2FF`, `--syn-com: #74747B`, `--syn-attr: #62CDE0`, `--syn-add: #6FD6A2`, `--syn-del: #FF8E84`.
   - Dawn: `--dawn: linear-gradient(180deg, #56A3FB 0%, #9FB8FA 26%, #D6CAEB 47%, #EFD2D9 62%, #F9CDBE 80%, #EBB495 100%)` and `--dawn-h` (`90deg`).
-  - Legacy safety-net aliases (`--paper`, `--rule`, `--accent-ink`, `--code-bg`, `--sans`, `--serif`, `--warn`, `--radius-box`) exist in `frith.css` only for unmigrated code; never use them in new CSS.
+  - Legacy safety-net aliases (`--paper`, `--rule`, `--accent-ink`, `--code-bg`, `--sans`, `--serif`, `--warn`, `--radius-box`) exist in `shiel.css` only for unmigrated code; never use them in new CSS.
 
 ### Data-Visualization Palette (Hue Wheel + Error)
 
@@ -210,11 +210,11 @@ Categorical charts, the side-panel context grid, and resource bars share one hue
 | `50` | Popovers, floating menus, and tooltips (`.slash-menu`, Admin `.tooltip`) | `connectors.css`, `admin.css` |
 | `70` | Fullscreen modals & lightboxes (`.cx` Connectors dialog, `.img-lightbox`; native `<dialog>` elements `.lightbox` and `.welcome` enter top layer) | `connectors.css`, `image.css`, `chat.css`, `welcome.css` |
 | `80` | Floating `.notices:not(.docked)` pinned under top strip (hidden while any lightbox is open) | `app.css` |
-| `90` | `.toast` (lifted `calc(env(safe-area-inset-bottom) + 7rem)` on phones `≤ 860px` to clear the composer) | `frith.css` |
+| `90` | `.toast` (lifted `calc(env(safe-area-inset-bottom) + 7rem)` on phones `≤ 860px` to clear the composer) | `shiel.css` |
 
 ---
 
-## 5. Shared Components & Icon Voice (`static/frith.css`)
+## 5. Shared Components & Icon Voice (`static/shiel.css`)
 
 Do not redefine these classes in surface stylesheets; use them directly or add surface-scoped modifiers:
 
@@ -243,7 +243,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
   - `.door` (`.sm`, `.live`, `.off`, `.warn`), `.live-text` (`.on-stage` / inside `.tile.stage` / `.on-ground`), `.skeleton`, `.toast` (`.error`, `.toast-action`).
 - **Inline SVG Icon Voice:**
   - Inline `<svg viewBox="0 0 24 24" aria-hidden="true">` with `fill: none`, `stroke: currentColor`, `stroke-width: 1.75`, `stroke-linecap: round`, `stroke-linejoin: round`.
-  - Shared buttons/pills/chips size icons to `1.125rem` (`frith.css`), while `app.css` sets a `:where(svg[viewBox="0 0 24 24"])` default of `1.25rem`. Keep one stroke voice; never use emoji or Unicode glyphs as icons.
+  - Shared buttons/pills/chips size icons to `1.125rem` (`shiel.css`), while `app.css` sets a `:where(svg[viewBox="0 0 24 24"])` default of `1.25rem`. Keep one stroke voice; never use emoji or Unicode glyphs as icons.
 
 ---
 
@@ -251,7 +251,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 
 | File | Surface / Scope | Tile Composition & Role |
 |---|---|---|
-| `static/frith.css` | All pages (`index.html`, `admin.html`, `setup.html`, `oauth-done.html`) | Design tokens (light + dark), font faces & `@font-feature-values`, base/scrollbar/focus resets, typography classes, `.tile`/`.pop`, shared components, `.toast`, reduced motion. |
+| `static/shiel.css` | All pages (`index.html`, `admin.html`, `setup.html`, `oauth-done.html`) | Design tokens (light + dark), font faces & `@font-feature-values`, base/scrollbar/focus resets, typography classes, `.tile`/`.pop`, shared components, `.toast`, reduced motion. |
 | `static/app.css` | App shell (`index.html`) | Locked `100dvh` `.shell`, `.topbar` & sliding `.mode-pill` on `--ground`, receding `.drawer` (`--tile-2`), chat list rows & hover/touch tools, phone slide-out drawer + `.scrim`, `.act-mark`/`.act-dot`, docked & floating `.notices`. |
 | `static/chat.css` | Chat (`#view-chat`) & Code (`#view-code`) frame | Desktop single `--tile` (scrolling `.thread` + docked `.composer`) -> phone split tiles (`.thread` `--tile` + `.composer` `--raised` tile), `.empty` greeting, user `.bubble` (`--raised`), markdown, always-dark `--stage` code blocks, KaTeX/Mermaid, search galleries/videos, attachments, `.drop-hint`, `.lightbox`. |
 | `static/settings.css` | Settings (`#view-settings`) | Single `--tile` with CSS container queries (`settings`): sticky `.set-head` (two-tone title), left `.set-nav` rail (sticky `.scroll-x` pill strip `< 44rem`), hairline-divided sections, profile editor, memories, Code projects/repos, notification switch grid. |
@@ -261,7 +261,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 | `static/welcome.css` | First-visit onboarding (`<dialog class="welcome">`) | Centered `--tile` over `--scrim` on desktop; inset bottom-sheet tile on phones (`≤ 560px`), doorway mark, two-tone `.display` title, hairline `.welcome-list`. |
 | `static/admin.css` | Admin dashboard (`admin.html`, `/admin`) | Sticky `.strip` + `.tabs.scroll-x` on `--ground`, 12-column `.bento` of `--tile` KPIs/tables/feeds & `--tile.stage` lead charts, `--series-1..5` palette, `.tooltip` (`--island`), `.ground-note` links on ground. |
 | `static/setup.css` | First-run setup wizard (`setup.html`, `/setup`) | `.proto` bar & `.top` brand strip on `--ground`, 3-tile grid (`.steps` `--tile-2` \| `.pane` `--tile` \| `.side` `--tile-2`), `.step-nav` on `--ground`, memory-budget bar (`--seg-*`), and `data-step="done"` cobalt poster tile (`--accent`). |
-| `static/oauth-done.html` | OAuth redirect landing page | Links `frith.css` + `connectors.css`; single centered `--tile` (`.oauth-card`) on `--ground` with doorway mark, `.title`, status message, and `.btn-primary` return link. |
+| `static/oauth-done.html` | OAuth redirect landing page | Links `shiel.css` + `connectors.css`; single centered `--tile` (`.oauth-card`) on `--ground` with doorway mark, `.title`, status message, and `.btn-primary` return link. |
 
 ---
 
@@ -270,7 +270,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 ### Motion & Accessibility
 
 - **Timing & easing:** `--ease: cubic-bezier(.16, 1, .3, 1)` with `--dur-1: 120ms`, `--dur-2: 200ms`, `--dur-3: 320ms`. State changes (hover, press, open/close, selection sliding) stay within `120–200ms`; drawers, toasts, and progress bars use `320ms`. No page-load choreography; at most one authored moment per surface.
-- **Reduced motion:** `@media (prefers-reduced-motion: reduce)` in `frith.css` collapses transitions/animations to `.01ms` / 1 iteration, removes `.live-text` gradient clipping (solid `var(--lt-rest)`), and stops `.door.live`. Mermaid scratch nodes (`[id^="dmmd"]`) enforce `transition: none !important` so layout measurements stay accurate.
+- **Reduced motion:** `@media (prefers-reduced-motion: reduce)` in `shiel.css` collapses transitions/animations to `.01ms` / 1 iteration, removes `.live-text` gradient clipping (solid `var(--lt-rest)`), and stops `.door.live`. Mermaid scratch nodes (`[id^="dmmd"]`) enforce `transition: none !important` so layout measurements stay accurate.
 - **Keyboard & focus:** Every interactive element must provide hover, `:focus-visible` (`2px solid var(--accent)`, `outline-offset: 2px`, `--r-sm`), active, and disabled states, plus loading, error, and empty states. `app.js` toggles `.by-pointer` on `pointerdown` and clears it on `Tab` or non-text keydown so pointer clicks never leave lingering rings. Controls on `--ground` or `--stage` use `--accent-on-ground` (or `--on-accent` on the cobalt `done` pane).
 - **Touch & viewports:** Phone/coarse targets are `≥ 40px` (`2.5rem`–`2.75rem`). Every surface must work in light and dark themes across at least `1440×900`, `1024×768`, and `390×844` (phone, touch).
 - **Copy voice:**
@@ -283,7 +283,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 ### Banned Patterns Checklist
 
 - [ ] Hard-coded hex colors in surface stylesheets (only `#000`/`#fff` inside media overlays/lightboxes).
-- [ ] Redefining `frith.css` tokens or shared components in surface stylesheets, or using legacy token aliases (`--paper`, `--rule`, `--accent-ink`, `--code-bg`, `--sans`, `--serif`, `--warn`, `--radius-box`).
+- [ ] Redefining `shiel.css` tokens or shared components in surface stylesheets, or using legacy token aliases (`--paper`, `--rule`, `--accent-ink`, `--code-bg`, `--sans`, `--serif`, `--warn`, `--radius-box`).
 - [ ] Card-in-card nesting (boxes inside boxes instead of spacing + `--line` hairlines).
 - [ ] Gradient text (except `.live-text` / `.step.live .step-label`) or `--dawn` on buttons, headings, or decorative backgrounds.
 - [ ] Glassmorphism / backdrop blur as decoration.
@@ -302,7 +302,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 
 A custom ordering for any chart or diagram that needs many distinguishable categories. It is meant to look pleasing and stay legible; it replaces the earlier continuous ramp, whose neighbouring steps were too close to tell apart.
 
-- **Tokens (`static/frith.css`):** `--wheel-l` (lightness), `--wheel-lift` (extra lightness on odd steps), `--wheel-c` (chroma, `.15`), `--wheel-h` (start hue, `255`). Light: `.58` / `.04`; dark: `.70` / `.08`.
+- **Tokens (`static/shiel.css`):** `--wheel-l` (lightness), `--wheel-lift` (extra lightness on odd steps), `--wheel-c` (chroma, `.15`), `--wheel-h` (start hue, `255`). Light: `.58` / `.04`; dark: `.70` / `.08`.
 - **Order:** hue advances 45° per step in `oklch`: 1 blue, 2 violet, 3 magenta, 4 coral, 5 amber, 6 lime, 7 green, 8 teal. Categories take steps in fill order, so neighbours are a full step apart.
 - **Lightness alternates:** odd steps are lighter by `--wheel-lift`, so adjacent cells differ in both hue and lightness. Light-theme lightness is held to roughly 3:1 on `--tile` and on `--stage`.
 - **Past eight:** a second lap reuses the hues, `.08` lighter and `.05` less saturated.

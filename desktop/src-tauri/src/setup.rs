@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::watch;
 
-/// Stdlib-only files the setup wizard needs. Frith Desktop bundles them under `<resources>/wizard/`
-/// (see tauri.conf.json "resources") so the wizard can open before Frith itself is downloaded.
+/// Stdlib-only files the setup wizard needs. Shiel Desktop bundles them under `<resources>/wizard/`
+/// (see tauri.conf.json "resources") so the wizard can open before Shiel itself is downloaded.
 pub const WIZARD_FILES: &[&str] = &[
     "setup_server.py",
     "setup_apply.py",
@@ -29,8 +29,8 @@ pub enum SetupPhase {
     Error,
 }
 
-/// State of Frith's own runtime (repo + private venv) — prepared in the background while the
-/// wizard is already open. The wizard's "Prepare Frith runtime" install step waits for it.
+/// State of Shiel's own runtime (repo + private venv) — prepared in the background while the
+/// wizard is already open. The wizard's "Prepare Shiel runtime" install step waits for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeState {
@@ -79,7 +79,7 @@ struct ActiveProcess {
 /// Where to run `setup_server.py` from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WizardLaunch {
-    /// Real Frith install dir (may not exist yet).
+    /// Real Shiel install dir (may not exist yet).
     pub app_dir: PathBuf,
     /// Directory containing `setup_server.py` (the app dir, or the bundled `wizard/` resources).
     pub wizard_dir: PathBuf,
@@ -89,11 +89,11 @@ pub struct WizardLaunch {
     pub needs_bootstrap: bool,
 }
 
-/// Manages Frith's first-run setup:
+/// Manages Shiel's first-run setup:
 ///   * runs `setup_server.py --port 0 --json-ready` as a managed child behind Tauri's loopback
 ///     gateway as soon as any Python 3.11+ exists (the wizard is stdlib-only), from the app dir
 ///     or from the copy bundled in Tauri resources, and
-///   * prepares Frith's own runtime (`install.sh --bootstrap-only` / `install.ps1 -BootstrapOnly`)
+///   * prepares Shiel's own runtime (`install.sh --bootstrap-only` / `install.ps1 -BootstrapOnly`)
 ///     concurrently on a background thread. Only when no Python 3.11+ exists at all do we fall
 ///     back to the old serial bootstrap-then-spawn (uv provides the interpreter).
 pub struct SetupManager {
@@ -114,7 +114,7 @@ impl SetupManager {
     }
 
     /// `app_dir_override` pins the install dir (tests / benchmarks); otherwise it is resolved from
-    /// `$FRITH_APP_DIR`, the dev checkout, then the standard per-user location.
+    /// `$SHIEL_APP_DIR`, the dev checkout, then the standard per-user location.
     pub fn with_app_dir(resource_dir: Option<PathBuf>, app_dir_override: Option<PathBuf>) -> Arc<Self> {
         let (version, _) = watch::channel(0u64);
         Arc::new(Self {
@@ -215,7 +215,7 @@ impl SetupManager {
     }
 
     /// User clicked "Set up this computer": open the wizard (if not already open) and start
-    /// preparing Frith's runtime in the background. Idempotent.
+    /// preparing Shiel's runtime in the background. Idempotent.
     pub fn launch(self: &Arc<Self>) -> SetupSnapshot {
         self.want_bootstrap.store(true, Ordering::SeqCst);
         self.launch_inner()
@@ -275,7 +275,7 @@ impl SetupManager {
     }
 
     fn default_install_dir() -> PathBuf {
-        if let Ok(over) = std::env::var("FRITH_APP_DIR") {
+        if let Ok(over) = std::env::var("SHIEL_APP_DIR") {
             if !over.trim().is_empty() {
                 return PathBuf::from(over);
             }
@@ -284,7 +284,7 @@ impl SetupManager {
         {
             dirs::data_local_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("Frith")
+                .join("Shiel")
                 .join("app")
         }
         #[cfg(not(target_os = "windows"))]
@@ -293,7 +293,7 @@ impl SetupManager {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".local")
                 .join("share")
-                .join("frith-app")
+                .join("shiel-app")
         }
     }
 
@@ -303,10 +303,10 @@ impl SetupManager {
 
     fn resolve_existing_app_dir(&self) -> Option<PathBuf> {
         if let Some(ref d) = self.app_dir_override {
-            return Some(d.clone()).filter(|d| has_frith_checkout(d));
+            return Some(d.clone()).filter(|d| has_shiel_checkout(d));
         }
         let mut candidates = Vec::new();
-        if let Ok(over) = std::env::var("FRITH_APP_DIR") {
+        if let Ok(over) = std::env::var("SHIEL_APP_DIR") {
             if !over.trim().is_empty() {
                 candidates.push(PathBuf::from(over));
             }
@@ -318,7 +318,7 @@ impl SetupManager {
         }
         // Standard user install dir
         candidates.push(Self::default_install_dir());
-        candidates.into_iter().find(|d| has_frith_checkout(d))
+        candidates.into_iter().find(|d| has_shiel_checkout(d))
     }
 
     /// The install dir the bootstrap targets: an existing checkout, else the default location.
@@ -390,11 +390,11 @@ impl SetupManager {
             if plan.needs_bootstrap {
                 self.set_runtime(
                     RuntimeState::Missing,
-                    "Frith's runtime will be prepared in the background.",
+                    "Shiel's runtime will be prepared in the background.",
                     None,
                 );
             } else if runtime_ready(&plan.app_dir) {
-                self.set_runtime(RuntimeState::Ready, "Frith runtime is installed.", None);
+                self.set_runtime(RuntimeState::Ready, "Shiel runtime is installed.", None);
             }
             return self.spawn_wizard(&py, &plan);
         }
@@ -408,26 +408,26 @@ impl SetupManager {
         }
         let target_dir = self.target_app_dir();
         let script = self.resolve_bootstrap_script().ok_or_else(|| {
-            "Frith bootstrap script was not found. Re-download Frith Desktop or run install.sh first.".to_string()
+            "Shiel bootstrap script was not found. Re-download Shiel Desktop or run install.sh first.".to_string()
         })?;
         self.set_state(
             SetupPhase::Bootstrapping,
-            "Preparing Frith's Python environment (no admin needed)…",
+            "Preparing Shiel's Python environment (no admin needed)…",
             None,
             None,
         );
-        self.set_runtime(RuntimeState::Bootstrapping, "Preparing Frith's runtime…", None);
+        self.set_runtime(RuntimeState::Bootstrapping, "Preparing Shiel's runtime…", None);
         self.bootstrap_running.store(true, Ordering::SeqCst);
         let res = self.run_bootstrap_script(&script, &target_dir, true);
         self.bootstrap_running.store(false, Ordering::SeqCst);
         if let Err(e) = res {
-            self.set_runtime(RuntimeState::Failed, "Preparing Frith's runtime failed.", Some(e.clone()));
+            self.set_runtime(RuntimeState::Failed, "Preparing Shiel's runtime failed.", Some(e.clone()));
             return Err(e);
         }
-        self.set_runtime(RuntimeState::Ready, "Frith runtime is installed.", None);
+        self.set_runtime(RuntimeState::Ready, "Shiel runtime is installed.", None);
         let plan = self
             .plan_launch()
-            .ok_or_else(|| "Frith app directory was not found after bootstrap.".to_string())?;
+            .ok_or_else(|| "Shiel app directory was not found after bootstrap.".to_string())?;
         let py = venv_python(&plan.app_dir)
             .or_else(system_python)
             .ok_or_else(|| "Python 3.11+ was not found after bootstrap.".to_string())?;
@@ -438,7 +438,7 @@ impl SetupManager {
     fn ensure_bootstrap(self: &Arc<Self>) {
         let target = self.target_app_dir();
         if runtime_ready(&target) {
-            self.set_runtime(RuntimeState::Ready, "Frith runtime is installed.", None);
+            self.set_runtime(RuntimeState::Ready, "Shiel runtime is installed.", None);
             return;
         }
         if self.bootstrap_running.swap(true, Ordering::SeqCst) {
@@ -448,23 +448,23 @@ impl SetupManager {
             self.bootstrap_running.store(false, Ordering::SeqCst);
             self.set_runtime(
                 RuntimeState::Failed,
-                "Frith's bootstrap script was not found.",
-                Some("install.sh / install.ps1 is missing from Frith Desktop's resources.".into()),
+                "Shiel's bootstrap script was not found.",
+                Some("install.sh / install.ps1 is missing from Shiel Desktop's resources.".into()),
             );
             return;
         };
         self.set_runtime(
             RuntimeState::Bootstrapping,
-            "Preparing Frith's runtime in the background…",
+            "Preparing Shiel's runtime in the background…",
             None,
         );
         let mgr = Arc::clone(self);
         std::thread::spawn(move || {
             match mgr.run_bootstrap_script(&script, &target, false) {
-                Ok(()) => mgr.set_runtime(RuntimeState::Ready, "Frith runtime is installed.", None),
+                Ok(()) => mgr.set_runtime(RuntimeState::Ready, "Shiel runtime is installed.", None),
                 Err(e) => {
                     mgr.push_log(format!("runtime error: {e}"));
-                    mgr.set_runtime(RuntimeState::Failed, "Preparing Frith's runtime failed.", Some(e));
+                    mgr.set_runtime(RuntimeState::Failed, "Preparing Shiel's runtime failed.", Some(e));
                 }
             }
             mgr.bootstrap_running.store(false, Ordering::SeqCst);
@@ -484,17 +484,17 @@ impl SetupManager {
             .arg(&script)
             .args(["--listen", "127.0.0.1", "--port", "0", "--json-ready", "--exit-with-parent"])
             .current_dir(&plan.wizard_dir)
-            .env("FRITH_APP_DIR", &plan.app_dir)
-            // The wizard exits when this pipe closes, i.e. when Frith Desktop quits, crashes or is
+            .env("SHIEL_APP_DIR", &plan.app_dir)
+            // The wizard exits when this pipe closes, i.e. when Shiel Desktop quits, crashes or is
             // force-killed (Drop never runs then). `Child` keeps the write end open meanwhile.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(ref st) = plan.static_dir {
-            cmd.env("FRITH_SETUP_STATIC_DIR", st);
+            cmd.env("SHIEL_SETUP_STATIC_DIR", st);
         }
         if let Some(bs) = self.resolve_bootstrap_script() {
-            cmd.env("FRITH_BOOTSTRAP_SCRIPT", bs);
+            cmd.env("SHIEL_BOOTSTRAP_SCRIPT", bs);
         }
         no_console_window(&mut cmd);
 
@@ -567,10 +567,10 @@ impl SetupManager {
             c
         };
         // A release build installs the server code of its own release tag (set at build time by
-        // .github/workflows/release.yml), not whatever is on main; FRITH_REPO_BRANCH still wins.
-        if std::env::var_os("FRITH_REPO_BRANCH").is_none() {
-            if let Some(r) = option_env!("FRITH_RELEASE_REF").filter(|r| !r.is_empty()) {
-                cmd.env("FRITH_REPO_BRANCH", r);
+        // .github/workflows/release.yml), not whatever is on main; SHIEL_REPO_BRANCH still wins.
+        if std::env::var_os("SHIEL_REPO_BRANCH").is_none() {
+            if let Some(r) = option_env!("SHIEL_RELEASE_REF").filter(|r| !r.is_empty()) {
+                cmd.env("SHIEL_REPO_BRANCH", r);
             }
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -661,7 +661,7 @@ fn no_console_window(cmd: &mut Command) {
     }
 }
 
-fn has_frith_checkout(dir: &Path) -> bool {
+fn has_shiel_checkout(dir: &Path) -> bool {
     dir.join("setup_server.py").is_file() && dir.join("server.py").is_file()
 }
 
@@ -679,7 +679,7 @@ pub fn bootstrap_lock_paths(app_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let name = app_dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "frith-app".into());
+        .unwrap_or_else(|| "shiel-app".into());
     let base = format!(".{name}.bootstrap");
     (
         parent.join(format!("{base}.lock")),
@@ -699,7 +699,7 @@ fn venv_python(app_dir: &Path) -> Option<PathBuf> {
 
 /// Repo + venv exist, and no bootstrap is mid-flight or ended in failure.
 fn runtime_ready(app_dir: &Path) -> bool {
-    if !has_frith_checkout(app_dir) || venv_python(app_dir).is_none() {
+    if !has_shiel_checkout(app_dir) || venv_python(app_dir).is_none() {
         return false;
     }
     let (lock_dir, status_file, _) = bootstrap_lock_paths(app_dir);
@@ -913,7 +913,7 @@ mod tests {
         let res = tempfile::tempdir().unwrap();
         fake_resources(res.path());
         let apps = tempfile::tempdir().unwrap();
-        let app_dir = apps.path().join("frith-app"); // does not exist yet (fresh machine)
+        let app_dir = apps.path().join("shiel-app"); // does not exist yet (fresh machine)
         let mgr = SetupManager::with_app_dir(Some(res.path().to_path_buf()), Some(app_dir.clone()));
         let plan = mgr.plan_launch().expect("bundled wizard plan");
         assert_eq!(plan.app_dir, app_dir);
@@ -948,10 +948,10 @@ mod tests {
 
     #[test]
     fn lock_paths_match_install_sh_convention() {
-        let (lock, status, log) = bootstrap_lock_paths(Path::new("/home/u/.local/share/frith-app"));
-        assert_eq!(lock, PathBuf::from("/home/u/.local/share/.frith-app.bootstrap.lock"));
-        assert_eq!(status, PathBuf::from("/home/u/.local/share/.frith-app.bootstrap.status"));
-        assert_eq!(log, PathBuf::from("/home/u/.local/share/.frith-app.bootstrap.log"));
+        let (lock, status, log) = bootstrap_lock_paths(Path::new("/home/u/.local/share/shiel-app"));
+        assert_eq!(lock, PathBuf::from("/home/u/.local/share/.shiel-app.bootstrap.lock"));
+        assert_eq!(status, PathBuf::from("/home/u/.local/share/.shiel-app.bootstrap.status"));
+        assert_eq!(log, PathBuf::from("/home/u/.local/share/.shiel-app.bootstrap.log"));
         let sh = std::fs::read_to_string(repo_root().join("install.sh")).unwrap();
         assert!(sh.contains(r#"LOCK_BASE="$(dirname "$APP_DIR")/.$(basename "$APP_DIR").bootstrap""#));
     }
@@ -960,7 +960,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     fn runtime_ready_honours_status_and_lock() {
         let apps = tempfile::tempdir().unwrap();
-        let app = apps.path().join("frith-app");
+        let app = apps.path().join("shiel-app");
         std::fs::create_dir_all(app.join("venv/bin")).unwrap();
         std::fs::write(app.join("venv/bin/python"), "").unwrap();
         std::fs::write(app.join("server.py"), "").unwrap();
@@ -991,7 +991,7 @@ mod tests {
     #[test]
     fn prewarm_without_any_wizard_source_stays_idle_and_never_bootstraps() {
         let apps = tempfile::tempdir().unwrap();
-        let mgr = SetupManager::with_app_dir(None, Some(apps.path().join("frith-app")));
+        let mgr = SetupManager::with_app_dir(None, Some(apps.path().join("shiel-app")));
         mgr.prewarm();
         let t0 = Instant::now();
         while mgr.launching.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(10) {
@@ -1000,7 +1000,7 @@ mod tests {
         let snap = mgr.snapshot();
         assert_eq!(snap.phase, SetupPhase::Idle);
         assert!(!mgr.bootstrap_running.load(Ordering::SeqCst));
-        assert!(!apps.path().join("frith-app").exists());
+        assert!(!apps.path().join("shiel-app").exists());
     }
 
     /// Measures launch -> phase=ready for a fresh machine (app dir missing, wizard from the bundled
@@ -1017,7 +1017,7 @@ mod tests {
             let apps = tempfile::tempdir().unwrap();
             let mgr = SetupManager::with_app_dir(
                 Some(res.path().to_path_buf()),
-                Some(apps.path().join("frith-app")),
+                Some(apps.path().join("shiel-app")),
             );
             let t0 = Instant::now();
             mgr.prewarm();

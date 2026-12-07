@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 216">
-<title>Frith</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="42 27 132 162">
+<title>Shiel</title>
 <defs>
 <linearGradient id="dg" x1="0" y1="39" x2="0" y2="177" gradientUnits="userSpaceOnUse">
 <stop offset="0" stop-color="#56A3FB"/>
@@ -40,20 +40,9 @@
 <stop offset="0.9074" stop-opacity="0.049"/>
 <stop offset="1.0000" stop-opacity="0.068"/>
 </radialGradient>
-<filter id="s" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
-<feGaussianBlur in="SourceAlpha" stdDeviation="12.8" result="b"/>
-<feFlood flood-color="#FFFFFF" flood-opacity="0.053"/>
-<feComposite operator="in" in2="b"/>
-<feMerge>
-<feMergeNode/>
-<feMergeNode in="SourceGraphic"/>
-</feMerge>
-</filter>
 </defs>
-<g filter="url(#s)">
-<path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#191919"/>
+<path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#FFFFFF"/>
 <path d="M54 177V93a54 54 0 0 1 108 0v84z" fill="url(#dg)"/>
 <path d="M54 177V93h108v84z" fill="url(#ds)"/>
 <path d="M54 93a54 54 0 0 1 108 0z" fill="url(#dr)"/>
-</g>
 </svg>

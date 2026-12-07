@@ -16,7 +16,7 @@ one on screen (history.currentId, or chat.current_message_id). Two storage layou
 - newer: one chat_message row per message (id "<chat id>-<message id>", parent_id, role, content,
   output, files, sources, model_id, data = the rest of the message), chat.chat without history.
   A chat whose JSON still holds history (the version in between wrote both) is read from the JSON.
-Tree -> Frith: the main line is the path from the message on screen up to the first one. Other
+Tree -> Shiel: the main line is the path from the message on screen up to the first one. Other
 replies to the same message (regenerations, answers from other models) become earlier versions of
 the reply, labelled with their model; other versions of a user message (edits) become versions with
 the messages that followed them (tail), nested as deep as they go. A reply version that was itself
@@ -31,7 +31,7 @@ OK ({{variables}} kept as written); skill -> skills waiting for an OK; config to
 of type MCP -> servers added switched off, with the names of the keys they need but never the keys;
 OpenAPI tool servers, tool, function (Python code) and model presets (their system prompts are
 instructions) -> listed as not brought over; knowledge collections -> one chat per collection with its
-files attached (the search index and vector_db are left behind: Frith reads files itself); folders,
+files attached (the search index and vector_db are left behind: Shiel reads files itself); folders,
 tags, archived -> kept on each chat's import record and reported; pinned -> pinned.
 
 Scale: chats are streamed (importer's lazy chats): rows are read one at a time, nothing holds the
@@ -49,7 +49,7 @@ from importer import ImportProblem, clip, columns, open_sqlite, tables
 
 SOURCE = "openwebui"
 LABEL = "Open WebUI"
-SCRATCH = ".frith-import"           # this reader's own scratch files inside root
+SCRATCH = ".shiel-import"           # this reader's own scratch files inside root
 SKIP_DIRS = {"vector_db", "cache", "functions", "tools", "docs", "models", "audit", "logs", "static",
              "pipelines", "node_modules", ".git", "venv", ".venv", "__pycache__", SCRATCH}
 SKIP_NAMES = {"config.json", "package.json", "package-lock.json", "litellm_config.json", "secret_key", ".webui_secret_key"}
@@ -365,11 +365,11 @@ class _Pass:
         if n.get("folders"):
             warn.append(f"{_n(n['folders'], 'chat')} {'was in a folder' if n['folders'] == 1 else 'were in folders'}"
                         + (f" and {_n(n['tagged'], 'chat')} had tags" if n.get("tagged") else "")
-                        + ". Frith has no folders or tags yet: each chat keeps them on its import record.")
+                        + ". Shiel has no folders or tags yet: each chat keeps them on its import record.")
         elif n.get("tagged"):
-            warn.append(f"{_n(n['tagged'], 'chat')} had tags. Frith has no tags yet: each chat keeps them on its import record.")
+            warn.append(f"{_n(n['tagged'], 'chat')} had tags. Shiel has no tags yet: each chat keeps them on its import record.")
         if n.get("archived"):
-            warn.append(f"{_n(n['archived'], 'archived chat')} {'was' if n['archived'] == 1 else 'were'} imported with the rest (Frith has no archive).")
+            warn.append(f"{_n(n['archived'], 'archived chat')} {'was' if n['archived'] == 1 else 'were'} imported with the rest (Shiel has no archive).")
         b = self.src.bundle
         b["skipped"] = list(self.src.static_skipped) + out
         b["warnings"] = list(self.src.static_warnings) + warn
@@ -1130,7 +1130,7 @@ def _read_config(src, con, have):
                                       "oauth": "oauth" in auth})
     if openapi:
         src.static_skipped.append({"kind": "server", "name": _n(len(openapi), "OpenAPI tool server") + f" ({', '.join(openapi[:3])})",
-                                   "reason": "Frith connects MCP servers only. Look for an MCP version of it in Connectors.",
+                                   "reason": "Shiel connects MCP servers only. Look for an MCP version of it in Connectors.",
                                    "count": len(openapi)})
 
 
@@ -1140,7 +1140,7 @@ def _list_code_and_presets(src, con, have):
         names = [str(r[0]) for r in con.execute("SELECT name FROM tool")]
         if names:
             sk.append({"kind": "plugin", "name": _n(len(names), "tool") + f" ({', '.join(names[:3])}{'…' if len(names) > 3 else ''})",
-                       "reason": "Open WebUI tools are Python code. Frith never imports executable code from another app; look "
+                       "reason": "Open WebUI tools are Python code. Shiel never imports executable code from another app; look "
                                  "for a matching app in Connectors.", "count": len(names)})
     if "function" in have and "name" in columns(con, "function"):
         has_type = "type" in columns(con, "function")
@@ -1148,7 +1148,7 @@ def _list_code_and_presets(src, con, have):
         if rows:
             kinds = sorted({str(r[1]) for r in rows if has_type and r[1]})
             sk.append({"kind": "plugin", "name": _n(len(rows), "function") + (f" ({', '.join(kinds)})" if kinds else ""),
-                       "reason": "Functions (pipes, filters, actions) are Python code. Frith never imports executable code "
+                       "reason": "Functions (pipes, filters, actions) are Python code. Shiel never imports executable code "
                                  "from another app.", "count": len(rows)})
     if "model" in have and {"id", "params"} <= columns(con, "model"):
         cols = _cols(con, "model", ["id", "name", "base_model_id", "params", "meta"])
@@ -1164,20 +1164,20 @@ def _list_code_and_presets(src, con, have):
             presets.append((str(r.get("name") or r["id"]), bits))
         for name, bits in presets[:40]:
             sk.append({"kind": "profile", "name": f"Model “{clip(name, 80)}”" + (f" ({' and '.join(bits)})" if bits else ""),
-                       "reason": "Frith doesn't import instructions from external files. To use it, create a profile in "
+                       "reason": "Shiel doesn't import instructions from external files. To use it, create a profile in "
                                  "Settings and copy its system prompt there."})
         if len(presets) > 40:
             sk.append({"kind": "profile", "name": _n(len(presets) - 40, "more model"), "count": len(presets) - 40,
-                       "reason": "Frith doesn't import instructions from external files."})
+                       "reason": "Shiel doesn't import instructions from external files."})
     for t, what in (("note", "Open WebUI note"), ("channel", "channel")):
         if t in have:
             n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
             if n:
                 sk.append({"kind": "other", "name": _n(n, what), "count": n,
-                           "reason": "Frith has nothing like these yet." if t == "channel"
-                           else "Frith has no notes pages yet. Open them in Open WebUI and copy what you need."})
+                           "reason": "Shiel has nothing like these yet." if t == "channel"
+                           else "Shiel has no notes pages yet. Open them in Open WebUI and copy what you need."})
     sk.append({"kind": "other", "name": "Open WebUI's search index (vector_db)",
-               "reason": "Frith reads attached files itself, so the index isn't needed."})
+               "reason": "Shiel reads attached files itself, so the index isn't needed."})
 
 
 def _knowledge(con, have):

@@ -1,12 +1,12 @@
 [package]
-name = "frith-desktop"
+name = "shiel-desktop"
 version = "0.1.0-beta.2"
-description = "Frith Desktop — private AI workspace client with offline chat and work history"
-authors = ["Frith"]
+description = "Shiel Desktop — private AI workspace client with offline chat and work history"
+authors = ["Shiel"]
 edition = "2021"
 
 [lib]
-name = "frith_desktop_lib"
+name = "shiel_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

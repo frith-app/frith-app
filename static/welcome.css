@@ -28,9 +28,9 @@
   border-radius: var(--r-card);
   background: var(--fill-1);
 }
-.welcome-def .frith-def-head { align-items: baseline; }
-.welcome-def .frith-def-pos { margin-left: auto; }
-.welcome-def .frith-def-gloss { max-width: none; }
+.welcome-def .shiel-def-head { align-items: baseline; }
+.welcome-def .shiel-def-pos { margin-left: auto; }
+.welcome-def .shiel-def-gloss { max-width: none; }
 .welcome-lead { margin: 0 0 var(--s5); max-width: 60ch; color: var(--ink-2); font-size: var(--t-base); line-height: 1.5; letter-spacing: var(--track-body); }
 
 /* what else it does: a plain list between hairlines */

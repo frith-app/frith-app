@@ -1,4 +1,4 @@
-"""`frith update`, `frith uninstall`, Settings' "Check for updates", and install.sh updating an install.
+"""`shiel update`, `shiel uninstall`, Settings' "Check for updates", and install.sh updating an install.
 
 Hermetic: GitHub, subprocesses and the services are mocked; files live in temp folders.
 """
@@ -15,7 +15,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 import hermetic  # noqa: F401
-import frithctl
+import shielctl
 import setup_apply
 import uninstaller
 import updater
@@ -142,19 +142,19 @@ def _touch(path, data="x"):
 
 
 class _Home:
-    """A fake home folder with a Frith install, for one OS's path layout."""
+    """A fake home folder with a Shiel install, for one OS's path layout."""
 
     def __init__(self, td, platform):
         h = os.path.join(td, "home")
         os.makedirs(h)
         if platform == "win32":
             local = os.path.join(h, "AppData", "Local")
-            app, logs = os.path.join(local, "Frith", "app"), os.path.join(local, "Frith", "logs")
+            app, logs = os.path.join(local, "Shiel", "app"), os.path.join(local, "Shiel", "logs")
         else:
-            app = os.path.join(h, ".local", "share", "frith-app")
-            logs = os.path.join(h, "Library", "Logs", "frith") if platform == "darwin" else \
-                os.path.join(h, ".local", "state", "frith", "logs")
-        self.paths = setup_apply.default_paths(app_dir=app, config_dir=os.path.join(h, ".config", "frith"), home=h)
+            app = os.path.join(h, ".local", "share", "shiel-app")
+            logs = os.path.join(h, "Library", "Logs", "shiel") if platform == "darwin" else \
+                os.path.join(h, ".local", "state", "shiel", "logs")
+        self.paths = setup_apply.default_paths(app_dir=app, config_dir=os.path.join(h, ".config", "shiel"), home=h)
         self.paths["logs_dir"] = logs
         p = self.paths
         _touch(os.path.join(app, "server.py"))
@@ -163,19 +163,19 @@ class _Home:
         _touch(os.path.join(logs, "webui.log"))
         _touch(os.path.join(os.path.dirname(app), "." + os.path.basename(app) + ".bootstrap.status"), "ok\n")
         if platform == "win32":
-            _touch(os.path.join(os.path.dirname(logs), "bin", "frith.cmd"))
+            _touch(os.path.join(os.path.dirname(logs), "bin", "shiel.cmd"))
             _touch(os.path.join(os.path.dirname(logs), "bin", "uv.exe"))
         else:
-            _touch(os.path.join(p["local_bin"], "frith"))
-            _touch(os.path.join(p["local_bin"], "uv"))   # not Frith's alone: stays
+            _touch(os.path.join(p["local_bin"], "shiel"))
+            _touch(os.path.join(p["local_bin"], "uv"))   # not Shiel's alone: stays
         if platform == "darwin":
-            _touch(os.path.join(p["launch_agents"], "local.frith.app.plist"))
-            _touch(os.path.join(p["launch_agents"], "local.frith.server.plist"))
+            _touch(os.path.join(p["launch_agents"], "local.shiel.app.plist"))
+            _touch(os.path.join(p["launch_agents"], "local.shiel.server.plist"))
             _touch(os.path.join(p["launch_agents"], "com.other.app.plist"))
         if platform == "linux":
-            _touch(os.path.join(p["systemd_user"], "frith-app.service"))
+            _touch(os.path.join(p["systemd_user"], "shiel-app.service"))
             _touch(os.path.join(p["systemd_user"], "other.service"))
-        # Qwen Code installed by Frith; a ComfyUI the user had themselves
+        # Qwen Code installed by Shiel; a ComfyUI the user had themselves
         _touch(os.path.join(p["qwen_prefix"], "node_modules", "x"))
         uninstaller.write_marker(p["qwen_prefix"])
         _touch(os.path.join(p["qwen_home"], "settings.json"))
@@ -208,9 +208,9 @@ class UninstallPlan(unittest.TestCase):
         p, items, refused, kept = self._plan("darwin")
         la = p["launch_agents"]
         self.assertEqual(self._listed(items), {
-            os.path.join(la, "local.frith.app.plist"), os.path.join(la, "local.frith.server.plist"),
-            os.path.join(p["local_bin"], "frith"), p["logs_dir"], p["qwen_prefix"], p["config_dir"], p["app_dir"],
-            os.path.join(os.path.dirname(p["app_dir"]), ".frith-app.bootstrap.status")})
+            os.path.join(la, "local.shiel.app.plist"), os.path.join(la, "local.shiel.server.plist"),
+            os.path.join(p["local_bin"], "shiel"), p["logs_dir"], p["qwen_prefix"], p["config_dir"], p["app_dir"],
+            os.path.join(os.path.dirname(p["app_dir"]), ".shiel-app.bootstrap.status")})
         self.assertEqual(items[-2]["path"], p["app_dir"])   # the app goes last (bar its status file)
         self.assertGreaterEqual(next(i for i in items if i["path"] == p["app_dir"])["size"], 2 * 1024 * 1024)
         self.assertEqual(refused, [])
@@ -223,9 +223,9 @@ class UninstallPlan(unittest.TestCase):
     def test_linux_keep_config(self):
         p, items, refused, kept = self._plan("linux", keep_config=True)
         listed = self._listed(items)
-        self.assertIn(os.path.join(p["systemd_user"], "frith-app.service"), listed)
+        self.assertIn(os.path.join(p["systemd_user"], "shiel-app.service"), listed)
         self.assertNotIn(os.path.join(p["systemd_user"], "other.service"), listed)
-        self.assertIn(os.path.dirname(p["logs_dir"]), listed)    # ~/.local/state/frith
+        self.assertIn(os.path.dirname(p["logs_dir"]), listed)    # ~/.local/state/shiel
         self.assertNotIn(p["config_dir"], listed)
         self.assertIn((p["config_dir"], "--keep-config"), kept)
 
@@ -235,8 +235,8 @@ class UninstallPlan(unittest.TestCase):
         p, items, refused, kept = self._plan("win32", run=run)
         root = os.path.dirname(p["logs_dir"])
         listed = self._listed(items)
-        self.assertIn("Frith", listed)                             # the scheduled task
-        self.assertIn(os.path.join(root, "bin", "frith.cmd"), listed)
+        self.assertIn("Shiel", listed)                             # the scheduled task
+        self.assertIn(os.path.join(root, "bin", "shiel.cmd"), listed)
         self.assertNotIn(os.path.join(root, "bin", "uv.exe"), listed)
         self.assertIn(p["app_dir"], listed)
         self.assertIn(p["logs_dir"], listed)
@@ -247,7 +247,7 @@ class UninstallPlan(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "[]", "")
         with mock.patch.object(uninstaller.shutil, "which", return_value="/usr/bin/docker"):
             _, items, _, _ = self._plan("linux", run=run, docker=True)
-        self.assertIn("frith-searxng", self._listed(items))
+        self.assertIn("shiel-searxng", self._listed(items))
 
     def test_comfy_with_marker_is_listed(self):
         td = tempfile.mkdtemp()
@@ -280,18 +280,18 @@ class UninstallSafety(unittest.TestCase):
         self.assertNotIn(self.p["home"], {i.get("path") for i in items})
         self.assertIn(self.p["home"], [r for r, _ in refused])
 
-    def test_app_dir_outside_home_or_not_frith_is_refused(self):
-        outside = os.path.join(self.td, "opt-frith")
+    def test_app_dir_outside_home_or_not_shiel_is_refused(self):
+        outside = os.path.join(self.td, "opt-shiel")
         _touch(os.path.join(outside, "server.py"))
         self.p["app_dir"] = outside
         _, refused, _ = uninstaller.plan(self.p, platform="linux", run=_no_run, docker=False)
         self.assertIn(outside, [r for r, _ in refused])
-        notfrith = os.path.join(self.p["home"], "Projects")
-        _touch(os.path.join(notfrith, "thesis.tex"))
-        self.p["app_dir"] = notfrith
+        notshiel = os.path.join(self.p["home"], "Projects")
+        _touch(os.path.join(notshiel, "thesis.tex"))
+        self.p["app_dir"] = notshiel
         items, refused, _ = uninstaller.plan(self.p, platform="linux", run=_no_run, docker=False)
-        self.assertIn(notfrith, [r for r, _ in refused])
-        self.assertNotIn(notfrith, {i.get("path") for i in items})
+        self.assertIn(notshiel, [r for r, _ in refused])
+        self.assertNotIn(notshiel, {i.get("path") for i in items})
 
     def test_symlinks_are_not_followed(self):
         precious = os.path.join(self.td, "precious")
@@ -326,20 +326,20 @@ class UninstallSafety(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, "", "")
         items, _, _ = uninstaller.plan(self.p, platform="linux", run=run, docker=False)
         uninstaller.remove([i for i in items if i["kind"] == "systemd"], self.p, platform="linux", run=run, out=lambda *_: None)
-        self.assertIn(["systemctl", "--user", "disable", "--now", "frith-app.service"], calls)
+        self.assertIn(["systemctl", "--user", "disable", "--now", "shiel-app.service"], calls)
         self.assertEqual(calls[-1], ["systemctl", "--user", "daemon-reload"])
-        self.assertFalse(os.path.exists(os.path.join(self.p["systemd_user"], "frith-app.service")))
+        self.assertFalse(os.path.exists(os.path.join(self.p["systemd_user"], "shiel-app.service")))
 
 
-class FrithctlCommands(unittest.TestCase):
+class ShielctlCommands(unittest.TestCase):
     def test_uninstall_dry_run_removes_nothing(self):
         td = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, td, True)
         fh = _Home(td, sys.platform if sys.platform in ("darwin", "win32") else "linux")
         args = argparse.Namespace(keep_config=False, yes=False, dry_run=True)
         out = []
-        with mock.patch.object(frithctl, "cmd_stop") as stop, mock.patch.object(uninstaller, "_docker_has_container", return_value=None):
-            rc = frithctl.cmd_uninstall(fh.paths, None, args, run=_no_run, ask=lambda *_: "y", out=out.append)
+        with mock.patch.object(shielctl, "cmd_stop") as stop, mock.patch.object(uninstaller, "_docker_has_container", return_value=None):
+            rc = shielctl.cmd_uninstall(fh.paths, None, args, run=_no_run, ask=lambda *_: "y", out=out.append)
         self.assertEqual(rc, 0)
         stop.assert_not_called()
         self.assertTrue(os.path.isdir(fh.paths["app_dir"]))
@@ -354,11 +354,11 @@ class FrithctlCommands(unittest.TestCase):
         fh = _Home(td, "linux")
         args = argparse.Namespace(keep_config=False, yes=False, dry_run=False)
         real_plan = uninstaller.plan
-        with mock.patch.object(frithctl, "cmd_stop") as stop, \
-                mock.patch.object(frithctl.uninstaller, "plan", lambda paths, **k: real_plan(paths, platform="linux", docker=False, **k)):
+        with mock.patch.object(shielctl, "cmd_stop") as stop, \
+                mock.patch.object(shielctl.uninstaller, "plan", lambda paths, **k: real_plan(paths, platform="linux", docker=False, **k)):
             def eof(*_):
                 raise EOFError
-            rc = frithctl.cmd_uninstall(fh.paths, None, args, run=_no_run, ask=eof, out=lambda *_: None)
+            rc = shielctl.cmd_uninstall(fh.paths, None, args, run=_no_run, ask=eof, out=lambda *_: None)
         self.assertEqual(rc, 1)
         stop.assert_not_called()
         self.assertTrue(os.path.isdir(fh.paths["app_dir"]))
@@ -368,7 +368,7 @@ class FrithctlCommands(unittest.TestCase):
         self.addCleanup(shutil.rmtree, td, True)
         app = os.path.join(td, "app")
         _touch(os.path.join(app, "VERSION"), version + "\n")
-        _touch(os.path.join(app, "frithctl.py"))
+        _touch(os.path.join(app, "shielctl.py"))
         paths = setup_apply.default_paths(app_dir=app, config_dir=os.path.join(td, "cfg"), home=td)
         return paths
 
@@ -376,13 +376,13 @@ class FrithctlCommands(unittest.TestCase):
         paths = self._update_env()
         args = argparse.Namespace(version=None, beta=False, check=True, config_dir=None)
         buf = io.StringIO()
-        with redirect_stdout(buf), mock.patch.object(frithctl, "cmd_stop") as stop:
-            rc = frithctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: RELEASES,
+        with redirect_stdout(buf), mock.patch.object(shielctl, "cmd_stop") as stop:
+            rc = shielctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: RELEASES,
                                      download=mock.Mock(), run=mock.Mock())
         self.assertEqual(rc, 0)
         stop.assert_not_called()
         self.assertIn("0.2.0-rc.1", buf.getvalue())
-        self.assertIn("frith update", buf.getvalue())
+        self.assertIn("shiel update", buf.getvalue())
 
     def test_update_runs_tagged_installer_bootstrap_only(self):
         paths = self._update_env()
@@ -400,8 +400,8 @@ class FrithctlCommands(unittest.TestCase):
         downloads = []
         releases = [rel("v0.2.0-rc.1", assets=["install.sh", "install.ps1"]), rel("v0.1.0-beta.2")]
         buf = io.StringIO()
-        with redirect_stdout(buf), mock.patch.object(frithctl, "cmd_stop") as stop:
-            rc = frithctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: releases,
+        with redirect_stdout(buf), mock.patch.object(shielctl, "cmd_stop") as stop:
+            rc = shielctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: releases,
                                      download=lambda url, dest: (downloads.append(url), _touch(dest)), run=run)
         self.assertEqual(rc, 0, buf.getvalue())
         stop.assert_called_once()
@@ -409,29 +409,29 @@ class FrithctlCommands(unittest.TestCase):
         self.assertEqual(downloads, [f"https://dl/v0.2.0-rc.1/{name}"])
         cmd, env = runs[0]
         self.assertTrue("--bootstrap-only" in cmd or "-BootstrapOnly" in cmd)
-        self.assertEqual(env["FRITH_REPO_BRANCH"], "v0.2.0-rc.1")
-        self.assertEqual(env["FRITH_APP_DIR"], paths["app_dir"])
+        self.assertEqual(env["SHIEL_REPO_BRANCH"], "v0.2.0-rc.1")
+        self.assertEqual(env["SHIEL_APP_DIR"], paths["app_dir"])
         self.assertEqual(runs[1][0][-1], "start")               # restarted with the new code
-        self.assertIn("Frith 0.1.0-beta.2 -> 0.2.0-rc.1", buf.getvalue())
+        self.assertIn("Shiel 0.1.0-beta.2 -> 0.2.0-rc.1", buf.getvalue())
 
     def test_update_when_current(self):
         paths = self._update_env("0.2.0-rc.1")
         args = argparse.Namespace(version=None, beta=False, check=False, config_dir=None)
         buf = io.StringIO()
-        with redirect_stdout(buf), mock.patch.object(frithctl, "cmd_stop") as stop:
-            rc = frithctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: RELEASES,
+        with redirect_stdout(buf), mock.patch.object(shielctl, "cmd_stop") as stop:
+            rc = shielctl.cmd_update(paths, None, args, fetch=lambda url, timeout=10: RELEASES,
                                      download=mock.Mock(), run=mock.Mock())
         self.assertEqual(rc, 0)
         stop.assert_not_called()
         self.assertIn("up to date", buf.getvalue())
 
     def test_subcommand_flags_parse(self):
-        with mock.patch.object(frithctl, "cmd_update", return_value=0) as cu, self.assertRaises(SystemExit):
-            frithctl.main(["update", "--version", "v0.1.0", "--beta", "--check"])
+        with mock.patch.object(shielctl, "cmd_update", return_value=0) as cu, self.assertRaises(SystemExit):
+            shielctl.main(["update", "--version", "v0.1.0", "--beta", "--check"])
         args = cu.call_args[0][2]
         self.assertEqual((args.version, args.beta, args.check), ("v0.1.0", True, True))
-        with mock.patch.object(frithctl, "cmd_uninstall", return_value=0) as cun, self.assertRaises(SystemExit):
-            frithctl.main(["uninstall", "--dry-run", "--keep-config", "--yes"])
+        with mock.patch.object(shielctl, "cmd_uninstall", return_value=0) as cun, self.assertRaises(SystemExit):
+            shielctl.main(["uninstall", "--dry-run", "--keep-config", "--yes"])
         args = cun.call_args[0][2]
         self.assertEqual((args.dry_run, args.keep_config, args.yes), (True, True, True))
 
@@ -445,7 +445,7 @@ class InstallerMarkers(unittest.TestCase):
             paths = setup_apply.default_paths(app_dir=os.path.join(td, "app"), config_dir=os.path.join(td, "cfg"), home=td)
             _touch(os.path.join(paths["qwen_home"], "settings.json"))   # the user's own Qwen Code settings
             with open(os.path.join(paths["qwen_home"], "settings.json"), "w") as f:
-                f.write('{"theme": "dark"}\n')   # valid JSON: the step merges Frith's provider into it
+                f.write('{"theme": "dark"}\n')   # valid JSON: the step merges Shiel's provider into it
             job = setup_apply.InstallJob.__new__(setup_apply.InstallJob)
             job.paths = paths
             job._log = lambda *a, **k: None
@@ -465,7 +465,7 @@ class InstallScript(unittest.TestCase):
 
     def test_release_pinning_sed_still_matches(self):
         with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
-            self.assertEqual(f.read().count("FRITH_REPO_BRANCH:-main"), 1)
+            self.assertEqual(f.read().count("SHIEL_REPO_BRANCH:-main"), 1)
         with open(os.path.join(ROOT, "install.ps1"), encoding="utf-8") as f:
             self.assertEqual(f.read().count('} else { "main" }'), 1)
 
@@ -487,25 +487,25 @@ class InstallScript(unittest.TestCase):
         return td, home, os.path.join(script_dir, "install.sh")
 
     def _run(self, home, script, app, ref, extra_env=None):
-        env = {"HOME": home, "PATH": "/usr/bin:/bin", "FRITH_REPO_BRANCH": ref, **(extra_env or {})}
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "SHIEL_REPO_BRANCH": ref, **(extra_env or {})}
         return subprocess.run(["bash", script, "--bootstrap-only", "--app-dir", app], env=env,
                               capture_output=True, text=True, timeout=120)
 
     def test_archive_install_is_updated_and_runtime_kept(self):
         td, home, script = self._sandbox()
-        src = os.path.join(td, "src", "frith-app-0.2.0")
-        for name, data in (("server.py", "new"), ("setup_server.py", ""), ("frithctl.py", ""), ("VERSION", "0.2.0\n"),
+        src = os.path.join(td, "src", "shiel-app-0.2.0")
+        for name, data in (("server.py", "new"), ("setup_server.py", ""), ("shielctl.py", ""), ("VERSION", "0.2.0\n"),
                            ("requirements.txt", ""), ("static/new.js", "")):
             _touch(os.path.join(src, name), data)
-        tarball = os.path.join(td, "frith.tar.gz")
+        tarball = os.path.join(td, "shiel.tar.gz")
         with tarfile.open(tarball, "w:gz") as t:
-            t.add(src, arcname="frith-app-0.2.0")
-        app = os.path.join(home, ".local", "share", "frith-app")
+            t.add(src, arcname="shiel-app-0.2.0")
+        app = os.path.join(home, ".local", "share", "shiel-app")
         for name, data in (("server.py", "old"), ("VERSION", "0.1.0\n"), ("static/old.js", ""), ("gone.py", ""),
                            ("models/m.gguf", "model"), ("data/chats.db", "db"), ("jobs/j", ""), ("bin/llama-server", ""),
                            ("mystuff/notes", "mine")):
             _touch(os.path.join(app, name), data)
-        _touch(os.path.join(app, ".frith-files"), "server.py\nVERSION\nstatic\ngone.py\nvenv\n../escape\n")
+        _touch(os.path.join(app, ".shiel-files"), "server.py\nVERSION\nstatic\ngone.py\nvenv\n../escape\n")
         _touch(os.path.join(app, "venv", "bin", "python"), "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(app, "venv", "bin", "python"), 0o755)
         r = self._run(home, script, app, "v0.2.0", {"FAKE_TARBALL": tarball})
@@ -513,14 +513,14 @@ class InstallScript(unittest.TestCase):
         read = lambda n: _read(os.path.join(app, n))   # noqa: E731
         self.assertEqual(read("VERSION"), "0.2.0\n")
         self.assertEqual(read("server.py"), "new")
-        self.assertEqual(read(".frith-ref"), "v0.2.0\n")
+        self.assertEqual(read(".shiel-ref"), "v0.2.0\n")
         self.assertTrue(os.path.isfile(os.path.join(app, "static", "new.js")))
         self.assertFalse(os.path.exists(os.path.join(app, "static", "old.js")))
         self.assertFalse(os.path.exists(os.path.join(app, "gone.py")))
         for kept in ("models/m.gguf", "data/chats.db", "jobs/j", "bin/llama-server", "mystuff/notes", "venv/bin/python"):
             self.assertTrue(os.path.isfile(os.path.join(app, kept)), kept)
-        self.assertIn("static", read(".frith-files").split())
-        self.assertTrue(os.path.isfile(os.path.join(home, ".local", "bin", "frith")))
+        self.assertIn("static", read(".shiel-files").split())
+        self.assertTrue(os.path.isfile(os.path.join(home, ".local", "bin", "shiel")))
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_shallow_git_install_moves_to_a_tag(self):
@@ -543,7 +543,7 @@ class InstallScript(unittest.TestCase):
         g("tag", "v0.2.0")
         _touch(os.path.join(origin, "VERSION"), "0.3.0-dev\n")
         g("commit", "-qam", "three")
-        app = os.path.join(home, ".local", "share", "frith-app")
+        app = os.path.join(home, ".local", "share", "shiel-app")
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "v0.1.0", "file://" + origin, app],
                        check=True, capture_output=True)
         _touch(os.path.join(app, "venv", "bin", "python"), "#!/bin/sh\nexit 0\n")
@@ -551,7 +551,7 @@ class InstallScript(unittest.TestCase):
         r = self._run(home, script, app, "v0.2.0", {"PATH": "/usr/bin:/bin:" + os.path.dirname(shutil.which("git"))})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(_read(os.path.join(app, "VERSION")), "0.2.0\n")
-        self.assertEqual(_read(os.path.join(app, ".frith-ref")), "v0.2.0\n")
+        self.assertEqual(_read(os.path.join(app, ".shiel-ref")), "v0.2.0\n")
         r = self._run(home, script, app, "main", {"PATH": "/usr/bin:/bin:" + os.path.dirname(shutil.which("git"))})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(_read(os.path.join(app, "VERSION")), "0.3.0-dev\n")
@@ -562,7 +562,7 @@ if __name__ == "__main__":
 
 
 class ComfyMarker(unittest.TestCase):
-    """setup_apply marks ~/ComfyUI as Frith's only when it cloned it, so uninstall never offers to
+    """setup_apply marks ~/ComfyUI as Shiel's only when it cloned it, so uninstall never offers to
     delete a ComfyUI the user already had."""
 
     def run_install(self, existing):
@@ -584,7 +584,7 @@ class ComfyMarker(unittest.TestCase):
         job._update_item = lambda *a, **k: None
         with mock.patch.object(setup_apply.shutil, "which", return_value="/usr/bin/git"):
             job._do_comfy_install(0, {"accel": "cpu"})
-        return os.path.exists(os.path.join(cdir, ".installed-by-frith"))
+        return os.path.exists(os.path.join(cdir, ".installed-by-shiel"))
 
     def test_cloned_comfy_is_marked(self):
         self.assertTrue(self.run_install(existing=False))

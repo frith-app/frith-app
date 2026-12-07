@@ -1,9 +1,9 @@
-// Frith Desktop client integration: offline/sync status pill, server connection + Cloudflare Access
+// Shiel Desktop client integration: offline/sync status pill, server connection + Cloudflare Access
 // sign-in flow, Cmd+K unified offline FTS5 search (chats + Code sessions), and desktop shortcuts.
 (() => {
   "use strict";
 
-  document.body.classList.add("frith-desktop");
+  document.body.classList.add("shiel-desktop");
 
   const el = (tag, attrs, ...kids) => {
     const n = document.createElement(tag);
@@ -69,7 +69,7 @@
     else topbar.append(pill);
   }
 
-  const popTitle = el("h3", { class: "desk-pop-title", text: "Frith Desktop" });
+  const popTitle = el("h3", { class: "desk-pop-title", text: "Shiel Desktop" });
   const popBadge = el("span", { class: "tag" });
   const popMeta = el("div", { class: "desk-pop-meta" });
   const statChats = el("span", { class: "desk-stat-v", text: "0" });
@@ -196,7 +196,7 @@
       : "Offline mode";
     popMeta.textContent = s.server_url
       ? `${s.server_url}${s.account_email ? " · " + s.account_email : ""}`
-      : "No Frith server configured yet.";
+      : "No Shiel server configured yet.";
     const st = s.stats || {};
     statChats.textContent = String(st.chats || 0);
     statCode.textContent = String(st.code_sessions || 0);
@@ -247,7 +247,7 @@
   const localQuickBtn = el("button", {
     type: "button",
     class: "btn",
-    text: "Connect to running local Frith",
+    text: "Connect to running local Shiel",
     hidden: true,
     onclick: async () => {
       connInput.value = "http://127.0.0.1:8090";
@@ -259,7 +259,7 @@
       el("h3", { class: "desk-setup-title", text: "Set up on this computer" }),
       el("span", { class: "tag accent", text: "Recommended" }),
     ),
-    el("p", { text: "Automatically picks an AI model that fits your computer, downloads it, and runs Frith privately — no terminal needed." }),
+    el("p", { text: "Automatically picks an AI model that fits your computer, downloads it, and runs Shiel privately — no terminal needed." }),
     setupStatusRow,
     setupErr,
     el("div", { class: "btn-row" }, setupStartBtn, localQuickBtn),
@@ -269,7 +269,7 @@
     class: "input",
     type: "url",
     placeholder: "https://chat.example.com or http://127.0.0.1:8090",
-    "aria-label": "Frith server URL",
+    "aria-label": "Shiel server URL",
     autocomplete: "off",
     spellcheck: "false",
   });
@@ -281,7 +281,7 @@
     onclick: () => connDlg.close(),
   });
   const connDetails = el("details", { class: "desk-connect-more" },
-    el("summary", { text: "Or connect to an existing Frith server" }),
+    el("summary", { text: "Or connect to an existing Shiel server" }),
     el("div", { class: "desk-connect-more-body" },
       el("div", { class: "field" },
         el("label", { class: "field-label", text: "Server address" }),
@@ -296,11 +296,11 @@
     ),
   );
   const connForm = el("form", { class: "desk-connect" },
-    el("h2", { html: 'Welcome <span class="dim">to Frith</span>' }),
+    el("h2", { html: 'Welcome <span class="dim">to Shiel</span>' }),
     setupCard,
     connDetails,
   );
-  const connDlg = el("dialog", { class: "desk-dlg", "aria-label": "Set up or connect Frith" }, connForm);
+  const connDlg = el("dialog", { class: "desk-dlg", "aria-label": "Set up or connect Shiel" }, connForm);
   document.body.append(connDlg);
 
   // Setup progress arrives over SSE (/_desktop/setup/stream pushes the snapshot on every change);
@@ -365,7 +365,7 @@
   async function launchLocalSetup() {
     setupErr.hidden = true;
     setupStatusRow.hidden = false;
-    setupStatusText.textContent = "Starting Frith Setup Wizard…";
+    setupStatusText.textContent = "Starting Shiel Setup Wizard…";
     setupStartBtn.disabled = true;
     try {
       const res = await dapi("POST", "/_desktop/setup/launch");
@@ -393,7 +393,7 @@
         window.appShell?.toast?.("Finish signing in with Cloudflare Access in the new window.");
       } else {
         connDlg.close();
-        window.appShell?.toast?.("Connected to Frith. Syncing history…");
+        window.appShell?.toast?.("Connected to Shiel. Syncing history…");
         await pollStatus();
         window.ChatApp?.refresh?.();
         setTimeout(() => location.reload(), 400);
@@ -576,10 +576,10 @@
   });
 
   // ------------------------------------------------------------ Expose hook for Rust eval()
-  window.FrithDesktop = {
+  window.ShielDesktop = {
     openSearch,
     // The system folder chooser, for Code mode: { path, hostname, loopback } or null when cancelled.
-    // `loopback` is true when the Frith server is on this computer.
+    // `loopback` is true when the Shiel server is on this computer.
     async pickFolder() {
       const [r, st] = await Promise.all([dapi("POST", "/_desktop/pick-folder"), dapi("GET", "/_desktop/status")]);
       if (!r.path) return null;
@@ -592,7 +592,7 @@
     openSetup,
     pollStatus,
     onSignedIn() {
-      window.appShell?.toast?.("Signed in to Frith. Syncing…");
+      window.appShell?.toast?.("Signed in to Shiel. Syncing…");
       pollStatus();
       setTimeout(() => location.reload(), 500);
     },

@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import connectors  # noqa: E402
 import import_openwebui as ow  # noqa: E402
 import importer  # noqa: E402
@@ -196,8 +196,8 @@ class Files(Base):
         self.assertIn("report.pdf was attached", fu["text"])
         self.assertIn("3 attached files (report.pdf, notes.docx, gone.xlsx)", [s["name"] for s in e["skipped"]])
 
-    def test_imported_file_uses_open_webui_text_when_frith_finds_none(self):
-        st = store.Store(os.path.join(self.dir, "frith"))
+    def test_imported_file_uses_open_webui_text_when_shiel_finds_none(self):
+        st = store.Store(os.path.join(self.dir, "shiel"))
         importer.Writer(st, None, SAM, SAM, ingest=fake_ingest, can_map=False).run(ow.read(self.data("new"), {}), write=True)
         doc = st.get_chat(SAM, importer.chat_id_for("openwebui", "c-files"))
         pdf = doc["messages"][0]["files"][0]
@@ -233,8 +233,8 @@ class Trust(Base):
         self.assertLessEqual({c for t, c in reads if t == "config"}, {"key", "value", "data", "id"})
 
     def test_notes_commands_skills_wait_servers_off_code_listed(self):
-        st = store.Store(os.path.join(self.dir, "frith"))
-        cx = connectors.Connectors(st, os.path.join(self.dir, "frith"), {}, lambda e: e == ADMIN)
+        st = store.Store(os.path.join(self.dir, "shiel"))
+        cx = connectors.Connectors(st, os.path.join(self.dir, "shiel"), {}, lambda e: e == ADMIN)
         st.approvers["skill"] = importer.approve_skill(cx)
         rep = importer.Writer(st, cx, SAM, SAM, ingest=fake_ingest, can_map=False).run(ow.read(self.data("new"), {}), write=True)
         props = st.list_proposals(SAM)
@@ -250,7 +250,7 @@ class Trust(Base):
         names = " | ".join(s["name"] for s in rep["skipped"])
         for what in ("OpenAPI tool server (Weather API)", "1 tool (Weather tool)", "1 function (filter)", "Model “Baker”"):
             self.assertIn(what, names)
-        for root, _, files in os.walk(os.path.join(self.dir, "frith")):
+        for root, _, files in os.walk(os.path.join(self.dir, "shiel")):
             for fn in files:
                 with open(os.path.join(root, fn), "rb") as f:
                     blob = f.read()
@@ -261,8 +261,8 @@ class Trust(Base):
 class People(Base):
     def setUp(self):
         super().setUp()
-        self.st = store.Store(os.path.join(self.dir, "frith"))
-        self.cx = connectors.Connectors(self.st, os.path.join(self.dir, "frith"), {}, lambda e: e == ADMIN)
+        self.st = store.Store(os.path.join(self.dir, "shiel"))
+        self.cx = connectors.Connectors(self.st, os.path.join(self.dir, "shiel"), {}, lambda e: e == ADMIN)
 
     def w(self, email, admin, **kw):
         return importer.Writer(self.st, self.cx, store.owner_key(email), email, ingest=fake_ingest, can_map=admin, **kw)
@@ -273,17 +273,17 @@ class People(Base):
     def test_admin_maps_people_and_unmapped_are_skipped(self):
         b = ow.read(self.data("new"), {})
         self.assertEqual([u["email"] for u in b["users"]], [ADMIN, SAM, KIM], "only people with something to import")
-        accounts = {"u-sam": SAM, "u-kim": "kim@frith.example"}      # the admin left their own row empty
+        accounts = {"u-sam": SAM, "u-kim": "kim@shiel.example"}      # the admin left their own row empty
         pre = self.w(ADMIN, True, accounts=accounts).run(b, write=False)
         rep = self.w(ADMIN, True, accounts=accounts).run(b, write=True)
         self.assertEqual(pre["counts"], rep["counts"])
-        self.assertEqual(self.titles("kim@frith.example"), ["Kim's plan"])
+        self.assertEqual(self.titles("kim@shiel.example"), ["Kim's plan"])
         self.assertIn("Sourdough", self.titles(SAM))
         self.assertEqual(self.titles(ADMIN), [])
         skipped = [i for i in rep["items"]["chats"] if i["status"] == "skipped"]
         self.assertEqual([i["name"] for i in skipped], ["Admin notes"])
-        self.assertEqual(skipped[0]["reason"], "No Frith account was chosen for this person.")
-        self.assertEqual([p["payload"]["text"] for p in self.st.list_proposals("kim@frith.example")], ["Kim likes tea"])
+        self.assertEqual(skipped[0]["reason"], "No Shiel account was chosen for this person.")
+        self.assertEqual([p["payload"]["text"] for p in self.st.list_proposals("kim@shiel.example")], ["Kim likes tea"])
 
     def test_someone_else_brings_in_only_their_own_from_any_input(self):
         for root in (self.data("new"), self.data("old")):
@@ -309,7 +309,7 @@ class People(Base):
         self.assertIn("Sourdough", self.titles(KIM))
 
     def test_jobs_end_to_end(self):
-        imp = importer.Importer(self.st, self.cx, os.path.join(self.dir, "frith"), lambda e: e == ADMIN, ingest=fake_ingest)
+        imp = importer.Importer(self.st, self.cx, os.path.join(self.dir, "shiel"), lambda e: e == ADMIN, ingest=fake_ingest)
         z = fx.make_zip(os.path.join(self.dir, "d.zip"), self.data("new"))
         with open(z, "rb") as f:
             data = f.read()
@@ -348,7 +348,7 @@ class People(Base):
 class Reruns(Base):
     def test_preview_equals_import_and_a_rerun_changes_nothing(self):
         for root in (self.data("old"), self.export("json")):
-            st = store.Store(os.path.join(self.dir, "frith-" + os.path.basename(root)))
+            st = store.Store(os.path.join(self.dir, "shiel-" + os.path.basename(root)))
             b = ow.read(root, {})
             pre = importer.Writer(st, None, SAM, SAM, ingest=fake_ingest, can_map=False).run(b, write=False)
             self.assertEqual(st.list_chats(SAM), [])
@@ -362,7 +362,7 @@ class Reruns(Base):
             self.assertEqual(len(st.list_chats(SAM)), pre["summary"]["chats"])
 
     def test_versions_switch_and_search_finds_every_branch(self):
-        st = store.Store(os.path.join(self.dir, "frith"))
+        st = store.Store(os.path.join(self.dir, "shiel"))
         importer.Writer(st, None, SAM, SAM, ingest=fake_ingest).run(ow.read(self.export("json"), {}), write=True)
         cid = importer.chat_id_for("openwebui", "c-sourdough")
         doc = st.get_chat(SAM, cid)

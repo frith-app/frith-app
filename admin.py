@@ -298,7 +298,7 @@ def handle(h, method, path, q, email, ctx):
                             for k, v in r.items()})
         h._send(200, buf.getvalue().encode(), "text/csv; charset=utf-8", {
             "Cache-Control": "no-store",
-            "Content-Disposition": f'attachment; filename="frith-{table}-{time.strftime("%Y-%m-%d")}.csv"'})
+            "Content-Disposition": f'attachment; filename="shiel-{table}-{time.strftime("%Y-%m-%d")}.csv"'})
         return True
     h._json(404, {"error": "Not found."})
     return True

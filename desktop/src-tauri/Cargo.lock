@@ -1215,7 +1215,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "frith-desktop"
+name = "shiel-desktop"
 version = "0.1.0-beta.2"
 dependencies = [
  "async-stream",

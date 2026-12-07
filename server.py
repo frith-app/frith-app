@@ -102,6 +102,7 @@ import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
 import api_keys  # noqa: E402  (per-account model API keys)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
+import compaction  # noqa: E402  (long chats: older turns folded into a summary)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
@@ -586,7 +587,7 @@ def context_window():
     try:
         st, props = upstream_json("/props", timeout=1.5)
         n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
-        value = n if isinstance(n, int) and n > 0 else None
+        value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
     except (OSError, ValueError, AttributeError, http.client.HTTPException):
         pass
     _ctx_window.update(at=now, value=value)
@@ -610,14 +611,15 @@ CHARS_PER_TOKEN = 3.6              # the panel's rough estimate; calibrated to r
 IMAGE_TOKENS = 700                 # an image kept in the prompt
 BREAKDOWN_LABELS = (("system", "System prompt"), ("tools", "Tools"), ("instructions", "Instructions"),
                     ("memory", "Memory"), ("knowledge", "Knowledge"), ("skills", "Skills & apps"),
-                    ("messages", "Messages"), ("tool_results", "Tool results"))
+                    ("summary", "Earlier messages (summary)"), ("messages", "Messages"), ("tool_results", "Tool results"))
 DOC_BLOCK = re.compile(r'<file name="[^"]*" id="[^"]*" chars="\d+"[^>]*>\n.*?\n</file>', re.S)
 TOOL_LABELS = {"web_search": "Web search", "fetch_url": "Read web page", "read_file": "Read document",
                "generate_image": "Generate image", "list_loras": "List LoRAs", "civitai_search": "Search Civitai",
                "add_lora": "Add LoRA", "danbooru_prompt": "Danbooru prompt", "queue_images": "Queue images",
                "image_queue": "Image queue", "image_settings": "Image settings", "remove_lora": "Remove LoRA",
                "remember": "Remember", "forget": "Forget", "search_chat": "Search chats",
-               "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools"}
+               "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools",
+               "compact_context": "Summarize earlier messages"}
 MAX_PANEL_TOOLS = 30
 
 
@@ -665,7 +667,9 @@ def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
                 text_len = len(text)
             msg_chars += text_len
         msg_chars += len(m.get("reasoning_content") or "")
-    chars["messages"] = msg_chars
+    summary = compaction.latest(probe, probe["messages"])[0]
+    chars["summary"] = len(compaction.PREFACE.format(summary=summary["summary"])) if summary else 0
+    chars["messages"] = max(0, msg_chars - chars["summary"])
     # steps (tool results) are kept for display only: build_messages sends a reply's text, not its tool calls
     chars["tool_results"] = 0
     toolset = _toolset_for_panel(owner, settings, web, has_docs, bool(prof.get("memory")))
@@ -780,10 +784,16 @@ def chat_panel(owner, chat, prof, settings):
     usage["last_prompt"] = TELE.usage_by_refs(owner, jobs(path))["last_prompt"]
     window = context_window()
     usage["context_window"] = window
-    usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
     defaults = settings.get("defaults") or {}
     breakdown = _context_breakdown(owner, chat, prof, settings, defaults.get("web") is not False, window,
-                                   usage["last_prompt"])
+                                   usage["last_prompt"] if fresh else None)
+    if not fresh:
+        usage["last_prompt"] = breakdown["used"] or 0
+    usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
+    # after a /compact the last real prompt is from before it: estimate instead
+    summary = compaction.latest(chat, path)[0]
+    last_reply = next((m.get("id") for m in reversed(path) if m.get("role") == "assistant"), None)
+    fresh = not (summary and summary["through"] == last_reply)
     tool_stats, connector_stats = _tool_activity(owner, path)
     return {
         "chat": (chat or {}).get("id"),
@@ -805,6 +815,9 @@ def chat_panel(owner, chat, prof, settings):
         "breakdown": breakdown,
         "tools": tool_stats,
         "connectors": connector_stats,
+        "compact": {"at": summary["at"], "before": summary["before"], "after": summary["after"], "auto": summary["auto"],
+                    "chars": len(summary["summary"])} if summary else None,
+        "auto_compact_at": compaction.threshold(window, CFG.get("auto_compact", compaction.AUTO_FRACTION)),
     }
 
 
@@ -835,6 +848,8 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     msgs = chat["messages"][:upto]
     # newest images first get a place in the budget
     image_budget = MAX_HISTORY_IMAGES
+    summary, start = compaction.latest(chat, msgs)   # a summary stands in for the messages it covers
+    msgs = msgs[start:]
     keep_images = set()
     for m in reversed(msgs):
         if m.get("role") != "user":
@@ -913,9 +928,28 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner)})
     return out, has_docs
 
+    if summary:
+        compaction.apply(out, summary)
 
 # The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
 # version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
+def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
+    """Auto-compaction (compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
+    would pass the threshold, which older turns to summarize, the model messages to summarize them from,
+    and how to rebuild the prompt once the summary is stored on `chat`."""
+    limit = compaction.threshold(context_window(), CFG.get("auto_compact", compaction.AUTO_FRACTION))
+    if not limit:
+        return None
+    need = compaction.estimate(messages, _toolset_for_panel(owner, settings, web, has_docs, bool(prof.get("memory"))))
+    msgs = chat["messages"]
+    cut = compaction.pick_cut(msgs, idx, compaction.latest(chat, msgs[:idx])[1]) if need >= limit else None
+    if cut is None:
+        return None
+    return {"through": msgs[cut]["id"], "auto": True, "before": need, "chat": chat,
+            "source": build_messages(owner, chat, cut + 1, settings, web, prof)[0],
+            "rebuild": lambda: build_messages(owner, chat, idx, settings, web, prof)[0]}
+
+
 # the search index walks the same branches.
 _branch_lists = store.branch_lists
 iter_messages = store.iter_messages   # every message, including those in hidden branch tails
@@ -947,10 +981,11 @@ def protect_replies(owner, doc, keep_streaming=None):
     doc.pop("ctx", None)
     if cur and isinstance(cur.get("ctx"), dict):
         doc["ctx"] = cur["ctx"]
-    # so is the one-line gist written with the title (searched by search_chat)
-    doc.pop("gist", None)
-    if cur and isinstance(cur.get("gist"), str):
-        doc["gist"] = cur["gist"]
+    # so is the one-line gist written with the title (searched by search_chat), and the summaries of compacted turns
+    for k, kind in (("gist", str), ("compact", list)):
+        doc.pop(k, None)
+        if cur and isinstance(cur.get(k), kind):
+            doc[k] = cur[k]
     return doc
 
 
@@ -1224,8 +1259,9 @@ class Job:
             except OSError:
                 pass
 
-    def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None, profile=None):
-        """Runs the reply. With tools, loops: model -> tool calls -> results -> model."""
+    def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None, profile=None, compact=None):
+        """Runs the reply. With tools, loops: model -> tool calls -> results -> model.
+        compact (compact_plan or a /compact message): summarize older turns first."""
         status, err = "done", None
         memory = bool(profile and profile.get("memory"))
         # SafeSearch follows the Unfiltered switch: off while the LoRA is applied, moderate otherwise
@@ -1245,7 +1281,9 @@ class Job:
                 app_tools, self.app_names = [], {}
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
                 + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
-            while True:
+            if compact:
+                messages = self._compact(req, toolset, messages, compact)
+            while messages is not None:   # None: a /compact, which has no reply
                 final = rounds >= MAX_TOOL_ROUNDS
                 body = dict(req, messages=messages, model=MODEL_ID, stream=True)
                 if toolset:
@@ -1465,6 +1503,51 @@ class Job:
             return "too_large"
         except Exception as e:
             sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
+    def _compact(self, req, toolset, messages, plan):
+        """Writes the summary compact_plan or a /compact asked for and stores it on the chat. Returns the
+        messages to reply to: rebuilt around the summary, or as they were if it failed. None for /compact."""
+        sid = "compact_" + secrets.token_hex(4)
+        if not plan.get("source"):
+            self._emit_content("There's nothing to compact yet.", True)
+            return None
+        self.emit({"tool": {"id": sid, "name": "compact_context", "args": {"auto": plan["auto"]}}})
+        # the chat's own prompt and tools plus one instruction: the model server reuses its cached prefix
+        body = dict(req, model=MODEL_ID, stream=True, max_tokens=compaction.SUMMARY_MAX_TOKENS, reasoning_effort="off",
+                    messages=plan["source"] + [{"role": "user", "content": compaction.prompt(plan.get("focus"))}])
+        body.pop("chat_template_kwargs", None)
+        if toolset:
+            body.update(tools=toolset, tool_choice="none")
+        try:
+            summary = compaction.extract(self._round(json.dumps(body).encode(), quiet=True)[0])
+            if not summary and not self.cancelled:
+                raise UpstreamError("the model wrote no summary")
+        except (UpstreamError, OSError, http.client.HTTPException) as e:
+            if self.cancelled:
+                return None
+            self.emit({"tool_done": {"id": sid, "ok": False, "error": str(e)[:200]}})
+            if not plan["auto"]:
+                raise UpstreamError(f"Couldn't summarize the conversation: {e}")
+            sys.stderr.write(f"job {self.id}: compact: {type(e).__name__}: {e}\n")
+            return messages
+        if self.cancelled:
+            return None
+        before = plan.get("before") or compaction.estimate(plan["source"], toolset)
+        e = compaction.entry(plan["through"], summary, before, 0, plan["auto"])
+        if plan.get("chat"):
+            compaction.store(plan["chat"], e)
+        new = plan["rebuild"]() if plan.get("rebuild") else compaction.apply(plan["source"][:1], e)
+        e["after"] = compaction.estimate(new, toolset)
+        STORE.update_chat(self.account, self.chat_id, lambda doc: bool(compaction.store(doc, e)))
+        k = lambda n: f"{n / 1000:.0f}K" if n >= 10000 else f"{n / 1000:.1f}K"  # noqa: E731
+        self.emit({"tool_done": {"id": sid, "ok": True, "summary": f"{k(before)} → {k(e['after'])} tokens",
+                                 "text": summary, "before": before, "after": e["after"]}})
+        TELE.activity(self.account, "chat.compact", {"chat": self.chat_id, "auto": plan["auto"], "before": before,
+                                                     "after": e["after"]}, getattr(self, "session", None))
+        if plan["auto"]:
+            return new
+        self._emit_content("Compacted. From here on, replies start from a summary of the conversation above.", True)
+        return None
+
             return None
 
     def _emit_content(self, piece, first):
@@ -1477,9 +1560,10 @@ class Job:
         self.content_len += len(text)
         self.emit({"c": text})
 
-    def _round(self, body):
+    def _round(self, body, quiet=False):
         """One streamed model call. Returns (content, reasoning, tool_calls, finish_reason, stray), where
-        stray means the model wrote a tool call as text; that text is not shown and not returned."""
+        stray means the model wrote a tool call as text; that text is not shown and not returned.
+        quiet: a call of the server's own (a summary), not shown in the reply nor counted as one of its rounds."""
         if self.cancelled:
             raise ConnectionAbortedError
         self.conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=900)
@@ -1519,7 +1603,9 @@ class Job:
                 raise UpstreamError(e.get("message") if isinstance(e, dict) else str(e))
             choice = (j.get("choices") or [{}])[0]
             delta = choice.get("delta") or {}
-            if delta.get("reasoning_content"):
+            if delta.get("reasoning_content") and quiet:
+                reasoning += delta["reasoning_content"]
+            elif delta.get("reasoning_content"):
                 if self.think_start is None:
                     self.think_start = time.time()
                 reasoning += delta["reasoning_content"]
@@ -1534,7 +1620,8 @@ class Job:
                     if keep:
                         piece, pending = piece[:-keep], piece[-keep:]
                 if piece:
-                    self._emit_content(piece, first_content)
+                    if not quiet:
+                        self._emit_content(piece, first_content)
                     first_content = False
                     content += piece
             for tc in delta.get("tool_calls") or []:
@@ -1548,7 +1635,7 @@ class Job:
             if choice.get("finish_reason"):
                 finish = choice["finish_reason"]
             t = j.get("timings") or {}
-            if t.get("predicted_per_second"):
+            if t.get("predicted_per_second") and not quiet:
                 self.tps = t["predicted_per_second"]
             tok = telemetry.tokens_from(j)
             if tok:
@@ -1556,10 +1643,11 @@ class Job:
         self.conn.close()
         if round_tokens:
             self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
-            TELE.usage(self.account, "chat", MODEL_ID, *round_tokens, ms=(time.time() - started) * 1000,
-                       ref=self.id)
+            TELE.usage(self.account, "compact" if quiet else "chat", MODEL_ID, *round_tokens,
+                       ms=(time.time() - started) * 1000, ref=self.id)
         if pending and not stray and not self.cancelled:
-            self._emit_content(pending, first_content)
+            if not quiet:
+                self._emit_content(pending, first_content)
             content += pending
         out = []
         for i in sorted(calls):
@@ -2293,7 +2381,8 @@ class Handler(BaseHTTPRequestHandler):
             msgs[idx]["lora"] = prof["lora"] > 0
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)
-        if msgs[idx - 1].get("role") == "user":
+        focus = compaction.command(msgs[idx - 1].get("text")) if msgs[idx - 1].get("role") == "user" else None
+        if msgs[idx - 1].get("role") == "user" and focus is None:
             CONN.expand(owner, email, msgs[idx - 1])   # a /command: expanded once, kept for later turns
         try:   # refresh_ctx: take the chat's memory and skills afresh (else kept from its first turn)
             messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, req.get("refresh_ctx") is True)
@@ -2322,11 +2411,11 @@ class Handler(BaseHTTPRequestHandler):
             m["jobId"], m["streaming"] = job.id, True
             return True
         saved = STORE.update_chat(owner, chat["id"], mark)
-        title_for = chat if chat.get("autoTitle") and sum(m.get("role") == "user" for m in msgs) == 1 else None
+        title_for = chat if chat.get("autoTitle") and focus is None and sum(m.get("role") == "user" for m in msgs) == 1 else None
         with JOBS_LOCK:
             JOBS[job.id] = job
         job.save()
-        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts, prof), daemon=True,
+        threading.Thread(target=job.run, args=(body, web, messages, has_docs, title_for, user_texts, prof, compact), daemon=True,
                          name=f"job-{job.id}").start()
         first = next((t for t in user_texts if t.strip()), "") if user_texts else ""
         NOTIFY.update(owner, f"chat:{chat['id']}", "running", url=f"/#c={chat['id']}",
@@ -2348,6 +2437,11 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 with job.cond:
                     if len(job.events) <= i and not job.done:
+        if focus is not None:   # "/compact": summarize everything before it, no reply
+            source = build_messages(owner, chat, idx - 1, settings, web, prof)[0]
+            compact = {"through": msg_id, "focus": focus, "auto": False, "source": source if len(source) > 1 else None}
+        else:
+            compact = compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs)
                         job.cond.wait(PING_S)
                     new = job.events[i:]
                     done = job.done

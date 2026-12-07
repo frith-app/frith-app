@@ -472,6 +472,17 @@
   border-left: 1px solid var(--line);
 }
 .step-group.waiting > summary .step-chev svg { color: var(--signal-text); }
+/* the summary a compaction wrote, under its row */
+.step-text {
+  margin: .125rem 0 .5rem 1.5rem; max-height: 24rem; overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--ink-2); font: 400 var(--t-sm)/1.5 var(--font); letter-spacing: var(--track-body);
+}
+.step-text > :first-child { margin-top: 0; }
+.step-text h2 { margin: .75rem 0 .25rem; font: 600 var(--t-sm)/1.4 var(--font); color: var(--ink); }
+.step-text p { margin: .25rem 0; }
+.step-text ul, .step-text ol { margin: .25rem 0; padding-left: 1.25rem; }
+
 
 /* the pages a search found, under its row */
 .sources { list-style: none; margin: .125rem 0 .5rem 1.5rem; padding: 0; }

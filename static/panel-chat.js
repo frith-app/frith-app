@@ -38,12 +38,36 @@
     const left = el("span", "pc-num", `${fmtN(last)} of ${fmtN(win)}`);
     left.title = `${full(last)} of ${full(win)} tokens`;
     line.append(left, el("span", "pc-num pc-pct" + (pct > 80 ? " pc-sig" : ""), fmtPct(pct)));
-    const note = pct > 80 ? el("p", "pc-note pc-sig", "Close to full. Older messages may be left out of the next reply.") : null;
+    const note = pct > 80 ? el("p", "pc-note pc-sig", "Close to full. Earlier messages will be summarized to make room.") : null;
     return section("Context window", null, line, meter(pct, "Context window used"), note);
   }
   function contextWindow(d) {
     const diagram = C.contextDiagram(d.breakdown, d.usage?.context_window);
-    return diagram ? section("Context window", null, diagram) : contextMeter(d);
+    const sec = diagram ? section("Context window", null, diagram) : contextMeter(d);
+    if (d.chat) sec.append(...compacting(d));
+    return sec;
+  }
+  // when this chat's earlier messages were (or will be) folded into a summary, and a way to do it now:
+  // the button puts "/compact " in the message box, where a few words after it say what to keep
+  function compacting(d) {
+    const c = d.compact, out = [];
+    const t = c && isNum(c.at) ? new Date(c.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+    if (c) out.push(el("p", "pc-note", `Earlier messages ${c.auto ? "were summarized automatically" : "summarized"}${t ? ` on ${t}` : ""}`
+      + (isNum(c.before) && isNum(c.after) ? ` (${fmtN(c.before)} → ${fmtN(c.after)} tokens).` : ".")));
+    else if (isNum(d.auto_compact_at)) out.push(el("p", "pc-note", `Earlier messages are summarized automatically past ${fmtN(d.auto_compact_at)} tokens.`));
+    const b = el("button", "sp-more", "Compact now");
+    b.type = "button";
+    b.title = "Summarize the conversation so far into one message, to free up the context window";
+    b.disabled = !!S.chat.busy;
+    b.onclick = () => {
+      const input = document.getElementById("input");
+      if (!input) return;
+      if (!input.value.trim()) { input.value = "/compact "; input.dispatchEvent(new Event("input", { bubbles: true })); }
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    out.push(b);
+    return out;
   }
 
   function tokenUsage(d) {

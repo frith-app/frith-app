@@ -1202,6 +1202,7 @@
       sum.append(label);
       const quiet = ["read_file", "remember", "forget"].includes(st.name);
       if (st.ok === false) {
+    compact: (rs, a) => `${a ? "Summarizing" : "Summarized"} earlier messages`,
         // the reason gets its own line and wraps; a summary next to the label would push it off screen
         sum.append(el("span", "step-error", st.error || "Failed."));
       } else {
@@ -1209,6 +1210,7 @@
         if (meta.textContent) sum.append(meta);
       }
       d.append(sum);
+    if (st.name === "compact_context") return "compact";
       const extra = window.Connectors?.isStep(st.name) ? window.Connectors.stepBody(st, m) : null;
       if (extra) { d.append(extra); if (st.approval) { d.open = true; d._auto = true; } }   // opened for the question only
       if (st.name === "search_chat" && st.chats?.length) {
@@ -1252,6 +1254,10 @@
     }
     const out = [];
     if (photos.length) out.push(window.Media.gallery(photos));
+      } else if (st.name === "compact_context") {   // older turns folded into a summary (server compaction.py)
+        ico = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6"/></svg>';
+        label.textContent = st.running ? "Summarizing earlier messages…"
+          : st.ok === false ? "Couldn't summarize earlier messages" : "Summarized earlier messages";
     if (videos.length) out.push(window.Media.videoRow(videos));
     return out;
   }
@@ -1287,6 +1293,10 @@
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
   }, { passive: true });
   function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
+      } else if (st.name === "compact_context" && st.text) {
+        const t = el("div", "step-text");   // what the model now remembers of the turns above
+        t.innerHTML = window.renderMarkdown(st.text);
+        d.append(t);
 
   // ================================================================ sending
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];

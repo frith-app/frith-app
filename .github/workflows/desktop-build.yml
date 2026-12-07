@@ -68,7 +68,8 @@ jobs:
     concurrency:
       # github.workflow is the caller's name when release.yml calls this, so a release build never
       # shares (and cancels) a group with a branch build
-      group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+      # per platform: one group for the whole matrix made the legs cancel each other
+      group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}-${{ matrix.platform }}
       cancel-in-progress: true
     strategy:
       fail-fast: false

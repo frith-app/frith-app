@@ -56,14 +56,24 @@
     chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
     branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9.2 7.4"/></svg>',
+    archive: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
+    rename: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+    link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
+    read: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
     people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4c1.7.7 2.7 2.3 3 4.6"/></svg>',
     lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    // the same copy / edit / check glyphs as Chat's message actions, and Rewind (an arrow turning back)
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    undo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg>',
     image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
     shield: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/></svg>',
     bulb: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>',
+    fork: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2"/><circle cx="18" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M6 7.5v1a3 3 0 003 3h6a3 3 0 003-3v-1M12 11.5v5"/></svg>',
     chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
   const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
@@ -71,6 +81,8 @@
                  ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
   const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
+  const ENVS = [["local", "Local", "Edits your project folder directly."],
+                ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -80,6 +92,7 @@
 
   // ---------------------------------------------------------------- layout
   const els = {};
+  let sel = null;       // ⌘/Shift-click selection in the session list (ctxmenu.js)
   const side = document.getElementById("drawerCode");
   function build() {
     // sidebar: same pieces and classes as the chat list. Grouped by repo (like Claude Code) or by date.
@@ -91,6 +104,7 @@
     side.replaceChildren(els.newBtn,
       h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list);
     els.search.addEventListener("input", paintSessions);
+    sel = window.RowSelect.create({ container: els.list, row: ".chat-item", onMenu: (ids, at) => sessionMenu(ids, at) });
     els.group.addEventListener("keydown", (e) => {
       if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
       e.preventDefault(); setGroup(st.groupBy === "repo" ? "recent" : "repo"); els.group.querySelector('[aria-checked="true"]')?.focus();
@@ -104,12 +118,13 @@
     els.headBusy = h("span", { class: "code-session-busy", hidden: true },
       h("span", { class: "door live", "aria-hidden": "true" }), h("span", { class: "live-text", text: "Working" }));
     els.headEnded = h("span", { class: "tag code-session-ended", text: "Ended", hidden: true });
-    els.headMode = h("span", { class: "tag code-session-mode" });
-    els.headAgent = h("span", { class: "tag code-session-agent", hidden: true });
-    els.headUnf = h("span", { class: "tag code-session-unf", text: "Unfiltered", hidden: true });
+    els.headMode = h("span", { class: "tag code-session-mode code-session-side" });
+    els.headEnv = h("span", { class: "tag code-session-env code-session-side", text: "Worktree", hidden: true, title: "This session works on its own branch in a separate folder; your project stays untouched." });
+    els.headAgent = h("span", { class: "tag code-session-agent code-session-side", hidden: true });
+    els.headUnf = h("span", { class: "tag code-session-unf code-session-side", text: "Unfiltered", hidden: true });
     // the sandbox: "Protected" or "Not protected"; pressing it says what that means, in one line
-    els.headProt = h("button", { type: "button", class: "tag code-session-prot", hidden: true, "aria-expanded": "false" });
-    els.headProtWhy = h("p", { class: "code-session-why", hidden: true, id: "code-prot-why" });
+    els.headProt = h("button", { type: "button", class: "tag code-session-prot code-session-side", hidden: true, "aria-expanded": "false" });
+    els.headProtWhy = h("p", { class: "code-session-why code-session-side", hidden: true, id: "code-prot-why" });
     els.headProt.setAttribute("aria-controls", "code-prot-why");
     els.headProt.onclick = () => {
       const open = els.headProtWhy.hidden; els.headProtWhy.hidden = !open; els.headProt.setAttribute("aria-expanded", String(open));
@@ -117,7 +132,7 @@
     els.head = h("header", { class: "code-session", hidden: true },
       h("div", { class: "code-session-in" },
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
-        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headMode, els.headUnf)),
+        h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headEnv, els.headMode, els.headUnf)),
       els.headProtWhy);
     els.emptyWhere = h("span", { class: "dim" });
     els.emptyText = h("p");
@@ -137,6 +152,7 @@
       svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
     els.whereMenu = window.appShell.pillMenu(els.wherePill, {
       heading: "Repository",
+      top: envPicker,
       options: [],
       value: "",
       onSelect: (v) => {
@@ -154,6 +170,17 @@
       value: "",
       onSelect: (v) => { st.agent = v; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); },
     });
+    // which branch a new session starts from (Local: checked out first; Worktree: its own branch is cut from it)
+    els.branchPill = h("button", { type: "button", class: "pill menu-pill code-branch-pill", "aria-label": "Branch for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      svg(ICON.branch), h("span", { class: "menu-val", text: "" }), svg(ICON.chev));
+    els.branchMenu = window.appShell.pillMenu(els.branchPill, {
+      heading: "Branch",
+      search: 8,
+      options: [],
+      value: "",
+      note: branchNote,
+      onSelect: (v) => { if (st.project) st.base[st.project] = v; paintBranch(); },
+    });
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
@@ -167,7 +194,7 @@
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
     });
-    els.effortPill = h("button", { type: "button", class: "pill menu-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
       title: "How much Frith thinks before acting" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
@@ -182,7 +209,7 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, els.wherePill, els.agentPill, els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -199,7 +226,7 @@
     els.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
-    els.form.addEventListener("submit", (e) => { e.preventDefault(); st.busy ? stop() : send(); });
+    els.form.addEventListener("submit", (e) => { e.preventDefault(); st.sending ? null : st.busy ? stop() : send(); });
   }
   // the pill row's fade (app.js keeps it in step while it scrolls): set it again whenever a pill changes width
   function paintRowEnd() {
@@ -214,11 +241,71 @@
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
-  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
+  const st = { prefs: savedPrefs(), base: {}, branches: {}, files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
+
+  // Local | Worktree for a new session, offered at the top of the repository menu; remembered in this browser,
+  // for git projects only
+  let envChoice = localStorage.getItem("code.env") === "worktree" ? "worktree" : "local";
+  const canEnv = () => !st.sid && projectOf(st.project)?.git === true;
+  function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintBranch(); }
+  function envPicker() {
+    if (!canEnv()) return null;
+    const hint = h("div", { class: "pill-env-hint" });
+    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": "Work in" },
+      ...ENVS.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setEnv(v); paint(); } })));
+    const paint = () => {
+      for (const b of seg.children) { const on = b.dataset.v === envChoice; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      hint.textContent = ENVS.find(([v]) => v === envChoice)[2];
+    };
+    seg.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation(); setEnv(envChoice === "local" ? "worktree" : "local"); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
+    });
+    paint();
+    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: "Work in" }), seg, hint);
+  }
+
+  // the branch picker: only for a new session in a git project
+  const currentBranch = (p) => st.branches[p]?.current ?? projectOf(p)?.branch ?? null;
+  const chosenBranch = (p) => st.base[p] || currentBranch(p);
+  function branchNote() {
+    const sel = chosenBranch(st.project), cur = currentBranch(st.project);
+    if (!sel) return "";
+    if (envChoice === "worktree") return `The worktree starts from ${sel}; your project folder stays as it is.`;
+    return sel === cur ? `The session runs on ${sel}, the branch checked out now.` : `The project folder switches to ${sel} when the session starts. This needs a clean folder.`;
+  }
+  function paintBranch() {
+    if (!els.branchPill) return;
+    const p = st.project, on = canEnv();
+    els.branchPill.hidden = !on;
+    if (on) {
+      const info = st.branches[p], cur = currentBranch(p), sel = chosenBranch(p);
+      const names = info?.branches?.length ? info.branches : (cur ? [{ name: cur, remote: false }] : []);
+      els.branchMenu.setOptions(names.map((b) => ({ value: b.name, label: b.name, title: b.name,
+        desc: b.name === cur ? "Checked out now" : b.remote ? "On the remote only" : "" })));
+      els.branchMenu.setValue(sel || "");
+      els.branchPill.hidden = !names.length;
+      // a fork glyph while a worktree is chosen: its own branch is cut from this one
+      if (els.branchPill.dataset.env !== envChoice) els.branchPill.firstChild.replaceWith(svg(envChoice === "worktree" ? ICON.fork : ICON.branch));
+      els.branchPill.dataset.env = envChoice;
+      els.branchPill.title = !sel ? "" : envChoice === "worktree" ? `New worktree branch from ${sel}` : `Branch ${sel}`;
+    }
+    paintRowEnd();
+  }
+  // a project's branches, fetched when it is picked (and again after a session started, which may have moved them)
+  async function loadBranches(p) {
+    if (!p || projectOf(p)?.git !== true) return;
+    try {
+      const r = await api("GET", "/api/code/branches?project=" + encodeURIComponent(p));
+      st.branches[p] = r;
+      if (st.base[p] && !r.branches.some((b) => b.name === st.base[p])) delete st.base[p];
+      if (p === st.project) paintBranch();
+    } catch { /* the pill falls back to the branch the status listed */ }
+  }
 
   async function start() {
     if (!st.started) { st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions()); }
@@ -276,6 +363,8 @@
   // Frith Desktop's script is added after this one: once it has loaded, the menu can offer "Add local folder…"
   addEventListener("load", () => { if (window.FrithDesktop?.pickFolder && els.whereMenu) paintWhere(); });
   const projectOf = (path) => st.projects.find((p) => p.path === path);
+  // the pill has little room: the name without its owner; the menu and the tooltip carry the whole thing
+  const shortRepo = (p) => p.self ? p.name : (p.repo || p.name).split("/").pop();
   const repoLabel = (p) => p ? (p.self ? `${p.name} (this app)` : (p.repo || p.name)) : "";
   function paintGroup() {
     els.group.replaceChildren(...[["repo", "Repos"], ["recent", "Recent"]].map(([v, t]) => {
@@ -291,7 +380,7 @@
   }
   function paintWhere() {
     const opts = st.projects.length
-      ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), desc: tidyPath(p.path), title: p.path }))
+      ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), shortLabel: shortRepo(p), desc: tidyPath(p.path), title: p.path }))
       : [{ value: "", label: "No repository", disabled: true }];
     if (!st.sid) {
       opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
@@ -300,9 +389,10 @@
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
     els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
-    els.wherePill.title = st.sid ? "This session's repository" : "Repository for the new session";
-    paintRowEnd();
     const p = projectOf(st.project);
+    els.wherePill.title = p ? repoLabel(p) + (st.sid ? "" : "\nChange repository or where it works") : "Repository for the new session";
+    paintBranch();
+    if (!st.sid && p?.git === true && !st.branches[p.path]) loadBranches(p.path);
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
     els.emptyText.textContent = st.up && !st.projects.length
       ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
@@ -314,9 +404,11 @@
     els.head.hidden = !p;
     if (!p) return;
     els.headRepo.textContent = repoLabel(p);
-    els.headBranch.hidden = !p.branch;
-    els.headBranch.replaceChildren(svg(ICON.branch), h("span", { text: p.branch || "" }));
-    els.headBranch.title = p.branch ? `Branch ${p.branch}` : "";
+    const wt = st.sessEnv?.kind === "worktree", branch = (wt && st.sessEnv.branch) || p.branch;
+    els.headEnv.hidden = !wt;
+    els.headBranch.hidden = !branch;
+    els.headBranch.replaceChildren(svg(ICON.branch), h("span", { text: branch || "" }));
+    els.headBranch.title = branch ? `Branch ${branch}${wt ? " (worktree)" : ""}` : "";
     els.headPath.textContent = tidyPath(p.path);
     els.headPath.title = p.container ? `GitHub repo in a temporary container: ${p.path}` : p.path;
     const mode = MODES.find(([v]) => v === st.prefs.mode) || MODES[0];
@@ -337,6 +429,7 @@
       els.headProt.title = pr.label;
       els.headProtWhy.textContent = pr.detail;
     } else els.headProtWhy.hidden = true;
+    if (st.sid) emitCode("state");   // the side panel shows the warnings the header no longer does
   }
 
   // ---------------------------------------------------------------- session settings
@@ -567,12 +660,13 @@
 
   function paintSessions() {
     const q = els.search.value.trim().toLowerCase();
-    const shown = st.list.filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
+    const shown = st.list.filter((s) => !(s.archived > 0)).filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
     if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match."
       : !st.projects.length ? "No projects yet. Add a folder in Settings, under Code, or a GitHub repo from the repository menu. Projects others share with you appear here too."
       : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
+    sel?.paint();
   }
   function byRepo(shown, q) {
     const out = [];
@@ -584,7 +678,7 @@
         h("span", { class: "code-repo-branch", text: failed ? "couldn't clone" : "cloning…" }))));
     }
     for (const p of st.projects) {
-      const items = shown.filter((s) => s.project === p.path);
+      const items = shown.filter((s) => s.project === p.path).sort((a, b) => !!b.pinned - !!a.pinned);
       if (q && !items.length) continue;
       const closed = st.collapsed.has(p.path) && !q;
       const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
@@ -672,10 +766,10 @@
   }
   function byDate(shown) {
     const now = Date.now(), day = 864e5;
-    const groups = [["Today", []], ["Previous 7 days", []], ["Older", []]];
+    const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
     for (const s of shown) {
       const age = now - (Date.parse(s.updatedAt) || now);
-      groups[age < day ? 0 : age < 7 * day ? 1 : 2][1].push(s);
+      groups[s.pinned ? 0 : age < day ? 1 : age < 7 * day ? 2 : 3][1].push(s);
     }
     const out = [];
     for (const [label, items] of groups) {
@@ -687,40 +781,93 @@
   }
   function sessionRow(s, withRepo) {
     const active = s.id === st.sid;
-    const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") });
+    const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") + (s.pinned ? " pinned" : ""), "data-id": s.id });
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
-    del.onclick = () => deleteSession(s);
+    del.onclick = () => deleteSessions([s.id]);
     // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
-    const more = h("button", { type: "button", class: "chat-more", html: ICON.more, "aria-expanded": "false",
+    const more = h("button", { type: "button", class: "chat-more", html: ICON.more,
       "aria-label": `More for "${s.title || "New session"}"` });
-    more.onclick = () => {
-      const open = !row.classList.contains("tools-open");
-      for (const r of els.list.querySelectorAll(".chat-item.tools-open")) { r.classList.remove("tools-open"); r.querySelector(".chat-more")?.setAttribute("aria-expanded", "false"); }
-      row.classList.toggle("tools-open", open); more.setAttribute("aria-expanded", String(open));
-    };
-    row.append(a, h("span", { class: "chat-tools" }, del, more));
+    more.setAttribute("aria-haspopup", "menu");
+    more.onclick = () => { const r = more.getBoundingClientRect(); sessionMenu([s.id], { x: r.right - 200, y: r.bottom + 4 }); };
+    const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, title: "Archive" });
+    arc.onclick = (e) => { e.preventDefault(); archiveSessions([s.id], true); };
+    row.append(a, h("span", { class: "chat-tools" }, arc, del, more));
     const m = window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null);
     if (m && window.actMark) row.append(window.actMark(m, "session"));
     return row;
   }
-  async function deleteSession(s) {
-    if (!await Dialog.confirm(`Delete “${s.title || "New session"}”? Its session history will be deleted. Modified files remain unchanged.`, { ok: "Delete", danger: true })) return;
-    try {
-      await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
-      st.list = st.list.filter((x) => x.id !== s.id);
-      if (st.sid === s.id) { nav("code"); showEmpty(); }
-      paintSessions();
-    } catch (e) { toast(e.message, { error: true }); }
+  const sessionsOf = (ids) => ids.map((id) => st.list.find((x) => x.id === id)).filter(Boolean);
+  async function deleteSessions(ids) {
+    const ss = sessionsOf(ids);
+    if (!ss.length) return;
+    const what = ss.length === 1 ? `“${ss[0].title || "New session"}”` : `${ss.length} sessions`;
+    if (!await Dialog.confirm(`Delete ${what}? ${ss.length === 1 ? "Its session history" : "Their session histories"} will be deleted. Modified files remain unchanged.`, { ok: "Delete", danger: true })) return;
+    sel?.clear();
+    for (const s of ss) {
+      try {
+        await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
+        st.list = st.list.filter((x) => x.id !== s.id);
+        if (st.sid === s.id) { nav("code"); showEmpty(); }
+      } catch (e) { toast(e.message, { error: true }); break; }
+    }
+    paintSessions();
   }
+
+  // what a person did to a session in the sidebar (pin, rename, archive) is kept by the server
+  async function setMeta(ids, patch) {
+    const ss = sessionsOf(ids);
+    const done = await Promise.allSettled(ss.map((s) => api("PUT", `/api/code/sessions/${encodeURIComponent(s.id)}/meta`, patch)));
+    done.forEach((r, i) => { if (r.status === "fulfilled") Object.assign(ss[i], { pinned: r.value.pinned, archived: r.value.archived, ...(r.value.title ? { title: r.value.title } : {}) }); });
+    const bad = done.find((r) => r.status === "rejected");
+    if (bad) toast(bad.reason.message, { error: true });
+    if ("title" in patch) refreshList(); else paintSessions();
+    dispatchEvent(new Event("archive:changed"));
+  }
+  async function archiveSessions(ids, on) {
+    ids = sessionsOf(ids).map((s) => s.id);
+    if (!ids.length) return;
+    sel?.clear();
+    const at = Date.now();
+    await setMeta(ids, { archived: on ? at : 0 });
+    if (on && ids.includes(st.sid)) { nav("code"); showEmpty(); }
+    if (on) toast(ids.length === 1 ? "Session archived." : `${ids.length} sessions archived.`, { action: { label: "Undo", run: () => archiveSessions(ids, false) } });
+  }
+  async function renameSession(s) {
+    const t = await Dialog.prompt({ title: "Rename session", label: "Name", ok: "Rename", value: s.title || "",
+                                    validate: (v) => v.length > 120 ? "Use 120 characters or fewer." : "" });
+    if (t != null && t !== (s.title || "")) setMeta([s.id], { title: t });
+  }
+  function sessionMenu(ids, at) {
+    const ss = sessionsOf(ids), n = ss.length;
+    if (!n) return;
+    const one = ss[0], unpinned = ss.some((s) => !s.pinned);
+    const unread = ss.some((s) => ["done", "error"].includes(window.Activity?.mark("code:" + s.id)));
+    window.ContextMenu.show(at, [
+      n > 1 ? { heading: `${n} sessions selected` } : null,
+      n === 1 ? { label: "Rename", key: "R", icon: ICON.rename, run: () => renameSession(one) } : null,
+      { label: unpinned ? "Pin" : "Unpin", key: "P", icon: ICON.pin, run: () => setMeta(ids, { pinned: unpinned }) },
+      { label: "Mark as read", key: "U", icon: ICON.read, disabled: !unread, run: () => ss.forEach((s) => window.Activity?.markSeen("code:" + s.id)) },
+      n === 1 ? { label: "Copy link", key: "L", icon: ICON.link, run: async () => {
+        try { await navigator.clipboard.writeText(location.origin + location.pathname + "#code=" + one.id); toast("Link copied."); }
+        catch { toast("Couldn't copy the link.", { error: true }); }
+      } } : null,
+      { separator: true },
+      { label: n > 1 ? `Archive ${n} sessions` : "Archive", key: "A", icon: ICON.archive, run: () => archiveSessions(ids, true) },
+      { label: n > 1 ? `Delete ${n} sessions` : "Delete", key: "D", danger: true, icon: ICON.trash, run: () => deleteSessions(ids) },
+    ], { label: n > 1 ? `${n} sessions` : one.title || "Session" });
+  }
+  // the Archive window restored or deleted some Code sessions
+  addEventListener("archive:code", () => { if (st.started) refreshList(); });
 
   function showEmpty() {
     close();
-    st.sid = null; st.sessAgent = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    st.sid = null; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
+    emitCode("close");
   }
 
   // like a new chat: an empty thread; the session is created when the first message is sent
@@ -733,16 +880,32 @@
   }
 
   // ---------------------------------------------------------------- session stream
+  // The environment panel (panel-code.js) follows the open session through this event. detail:
+  // {sid, project, busy, alive, unfiltered, protection, mode, reason}; reason is "open" | "close" | "state" (busy/alive changed) |
+  // "edit" (a tool step that can change files finished). Repeats of the same state are not sent.
+  let lastCodeKey = "", editTimer = 0;
+  const touched = new Set();   // tool steps already reported as edits
+  function emitCode(reason, force) {
+    const unfiltered = !!st.prefs.unfiltered, protection = st.protection || null;
+    const key = `${st.sid}|${st.project}|${st.busy}|${st.alive}|${unfiltered}|${protection ? protection.on : "-"}`;
+    if (!force && key === lastCodeKey) return;
+    lastCodeKey = key;
+    window.dispatchEvent(new CustomEvent("frith:codestate", { detail: { sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false, unfiltered, protection, mode: st.prefs.mode, reason } }));
+  }
+  function noteEdit() { if (!editTimer) editTimer = setTimeout(() => { editTimer = 0; emitCode("edit", true); }, 800); }
+  const envOf = (x) => { const e = x?.environment; const kind = typeof e === "string" ? e : e?.kind; return kind ? { kind, branch: x.branch || e?.branch || null, path: x.path || e?.path || null } : null; };
   // leaving a session (or Code mode): it no longer counts as shown, so its marks stay until it's opened again
   function close() { if (st.es) { st.es.close(); st.es = null; } window.Activity?.view("code", null); }
 
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false });
+    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, editing: null });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
     st.sessAgent = item?.agent || null;
+    st.sessEnv = envOf(item);
+    touched.clear();
     paintSessions(); paintWhere(); paintAgent();
     window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("div", { class: "code-loading", role: "status" },
@@ -752,6 +915,7 @@
     els.empty.hidden = true;
     connect();
     window.Activity?.view("code", "code:" + sid);
+    emitCode("open");
   }
 
   function connect() {
@@ -763,13 +927,15 @@
         const s = JSON.parse(e.data);
         // a different copy of the session on the server: redraw from the frames that follow
         if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
-        st.epoch = s.epoch; st.busy = s.busy; st.alive = s.alive;
+        st.epoch = s.epoch; st.busy = s.busy || st.sending; st.alive = s.alive;
         if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; }
+        if (s.environment) { st.sessEnv = envOf(s) || st.sessEnv; }
         st.protection = s.protection || null; paintHead();
         if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
         paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
       } catch {}
+      emitCode("state");
       schedule();
     });
     es.onmessage = (e) => {
@@ -777,6 +943,7 @@
       let f; try { f = JSON.parse(e.data); } catch { return; }
       if (typeof f.n === "number") { if (f.n <= st.lastN) return; st.lastN = f.n; }
       apply(f);
+      emitCode("state");
       schedule();
     };
     es.onerror = async () => {
@@ -798,6 +965,7 @@
         let last = lastItem();
         if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
         last.text += f.text || "";
+        if (f.pid) last.pid = f.pid;      // names the message for Rewind
         if (f.file) { last.files = last.files || []; last.files.push({ name: f.file.name || "File", image: !!f.file.image }); }
         return;
       }
@@ -809,6 +977,7 @@
         return;
       }
       case "tool": closeUser(); tool(f.id, f); return;
+      case "sub_chunk": { const p = st.tools.get(f.parent); if (p) p.report = (p.report || "") + (f.text || ""); return; }
       case "permission": {
         const tc = f.tool || {};
         const t = tool(tc.id || f.rid, tc);
@@ -835,6 +1004,7 @@
         }
         if (f.stop_reason && f.stop_reason !== "end_turn" && f.stop_reason !== "cancelled") st.items.push({ type: "note", text: `Stopped: ${f.stop_reason.replace(/_/g, " ")}.` });
         if (f.reason === "error") st.items.push({ type: "error", text: f.error ? `Stopped with an error: ${f.error}` : "Stopped with an error." });
+        if (f.branch) st.items.push({ type: "turnend", pid: f.pid || "", branch: f.branch });   // where Fork can copy the session from
         return;
       case "history_trimmed": st.trimmed = true; return;
       case "session_end":
@@ -848,12 +1018,20 @@
   // a tool frame carries only what changed: merge it into what is known
   function tool(id, tc) {
     let t = st.tools.get(id);
-    if (!t) { t = { type: "tool", id, title: "", kind: "", status: "pending", content: [] }; st.tools.set(id, t); st.items.push(t); }
+    if (!t) {
+      t = { type: "tool", id, title: "", kind: "", status: "pending", content: [] };
+      st.tools.set(id, t);
+      const owner = tc?.parent && tc.parent !== id ? st.tools.get(tc.parent) : null;
+      if (owner) (owner.kids = owner.kids || []).push(t); else st.items.push(t);   // a subagent's step lives in its card
+    }
     if (tc) {
-      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked"]) if (tc[k]) t[k] = tc[k];
+      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked", "parent", "agent", "delegate"]) if (tc[k]) t[k] = tc[k];
+      if (t.name === "agent" && !t.startedAt) t.startedAt = Date.now();
+      if (t.name === "agent" && (t.status === "completed" || t.status === "failed") && !t.endedAt) t.endedAt = Date.now();
       if (Array.isArray(tc.content) && tc.content.length) t.content = tc.content;
       if (Array.isArray(tc.locations) && tc.locations.length) t.locations = tc.locations;
     }
+    if ((t.status === "completed" || t.status === "failed") && !touched.has(id) && ["edit", "delete", "move", "execute"].includes(t.kind)) { touched.add(id); noteEdit(); }
     return t;
   }
   function closeUser() { const l = lastItem(); if (l?.type === "user") l.open = false; }
@@ -869,46 +1047,116 @@
       h("span", { class: live ? "live-text" : null, text }));
   }
 
+  // Each frame of an agent's work changes the tail of the thread and nothing above it. So the DOM of
+  // every item is kept between renders and rebuilt only when what it shows has changed; the list is
+  // patched in place. (Replacing the whole thread every frame reset scroll position, momentum
+  // scrolling, open output boxes' own scroll, hover and text selection.)
+  const nodeCache = new Map();   // item (or a fixed string) -> { sig, node }
+  function sigOf(...parts) {
+    try { return JSON.stringify(parts); } catch { return String(Math.random()); }   // unserializable: never reuse
+  }
+  // put `nodes` into `parent` in order, touching only what is out of place
+  function patch(parent, nodes) {
+    let cur = parent.firstChild;
+    for (const n of nodes) {
+      if (cur === n) cur = cur.nextSibling;
+      else parent.insertBefore(n, cur);
+    }
+    while (cur) { const nx = cur.nextSibling; cur.remove(); cur = nx; }
+  }
+
   function render() {
     const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
-    const out = [];
-    if (st.trimmed) out.push(h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
-    let steps = null;
+    const out = [], seen = new Set();
+    // the node for `key`, built by `make` only when `sig` differs from the last render
+    const keep = (key, sig, make) => {
+      seen.add(key);
+      let c = nodeCache.get(key);
+      if (!c || c.sig !== sig) { c = { sig, node: make() }; nodeCache.set(key, c); }
+      out.push(c.node);
+    };
+    if (st.trimmed) keep("trimmed", "", () => h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
     const visible = st.items.filter((it) => !(it.type === "assistant" && !it.text.trim() && !it.thought.trim()));
-    visible.forEach((it, i) => {
-      if (it.type === "tool") {
-        if (!steps) { steps = h("div", { class: "steps code-steps" }); out.push(h("div", { class: "msg assistant" }, steps)); }
-        steps.append(renderTool(it));
-        return;
+    for (let i = 0; i < visible.length; i++) {
+      const it = visible[i];
+      if (it.type === "tool" && window.Subagents?.isAgent(it)) {
+        // subagents started together: one block of cards, repainted each second while one runs
+        const run = [it];
+        while (window.Subagents.isAgent(visible[i + 1])) run.push(visible[++i]);
+        keep(it, sigOf(run, run.map((t) => st.openSteps.has(t.id)), window.Subagents.running(run) ? Math.floor(Date.now() / 1000) : 0),
+          () => h("div", { class: "msg assistant" }, window.Subagents.group(run, subEnv())));
+        if (window.Subagents.running(run)) subTick();
       }
-      steps = null;
-      if (it.type === "user") {
-        const m = h("div", { class: "msg user" });
-        if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
-        if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
-        out.push(m);
+      else if (it.type === "tool") {
+        // a run of tool steps is one message; it is keyed by its first step
+        const run = [it];
+        while (visible[i + 1]?.type === "tool" && !window.Subagents?.isAgent(visible[i + 1])) run.push(visible[++i]);
+        keep(it, sigOf(run, run.map((t) => st.openOut.has(t.id))), () => {
+          const steps = h("div", { class: "steps code-steps" });
+          steps.append(...window.StepGroup.build(run.map(stepRow), { key: it.id, cats: STEP_CATS, open: st.openSteps }));
+          return h("div", { class: "msg assistant" }, steps);
+        });
       }
-      else if (it.type === "note") out.push(h("p", { class: "note", text: it.text }));
-      else if (it.type === "error") out.push(h("div", { class: "msg assistant" }, h("p", { class: "error", role: "alert" }, svg(ICON.warn), h("span", { class: "error-text", text: it.text }))));
+      else if (it.type === "user") {
+        const caps = capsNow() || {}, editing = st.editing === it;
+        const canRewind = !!(caps.rewind && it.pid && !st.busy && !it.open);
+        keep(it, sigOf(it, canRewind, editing), () => {
+          const m = h("div", { class: "msg user" });
+          if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
+          if (editing) { m.append(editBox(it)); return m; }
+          if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
+          // the same tools as a Chat message: copy and edit, and here also Rewind
+          const a = h("div", { class: "actions user-actions" });
+          if (it.text.trim()) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(it.text.trim(), b)));
+          if (canRewind) {
+            a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it)));
+            a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it)));
+          }
+          if (a.children.length) m.append(a);
+          return m;
+        });
+      }
+      else if (it.type === "turnend") {
+        // under a finished reply: copy it, and fork the session from here
+        const caps = capsNow() || {};
+        let i2 = st.items.indexOf(it), reply = "";
+        while (--i2 >= 0 && st.items[i2].type !== "user") if (st.items[i2].type === "assistant") reply = st.items[i2].text.trim() + (reply ? "\n\n" + reply : "");
+        if (!reply && !caps.fork) continue;
+        keep(it, sigOf(it, reply, !!caps.fork, st.busy), () => {
+          const a = h("div", { class: "actions" });
+          if (reply) a.append(actBtn(ICON.copy, "Copy reply", (b) => copyText(reply, b)));
+          if (caps.fork) {
+            const b = actBtn(ICON.branch, "Fork from here", () => forkAt(it));
+            if (st.busy) { b.disabled = true; b.title = "Wait for the reply to finish to fork"; }
+            a.append(b);
+          }
+          return h("div", { class: "msg assistant" }, a);
+        });
+      }
+      else if (it.type === "note") keep(it, sigOf(it), () => h("p", { class: "note", text: it.text }));
+      else if (it.type === "error") keep(it, sigOf(it), () => h("div", { class: "msg assistant" }, h("p", { class: "error", role: "alert" }, svg(ICON.warn), h("span", { class: "error-text", text: it.text }))));
       else if (it.type === "assistant") {
         const last = st.busy && i === visible.length - 1;
-        const body = h("div", { class: "body" + (last ? " pending" : "") });
-        if (it.text.trim()) {
-          body.innerHTML = window.renderMarkdown ? window.renderMarkdown(it.text) : "";
-          if (!window.renderMarkdown) body.textContent = it.text;
-        }
-        const msg = h("div", { class: "msg assistant" });
-        if (it.thought.trim() && !it.text.trim()) msg.append(liveNote(last ? "Thinking…" : "Thought", last));
-        msg.append(body);
-        out.push(msg);
-        try { window.enhanceMarkdown?.(body); } catch {}
+        keep(it, sigOf(it, last), () => {
+          const body = h("div", { class: "body" + (last ? " pending" : "") });
+          if (it.text.trim()) {
+            body.innerHTML = window.renderMarkdown ? window.renderMarkdown(it.text) : "";
+            if (!window.renderMarkdown) body.textContent = it.text;
+          }
+          const msg = h("div", { class: "msg assistant" });
+          if (it.thought.trim() && !it.text.trim()) msg.append(liveNote(last ? "Thinking…" : "Thought", last));
+          msg.append(body);
+          try { window.enhanceMarkdown?.(body); } catch {}
+          return msg;
+        });
       }
-    });
-    if (st.busy && !visible.length) out.push(liveNote("Starting…", true));
-    if (!st.alive) out.push(h("p", { class: "note", text: st.final
+    }
+    if (st.busy && !visible.length) keep("starting", "", () => liveNote("Starting…", true));
+    if (!st.alive) keep("ended", String(st.final), () => h("p", { class: "note", text: st.final
       ? "This session has ended and can't be resumed. Its history is preserved; start a new session to continue."
       : "This session has ended. Send a message to resume it." }));
-    els.msgs.replaceChildren(...out);
+    for (const k of nodeCache.keys()) if (!seen.has(k)) nodeCache.delete(k);
+    patch(els.msgs, out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
     paintSend();
@@ -927,7 +1175,36 @@
     if (t.kind === "read") return `${running ? "Reading" : "Read"} ${base(pathOf(t)) || t.title}`;
     return t.title || (t.name || "tool").replace(/_/g, " ");
   }
+  // A run of steps folds into one row ("Ran 3 commands, edited 2 files"); a chevron opens the steps.
+  const filesOf = (rs) => new Set(rs.map((r) => r.path || r.id)).size;   // edits to one file count once
+  const STEP_CATS = {
+    execute: (rs, a) => `${a ? "Running" : "Ran"} ${plural(rs.length, "command")}`,
+    edit: (rs, a) => `${a ? "Editing" : "Edited"} ${plural(filesOf(rs), "file")}`,
+    read: (rs, a) => `${a ? "Reading" : "Read"} ${plural(filesOf(rs), "file")}`,
+    search: (rs, a) => `${a ? "Searching" : "Searched"} ${plural(rs.length, "time")}`,
+    fetch: (rs, a) => `${a ? "Fetching" : "Fetched"} ${plural(rs.length, "page")}`,
+    delete: (rs, a) => `${a ? "Deleting" : "Deleted"} ${plural(filesOf(rs), "file")}`,
+    move: (rs, a) => `${a ? "Moving" : "Moved"} ${plural(filesOf(rs), "file")}`,
+    other: (rs, a, alone) => `${a ? "Using" : "Used"} ${plural(rs.length, alone ? "tool" : "other tool")}`,
+  };
+  const plural = (n, one, many) => window.StepGroup.plural(n, one, many);
+  function stepRow(t) {
+    const waiting = t.perm?.state === "pending";
+    const running = t.status === "in_progress" && !waiting;
+    return { node: renderTool(t), cat: t.kind, id: t.id, path: pathOf(t), running, waiting, failed: t.status === "failed",
+             what: cmdOf(t) || base(pathOf(t)) || t.title || "",
+             icon: t.status === "failed" ? ICON.warn : waiting ? '<span class="code-wait-dot" aria-hidden="true"></span>'
+               : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool };
+  }
   const KIND_ICON = { execute: "term", edit: "edit", read: "read", search: "search", think: "think", fetch: "fetch", delete: "trash", move: "move" };
+  // what subagents.js draws a card with, and the clock that keeps a running card's time moving
+  const subEnv = () => ({ h, renderTool, textOf, open: st.openSteps, md: (x) => window.renderMarkdown?.(x) || null, stop: stopAgent });
+  let subTimer = 0;
+  function subTick() { if (!subTimer) subTimer = setTimeout(() => { subTimer = 0; schedule(); }, 1000); }
+  async function stopAgent(t) {
+    try { await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/cancel`, { agent: t.id }); }
+    catch (e) { toast(e.message, { error: true }); }
+  }
   function renderTool(t) {
     const failed = t.status === "failed";
     const waiting = t.perm?.state === "pending";
@@ -1122,6 +1399,7 @@
     if (t.kind === "execute") return ["Run a command", null];
     if (t.kind === "edit") return ["Edit a file outside the project", base(pathOf(t))];
     if (t.kind === "read") return ["Read a file outside the project", base(pathOf(t))];
+    if (t.name === "agent") return [`Start a ${t.delegate?.type || "general-purpose"} subagent`, t.description || null];
     return [`Use ${t.title || (t.name || "a tool").replace(/_/g, " ")}`, null];
   }
   // The one moment Frith waits for you: pinned above the message box until it's answered. Once
@@ -1136,7 +1414,12 @@
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
     else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
-    if (t.description) body.append(h("p", { class: "code-why", text: t.description }));
+    if (t.name === "agent" && window.Subagents && !window.Subagents.managed(t)) {
+      body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This kind of subagent edits files without asking you each time. Frith's scout, builder and checker ask the way the main agent does." })));
+    }
+    const from = window.Subagents?.who(t, st.tools);
+    if (from) body.append(h("p", { class: "code-why", text: `Asked by the ${from} subagent.` }));
+    if (t.description && t.name !== "agent") body.append(h("p", { class: "code-why", text: t.description }));
     if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Frith to install it without --trust." })));
     const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
@@ -1155,6 +1438,128 @@
       body, h("div", { class: "code-card-actions" }, reject, allow)));
   }
 
+  // ---------------------------------------------------------------- message tools: copy, edit, rewind, fork
+  function actBtn(svgText, label, fn) {
+    const b = h("button", { type: "button", title: label, "aria-label": label, html: svgText });
+    b.onclick = (e) => { e.preventDefault(); fn(b); };
+    return b;
+  }
+  async function copyText(text, b) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const ta = h("textarea"); ta.value = text; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    if (b) { const old = b.innerHTML; b.innerHTML = ICON.check; setTimeout(() => { b.innerHTML = old; }, 1400); }
+  }
+  const sessUrl = (sid, tail) => `/api/code/sessions/${encodeURIComponent(sid)}/${tail}`;
+  // the messages that follow this one are on their way out: how many files would Rewind put back?
+  async function pointFor(it) {
+    const r = await api("GET", sessUrl(st.sid, "rewind") + `?project=${encodeURIComponent(st.project || "")}`);
+    return (r.points || []).find((p) => p.pid === it.pid) || null;
+  }
+
+  // Editing sends the message again from where it was: the session is rewound to just before it first.
+  function startEdit(it) {
+    if (st.busy) { toast("Wait for the reply to finish, or stop it, then try again."); return; }
+    st.editing = it; render();
+    els.msgs.querySelector(".edit-box textarea")?.focus();
+  }
+  function editBox(it) {
+    const ta = h("textarea", { "aria-label": "Edit message", rows: "2" });
+    ta.value = it.text.trim();
+    const undo = h("input", { type: "checkbox", checked: "" });
+    const opt = h("label", { class: "edit-opt" }, undo, h("span", { text: "Also undo the file changes made after it" }));
+    const cancel = h("button", { type: "button", class: "btn-quiet", text: "Cancel" });
+    const save = h("button", { type: "button", class: "btn-primary", text: "Send" });
+    const hint = h("span", { class: "edit-hint" }, "Goes back to this message and sends the new words. The replies after it are removed; fork first to keep them.",
+      it.files?.length ? " Attached files are not sent again." : "");
+    const box = h("div", { class: "edit-box" }, ta, h("div", { class: "edit-actions" }, hint, cancel, save), opt);
+    const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, innerHeight * 0.5) + "px"; };
+    ta.addEventListener("input", grow);
+    requestAnimationFrame(() => { grow(); ta.setSelectionRange(ta.value.length, ta.value.length); });
+    const close = () => { st.editing = null; render(); };
+    cancel.onclick = close;
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); save.click(); }
+    });
+    save.onclick = async () => {
+      const text = ta.value.trim();
+      if (!text || st.busy || st.rewinding) return;
+      st.rewinding = true; save.disabled = cancel.disabled = true;
+      let rewound = false;
+      try {
+        const r = await api("POST", sessUrl(st.sid, "rewind"), { project: st.project, prompt: it.pid, files: undo.checked });
+        rewound = true; st.editing = null;
+        noteRewind(r);
+        st.busy = true; st.alive = true; emitCode("state"); render();
+        await api("POST", sessUrl(st.sid, "prompt"), { text, attachments: [], project: st.project });
+      } catch (e) {
+        if (rewound) { st.busy = false; emitCode("state"); els.input.value = text; autosize(); render(); toast(`Went back to before the message, but sending it failed: ${e.message}. Your words are in the message box.`, { error: true }); }
+        else { toast(e.message, { error: true }); save.disabled = cancel.disabled = false; }
+      } finally { st.rewinding = false; }
+    };
+    return box;
+  }
+  function noteRewind(r) {
+    if (r?.files?.length) noteEdit();                       // the environment panel's list of changes
+    if (r?.failed?.length) toast(`Couldn't put back ${plural(r.failed.length, "file")}: ${r.failed.map(base).join(", ")}`, { error: true });
+  }
+
+  // "Rewind to here": the session goes back to just before this message. Its own dialog says what that
+  // removes and lets the files stay as they are.
+  async function rewindTo(it) {
+    if (st.busy || st.rewinding) { toast("Wait for the reply to finish, or stop it, then try again."); return; }
+    let point;
+    try { point = await pointFor(it); } catch (e) { toast(e.message, { error: true }); return; }
+    if (!point) { toast("This session can't be wound back to that message any more."); return; }
+    const n = point.files;
+    const both = h("input", { type: "radio", name: "rw", value: "both", checked: "" }), chat = h("input", { type: "radio", name: "rw", value: "chat" });
+    const opt = (input, title, desc) => h("label", { class: "dlg-radio" }, input, h("span", { class: "dlg-radio-text" }, h("span", { class: "dlg-item-name", text: title }), h("span", { class: "dlg-item-meta", text: desc })));
+    const cancel = h("button", { type: "button", class: "btn-quiet", text: "Cancel" });
+    const go = h("button", { type: "submit", class: "btn-danger", text: "Rewind" });
+    const d = h("dialog", { class: "dlg", "aria-label": "Rewind to here" },
+      h("form", { class: "dlg-card", method: "dialog" },
+        h("h2", { class: "dlg-title", text: "Rewind to before this message?" }),
+        h("p", { class: "dlg-msg", text: "This message and everything after it leave the session. You can send it again, in new words if you like." }),
+        h("div", { class: "dlg-radios", role: "radiogroup" },
+          opt(both, "Conversation and code", n ? `Also puts back ${plural(n, "file")} changed since (+${point.insertions} −${point.deletions} lines)` : "No files changed since, so nothing to put back"),
+          opt(chat, "Conversation only", "Leaves your files as they are now")),
+        h("div", { class: "btn-row dlg-acts" }, cancel, go)));
+    const done = (v) => { d.close(); d.remove(); if (v) run(chat.checked ? false : true); };
+    cancel.onclick = () => { d.close(); d.remove(); };
+    d.addEventListener("cancel", (e) => { e.preventDefault(); cancel.onclick(); });
+    d.addEventListener("mousedown", (e) => { if (e.target === d) cancel.onclick(); });
+    d.querySelector("form").onsubmit = (e) => { e.preventDefault(); done(true); };
+    document.body.append(d); d.showModal(); go.focus();
+    async function run(files) {
+      st.rewinding = true;
+      try {
+        const r = await api("POST", sessUrl(st.sid, "rewind"), { project: st.project, prompt: it.pid, files });
+        noteRewind(r);
+        if (!els.input.value.trim()) { els.input.value = it.text.trim(); autosize(); if (!matchMedia("(pointer: coarse)").matches) els.input.focus(); paintSend(); }
+        toast(files && r.files?.length ? `Rewound. Put back ${plural(r.files.length, "file")}.` : "Rewound.");
+      } catch (e) { toast(e.message, { error: true }); }
+      finally { st.rewinding = false; }
+    }
+  }
+
+  // "Fork from here": a new session with the conversation up to this reply. The original goes on unchanged.
+  async function forkAt(turn) {
+    if (st.busy || st.forking) return;
+    st.forking = true;
+    try {
+      const from = st.list.find((x) => x.id === st.sid);
+      const r = await api("POST", sessUrl(st.sid, "fork"), { project: st.project, at: turn.branch });
+      st.list.unshift({ id: r.id, title: `${from?.title || "Session"} (fork)`.slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent, environment: r.environment, branch: r.branch, path: r.path });
+      paintSessions();
+      location.hash = "#code=" + r.id;
+      toast("Forked. You're in the copy now; the original session is unchanged.");
+      refreshList();
+    } catch (e) { toast(e.message, { error: true }); }
+    finally { st.forking = false; }
+  }
+
   // ---------------------------------------------------------------- sending
   function paintSend() {
     els.send.classList.toggle("busy", st.busy);
@@ -1164,6 +1569,13 @@
     els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
     els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Frith";
   }
+  // until the model names the session: the first line, cut short at a word
+  function shortTitle(t) {
+    const line = String(t).trim().split("\n")[0].trim();
+    if (line.length <= 40) return line;
+    const cut = line.slice(0, 40);
+    return (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut) + "…";
+  }
   async function send() {
     const text = els.input.value.trim();
     st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
@@ -1171,19 +1583,25 @@
     st.sending = true; paintSend();
     try {
       if (!st.sid) {
-        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}) });
-        st.list.unshift({ id: r.id, title: (text || st.files[0]?.name || "New session").slice(0, 60), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent });
+        const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}),
+          ...(projectOf(st.project)?.git === true ? { environment: envChoice, ...(st.base[st.project] ? { base: st.base[st.project] } : {}) } : {}) });
+        const used = st.base[st.project];
+        if (used && r.environment !== "worktree" && projectOf(st.project)) projectOf(st.project).branch = used;   // Local switched the folder
+        delete st.base[st.project]; delete st.branches[st.project];   // the next new session starts from what is checked out now
+        st.list.unshift({ id: r.id, title: shortTitle(text || st.files[0]?.name || "New session"), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent, environment: r.environment, branch: r.branch, path: r.path });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);
       }
+      // show the processing indicator now: a cold agent can take seconds to accept the prompt
+      st.busy = true; st.alive = true; emitCode("state"); render();
       const attachments = st.files.length ? await uploadFiles(st.sid) : [];
       await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/prompt`, { text, attachments, project: st.project });
       for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
       st.files = []; paintFiles();
-      st.busy = true; st.alive = true;
+      st.busy = true; st.alive = true; emitCode("state");
       els.input.value = ""; autosize();
       if (!st.es) connect();
-    } catch (e) { toast(e.message, { error: true }); }
+    } catch (e) { st.busy = false; emitCode("state"); toast(e.message, { error: true }); }
     finally { st.sending = false; render(); }
   }
   async function stop() {
@@ -1195,7 +1613,7 @@
     if (!location.hash.startsWith("#code")) { close(); return; }
     start().then(() => {
       const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
-      if (sid && sid !== st.sid) open(sid);
+      if (sid && (sid !== st.sid || !st.es)) open(sid);
       else if (!sid && st.sid) showEmpty();
     });
   }
@@ -1208,5 +1626,26 @@
       if (location.hash.startsWith("#code")) route();
     }
   }).catch(() => {});
-  window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession() };
+  // The transcript's diff block for a changed file (repo-relative path), the latest one; null if none is shown
+  function diffFor(path) {
+    const want = String(path || "").replace(/^\.?\//, "");
+    if (!want || !els.msgs) return null;
+    let hit = null;
+    for (const n of els.msgs.querySelectorAll(".code-diff .code-path")) {
+      const t = n.getAttribute("title") || n.textContent || "";
+      if (t === want || t.endsWith("/" + want) || want.endsWith("/" + t)) hit = n;
+    }
+    return hit?.closest(".code-diff") || null;
+  }
+  window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession(),
+    state: () => ({ sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false }),
+    hasFile: (path) => !!diffFor(path),
+    // opens the step that changed this file and scrolls to its diff
+    revealFile(path) {
+      const d = diffFor(path); if (!d) return false;
+      const step = d.closest("details.step"); if (step) step.open = true;
+      d.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      d.classList.add("pc-flash"); setTimeout(() => d.classList.remove("pc-flash"), 1600);
+      return true;
+    } };
 })();

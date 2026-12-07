@@ -276,6 +276,19 @@ class Gist(unittest.TestCase):
         self.assertEqual(server.parse_title("<think>x</think>\"Kyoto trip\""), ("Kyoto trip", None))
         self.assertEqual(server.parse_title(""), (None, None))
 
+    def test_code_title_is_short_and_cut_at_a_word(self):
+        def reply(text):
+            return mock.patch.object(server, "upstream_json", return_value=(200, {"choices": [{"message": {"content": text}}]}))
+        with reply('"Fix login redirect loop"'):
+            self.assertEqual(server.make_code_title("the login page keeps redirecting"), "Fix login redirect loop")
+        with reply("Refactor the whole authentication module so that sessions expire properly"):
+            t = server.make_code_title("x")
+            self.assertLessEqual(len(t), 48)
+            self.assertFalse(t.endswith(" "))
+        with mock.patch.object(server, "upstream_json", side_effect=OSError):
+            self.assertIsNone(server.make_code_title("x"))
+        self.assertIsNone(server.make_code_title("  "))
+
     def test_one_model_call_writes_title_and_gist(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)

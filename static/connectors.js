@@ -43,21 +43,24 @@
   // ------------------------------------------------------------ the panel
   // A tile in the chat tile's place (desktop) or a full-height tile inset by the gutter (phones).
   // Tabs: what you have, three directories, and add-your-own. An app's details open in the same tile.
-  let dlg = null, body = null, tabs = null, tab = "yours", detailId = null;
+  let dlg = null, shown = false, pendingTab = null, body = null, tabs = null, tab = "yours", detailId = null;
   let pendingFk = null;      // the control that had focus when it went busy (disabled controls drop focus)
   let tabByKey = false;      // a tab chosen with the arrow keys keeps focus (the search doesn't take it)
   const TABS = [["yours", "Installed"], ["apps", "Apps"], ["skills", "Skills"], ["plugins", "Plugins"], ["custom", "Custom"]];
 
   function build() {
-    dlg = el("dialog", "cx");
+    const root = document.getElementById("view-connectors");
+    if (!root) return;
+    dlg = el("section", "cx");
+    dlg.setAttribute("role", "region");
     dlg.setAttribute("aria-labelledby", "cxTitle");
     const head = el("header", "cx-head");
     const h = el("div", "cx-heading");
     const t = el("h2", "title", "Connectors"); t.id = "cxTitle";
     h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Frith can use in your chats. Private to your account."));
-    const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
-    close.setAttribute("aria-label", "Close"); close.onclick = () => dlg.close();
-    head.append(h, close);
+    const back = el("a", "icon-btn cx-back-page"); back.href = "#"; back.innerHTML = ICON.back;
+    back.setAttribute("aria-label", "Back"); back.addEventListener("click", (e) => { e.preventDefault(); close(); });
+    head.append(back, h);
     tabs = el("nav", "cx-tabs segmented scroll-x"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Connectors");
     for (const [id, label] of TABS) {
       const b = el("button", null, label); b.type = "button"; b.dataset.tab = id; b.setAttribute("role", "tab");
@@ -86,28 +89,43 @@
     tabs._atEnd = atEnd;
     body = el("div", "cx-body");
     dlg.append(head, tabs, body);
-    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });   // the backdrop
-    dlg.addEventListener("close", () => { slash.close(); detailId = null; dlg.classList.remove("in-detail"); });
-    // Esc in an app's details goes back to the list; Esc on the list closes the panel
-    dlg.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || !detailId || e.isComposing) return;
-      e.preventDefault(); e.stopPropagation(); backToList();
-    }, true);
-    document.body.append(dlg);
+    // Esc in an app's details goes back to the list; Esc on the list leaves the page
+    addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !shown || e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector("dialog[open], .ctx-menu")) return;
+      e.preventDefault();
+      if (detailId) backToList(); else close();
+    });
+    root.replaceChildren(dlg);
     listeners.add(() => {
-      if (!dlg.open) return;
+      if (!shown) return;
       if (busyForm()) return;          // don't wipe what someone is typing
       if (detailId) keepFocus(renderDetail);
       else if (tab === "yours") keepFocus(renderYours);
     });
   }
 
+  // the page, like Archive's: app.js shows it for the route #connectors and hides it again
   function open(which) {
-    window.appShell?.closeDrawer();
+    window.appShell?.closeDrawer?.();
+    if (shown) { if (which) setTab(which); return; }
+    pendingTab = which || null;
+    window.nav("connectors");
+  }
+  function close() { window.nav.back(""); }
+  function show() {
     if (!dlg) build();
-    if (!dlg.open) dlg.showModal();
+    if (!dlg) return;
+    shown = true;
+    const which = pendingTab; pendingTab = null;
     setTab(which || (loaded && !data.servers.length && !data.skills.length ? "apps" : "yours"));
     load();
+  }
+  function hide() {
+    if (!shown) return;
+    shown = false; detailId = null;
+    dlg?.classList.remove("in-detail");
+    slash.close();
   }
 
   function setTab(id) {
@@ -598,7 +616,7 @@
       const s = serverById(id);
       if (ok) toast(`${s?.title || "The app"} is connected.`);
       else toast(error || "The sign-in didn't finish.", { error: true, ms: 7000 });
-      if (dlg?.open) { if (detailId && detailId === id) renderDetail(); else setTab("yours"); }
+      if (shown) { if (detailId && detailId === id) renderDetail(); else setTab("yours"); }
     });
   }
   setTimeout(finishReturn, 0);
@@ -679,7 +697,7 @@
       await signIn(s.id);
     } else if (s.status === "ok") toast(`${s.title} is connected: ${s.tools.length} tools.`);
     else toast(`${s.title}: ${s.error || "couldn't connect"}`, { error: true, ms: 7000 });
-    setTimeout(() => { if (dlg?.open && tab !== "yours") showDetail(s.id); }, 400);
+    setTimeout(() => { if (shown && tab !== "yours") showDetail(s.id); }, 400);
   }
 
   function connectForm(f, card, addBtn) {
@@ -907,6 +925,7 @@
       { name: "skills", desc: "Browse skills", kind: "Built-in", icon: ICON.book, run: () => open("skills") },
       { name: "plugins", desc: "Browse plugins", kind: "Built-in", icon: ICON.box, run: () => open("plugins") },
       { name: "new", desc: "Start a new chat", kind: "Built-in", icon: ICON.new, run: () => document.getElementById("newChatSide")?.click() },
+      { name: "compact", desc: "Summarize the conversation so far to free up context", kind: "Built-in", icon: ICON.book, hint: "[what to keep]" },
     ];
     const GROUP = { Skill: "Skills", Command: "Commands", App: "Apps", Prompt: "Prompts", "Built-in": "Built-in" };
     function all() {
@@ -1010,7 +1029,7 @@
         input.setSelectionRange(at, at);
       }
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      if (!it.run || !dlg?.open) input.focus();
+      if (!it.run || !shown) input.focus();
     }
     input.addEventListener("input", () => { if (!loaded && input.value.startsWith("/")) load().then(update); update(); });
     input.addEventListener("click", update);
@@ -1272,7 +1291,8 @@
     });
   }
   load();
-  addEventListener("focus", () => { if (dlg?.open) load(); });
+  if (location.hash === "#connectors") show();    // loaded straight onto the page: the router ran before this file did
+  addEventListener("focus", () => { if (shown) load(); });
 
-  window.Connectors = { open, load, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
+  window.Connectors = { open, close, show, hide, load, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
 })();

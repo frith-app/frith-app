@@ -144,6 +144,7 @@
   // ------------------------------------------------------------ profiles and their memories
   const P = (pid) => `/api/profiles/${encodeURIComponent(pid)}`;
   const listMemories = (pid) => req("GET", `${P(pid)}/memories`).then((r) => r.memories);
+  const greetingLine = (pid) => req("GET", `${P(pid)}/greeting`).then((r) => r.line || "");
   const addMemory = (pid, text) => req("POST", `${P(pid)}/memories`, { text });
   const deleteMemory = (pid, id) => req("DELETE", `${P(pid)}/memories/${id}`);
   const clearMemories = (pid) => req("DELETE", `${P(pid)}/memories`);
@@ -299,7 +300,7 @@
     readCache, writeCache,
     listChats, getChat, putChat, deleteChat, deleteAllChats, startJob, clean,
     upload, fileRef, fileUrl, imgUrl, importLocalChats,
-    listMemories, addMemory, deleteMemory, clearMemories, deleteProfile,
+    listMemories, greetingLine, addMemory, deleteMemory, clearMemories, deleteProfile,
     listProposals, approveProposal, dismissProposal,
   };
 })();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-account keys for the model API (api.feng.works), for accounts that aren't admins.
+"""Per-account keys for the model API (e.g. api.example.com), for accounts that aren't admins.
 
 Admins (api_key_viewers in webui.json) see llama-server's own key. Every other account
 allowed by api_users gets a key of its own from Settings. api_proxy.py swaps that key for

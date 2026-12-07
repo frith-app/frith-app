@@ -16,8 +16,10 @@ Adapter interface
     ping()             raises AgentDown when the agent can't be reached
     health()           (up, version); never raises
 
-    open(project, prefs, owner=None) -> (sid, cwd)    a new session working in project for owner
-                                             (the account that creates it; Frith passes it when known)
+    open(project, prefs, owner=None[, cwd=]) -> (sid, cwd)    a new session working in project for owner
+                                             (the account that creates it; Frith passes it when known).
+                                             cwd, only passed for a worktree session: the folder the agent
+                                             works in, while the session stays filed under project
     load(sid, project) -> (history, cwd)     an existing session made live again; history is
                                              Frith frames (permission frames already answered
                                              carry "settled": True, so they are shown, not voted on)
@@ -27,6 +29,14 @@ Adapter interface
     prompt(sid, blocks)                      blocks: [{"type": "text", "text"}] + refs from attach()
     attach(sid, data, ctype, name) -> ref    {"attachmentId", ...} for a later prompt
     cancel(sid) -> bool
+    rewind_points(sid) -> [{"pid", "files", "insertions", "deletions"}]    capabilities["rewind"] only: where the
+                                             session can be wound back to (a user message, by its "pid") and how many
+                                             files that would change
+    rewind(sid, pid, files=True) -> {"files": [path], "failed": [path]}   capabilities["rewind"]: drops the message
+                                             pid and everything after it, and puts back the files they changed; the
+                                             agent's stream then carries a {"type": "rewound"} frame and the history left
+    fork(sid, project, at) -> new sid        capabilities["fork"]: a new session with the conversation up to the turn
+                                             whose "branch" id is at (a copy; the original goes on unchanged)
     set_model(sid, model), set_option(sid, key, value)    key from capabilities["options"]
     answer(sid, rid, allow) -> bool          a one-time Allow or Reject; "always" options are never
                                              offered or chosen
@@ -42,7 +52,8 @@ Frith frames (what events() and load() yield; the Hub numbers and keeps them, th
 ------------
     {"type": "message_chunk", "text"}              the agent's reply, streamed
     {"type": "thought_chunk", "text"}
-    {"type": "user_chunk", "text"[, "file": {"name", "image"}]}    the user's message (replays)
+    {"type": "user_chunk", "text"[, "file": {"name", "image"}][, "pid"]}    the user's message (replays); pid names
+                                                    the prompt for rewind_points/rewind
     {"type": "tool", "id", ...}   a tool call or an update to it; only known fields are present:
         kind (code_policy.KINDS or another ACP kind), title, name (the agent's tool name),
         status (pending|in_progress|completed|failed), command, path, description,
@@ -51,12 +62,20 @@ Frith frames (what events() and load() yield; the Hub numbers and keeps them, th
     {"type": "permission", "rid", "tool": {tool fields}, "intent": Intent[, "settled": True]}
     {"type": "resolved", "rid", "allowed": bool}   the agent took an answer (from anyone)
     {"type": "turn_start"}                          a queued prompt started
-    {"type": "turn_end", "reason": complete|cancelled|error[, "stop_reason"][, "error"]}
+    {"type": "turn_end", "reason": complete|cancelled|error[, "stop_reason"][, "error"][, "pid", "branch"]}
+                                                    branch: where fork() can copy the session from, after this turn
+    {"type": "rewound"}                             the session was wound back: what follows is the history left
     {"type": "session_end"[, "error": text][, "resumable": False]}   the session stopped; "error" says
                                                     why when it wasn't asked to; resumable False: it can't
                                                     be continued (the agent can't pick a session up again)
+    {"type": "sub_chunk", "parent", "text"}         a subagent's reply, streamed; parent is the id of the tool call
+                                                    that started it (tool frames of its steps carry "parent" too,
+                                                    and "agent": {"name", "depth"}; a launch carries "delegate")
     {"type": "notice", "text"}                      something Frith did on the user's behalf, in plain words
     {"type": "bad_frame"}                           something the adapter couldn't read
+    {"type": "usage", "prompt", "cached", "completion", "calls"}    tokens one or more model calls used (the
+                                                    Hub adds them up for the session panel; never stored or shown)
+    {"type": "context", "used", "size"}             tokens in the model's context now, and its size (likewise)
   The Hub adds its own: busy, prefs, auto_approved, answered, reset, history_trimmed.
 """
 import json
@@ -70,6 +89,7 @@ import urllib.parse
 import urllib.request
 
 import code_policy
+import code_subagents
 
 READ_TIMEOUT = 45          # qwen serve sends a heartbeat every 15 s
 
@@ -84,6 +104,27 @@ def _err(r, st):
 
 def _dict(v):
     return v if isinstance(v, dict) else {}
+
+
+def _count(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def usage_frame(u):
+    """A usage frame from an agent's token usage ({"inputTokens", "outputTokens", "cachedReadTokens"}, as Qwen
+    Code's per-call updates and ACP's prompt results report it), or None when it names no tokens."""
+    u = _dict(u)
+    if not any(k in u for k in ("inputTokens", "outputTokens", "totalTokens")):
+        return None
+    return {"type": "usage", "prompt": _count(u.get("inputTokens")), "cached": _count(u.get("cachedReadTokens")),
+            "completion": _count(u.get("outputTokens")), "calls": 1}
+
+
+def context_frame(used, size):
+    """A context frame from ACP's usage_update (tokens used, context size), or None when they aren't numbers."""
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (used, size)) or used < 0 or size <= 0:
+        return None
+    return {"type": "context", "used": used, "size": size}
 
 
 # ---------------------------------------------------------------- Qwen Code (`qwen serve`)
@@ -211,7 +252,18 @@ def normalize_acp(tc, spec=QWEN_SPEC):
 
 def normalize_qwen(tc):
     """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
-    return normalize_acp(tc, QWEN_SPEC)
+    intent = normalize_acp(tc, QWEN_SPEC)
+    if intent.tool == "agent":
+        # starting a subagent: code_policy approves Frith's own roles and asks about any other
+        raw = _dict(_dict(tc).get("rawInput"))
+        kind = str(raw.get("subagent_type") or "general-purpose")
+        intent.subagent = kind
+        what = str(raw.get("description") or "").strip()[:120]
+        if kind in code_subagents.ROLE_NAMES:
+            intent.title = f"Start a {kind} subagent: {what}" if what else f"Start a {kind} subagent"
+        else:
+            intent.title = f"Start a {kind} subagent (it edits without asking you each time): {what}"
+    return intent
 
 
 def _content(items):
@@ -255,10 +307,28 @@ def acp_tool(tc, tid, spec):
         f["content"] = _content(tc["content"])
     if isinstance(tc.get("locations"), list) and tc["locations"]:
         f["locations"] = [{"path": loc.get("path"), "line": loc.get("line")} for loc in tc["locations"] if isinstance(loc, dict)]
+    # a subagent's own steps name the tool call that started it; a launch says which role and where it works
+    if isinstance(meta.get("parentToolCallId"), str) and meta["parentToolCallId"]:
+        f["parent"] = meta["parentToolCallId"]
+    who = _agent_identity(meta)
+    if who:
+        f["agent"] = who
+    if name == "agent" and raw:
+        f["delegate"] = {"type": str(raw.get("subagent_type") or "general-purpose")[:64],
+                         "isolation": raw.get("isolation") == "worktree",
+                         "background": raw.get("run_in_background") is True}
     life = _dict(meta.get("toolLifecycle"))
     if life.get("phase") == "ended":
         f["status"] = "completed" if "success" in (life.get("executionStatus"), life.get("outcome")) else "failed"
     return f
+
+
+def _agent_identity(meta):
+    """{"name", "depth"} of the subagent that made an update (Qwen Code's _meta.agent), or None for the main agent."""
+    a = _dict(meta.get("agent"))
+    if a.get("kind") not in ("subagent", "teammate") or not isinstance(a.get("agentName"), str):
+        return None
+    return {"name": a["agentName"].rsplit("/", 1)[-1][:64], "depth": _count(a.get("depth"))}
 
 
 def _user_file(c):
@@ -285,8 +355,9 @@ class QwenAdapter:
     name = "qwen"
     label = "Qwen Code"
     description = "The standard helper, always on and shared by everyone here."
+    reports_usage = True        # its updates carry each model call's tokens and the context size
     capabilities = {"resume": True, "list": True, "delete": True, "models": True, "images": True,
-                    "options": {"effort": ("none", "low", "medium", "xhigh")}}
+                    "rewind": True, "fork": True, "options": {"effort": ("none", "low", "medium", "xhigh")}}
     _OPTION_IDS = {"effort": "reasoning_effort"}
     _PLUGIN_CMD = re.compile(r"\bqwen\s+mcp\s+(add|remove)\b")
 
@@ -330,7 +401,8 @@ class QwenAdapter:
             return False, None
 
     # -- sessions
-    def open(self, project, prefs=None, owner=None):
+    def open(self, project, prefs=None, owner=None, cwd=None):
+        project = cwd or project       # a worktree session: the daemon files it under the worktree's folder
         st, r = self.http.call("POST", "/session", {"cwd": project, "sessionScope": "thread"})
         if st != 200 or not isinstance(r, dict) or not r.get("sessionId"):
             raise RuntimeError(_err(r, st))
@@ -395,6 +467,16 @@ class QwenAdapter:
     def cancel(self, sid):
         st, _ = self.http.call("POST", f"/session/{sid}/cancel", {})
         return st in (200, 202, 204)
+
+    def cancel_agent(self, sid, tool_id):
+        """Stops the one subagent that tool call started, leaving the main agent and the others running."""
+        st, r = self.http.call("GET", f"/session/{sid}/agents", headers=self._hdr(sid))
+        for t in (_dict(r).get("tasks") or []) if st == 200 else []:
+            if isinstance(t, dict) and t.get("toolUseId") == tool_id and t.get("status") == "running" and t.get("id"):
+                ref = urllib.parse.quote(str(t["id"]), safe="")
+                st, _ = self.http.call("POST", f"/session/{sid}/subagents/{ref}/cancel", {}, headers=self._hdr(sid))
+                return st in (200, 202, 204)
+        return False
 
     def set_model(self, sid, model):
         st, r = self.http.call("POST", f"/session/{sid}/model", {"modelId": model}, headers=self._hdr(sid))
@@ -474,17 +556,30 @@ class QwenAdapter:
             u = d.get("update") if isinstance(d.get("update"), dict) else d
             su, c = u.get("sessionUpdate"), _dict(u.get("content"))
             text = str(c.get("text") or "") if c.get("type") == "text" else ""
+            meta = _dict(u.get("_meta"))
+            parent = meta.get("parentToolCallId") if isinstance(meta.get("parentToolCallId"), str) else None
             if su == "agent_message_chunk":
-                return [{"type": "message_chunk", "text": text}]
+                # every model call also reports its tokens here (_meta.usage), with an empty text
+                used = usage_frame(meta.get("usage"))
+                if parent:      # a subagent's words: kept with its card, never mixed into the main reply
+                    return ([{"type": "sub_chunk", "parent": parent, "text": text}] if text else []) + ([used] if used else [])
+                if meta.get("source") == "background_task_completed":
+                    return [{"type": "notice", "text": text}] if text else []
+                return [{"type": "message_chunk", "text": text}] + ([used] if used else [])
             if su == "agent_thought_chunk":
-                return [{"type": "thought_chunk", "text": text}]
+                return [] if parent else [{"type": "thought_chunk", "text": text}]
             if su == "user_message_chunk":
                 f = {"type": "user_chunk", "text": text}
+                if isinstance(env.get("promptId"), str):
+                    f["pid"] = env["promptId"]
                 if c.get("type") and c.get("type") != "text":
                     f["file"] = _user_file(c)
                 return [f]
             if su in ("tool_call", "tool_call_update"):
                 return [qwen_tool(u, u.get("toolCallId"))]
+            if su == "usage_update":
+                f = context_frame(u.get("used"), u.get("size"))
+                return [f] if f else []
             return []
         if t == "permission_request":
             rid, tc = d.get("requestId"), _dict(d.get("toolCall"))
@@ -508,6 +603,10 @@ class QwenAdapter:
             return [{"type": "session_end"}]
         if t in _TURN_END:
             f = {"type": "turn_end", "reason": _TURN_END[t]}
+            if isinstance(env.get("promptId"), str):
+                f["pid"] = env["promptId"]
+            if isinstance(_dict(d.get("branchPoint")).get("checkpointUuid"), str):
+                f["branch"] = d["branchPoint"]["checkpointUuid"]
             if isinstance(d.get("stopReason"), str):
                 f["stop_reason"] = d["stopReason"]
             if t == "turn_error":
@@ -517,7 +616,57 @@ class QwenAdapter:
             return [f]
         if t == "pending_prompt_started":
             return [{"type": "turn_start"}]
+        if t == "session_rewound":
+            # the daemon sends the whole transcript that is left; nothing in it is waiting for an answer
+            replay = [e for e in (d.get("replay") or []) if isinstance(e, dict)]
+            asked = {_dict(e.get("data")).get("requestId") for e in replay if e.get("type") == "permission_request"}
+            out = [{"type": "rewound"}]
+            for e in replay:
+                try:
+                    out.extend(self._convert(live, e, asked, dedupe=False))
+                except Exception:  # noqa: BLE001  (one odd entry must not lose the rest)
+                    out.append({"type": "bad_frame"})
+            return out
         return []
+
+    # -- rewind and fork
+    def _points(self, sid):
+        st, r = self.http.call("GET", f"/session/{sid}/rewind/snapshots", timeout=30)
+        if st != 200 or not isinstance(r, dict):
+            raise RuntimeError(_err(r, st))
+        return [s for s in r.get("snapshots") or [] if isinstance(s, dict) and isinstance(s.get("promptId"), str)]
+
+    def rewind_points(self, sid):
+        out = []
+        for s in self._points(sid):
+            stats = _dict(s.get("diffStats"))
+            out.append({"pid": s.get("daemonPromptId"), "files": _count(stats.get("filesChanged")),
+                        "insertions": _count(stats.get("insertions")), "deletions": _count(stats.get("deletions"))})
+        return out
+
+    def rewind(self, sid, pid, files=True):
+        points = self._points(sid)
+        at = next((i for i, s in enumerate(points) if s.get("daemonPromptId") == pid), -1)
+        if at < 0:
+            raise RuntimeError("That message can't be rewound to any more. Reload the session and try again.")
+        # A rewind puts back only the files the turn it names changed, so to undo every later turn too each one is
+        # rewound in turn, newest first; the last, the one asked for, is where the conversation ends up.
+        steps = points[at:][::-1] if files else points[at:at + 1]
+        changed, failed = [], []
+        for s in steps:
+            st, r = self.http.call("POST", f"/session/{sid}/rewind", {"promptId": s["promptId"], "rewindFiles": bool(files)},
+                                   timeout=120, headers=self._hdr(sid))
+            if st != 200 or not isinstance(r, dict):
+                raise RuntimeError(_err(r, st))
+            changed += [p for p in r.get("filesChanged") or [] if isinstance(p, str) and p not in changed]
+            failed += [p for p in r.get("filesFailed") or [] if isinstance(p, str)]
+        return {"files": changed, "failed": failed}
+
+    def fork(self, sid, project, at):
+        st, r = self.http.call("POST", f"/session/{sid}/branch", {"atRecordId": at}, timeout=120, headers=self._hdr(sid))
+        if st not in (200, 201) or not isinstance(r, dict) or not r.get("sessionId"):
+            raise RuntimeError(_err(r, st))
+        return r["sessionId"]
 
     # -- projects and plugins
     def add_project(self, path):

@@ -1,0 +1,44 @@
+/* The app's right-click menu (ctxmenu.js), selected rows in the sidebar lists (the Archive page, archive.css, has its own) */
+.ctx-menu {
+  position: fixed; z-index: 300; min-width: 13.5rem; max-width: min(20rem, calc(100vw - 16px));
+  padding: var(--s1); outline: none;
+  display: flex; flex-direction: column;
+  border-radius: var(--r-card);
+  animation: ctx-in var(--dur-1) var(--ease);
+}
+@keyframes ctx-in { from { opacity: 0; transform: scale(.98); } }
+.ctx-head { padding: .375rem .625rem .25rem; color: var(--muted); font-size: var(--t-xs); font-weight: 500; }
+.ctx-sep { height: 1px; margin: var(--s1) .375rem; background: var(--line); }
+.ctx-item {
+  display: flex; align-items: center; gap: .625rem; width: 100%;
+  min-height: 2.125rem; padding: .375rem .625rem; border: 0; border-radius: var(--r-ctl);
+  background: none; color: var(--ink); text-align: left; font: 400 var(--t-base)/1.25 var(--font);
+  cursor: default; outline: none;
+}
+.ctx-item:hover, .ctx-item:focus-visible { background: var(--fill-2); }
+.ctx-item[aria-disabled="true"] { color: var(--faint); background: none; }
+.ctx-item.danger { color: var(--danger); }
+.ctx-item.danger:hover, .ctx-item.danger:focus-visible { background: var(--danger-soft); }
+.ctx-icon { display: grid; place-items: center; width: 1.125rem; height: 1.125rem; color: var(--muted); }
+.ctx-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ctx-item.danger .ctx-icon { color: inherit; }
+.ctx-item[aria-disabled="true"] .ctx-icon { color: inherit; }
+.ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-key { margin-left: var(--s4); color: var(--muted); font: 400 var(--t-sm)/1 var(--font); }
+.ctx-item.danger .ctx-key { color: inherit; opacity: .7; }
+.ctx-item[aria-disabled="true"] .ctx-key { color: inherit; }
+@media (hover: none) { .ctx-key { display: none; } .ctx-item { min-height: 2.75rem; } }
+@media (prefers-reduced-motion: reduce) { .ctx-menu { animation: none; } }
+
+/* rows: ⌘/Shift-click selects, so the text must not */
+.chat-list .chat-item, .arch-item { user-select: none; -webkit-user-select: none; }
+.chat-item.selected { --row-bg: var(--accent-soft); background: var(--row-bg); }
+.chat-item.selected a { color: var(--ink); }
+.chat-item.selected.active { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* the Archive button under Connectors */
+.archive-btn { position: relative; }
+
+/* with several rows selected the menu acts on all of them, so no row shows its own hover tools */
+.has-selection .chat-item .chat-tools { opacity: 0 !important; pointer-events: none !important; }
+.has-selection .chat-item:hover .act-mark, .has-selection .chat-item:has(:focus-visible) .act-mark { opacity: 1; }

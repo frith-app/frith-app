@@ -54,84 +54,64 @@
   }
 
   // ------------------------------------------------------------ section nav
-  // A rail beside the sections on wide screens, a strip of pills above them on narrow ones. It
-  // follows the scroll (of the settings tile, `scroller`), names the current section in the title
-  // (onCurrent), and hides entries for sections that are hidden (Code and Coding agents show only
-  // for some accounts).
-  let scroller = root;
-  function sectionNav(entries, onCurrent) {
+  // One page per entry. Wide: a rail beside the page. Narrow: two levels, like a phone's Settings app:
+  // the menu (the rail drawn as grouped rows) and, after tapping a row, that section alone with a back
+  // button to the menu. `page.dataset.level` is "menu" or "page"; CSS decides which one narrow shows.
+  // Entries whose section is hidden (Code and Coding agents show only for some accounts) drop out.
+  function sectionNav(entries, page, onChange) {
     const nav = el("nav", "set-nav");
     nav.setAttribute("aria-label", "Settings sections");
-    const list = el("ul", "scroll-x");   // narrow: a strip that fades at the edge it continues past
+    const list = el("ul");
     nav.append(list);
-    const atEnd = () => {   // fade only the edges the strip continues past (within the end padding counts as there)
-      list.classList.toggle("scrolled", list.scrollLeft > 24);
-      list.classList.toggle("at-end", list.scrollLeft + list.clientWidth >= list.scrollWidth - 24);
-    };
-    list.addEventListener("scroll", atEnd, { passive: true });
-    new ResizeObserver(atEnd).observe(list);
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
-    let clicked = null;   // the entry just picked: stays current until the page is scrolled by hand
-    const items = entries.map(([label, sec]) => {
-      const b = el("button", null, label); b.type = "button";
-      b.addEventListener("click", () => {
-        clicked = sec; mark(sec);
-        sec.scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "start" });
-        const h = sec.querySelector("h2");
-        if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
-      });
-      const li = el("li"); li.append(b);
+    let current = entries[0][2];
+    const items = [];
+    let lastGroup = null, groupEl = null;
+    for (const [group, label, sec, desc] of entries) {
+      if (group !== lastGroup) {
+        lastGroup = group;
+        groupEl = el("li", "set-group"); groupEl.setAttribute("role", "presentation");
+        groupEl.append(el("span", "set-group-label", group));
+        list.append(groupEl);
+        items.push({ groupEl, members: [] });
+      }
+      const b = el("button"); b.type = "button";
+      const text = el("span", "set-text"); text.append(el("span", "set-name", label));
+      if (desc) text.append(el("span", "set-desc", desc));   // narrow menu only: what's inside
+      b.append(text, el("span", "set-chev"));
+      b.addEventListener("click", () => select(sec, true));
+      const li = el("li", "set-item"); li.append(b);
       list.append(li);
-      return { sec, li, b, label };
-    });
-
-    function mark(sec) {
-      for (const it of items) {
+      const it = { sec, li, b, label };
+      items[items.length - 1].members.push(it);
+      sec.classList.add("set-page");
+    }
+    const flat = () => items.flatMap((g) => g.members);
+    function select(sec, toPage) {
+      if (sec.hidden) sec = flat().find((it) => !it.sec.hidden)?.sec || sec;
+      current = sec;
+      for (const it of flat()) {
         const on = it.sec === sec;
-        if (on) onCurrent?.(it.label, it.sec);
+        it.sec.dataset.current = on ? "true" : "false";
         if (on) it.b.setAttribute("aria-current", "true"); else it.b.removeAttribute("aria-current");
-        if (on && list.scrollWidth > list.clientWidth) {   // narrow strip: keep the current pill centred, clear of edge fades
-          list.scrollLeft = Math.max(0, it.li.offsetLeft - (list.clientWidth - it.li.offsetWidth) / 2);
-        }
+        if (on) onChange?.(it.label);
       }
-      atEnd();
+      if (toPage) { page.dataset.level = "page"; page.scrollTop = 0; }
     }
-    function spy() {
-      const shown = items.filter((it) => !it.sec.hidden);
-      if (!shown.length) return;
-      if (clicked && !clicked.hidden) { mark(clicked); return; }
-      clicked = null;
-      const box = scroller.getBoundingClientRect();
-      let cur = shown[0].sec;
-      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) cur = shown[shown.length - 1].sec;
-      else {
-        const line = box.top + Math.min(160, scroller.clientHeight / 3);
-        for (const it of shown) if (it.sec.getBoundingClientRect().top <= line) cur = it.sec;
-      }
-      mark(cur);
-    }
-    let frame = 0;
-    const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(() => {
-        frame = 0; spy();
-        scroller.classList.toggle("scrolled", scroller.scrollTop > 2);   // a hairline under the sticky header
-      });
-    };
-    // scrolling by hand lets go of the picked entry
-    const release = () => { clicked = null; };
-    nav.attach = () => {
-      scroller.onscroll = onScroll;
-      scroller.onwheel = scroller.ontouchstart = release;
-      scroller.onkeydown = (e) => { if (!nav.contains(e.target)) release(); };
-      scroller.onpointerdown = (e) => { if (e.target === scroller) release(); };   // the scrollbar
-      sync();
-    };
+    nav.select = (sec, toPage = true) => select(sec, toPage);
+    nav.current = () => current;
+    nav.attach = () => select(current, false);
     function sync() {
-      for (const it of items) it.li.hidden = it.sec.hidden;
-      spy();
+      for (const g of items) {
+        for (const it of g.members) it.li.hidden = it.sec.hidden;
+        const vis = g.members.filter((it) => !it.sec.hidden);   // the card's rounded ends go on the visible rows
+        g.members.forEach((it) => { it.li.classList.toggle("first", it === vis[0]); it.li.classList.toggle("last", it === vis[vis.length - 1]); });
+        g.groupEl.hidden = g.members.every((it) => it.sec.hidden);
+      }
+      if (current.hidden) select(current, false);
     }
     const watch = new MutationObserver(sync);
-    for (const it of items) watch.observe(it.sec, { attributes: true, attributeFilter: ["hidden"] });
+    for (const it of flat()) watch.observe(it.sec, { attributes: true, attributeFilter: ["hidden"] });
+    sync();
     return nav;
   }
 
@@ -143,7 +123,12 @@
     builtFrom = s._updated || 0;
     root.replaceChildren();
     const page = el("div", "settings");
-    scroller = page;
+    page.dataset.level = "menu";
+    let pageName = "";   // the open page's name; the open profile group's name replaces it narrow
+    const retitle = () => { where.textContent = page.dataset.sub ? page.dataset.subLabel : pageName; };
+    page.addEventListener("subchange", retitle);
+    page.addEventListener("scroll", () => page.classList.toggle("scrolled", page.scrollTop > 2), { passive: true });   // a hairline under the header
+    const narrow = () => page.clientWidth < 44 * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const layout = el("div", "set-layout");
     const col = el("div", "set-col");
     const main = el("div", "set-main");
@@ -152,11 +137,17 @@
     const back = el("a", "icon-btn set-back");
     back.href = "#"; back.setAttribute("aria-label", "Back to chat");
     back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
-    back.addEventListener("click", (e) => { e.preventDefault(); window.nav.back(""); });
-    const h1 = el("h1", "title", "Settings");
-    const where = el("span", "dim");   // the section in view: a visual echo of the rail, so not read out
-    where.setAttribute("aria-hidden", "true");
-    h1.append(" ", where);
+    // narrow, inside a section: back goes up to the menu; otherwise back to the chat
+    back.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (page.dataset.sub && narrow()) { delete page.dataset.sub; page.dispatchEvent(new Event("subchange")); page.scrollTop = 0; }
+      else if (page.dataset.level === "page" && narrow()) { page.dataset.level = "menu"; page.scrollTop = 0; nav.querySelector("[aria-current]")?.focus({ preventScroll: true }); }
+      else window.nav.back("");
+    });
+    const h1 = el("h1", "title");
+    const root1 = el("span", "set-title-root", "Settings");
+    const where = el("span", "set-title-where");   // the open section; shown beside Settings when wide, instead of it when narrow
+    h1.append(root1, where);
     const status = el("p", "set-status"); status.setAttribute("role", "status");
     head.append(back, h1, status);
     col.append(head, main);
@@ -167,10 +158,10 @@
     name.value = s.profile?.name || "";
     name.addEventListener("input", () => set("profile", { name: name.value }));
     const authBox = el("div", "auth-account"); authBox.hidden = true;
-    const you = section("Account", field("Your name", null, name), authBox);
     const profiles = profilesSection();
+    profiles.querySelector(".profile-tabs").before(field("Your name", "What Frith calls you.", name));
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
-    main.append(you, profiles, codeSec);
+    main.append(profiles, codeSec);
 
     // defaults
     const effort = el("select");
@@ -180,10 +171,11 @@
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount(c.auth_mode);
+      if (c.version) ver.textContent = "Frith " + c.version;
       if (c.auth_mode === "builtin") loadAuthAccount(authBox);
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
-      if (c.admin) root.querySelectorAll(".admin-row").forEach((r) => { r.hidden = false; });
+      if (c.admin) adminItem.hidden = adminGroup.hidden = false;
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     const replies = section("Replies",
@@ -204,10 +196,7 @@
     const d = s.display || {};
     const appearance = section("Appearance",
       labelled("Theme", choice("theme", [["system", "Match device"], ["light", "Light"], ["dark", "Dark"]], d.theme || "system", (v) => set("display", { theme: v }))),
-      // Inter unless Serif was picked here. Serif is stored as "serif-reading": the old "serif" value was
-      // the implicit default, so it can't tell a real choice apart and now reads as Inter (app.js).
-      labelled("Reply text", choice("font", [["inter", "Inter"], ["serif-reading", "Serif"]], d.font === "serif-reading" ? "serif-reading" : "inter", (v) => set("display", { font: v }))),
-      labelled("Text size", choice("size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
+      labelled("Reply text size", choice("size", [["xs", "Compact"], ["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
       sw("Show technical details", "Show generation speed (tokens/sec) below each reply.", d.techDetails === true, (v) => set("display", { techDetails: v })));
     main.append(appearance, agents);
@@ -225,28 +214,34 @@
       finally { del.disabled = false; }
     });
     const acct = el("p", "field-hint account-line");
+    const ver = el("p", "field-hint app-version", "");
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");
     main.append(importSec);
     const data = section("Data", el("p", "field-hint", "Chats, settings, and attachments are stored on this server under your account."), row, acct);
-    const adminLink = el("a", "btn-quiet", "Open admin dashboard");
-    adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
-    const adminRow = el("div", "btn-row admin-row"); adminRow.append(adminLink); adminRow.hidden = true;
-    data.append(adminRow);
+    data.append(authBox);
+    data.append(ver);
     main.append(image, data);
 
-    const nav = sectionNav([["Account", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
-      ["Connectors", connectorsSec], ["Notifications", notes], ["Appearance", appearance], ["Coding agents", agents], ["Image", image], ["Import", importSec], ["Data", data]],
-    // the title names the section only once its own heading has gone under the header
-    (label, sec) => {
-      const h = sec.querySelector("h2");
-      const gone = h && h.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom;
-      where.textContent = gone ? label : "";
-    });
+    const nav = sectionNav([
+      ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
+      ["Frith", "Replies", replies, "How long Frith thinks, and web search"], ["Frith", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Frith", "Connectors", connectorsSec, "Apps, skills and plugins Frith can use"], ["Frith", "Image", image, "Civitai key for downloading LoRAs"],
+      ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Frith from other coding tools"],
+      ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],
+    page, (label) => { pageName = label; delete page.dataset.sub; retitle(); });
+    // admins get a link out to the dashboard at the end of the menu
+    const adminGroup = el("li", "set-group"); adminGroup.setAttribute("role", "presentation"); adminGroup.hidden = true;
+    const adminItem = el("li", "set-item first last"); adminItem.hidden = true;
+    const adminLink = el("a", "set-link", "Admin dashboard");
+    adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
+    adminLink.append(el("span", "set-ext"));
+    adminItem.append(adminLink);
+    nav.querySelector("ul").append(adminGroup, adminItem);
     layout.append(nav, col);
     page.append(layout);
     root.append(page);
+    root.__nav = nav;
     nav.attach();
     function paintAccount(mode) {
       acct.textContent = account
@@ -418,8 +413,8 @@
     // opened before the account's settings had loaded (a fresh browser landing on #settings):
     // build again once they arrive, unless something was already changed here
     if (!builtFrom && cur._updated && !root.hidden && st.state === "idle") {
-      const top = scroller.scrollTop;
-      build(); scroller.scrollTop = top;
+      const lvl = root.querySelector(".settings")?.dataset.level;
+      build(); if (lvl) root.querySelector(".settings").dataset.level = lvl;
       return;
     }
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
@@ -725,6 +720,32 @@
     const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
     sec.append(tabs, editor);
 
+    // A profile's settings come in three groups. Wide: collapsible rows (Personal info starts open).
+    // Narrow: a menu of rows; picking one shows only that group, and the header's back arrow returns.
+    const openGroups = new Set();
+    const pageEl = () => root.querySelector(".settings");
+    const isNarrow = () => { const pg = pageEl(); return !!pg && pg.clientWidth < 44 * parseFloat(getComputedStyle(document.documentElement).fontSize); };
+    function group(key, title, summary, children) {
+      const g = el("section", "pf-group"); g.dataset.group = key;
+      const head = el("button", "pf-head"); head.type = "button";
+      const text = el("span", "pf-text"); text.append(el("span", "pf-title", title), el("span", "pf-sum", summary));
+      head.append(text, el("span", "pf-chev"));
+      const body = el("div", "pf-body"); body.append(...children);
+      const setOpen = (on) => { g.classList.toggle("open", on); head.setAttribute("aria-expanded", String(on)); if (on) openGroups.add(key); else openGroups.delete(key); };
+      setOpen(openGroups.has(key));
+      g.openGroup = () => {
+        if (isNarrow()) enter(key, title); else setOpen(true);
+      };
+      head.addEventListener("click", () => { if (isNarrow()) enter(key, title); else setOpen(!g.classList.contains("open")); });
+      g.append(head, body);
+      return g;
+    }
+    function enter(key, title) {
+      const pg = pageEl(); if (!pg) return;
+      pg.dataset.sub = key; pg.dataset.subLabel = title; pg.scrollTop = 0;
+      pg.dispatchEvent(new Event("subchange"));
+    }
+
     function paintTabs() {
       const ps = profilesList();
       // first open: the profile with notes waiting for your OK, if any (the Settings link's count leads here)
@@ -753,20 +774,21 @@
       const lora = sw("Unfiltered adapter", "Applies the unfiltered adapter to replies, turns SafeSearch off for web searches, and allows unfiltered image prompts.",
         p.lora > 0, (v) => setProfile(id, { lora: v ? 1 : 0 }));
       lora.classList.add("adapter-row"); lora.hidden = !loraAvailable;
-      editor.append(el("h3", null, "Profile"), field("Name", null, nm), lora);
-
       const about = el("textarea"); about.rows = 3; about.maxLength = 3000; about.value = p.about || "";
       about.placeholder = "Background, role, or interests you want Frith to keep in mind.";
       about.addEventListener("input", () => setProfile(id, { about: about.value }));
       const instr = el("textarea"); instr.rows = 3; instr.maxLength = 3000; instr.value = p.instructions || "";
       instr.placeholder = "Tone, length, format, or rules Frith should follow.";
       instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
-      editor.append(
-        field("What should Frith know about you?", "Frith reads this at the start of every chat with this profile.", about),
-        field("Instructions", "Tone, length, format, anything Frith should always or never do.", instr));
 
-      editor.append(el("h3", null, "Knowledge"), ...knowledgeFields(p));
-      editor.append(el("h3", null, "Memory"), ...memoryFields(p));
+      const groups = el("div", "pf-groups");
+      groups.append(
+        group("info", "Personal info", "Name, unfiltered adapter, what Frith knows about you, and your instructions", [field("Name", null, nm), lora,
+          field("What should Frith know about you?", "Frith reads this at the start of every chat with this profile.", about),
+          field("Instructions", "Tone, length, format, anything Frith should always or never do.", instr)]),
+        group("knowledge", "Knowledge", "Notes and documents Frith reads in every chat", knowledgeFields(p)),
+        group("memory", "Memory", "What Frith remembers across chats, and what it suggests remembering", memoryFields(p)));
+      editor.append(groups);
 
       if (profilesList().length > 1) {
         const del = el("button", "btn-danger", `Delete ${p.name || "this profile"}`); del.type = "button";
@@ -1046,7 +1068,7 @@
     const sbNote = sb ? el("p", "field-hint code-set-sandbox",
       (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
              : "Not sandboxed. ") + sb.detail +
-      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See docs/linux.md §7 or code_sandbox.py.") : null;
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Frith docs.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
       ...(sbNote ? [sbNote] : []),
@@ -1092,6 +1114,9 @@
   function goTo(sel) {
     const w = root.querySelector(sel) || root.querySelector(".mem-waiting:not([hidden])");
     if (!w) return;
+    const pg = w.closest(".set-page");
+    if (pg && root.__nav) root.__nav.select(pg, true);
+    w.closest(".pf-group")?.openGroup();
     w.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     const h = w.matches("h2, h3, [tabindex]") ? w : w.querySelector("h2, h3, .mem-waiting-head");
     if (h) { if (!h.hasAttribute("tabindex")) h.tabIndex = -1; h.focus({ preventScroll: true }); }

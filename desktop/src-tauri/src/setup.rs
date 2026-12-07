@@ -311,8 +311,11 @@ impl SetupManager {
                 candidates.push(PathBuf::from(over));
             }
         }
-        // Development repo root (when running `npm run dev` from desktop/)
-        candidates.push(Self::dev_root());
+        // Development repo root (when running `npm run dev` from desktop/); a release build must
+        // not look in the build machine's checkout
+        if cfg!(debug_assertions) {
+            candidates.push(Self::dev_root());
+        }
         // Standard user install dir
         candidates.push(Self::default_install_dir());
         candidates.into_iter().find(|d| has_frith_checkout(d))
@@ -367,7 +370,7 @@ impl SetupManager {
         if let Some(ref res) = self.resource_dir {
             dirs_to_check.push(res.clone());
         }
-        if self.app_dir_override.is_none() {
+        if self.app_dir_override.is_none() && cfg!(debug_assertions) {
             dirs_to_check.push(Self::dev_root());
         }
         dirs_to_check.push(self.target_app_dir());
@@ -563,6 +566,13 @@ impl SetupManager {
                 .arg(target_dir);
             c
         };
+        // A release build installs the server code of its own release tag (set at build time by
+        // .github/workflows/release.yml), not whatever is on main; FRITH_REPO_BRANCH still wins.
+        if std::env::var_os("FRITH_REPO_BRANCH").is_none() {
+            if let Some(r) = option_env!("FRITH_RELEASE_REF").filter(|r| !r.is_empty()) {
+                cmd.env("FRITH_REPO_BRANCH", r);
+            }
+        }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         no_console_window(&mut cmd);
 

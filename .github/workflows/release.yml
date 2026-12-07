@@ -1,0 +1,92 @@
+name: release
+# Push a tag v<VERSION> (e.g. v0.1.0-beta.1) to build Frith Desktop for macOS, Windows and
+# Linux and publish it as a GitHub Release. Tags with a pre-release suffix (-alpha/-beta/-rc)
+# are published as pre-releases. Notes come from the tag's section in CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and publish, e.g. v0.1.0-beta.1"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - id: v
+        name: Tag matches VERSION and every copy of it
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          python3 scripts/set_version.py --check "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      ref: ${{ needs.verify.outputs.tag }}
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frith-desktop-*
+          path: artifacts
+      - name: Collect release files
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
+               -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} dist/ \;
+          # the installers attached to the release install that release, not main
+          sed 's|FRITH_REPO_BRANCH:-main|FRITH_REPO_BRANCH:-${{ needs.verify.outputs.tag }}|' install.sh > dist/install.sh
+          sed 's|} else { "main" }|} else { "${{ needs.verify.outputs.tag }}" }|' install.ps1 > dist/install.ps1
+          grep -q 'FRITH_REPO_BRANCH:-${{ needs.verify.outputs.tag }}' dist/install.sh
+          grep -q '"${{ needs.verify.outputs.tag }}" }' dist/install.ps1
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -la dist
+          test -n "$(ls dist/*.dmg 2>/dev/null)" || { echo "no .dmg built"; exit 1; }
+          test -n "$(ls dist/*.deb 2>/dev/null)" || { echo "no .deb built"; exit 1; }
+          test -n "$(ls dist/*-setup.exe 2>/dev/null)" || { echo "no Windows installer built"; exit 1; }
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${{ needs.verify.outputs.version }}"
+          awk -v v="$v" '
+            /^## / { if (on) exit; if (index($0, "[" v "]") || index($0, " " v)) { on = 1; next } }
+            on { print }' CHANGELOG.md > notes.md
+          test -s notes.md || echo "Frith $v" > notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ needs.verify.outputs.tag }}"
+          v="${{ needs.verify.outputs.version }}"
+          pre=""; case "$v" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --notes-file notes.md $pre
+          else
+            gh release create "$tag" dist/* --title "Frith $v" --notes-file notes.md --verify-tag $pre
+          fi

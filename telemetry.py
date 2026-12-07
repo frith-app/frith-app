@@ -207,6 +207,20 @@ class Telemetry:
                   (time.time(), owner, source, model, int(prompt), int(cached), int(completion),
                    round(ms, 1) if ms else None, ref))
 
+    def usage_by_refs(self, owner, refs):
+        """Chat rounds recorded under these job ids: {"calls", "prompt", "cached", "completion", "last_prompt"}
+        (last_prompt: prompt tokens of the most recent round, about how full the context was)."""
+        refs = list(dict.fromkeys(r for r in refs if isinstance(r, str)))[-500:]
+        out = {"calls": 0, "prompt": 0, "cached": 0, "completion": 0, "last_prompt": 0}
+        if not refs:
+            return out
+        marks = ",".join("?" * len(refs))
+        where = f"owner=? AND source='chat' AND ref IN ({marks})"
+        r = self._rows("SELECT COUNT(*) AS calls, COALESCE(SUM(prompt),0) AS prompt, COALESCE(SUM(cached),0) AS cached, "
+                       f"COALESCE(SUM(completion),0) AS completion FROM usage WHERE {where}", (owner, *refs))[0]
+        last = self._rows(f"SELECT prompt FROM usage WHERE {where} ORDER BY at DESC, id DESC LIMIT 1", (owner, *refs))
+        return {**r, "last_prompt": last[0]["prompt"] if last else 0}
+
     def prune(self, now=None):
         now = now or time.time()
         self._put("DELETE FROM requests WHERE at < ?", (now - KEEP_REQUESTS_S,))

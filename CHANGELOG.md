@@ -1,0 +1,68 @@
+# Changelog
+
+Frith follows [Semantic Versioning](https://semver.org). The version lives in [`VERSION`](VERSION);
+`python3 scripts/set_version.py <version>` copies it into the desktop app, and pushing a tag
+`v<version>` builds Frith Desktop for macOS, Windows and Linux and publishes it as a GitHub Release
+(`.github/workflows/release.yml`). Versions with `-alpha.N`, `-beta.N` or `-rc.N` are published as
+pre-releases.
+
+## [0.1.0-beta.1] - 2026-12-06
+
+The first public beta of Frith: a private, self-hosted AI workspace for a local model, with Chat, Image
+and Code in one app.
+
+### Downloads
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `Frith_0.1.0-beta.1_aarch64.dmg` |
+| Windows (64-bit) | `Frith_0.1.0-beta.1_x64-setup.exe` (or the `.msi`) |
+| Linux (Debian, Ubuntu) | `Frith_0.1.0-beta.1_amd64.deb` |
+| Command line (macOS, Linux) | `curl -fsSL https://github.com/frith-app/frith-app/releases/download/v0.1.0-beta.1/install.sh \| bash` |
+| Command line (Windows) | `irm https://github.com/frith-app/frith-app/releases/download/v0.1.0-beta.1/install.ps1 \| iex` |
+
+The desktop app and the installers attached here install this release's server code (`v0.1.0-beta.1`),
+not the latest `main`.
+
+`SHA256SUMS.txt` lists the checksum of every file.
+
+### Before you install
+
+- **macOS:** this beta is not notarized by Apple, so macOS says it can't verify Frith. Drag Frith to
+  Applications and open it once, then go to **System Settings → Privacy & Security** and click
+  **Open Anyway**. Or run `xattr -dr com.apple.quarantine /Applications/Frith.app` once.
+- **Windows:** the installer is not code-signed, so SmartScreen may warn. Choose **More info → Run anyway**.
+- **Linux:** `sudo apt install ./Frith_0.1.0-beta.1_amd64.deb`.
+- **Intel Macs** are not supported by the desktop build; use the command line install.
+
+### What's in it
+
+- **Chat** with a local model through llama.cpp's `llama-server`: replies run as server-side jobs that
+  survive closed tabs, web search and page reading, uploads, profiles with their own instructions and
+  memories, long-chat compaction (older turns folded into a summary), an Archive, and push notifications.
+- **Image** generation through Draw Things, ComfyUI or MLX, with a gallery and Civitai LoRAs.
+- **Code**: a coding agent (Qwen Code and other agent-protocol agents) on your own project folders, with
+  per-tool approval, subagents, rewind, a branch picker and a sandbox on Linux.
+- **Connectors**: remote MCP servers, skills and Claude plugins per account, with OAuth sign-in.
+- **Accounts** with built-in sign-in (or Cloudflare Access), per-account API keys and an admin dashboard.
+- **Frith Desktop** (Tauri): a small native app with a first-run setup wizard that checks your computer,
+  picks a model that fits your memory and installs everything, plus offline reading and search of your
+  chats and Code history.
+- The app reports its version: Settings → Data, `/api/config`, `frith --version` and the server's
+  start-up line.
+
+### Hardened for the beta
+
+- With no sign-in configured, the server now answers only this computer: requests with a foreign `Host`
+  (DNS rebinding) or proxy/tunnel forwarding headers are refused. Turn on built-in sign-in to reach it
+  from elsewhere, or list extra names in `"allowed_hosts"`.
+- The model is no longer offered image tools on a computer with no image model, and Image mode explains
+  how to add one instead of showing an error.
+- Frith no longer writes Qwen Code's subagent files on a computer without Qwen Code.
+- The setup wizard shows a clear message when its service can't be reached, instead of a preview with
+  sample data.
+
+### Known limitations
+
+- Beta software: back up `~/.config/frith` and the app's `data/` folder before upgrading.
+- No automatic updates yet; download new versions from the Releases page.

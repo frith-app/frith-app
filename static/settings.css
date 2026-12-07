@@ -47,7 +47,7 @@
 #view-settings .set-head h1 {
   flex: 1 1 auto; min-width: 0; margin: 0;
   font: 600 var(--t-xl)/1.15 var(--font-display); letter-spacing: var(--track-xl);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: .12em;
 }
 #view-settings .set-head h1 .dim:empty { display: none; }
 /* a wide tile: the view title at display scale, like the Connectors panel */
@@ -70,13 +70,13 @@
   background: none; border: 0;
 }
 #view-settings .set-nav ul {
-  position: relative;   /* offsetLeft of the pills, for keeping the current one in view */
   list-style: none; margin: 0 0 0 -.75rem; padding: 0;
-  display: flex; flex-direction: column; gap: 2px; overflow: visible;
+  display: flex; flex-direction: column; gap: 2px;
 }
-/* .scroll-x (edge fade) is for the narrow pill strip only */
-@container settings (min-width: 44rem) { #view-settings .set-nav ul { -webkit-mask-image: none; mask-image: none; } }
 #view-settings .set-nav li[hidden] { display: none; }
+#view-settings .set-group { margin: var(--s4) 0 var(--s1); padding: 0 .75rem; }
+#view-settings .set-group:first-child { margin-top: 0; }
+#view-settings .set-group-label { color: var(--muted); font: 500 var(--t-xs)/1.2 var(--font); letter-spacing: .02em; }
 #view-settings .set-nav button {
   display: flex; align-items: center; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
   border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink-2);
@@ -87,23 +87,35 @@
 #view-settings .set-nav button:active { background: var(--fill-2); }
 #view-settings .set-nav button[aria-current="true"] { background: var(--raised); color: var(--ink); font-weight: 500; }
 #view-settings .set-nav button:focus-visible { outline-offset: -2px; border-radius: var(--r-ctl); }
+#view-settings .set-chev { display: none; }
+#view-settings .set-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#view-settings .set-desc { display: none; }
+#view-settings .set-link {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
+  border-radius: var(--r-ctl); color: var(--ink-2); text-decoration: none;
+  font: 400 var(--t-base)/1.25 var(--font); letter-spacing: var(--track-body);
+}
+#view-settings .set-link:hover { background: var(--fill-1); color: var(--ink); }
+#view-settings .set-ext {
+  width: .875rem; height: .875rem; background: var(--muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17L17 7M8 7h9v9'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17L17 7M8 7h9v9'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 
-/* ----------------------------------------------------------- sections */
+/* ----------------------------------------------------------- sections: one page at a time */
+#view-settings .set-page[data-current="false"] { display: none; }
+#view-settings .set-title-where:not(:empty)::before { content: " "; }
+#view-settings .set-title-where { color: var(--muted); }
 #view-settings .set-section {
   display: flex; flex-direction: column; gap: var(--s5);
   margin: 0; padding: 0; border: 0;
-  scroll-margin-top: var(--set-head-h);
-}
-#view-settings .set-section + .set-section {
-  margin-top: var(--s10); padding-top: var(--s10); border-top: 1px solid var(--line);
-  /* land the heading just under the sticky header; the hairline tucks beneath it */
-  scroll-margin-top: calc(var(--set-head-h) - var(--s10) + var(--s4));
 }
 #view-settings .set-section[hidden] { display: none; }
 #view-settings .set-section > h2 { margin: 0; }
 #view-settings .set-section > h2:focus { outline: none; }
 /* a section's description sits close under its heading */
 #view-settings .set-section > h2 + .field-hint { margin-top: calc(var(--s2) - var(--s5)); }
+#view-settings .set-main > .set-page { margin-top: var(--s2); }
 #view-settings .set-section p.field-hint { max-width: 68ch; }
 /* sub-headings inside a section (Code: Projects, GitHub repos, Plugins) */
 #view-settings .set-section > h3 {
@@ -148,6 +160,27 @@
 #view-settings .profile-delete {
   margin-top: var(--s1); padding-top: var(--s4); border-top: 1px solid var(--line);
 }
+
+/* a profile's three groups (Personal info, Knowledge, Memory): collapsible rows wide, a menu narrow */
+#view-settings .profile-editor { gap: var(--s5); }
+#view-settings .pf-groups { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+#view-settings .pf-group { border-bottom: 1px solid var(--line); }
+#view-settings .pf-head {
+  display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 3rem; padding: 0; border: 0; background: none;
+  color: var(--ink); text-align: left; cursor: pointer; font: 600 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
+}
+#view-settings .pf-head { padding: var(--s3) 0; }
+#view-settings .pf-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .15rem; }
+#view-settings .pf-sum { color: var(--muted); font-weight: 400; font-size: var(--t-sm); line-height: 1.4; }
+#view-settings .pf-chev {
+  flex: none; width: 1rem; height: 1rem; background: var(--muted); transition: transform var(--dur-1) var(--ease);
+  -webkit-mask: var(--chevron) center / 1rem no-repeat; mask: var(--chevron) center / 1rem no-repeat;
+}
+#view-settings .pf-group.open > .pf-head .pf-chev { transform: rotate(180deg); }
+#view-settings .pf-body { display: none; flex-direction: column; gap: var(--s5); padding: var(--s1) 0 var(--s6); }
+#view-settings .pf-group.open > .pf-body { display: flex; }
+@container settings (min-width: 44rem) { #view-settings .pf-group.open > .pf-head .pf-sum { display: none; } }
+#view-settings .pf-head:focus-visible { outline-offset: 2px; border-radius: var(--r-ctl); }
 
 /* documents and memories: plain rows between hairlines */
 #view-settings .kn-files, #view-settings .mem-list, #view-settings .code-set-list {
@@ -235,35 +268,65 @@
 
 /* --------------------------------------------------------- narrow tile */
 @container settings (max-width: 43.99rem) {
-  /* one flow: header, sticky pill strip, sections. The column's children join the flow so both can stick */
+  /* two levels. Menu: the grouped rows. Page: one section, with the header's back button going up. */
   #view-settings .set-layout { --set-pad: var(--s4); --set-head-h: 3.5rem; display: flex; flex-direction: column; align-items: stretch; padding-left: 0; padding-right: 0; }
   #view-settings .set-col { display: contents; }
-  #view-settings .set-head { order: 0; padding: var(--s2) var(--set-pad) 0; box-shadow: none; }
+  #view-settings .set-head { order: 0; z-index: 100; top: 0; padding: var(--s2) var(--set-pad); background: var(--tile); box-shadow: none; }
+  #view-settings .settings.scrolled .set-head { box-shadow: 0 1px 0 var(--line); }
   #view-settings .set-head h1 { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
-  #view-settings .set-head h1 .dim { display: none; }    /* the pills name the section */
   #view-settings .set-back { margin-left: -.375rem; width: 2.5rem; height: 2.5rem; }
-  #view-settings .set-nav {
-    order: 1; top: var(--set-head-h); align-self: stretch; min-width: 0; padding: var(--s1) 0 var(--s2);
-    background: var(--tile); box-shadow: 0 1px 0 transparent;
-    transition: box-shadow var(--dur-2) var(--ease);
+  #view-settings .set-title-where { color: inherit; }
+  #view-settings .set-title-where::before { content: none !important; }
+  #view-settings .settings[data-level="menu"] .set-title-where,
+  #view-settings .settings[data-level="page"] .set-title-root { display: none; }
+  #view-settings .set-nav { order: 1; position: static; align-self: stretch; min-width: 0; padding: var(--s2) var(--set-pad) var(--s6); }
+  #view-settings .settings[data-level="page"] .set-nav,
+  #view-settings .settings[data-level="page"] .set-intro { display: none; }
+  #view-settings .settings[data-level="menu"] .set-main > .set-page { display: none; }
+  #view-settings .set-nav ul { margin: 0; gap: 0; }
+  #view-settings .set-group { margin: var(--s5) 0 var(--s1); padding: 0 var(--s2); }
+  #view-settings .set-group:first-child { margin-top: 0; }
+  #view-settings .set-group-label { font-size: var(--t-sm); }
+  /* each group is one card of rows */
+  #view-settings .set-item { background: var(--raised); }
+  #view-settings .set-item.first { border-top-left-radius: var(--r-card, 1rem); border-top-right-radius: var(--r-card, 1rem); }
+  #view-settings .set-item.last { border-bottom-left-radius: var(--r-card, 1rem); border-bottom-right-radius: var(--r-card, 1rem); }
+  #view-settings .set-item.first { box-shadow: none; }
+  #view-settings .set-item + .set-item:not(.first) { box-shadow: inset 0 1px 0 var(--line); }
+  #view-settings .set-item button {
+    min-height: 3.25rem; padding: 0 var(--s4); border-radius: inherit; background: none;
+    font-size: var(--t-md); color: var(--ink); justify-content: space-between;
   }
-  #view-settings .settings.scrolled .set-nav { box-shadow: 0 1px 0 var(--line); }
-  #view-settings .set-nav ul {
-    flex-direction: row; gap: var(--s1); margin: 0; padding: 0 var(--set-pad);
-    overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
-    scroll-padding-inline: var(--set-pad);
+  #view-settings .set-item button[aria-current="true"] { background: none; font-weight: 400; }
+  #view-settings .set-item button { padding-top: var(--s3); padding-bottom: var(--s3); gap: var(--s3); }
+  #view-settings .set-text { gap: .15rem; text-align: left; white-space: normal; }
+  #view-settings .set-desc { display: block; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; letter-spacing: 0; }
+  #view-settings .set-link { min-height: 3.25rem; padding: 0 var(--s4); border-radius: inherit; font-size: var(--t-md); color: var(--ink); }
+  #view-settings .set-chev {
+    display: block; width: 1rem; height: 1rem; background: var(--muted);
+    -webkit-mask: var(--chevron) center / 1rem no-repeat; mask: var(--chevron) center / 1rem no-repeat;
+    transform: rotate(-90deg);
   }
-  #view-settings .set-nav ul::-webkit-scrollbar { display: none; }
-  #view-settings .set-nav li { flex: none; }
-  #view-settings .set-nav button {
-    width: auto; min-height: 2.5rem; padding: 0 1rem; border-radius: var(--r-pill);
-    font-size: var(--t-sm); font-weight: 500; color: var(--muted);
-  }
-  #view-settings .set-nav button[aria-current="true"] { background: var(--inv); color: var(--on-inv); }
   #view-settings .set-main { order: 2; padding: 0 var(--set-pad); }
-  #view-settings .set-intro { margin: var(--s4) 0 var(--s8); font-size: var(--t-sm); }
-  #view-settings .set-section { scroll-margin-top: calc(var(--set-head-h) + 3.5rem + var(--s3)); }
-  #view-settings .set-section + .set-section { margin-top: var(--s8); padding-top: var(--s8); scroll-margin-top: calc(var(--set-head-h) + 3.5rem - var(--s8) + var(--s4)); }
+  #view-settings .set-intro { margin: var(--s2) 0 var(--s6); font-size: var(--t-sm); }
+  #view-settings .set-section > h2 { display: none; }   /* the header already names the page */
+  /* profile groups: a card of menu rows; one group alone once picked */
+  #view-settings .pf-groups { border: 0; background: var(--raised); border-radius: var(--r-card, 1rem); overflow: hidden; }
+  #view-settings .pf-group { border: 0; }
+  #view-settings .pf-group + .pf-group { box-shadow: inset 0 1px 0 var(--line); }
+  #view-settings .pf-head { min-height: 3.25rem; padding: var(--s3) var(--s4); font-weight: 400; font-size: var(--t-md); }
+  #view-settings .pf-chev { transform: rotate(-90deg) !important; }
+  #view-settings .pf-body, #view-settings .pf-group.open > .pf-body { display: none; }
+  #view-settings .settings[data-sub] .pf-groups { background: none; border-radius: 0; overflow: visible; }
+  #view-settings .settings[data-sub] .pf-group { display: none; box-shadow: none !important; }
+  #view-settings .settings[data-sub="info"] .pf-group[data-group="info"],
+  #view-settings .settings[data-sub="knowledge"] .pf-group[data-group="knowledge"],
+  #view-settings .settings[data-sub="memory"] .pf-group[data-group="memory"] { display: block; }
+  #view-settings .settings[data-sub] .pf-group > .pf-head { display: none; }
+  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; }
+  #view-settings .settings[data-sub] .set-page[data-group] > .profile-tabs,
+  #view-settings .settings[data-sub] .profile-tabs, #view-settings .settings[data-sub] .profile-delete,
+  #view-settings .settings[data-sub] .set-section > .field, #view-settings .settings[data-sub] .set-section > .field-hint { display: none; }
   #view-settings .notify-grid th { width: 4.25rem; }
   #view-settings .code-set-log li { flex-direction: column; gap: 0; }
   #view-settings .copy-row { flex-wrap: wrap; }

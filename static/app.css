@@ -40,13 +40,9 @@ button, select, .topbar, .drawer-head, .mode-btn, .controls { -webkit-user-selec
 /* a view is a transparent frame for its own tiles */
 .view { flex: 1; position: relative; display: flex; flex-direction: column; gap: var(--gap); min-width: 0; min-height: 0; }
 .view[hidden] { display: none !important; }
-body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, body[data-page="settings"] #view-code { display: none !important; }
-
-/* Image mode gets the whole width on a wide screen */
-@media (min-width: 861px) {
-  body[data-mode="image"] .drawer { display: none; }
-  body[data-mode="image"] .main { grid-column: 1 / -1; }
-}
+body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, body[data-page="settings"] #view-code,
+body[data-page="archive"] #view-chat, body[data-page="archive"] #view-image, body[data-page="archive"] #view-code,
+body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-image, body[data-page="connectors"] #view-code { display: none !important; }
 
 /* ------------------------------------------------------------------ strip */
 .topbar {
@@ -59,6 +55,7 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, b
   font-size: var(--t-md); line-height: 1;
 }
 /* the wordmark is the display voice */
+.brand-lockup { display: flex; align-items: center; gap: .5rem; }
 .brand-name { font-family: var(--font-display); font-weight: 600; letter-spacing: -.01em;}
 .brand-glyph { display: block; width: auto; height: 1.125rem; }
 
@@ -95,7 +92,7 @@ body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, b
 .model.off .model-name { color: var(--on-ground-muted); }
 
 /* what's driven by mode (app.js sets body[data-mode]) */
-body[data-mode="image"] .chat-only, body[data-mode="code"] .chat-only, body[data-mode="image"] .list-only { visibility: hidden; }
+body[data-mode="image"] .chat-only, body[data-mode="image"] .list-only { visibility: hidden; }
 /* (the menu button stays in every mode: in Image mode the phone drawer still lists chats, and holds
    Settings and the notices; opening a chat from it switches to Chat) */
 .only-narrow { display: none; }
@@ -121,6 +118,13 @@ body[data-mode="image"] .chat-only, body[data-mode="code"] .chat-only, body[data
 body[data-mode="code"] .drawer .chat-part { display: none !important; }
 body:not([data-mode="code"]) .drawer-code { display: none; }
 .drawer-code { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--s2); }
+/* Image mode (wide screens, every section): the sidebar holds the Queue (image.js moves its tile into #drawerImage). On a
+   phone the drawer is still the chat list in Image mode and #drawerImage stays empty and hidden. */
+.drawer-image { display: none; }
+@media (min-width: 861px) {
+  body[data-mode="image"] .drawer .chat-part { display: none !important; }
+  body[data-mode="image"] .drawer-image { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+}
 
 .new-chat {
   flex: none; display: flex; align-items: center; gap: .625rem;
@@ -135,6 +139,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 /* One way to start a chat at a time: with the drawer docked, its New chat / New session button; on a
    phone, the plus in the strip (the drawer is then a list to pick from, not a second button). */
 @media (min-width: 861px) { #newChatTop { display: none; } }
+.new-top-label { display: none; }
 
 .chat-search {
   flex: none; display: flex; align-items: center; gap: .5rem;
@@ -239,9 +244,21 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
   .chat-tools button { width: 2.5rem; height: 2.5rem; }
   .chat-item:has(.chat-tools button) a { padding-right: 2.75rem; }
   .chat-item:has(.chat-tools button):has(.act-mark) a { padding-right: 4rem; }
+  /* only the open chat shows its "more" button; other rows are plain links */
+  .chat-item:not(.active) .chat-tools { display: none; }
+  .chat-item:not(.active):has(.chat-tools button) a { padding-right: var(--row-inset, .75rem); }
+  .chat-item:not(.active):has(.chat-tools button):has(.act-mark) a { padding-right: 1.75rem; }
   .chat-item.tools-open .chat-tools { padding-left: 2rem; background: linear-gradient(90deg, transparent, var(--row-bg) 2rem); }
   .chat-item.tools-open .chat-tools > button { display: grid; }
   .chat-item.tools-open .chat-more { color: var(--ink); background: var(--fill-2); }
+}
+
+/* desktop with a real pointer: smaller, tighter rows so more chats fit in the list */
+@media (min-width: 861px) and (hover: hover) {
+  .chat-item { min-height: 1.875rem; }
+  .chat-item a { padding-top: .3125rem; padding-bottom: .3125rem; font-size: var(--t-sm); }
+  .chat-item .rename { min-height: 1.875rem; font-size: var(--t-sm); }
+  .chat-tools button { width: 1.5rem; height: 1.5rem; }
 }
 
 /* Foot of the drawer: Connectors, Settings, and (on phones) model status */
@@ -259,7 +276,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 }
 .drawer-item:hover, .account:hover { background: var(--fill-1); }
 .drawer-item:active, .account:active { background: var(--fill-2); }
-body[data-page="settings"] .account { background: var(--raised); box-shadow: var(--shadow-raise); }
+body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
 .drawer-item svg, .account svg { width: 1.125rem; height: 1.125rem; color: var(--muted); }
 .drawer-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.25; font-size: var(--t-sm); font-weight: 500; }

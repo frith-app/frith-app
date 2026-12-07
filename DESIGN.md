@@ -146,17 +146,14 @@ Frith is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
   - Dawn: `--dawn: linear-gradient(180deg, #56A3FB 0%, #9FB8FA 26%, #D6CAEB 47%, #EFD2D9 62%, #F9CDBE 80%, #EBB495 100%)` and `--dawn-h` (`90deg`).
   - Legacy safety-net aliases (`--paper`, `--rule`, `--accent-ink`, `--code-bg`, `--sans`, `--serif`, `--warn`, `--radius-box`) exist in `frith.css` only for unmigrated code; never use them in new CSS.
 
-### Data-Visualization Palette (Cobalt + Neutrals + Error)
+### Data-Visualization Palette (Hue Wheel + Error)
 
-Charts and resource bars use only cobalt, surface neutrals, and error red—leaving signal orange and green free for status semantics:
+Categorical charts, the side-panel context grid, and resource bars share one hue wheel (see "Categorical Hue Wheel" below). Error stays red (`--series-error`); signal orange and green keep their status meanings in UI chrome:
 
 - **Admin (`static/admin.css`):**
-  - `--series-1`: `color-mix(in srgb, var(--accent) 65%, var(--accent-on-ground))` (holds ≥ 3:1 on both `--tile` and `--stage`, keeping each source consistent across hero charts and breakdown panels)
-  - `--series-2`: `color-mix(in srgb, var(--series-1) 65%, var(--on-accent))`
-  - `--series-3`: `var(--ink)` (on `.tile.stage`: `var(--on-stage)`)
-  - `--series-4`: `var(--muted)` (on `.tile.stage`: `var(--on-stage-muted)`)
-  - `--series-5`: `var(--faint)` (on `.tile.stage`: `color-mix(in srgb, var(--on-stage) 30%, var(--stage))`)
-  - `--series-error`: `var(--danger)` (on `.tile.stage`: `var(--syn-del)`)
+  - `--series-1..5` are wheel steps 1, 2, 3, 5 and 8 (blue, violet, magenta, amber, teal), with lightness set so each holds ≥ 3:1 on both `--tile` and `--stage`. The same tokens serve light tiles, the dark hero, and the tooltip, so a source keeps one colour everywhere.
+  - Coral (wheel step 4) is skipped so no series reads as the error red.
+  - `--series-error`: `var(--danger)` (on `.tile.stage` and `.tooltip`: `var(--syn-del)`)
   - Surface-local chart tokens (`.tile` vs `.tile.stage`): `--c-ink`, `--c-ink-2`, `--c-muted`, `--c-line`, `--c-line-2`, `--c-fill`, `--c-one`, `--accent-bar`.
 - **Setup memory plan (`static/setup.css`):**
   - `--seg-chat: var(--accent)` (chat model weights)
@@ -300,3 +297,15 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 - [ ] Using `font-feature-settings` for `ss01`–`ss20`, italicising Uncut Sans, applying `tabular-nums` to Uncut Sans, letting a CSS `font:` shorthand wipe out `font-variant-ligatures: none`, or letting `background:` wipe out `background-image: var(--chevron)`.
 - [ ] Letter-spacing tighter than `-0.04em`.
 - [ ] Theme-specific surface overrides that omit either `:root[data-theme="dark"]` or `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }`.
+
+## Categorical Hue Wheel
+
+A custom ordering for any chart or diagram that needs many distinguishable categories. It is meant to look pleasing and stay legible; it replaces the earlier continuous ramp, whose neighbouring steps were too close to tell apart.
+
+- **Tokens (`static/frith.css`):** `--wheel-l` (lightness), `--wheel-lift` (extra lightness on odd steps), `--wheel-c` (chroma, `.15`), `--wheel-h` (start hue, `255`). Light: `.58` / `.04`; dark: `.70` / `.08`.
+- **Order:** hue advances 45° per step in `oklch`: 1 blue, 2 violet, 3 magenta, 4 coral, 5 amber, 6 lime, 7 green, 8 teal. Categories take steps in fill order, so neighbours are a full step apart.
+- **Lightness alternates:** odd steps are lighter by `--wheel-lift`, so adjacent cells differ in both hue and lightness. Light-theme lightness is held to roughly 3:1 on `--tile` and on `--stage`.
+- **Past eight:** a second lap reuses the hues, `.08` lighter and `.05` less saturated.
+- **Side panel (`static/panel.css`, `static/panel-common.js`):** `.pc-step` reads `--i` (step 0–7), `--odd` and `--lap`, set per cell and legend swatch by `contextDiagram`; it applies the dark-mode alpha `--pc-w-a`. The Prompt / Cached / Completion token bar keeps `--pc-c1..3`.
+- **Admin (`static/admin.css`):** `--series-1..5` take wheel steps 1, 2, 3, 5 and 8 (see above).
+- **Rule:** never hard-code a chart hex. Add a step by extending the wheel, not by inventing a colour; check any new pairing for ≥ 3:1 against its surface.

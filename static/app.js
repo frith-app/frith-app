@@ -6,17 +6,19 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
-    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
+    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
     profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
     toast: $("#toast"), drop: $("#dropHint"),
   };
+  // the title bar at the top of the thread (index.html #chatTitle): the chat's name, its profile, "Working"
+  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), profile: $("#chatTitleProfile") };
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-  let list = [];                 // [{id, title, created, updated, pinned, rev}]
+  let list = [];                 // [{id, title, created, updated, pinned, archived, rev}]
   const docs = new Map();        // id -> full chat
   let current = null;            // open chat (may not be on the server yet)
   let pending = [];              // attachments in the composer
@@ -43,6 +45,9 @@
     page: '<svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>',
     warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+    archive: '<svg viewBox="0 0 24 24"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>',
+    link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
+    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
     pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3H7l3-3zM12 12v8"/></svg>',
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
@@ -75,10 +80,9 @@
     const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
     const was = root.dataset.resolvedTheme;
     root.dataset.resolvedTheme = dark ? "dark" : "light";
-    // Inter by default; serif only when picked in Settings since the redesign ("serif-reading": the old
-    // "serif" value was the implicit default, so it stays Inter)
-    root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
-    root.dataset.size = ["s", "m", "l"].includes(d.size) ? d.size : "m";
+    // replies are always Inter
+    root.dataset.font = "sans";
+    root.dataset.size = ["xs", "s", "m", "l"].includes(d.size) ? d.size : "m";
     // technical details (reply speed) stay hidden unless turned on in Settings; off for new accounts
     root.dataset.details = d.techDetails === true ? "on" : "off";
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? "#000000" : "#0A0A0B";   // the ground
@@ -122,8 +126,8 @@
     m = m === "image" || m === "code" ? m : "chat";
     if (!fromRoute) {
       if (m === "image" && !location.hash.startsWith("#image")) nav("image");
-      if (m === "code" && !location.hash.startsWith("#code")) nav("code");
-      if (m === "chat" && /^#(image|code|settings)/.test(location.hash)) nav(current ? "c=" + current.id : "");
+      if (m === "code" && !location.hash.startsWith("#code")) { const sid = window.CodeView?.state().sid; nav(sid ? "code=" + sid : "code"); }
+      if (m === "chat" && /^#(image|code|settings|archive|connectors)/.test(location.hash)) nav(current ? "c=" + current.id : "");
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
@@ -146,7 +150,10 @@
   // Floating listbox popovers anchored to composer/control pills (replaces native <select>).
   // Mounted on document.body so horizontally scrolling mobile tool rows never clip them.
   let openPillMenu = null;
-  function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {} } = {}) {
+  // Besides plain options a menu may carry: `top` (a function returning a node shown under the heading, e.g. a
+  // segmented control; its buttons carry data-pm-focus to join the arrow-key ring), `note` (a string or function: a
+  // line of help under the list), `search` (show a filter box when there are more options than this).
+  function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {}, top = null, note = null, search = 0 } = {}) {
     let opts = options;
     let cur = value;
     let disabled = false;
@@ -195,18 +202,19 @@
     }
     function onScroll(e) { if (pop && !pop.contains(e.target)) close(); }
     function onEnv() { close(); }
-    function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"])')] : []; }
+    function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"]):not([hidden]), [data-pm-focus]')] : []; }
     function onKey(e) {
       if (!pop) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close({ restoreFocus: true }); return; }
       if (e.key === "Tab") { close(); return; }
+      if (e.target?.classList?.contains("pill-menu-search") && !["ArrowDown", "ArrowUp"].includes(e.key)) return;
       const list = focusables();
       if (!list.length) return;
       const i = list.indexOf(document.activeElement);
       if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1 + list.length) % list.length].focus(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
-      else if (e.key === "Home") { e.preventDefault(); list[0].focus(); }
-      else if (e.key === "End") { e.preventDefault(); list[list.length - 1].focus(); }
+      else if (e.key === "Home") { e.preventDefault(); list[0]?.focus(); }
+      else if (e.key === "End") { e.preventDefault(); list[list.length - 1]?.focus(); }
     }
 
     function open({ fromKey = false } = {}) {
@@ -218,6 +226,14 @@
       if (heading) {
         pop.setAttribute("aria-label", heading);
         pop.append(el("div", "pill-menu-head", heading));
+      }
+      let find = null;
+      if (typeof top === "function") { const t = top({ close }); if (t) pop.append(t); }
+      if (search && opts.filter((o) => !o.separator && !o.action).length > search) {
+        find = el("input", "pill-menu-search");
+        find.type = "search"; find.placeholder = "Search"; find.autocomplete = "off"; find.spellcheck = false;
+        find.setAttribute("aria-label", "Search " + (heading || "options").toLowerCase());
+        pop.append(find);
       }
       for (const item of opts) {
         if (item.separator) {
@@ -248,8 +264,20 @@
           if (!item.action) { cur = item.value; syncLabel(); }
           onSelect(item.value, item);
         });
+        b.dataset.q = (item.label + " " + (item.desc || "")).toLowerCase();
         pop.append(b);
       }
+      const empty = el("div", "pill-menu-note", "No matches");
+      empty.hidden = true;
+      pop.append(empty);
+      if (find) find.addEventListener("input", () => {
+        const q = find.value.trim().toLowerCase();
+        let n = 0;
+        for (const b of pop.querySelectorAll(".pill-opt")) { const hit = !q || b.dataset.q.includes(q); b.hidden = !hit; if (hit) n++; }
+        empty.hidden = n > 0;
+      });
+      const help = typeof note === "function" ? note() : note;
+      if (help) pop.append(el("div", "pill-menu-note", help));
       document.body.append(pop);
       btn.setAttribute("aria-expanded", "true");
       openPillMenu = api;
@@ -258,7 +286,8 @@
       addEventListener("keydown", onKey, true);
       addEventListener("resize", onEnv);
       addEventListener("scroll", onScroll, true);
-      if (fromKey) {
+      if (find) find.focus({ preventScroll: true });
+      else if (fromKey) {
         const active = pop.querySelector('.pill-opt[aria-selected="true"]:not([aria-disabled="true"])') || focusables()[0];
         active?.focus({ preventScroll: true });
       }
@@ -288,30 +317,41 @@
 
   // chats whose next message takes the profile's memory and skills afresh ("Use in this chat now")
   const refreshNext = new Set();
-  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"),
+  window.appShell = { setMode: (m) => setMode(m), get mode() { return mode; }, toast, openSettings: () => nav("settings"), openArchive: () => nav("archive"),
                       openDrawer: () => openDrawer(), closeDrawer: () => closeDrawer(), pillMenu: createPillMenu,
                       useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
-                      chatTitle: (id) => list.find((c) => c.id === id)?.title };
+                      chatTitle: (id) => list.find((c) => c.id === id)?.title,
+                      chatState: () => chatState() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
-    document.body.dataset.page = on ? "settings" : "";
+    if (on || document.body.dataset.page === "settings") document.body.dataset.page = on ? "settings" : "";
     $("#view-settings").hidden = !on;
     if (on) { closeDrawer(); window.SettingsView?.open(); }
+  }
+  // the Archive page (archive.js): a full page in the work area, the sidebar stays
+  function showArchive(on) {
+    if (on) document.body.dataset.page = "archive";
+    else if (document.body.dataset.page === "archive") document.body.dataset.page = "";
+    $("#view-archive").hidden = !on;
+    if (on) { closeDrawer(); window.Archive?.show(); } else window.Archive?.hide();
+  }
+
+  // the Connectors page (connectors.js): the same kind of page as Archive
+  function showConnectors(on) {
+    if (on) document.body.dataset.page = "connectors";
+    else if (document.body.dataset.page === "connectors") document.body.dataset.page = "";
+    $("#view-connectors").hidden = !on;
+    if (on) { closeDrawer(); window.Connectors?.show(); } else window.Connectors?.hide();
   }
 
   function route() {
     const h = location.hash;
-    if (h === "#connectors") {   // a link to the Connectors window: open it over the chat that was open
-      history.replaceState(null, "", current?.id ? "#c=" + current.id : location.pathname + location.search);
-      const openCx = () => window.Connectors?.open();
-      if (window.Connectors) setTimeout(openCx);
-      else addEventListener("DOMContentLoaded", openCx, { once: true });
-      if (document.body.dataset.page === "settings") showSettings(false);
-      if (!mode) setMode("chat", { fromRoute: true });
-      return;
-    }
+    if (h === "#connectors") { showSettings(false); showArchive(false); showConnectors(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showConnectors(false);
+    if (h === "#archive") { showSettings(false); showArchive(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showArchive(false);
     if (h === "#settings") { showSettings(true); return; }
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
@@ -410,19 +450,21 @@
   }
 
   function upsertMeta(chat) {
-    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, rev: chat.rev || 0, profile: chat.profile || null };
+    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, archived: chat.archived > 0 ? chat.archived : 0, rev: chat.rev || 0, profile: chat.profile || null };
     const i = list.findIndex((c) => c.id === chat.id);
     if (i >= 0) list[i] = meta; else list.push(meta);
     saveCache();
   }
 
   function renderList() {
+    paintTitle();
     window.Activity?.view("chat", current?.rev !== undefined || current?.messages?.length ? "chat:" + current.id : null);
     const now = Date.now(), day = 864e5;
     const q = els.search.value.trim().toLowerCase();
     const groups = [["Pinned", []], ["Today", []], ["Previous 7 days", []], ["Older", []]];
     const mode = modeId(), separate = profilesList().length > 1;
     for (const c of [...list].sort((a, b) => b.updated - a.updated)) {
+      if (c.archived) continue;      // put away: the Archive window lists it
       if (separate && profileById(c.profile).id !== mode) continue;
       if (q && !(c.title || "").toLowerCase().includes(q)) continue;
       const age = now - c.updated;
@@ -436,6 +478,62 @@
     }
     if (!els.chatList.children.length) {
       els.chatList.append(el("p", "chat-none", q ? "No chats match." : separate ? `No ${profileById(mode).name} chats yet.` : "Your chats will appear here."));
+    }
+    chatSel.paint();
+    dispatchEvent(new Event("archive:changed"));
+  }
+
+  // ---------------------------------------------------------------- selecting rows, the right-click menu
+  const chatSel = window.RowSelect.create({
+    container: els.chatList, row: ".chat-item",
+    onMenu: (ids, at) => chatMenu(ids, at),
+  });
+  const chatsOf = (ids) => ids.map((id) => list.find((c) => c.id === id)).filter(Boolean);
+
+  function chatMenu(ids, at) {
+    const cs = chatsOf(ids), n = cs.length;
+    if (!n) return;
+    const one = cs[0], unpinned = cs.some((c) => !c.pinned);
+    const unread = cs.some((c) => ["done", "error"].includes(window.Activity?.mark("chat:" + c.id)));
+    const canSkill = n === 1 && window.Connectors?.draftSkillFromChat && (hasReply(docs.get(one.id)) ?? one.replied);
+    window.ContextMenu.show(at, [
+      n > 1 ? { heading: `${n} chats selected` } : null,
+      n === 1 ? { label: "Rename", key: "R", icon: icon.edit, run: () => renameFromMenu(one) } : null,
+      { label: unpinned ? "Pin" : "Unpin", key: "P", icon: icon.pin, run: () => mutateChats(ids, (d) => { d.pinned = unpinned; }) },
+      { label: "Mark as read", key: "U", icon: icon.read, disabled: !unread, run: () => cs.forEach((c) => window.Activity?.markSeen("chat:" + c.id)) },
+      n === 1 ? { label: "Copy link", key: "L", icon: icon.link, run: () => copyLink(one) } : null,
+      canSkill ? { label: "Save as skill", key: "S", icon: icon.skill, run: () => window.Connectors.draftSkillFromChat(one.id) } : null,
+      { separator: true },
+      { label: n > 1 ? `Archive ${n} chats` : "Archive", key: "A", icon: icon.archive, run: () => setArchived(ids, true) },
+      { label: n > 1 ? `Delete ${n} chats` : "Delete", key: "D", danger: true, icon: icon.trash, run: () => deleteChats(ids) },
+    ], { label: n > 1 ? `${n} chats` : one.title || "Chat" });
+  }
+  function renameFromMenu(c) {
+    // let the menu go first, so the field keeps the focus
+    setTimeout(() => {
+      const row = [...els.chatList.querySelectorAll(".chat-item")].find((r) => r.dataset.id === c.id);
+      if (row) startRename(row, c);
+    });
+  }
+  async function copyLink(c) {
+    const url = location.origin + location.pathname + "#c=" + c.id;
+    try { await navigator.clipboard.writeText(url); toast("Link copied."); }
+    catch { toast("Couldn't copy the link.", { error: true }); }
+  }
+  async function mutateChats(ids, fn) { await Promise.all(ids.map((id) => mutateChat(id, fn))); }
+
+  // Archive puts chats away without deleting them: the sidebar hides them, the Archive window lists them.
+  async function setArchived(ids, on) {
+    ids = ids.filter((id) => list.some((c) => c.id === id));
+    if (!ids.length) return;
+    const at = Date.now();
+    chatSel.clear();
+    const wasOpen = on && current && ids.includes(current.id);
+    await mutateChats(ids, (d) => { if (on) d.archived = at; else delete d.archived; });
+    if (wasOpen && current && ids.includes(current.id)) newChat();
+    if (on) {
+      const n = ids.length;
+      toast(n === 1 ? "Chat archived." : `${n} chats archived.`, { action: { label: "Undo", run: () => setArchived(ids, false) } });
     }
   }
 
@@ -457,6 +555,7 @@
 
   function chatRow(c) {
     const row = el("div", "chat-item" + (current && c.id === current.id ? " active" : "") + (c.pinned ? " pinned" : ""));
+    row.dataset.id = c.id;
     const a = el("a", null, c.title || "New chat");
     a.href = "#c=" + c.id;
     if (current && c.id === current.id) a.setAttribute("aria-current", "page");
@@ -464,6 +563,7 @@
     const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }));
     pin.classList.toggle("on", !!c.pinned);
     const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
+    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true));
     const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
     // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
     const skill = hasReply(docs.get(c.id)) ?? c.replied
@@ -471,14 +571,12 @@
       : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
-      const open = !row.classList.contains("tools-open");
-      closeRowTools();
-      row.classList.toggle("tools-open", open);
-      more.setAttribute("aria-expanded", String(open));
+      const r = more.getBoundingClientRect();
+      chatMenu([c.id], { x: r.right - 200, y: r.bottom + 4 });
     });
     more.className = "chat-more";
-    more.setAttribute("aria-expanded", "false");
-    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), del, more);
+    more.setAttribute("aria-haspopup", "menu");
+    tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), arc, del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
     if (m) row.append(actMark(m, "chat"));
@@ -503,7 +601,7 @@
     input.focus(); input.select();
     let done = false;
     const finish = (save) => {
-      if (done) return; done = true;
+      if (done) return; done = true; input.classList.add("done");
       const t = input.value.trim();
       if (save && t && t !== c.title) mutateChat(c.id, (d) => { d.title = t; delete d.autoTitle; });
       else renderList();
@@ -511,6 +609,31 @@
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
     input.addEventListener("blur", () => finish(true));
   }
+
+  // The title bar: the open chat's name (press it to rename, like the drawer's rename), its profile, and
+  // whether a reply is being written. Repainted wherever the list, the open chat, or its running state changes.
+  const titleBtn = el("button", "chat-title-btn", "New chat");
+  titleBtn.type = "button";
+  titleBtn.addEventListener("click", () => { if (current && !titleBtn.disabled) startRename(bar.name, current); });
+  function paintTitle() {
+    if (!bar.head) return;
+    if (bar.name.querySelector(".rename:not(.done)")) return;      // being renamed: leave the field alone
+    if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);   // back from a rename
+    const named = current && !current._loading ? (current.title || "").trim() : "";
+    const renamable = !!(current && !current._loading && !current._error && current.messages?.length);
+    if (titleBtn.textContent !== (named || "New chat")) titleBtn.textContent = named || "New chat";
+    titleBtn.classList.toggle("untitled", !named);
+    titleBtn.disabled = !renamable;
+    titleBtn.title = renamable ? "Rename this chat" : "";
+    const prof = chatProfile(current);
+    bar.profile.hidden = profilesList().length < 2;
+    bar.profile.textContent = prof.name;
+    bar.profile.classList.toggle("chat-title-unf", prof.id === "unfiltered");
+    bar.busy.hidden = !chatBusy(current);
+    paintTitleEdge();
+  }
+  function paintTitleEdge() { bar.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
+  els.thread.addEventListener("scroll", paintTitleEdge, { passive: true });
 
   async function loadDoc(id) {
     if (docs.has(id) && docs.get(id)._loaded) return docs.get(id);
@@ -579,7 +702,7 @@
         fn(chat);
         if (attempt === 0) { upsertMeta(chat); renderList(); }
         const r = await window.Api.putChat(chat);
-        if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Frith"; return; }
+        if (r.ok) { upsertMeta(chat); renderList(); return; }
         chat = adopt(r.conflict);
         if (chat === current) { renderThread(); followAll(chat); updateBusy(); }
       }
@@ -587,16 +710,30 @@
     } catch (e) { toast(e.message, { error: true }); refreshList(); }
   }
 
-  async function deleteChat(id) {
-    const c = list.find((x) => x.id === id);
-    if (!c || !await Dialog.confirm(`Delete "${c.title || "this chat"}"? This can't be undone.`, { ok: "Delete", danger: true })) return;
-    try { await window.Api.deleteChat(id); }
-    catch (e) { toast(e.message, { error: true }); return; }
-    list = list.filter((x) => x.id !== id);
-    docs.delete(id);
-    saveCache();
-    if (current?.id === id) newChat(); else renderList();
+  const deleteChat = (id) => deleteChats([id]);
+  async function deleteChats(ids, { confirm = true } = {}) {
+    const cs = chatsOf(ids);
+    if (!cs.length) return;
+    const what = cs.length === 1 ? `"${cs[0].title || "this chat"}"` : `${cs.length} chats`;
+    if (confirm && !await Dialog.confirm(`Delete ${what}? This can't be undone.`, { ok: "Delete", danger: true })) return;
+    chatSel.clear();
+    for (const { id } of cs) {
+      try { await window.Api.deleteChat(id); }
+      catch (e) { toast(e.message, { error: true }); break; }
+      list = list.filter((x) => x.id !== id);
+      docs.delete(id);
+      if (current?.id === id) newChat();
+    }
+    saveCache(); renderList();
   }
+
+  // for the Archive window (archive.js)
+  window.ChatList = {
+    archived: () => list.filter((c) => c.archived > 0),
+    setArchived,
+    remove: (ids) => deleteChats(ids, { confirm: false }),
+    refresh: () => refreshList(),
+  };
 
   let refreshing = null;
   async function refreshList() {
@@ -626,7 +763,6 @@
         if (named?.title && current.autoTitle && named.title !== current.title) {
           current.title = named.title; delete current.autoTitle;
         }
-        if (named && current.title && document.title !== current.title) document.title = current.title;
         renderList(); saveCache();
       } catch (e) { if (e.signedOut) noteSignedOut(); }
       finally { refreshing = null; }
@@ -646,7 +782,7 @@
       if (location.hash !== "#c=" + id) return;
       current = d;
       followMode(d);
-      document.title = d.title || "Frith";
+      document.title = "Frith";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
       applyJump();
@@ -699,8 +835,10 @@
 
   function switchMode(id) {
     if (id === modeId()) return;
+    greetingSeed = Math.random(); greetingSeed2 = Math.random();   // a new profile, a new greeting
     setDefault({ profile: id });
     if (current?.messages?.length && chatProfile(current).id !== id) newChat();
+    else if (!current?.messages?.length) updateGreeting();
   }
 
   function paintModes() {
@@ -733,7 +871,7 @@
 
   function newChat({ keepHash = false } = {}) {
     current = null;
-    greetingSeed = Math.random();
+    greetingSeed = Math.random(); greetingSeed2 = Math.random();
     document.title = "Frith";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
@@ -770,7 +908,7 @@
     for (let k = i; k < msgs.length; k++) els.messages.append(safeRender(msgs[k], k));
   }
 
-  let greetingSeed = Math.random();
+  let greetingSeed = Math.random(), greetingSeed2 = Math.random();
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
@@ -786,6 +924,46 @@
       : [(n) => (n ? `What are you working on, ${n}?` : "What are you working on?")];
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
+    els.greetingSub.textContent = subline(name, h);
+    loadGreetingMemories();
+  }
+
+  // A line the model writes from the profile's memories (server: greeting_line). It is asked for once per
+  // profile and new chat; until it arrives, and when there is none, the day-and-time line stands.
+  const greetLines = new Map();     // profile id -> { seed, line }
+  function loadGreetingMemories() {
+    const prof = profileById(modeId());
+    if (!prof.memory || !window.Api?.greetingLine) return;
+    const got = greetLines.get(prof.id);
+    if (got && got.seed === greetingSeed2) return;
+    greetLines.set(prof.id, { seed: greetingSeed2, line: got?.line || "" });
+    window.Api.greetingLine(prof.id).then((line) => {
+      greetLines.set(prof.id, { seed: greetingSeed2, line });
+      if (line && !current?.messages?.length && modeId() === prof.id) paintGreetingSub();
+    }).catch(() => {});
+  }
+  function paintGreetingSub() {
+    const name = (S().profile?.name || "").trim().split(/\s+/)[0];
+    els.greetingSub.textContent = subline(name, new Date().getHours());
+  }
+
+  // The quiet line under the greeting: tied to the day and hour, and to the name when there is one.
+  function subline(name, h) {
+    const d = new Date(), day = d.getDay();
+    const dayName = d.toLocaleDateString(undefined, { weekday: "long" });
+    const n = name ? `, ${name}` : "";
+    const pool = [`Happy ${dayName}${n}. Ask anything, or pick up where you left off.`];
+    if (day === 1) pool.push(`A fresh week${n}. What's first on the list?`);
+    else if (day === 5) pool.push(`Almost the weekend${n}. Let's wrap up what matters.`);
+    else if (day === 0 || day === 6) pool.push(`A calm ${dayName}${n}. Take your time with it.`);
+    else pool.push(`Midweek${n}. What can I take off your plate?`);
+    if (h >= 5 && h < 12) pool.push(`Early start${n}? Let's make it count.`);
+    else if (h >= 18 || h < 5) pool.push(h >= 23 || h < 5 ? `Burning the midnight oil${n}? I'm here.` : `Winding down${n}? One more thing to sort out?`);
+    const prof = profileById(modeId());
+    if (profilesList().length > 1) pool.push(`${prof.name} mode${n}. What do you need?`);
+    const made = greetLines.get(prof.id)?.line;
+    if (made) return made;
+    return pool[Math.floor(greetingSeed * 1000) % pool.length];
   }
 
   function renderMessage(m, i) {
@@ -1012,11 +1190,38 @@
   };
 
   const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
+  // Runs of ordinary steps fold into one row ("Searched the web 3 times, read 2 pages"); a chevron opens
+  // them. Image cards stand on their own and end a run.
+  const pl = (n, one, many) => window.StepGroup.plural(n, one, many);
+  const STEP_CATS = {
+    search: (rs, a) => `${a ? "Searching" : "Searched"} the web${rs.length > 1 ? ` ${rs.length} times` : ""}`,
+    page: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "page")}`,
+    doc: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "document")}`,
+    memory: (rs, a) => `${a ? "Updating" : "Updated"} memory`,
+    chats: (rs, a) => `${a ? "Looking through" : "Looked through"} earlier chats`,
+    imgtool: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "image tool")}`,
+    connector: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "connector tool")}`,
+    other: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "tool")}`,
+    compact: (rs, a) => `${a ? "Summarizing" : "Summarized"} earlier messages`,
+  };
+  function stepCat(st) {
+    if (st.name === "web_search") return "search";
+    if (st.name === "fetch_url") return "page";
+    if (st.name === "read_file") return "doc";
+    if (st.name === "remember" || st.name === "forget") return "memory";
+    if (st.name === "search_chat") return "chats";
+    if (st.name === "compact_context") return "compact";
+    if (IMAGE_LABELS[st.name]) return "imgtool";
+    if (window.Connectors?.isStep(st.name)) return "connector";
+    return "other";
+  }
   function renderSteps(steps, m) {
     const box = el("div", "steps");
+    let run = [];
+    const flush = () => { if (run.length) box.append(...window.StepGroup.build(run, { key: run[0].id, cats: STEP_CATS, open: openSteps })); run = []; };
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
-        try { const node = window.renderImageStep(st); if (node) { box.append(node); continue; } } catch (e) { console.error(e); }
+        try { const node = window.renderImageStep(st); if (node) { flush(); box.append(node); continue; } } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;
@@ -1049,6 +1254,10 @@
         label.textContent = st.running ? (reading ? "Reading an earlier chat…" : "Looking through earlier chats…")
           : st.ok === false ? (reading ? "Couldn't open that earlier chat" : "Couldn't look through earlier chats")
           : reading ? "Read an earlier chat" : "Looked through earlier chats";
+      } else if (st.name === "compact_context") {   // older turns folded into a summary (server compaction.py)
+        ico = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6"/></svg>';
+        label.textContent = st.running ? "Summarizing earlier messages…"
+          : st.ok === false ? "Couldn't summarize earlier messages" : "Summarized earlier messages";
       } else if (IMAGE_LABELS[st.name]) {
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
@@ -1084,6 +1293,10 @@
           ul.append(li);
         }
         d.append(ul);
+      } else if (st.name === "compact_context" && st.text) {
+        const t = el("div", "step-text");   // what the model now remembers of the turns above
+        t.innerHTML = window.renderMarkdown(st.text);
+        d.append(t);
       } else if (st.sources?.length) {
         const ul = el("ul", "sources");
         for (const src of st.sources) {
@@ -1096,8 +1309,11 @@
         }
         d.append(ul);
       } else if (!extra) sum.classList.add("bare");
-      box.append(d);
+      run.push({ node: d, id: st.id, cat: stepCat(st), running: !!st.running, failed: st.ok === false, waiting: !!st.approval,
+                 what: st.args?.query || (st.args?.url ? host(st.args.url) : "") || st.summary || "",
+                 icon: st.ok === false ? icon.warn : ico });
     }
+    flush();
     return box;
   }
 
@@ -1176,7 +1392,6 @@
       docs.set(current.id, current);
       upsertMeta(current);
       history.replaceState(null, "", "#c=" + current.id);
-      document.title = title;
     }
     for (const a of pending) if (a.preview) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();
@@ -1609,7 +1824,18 @@
   }
   addEventListener("focus", () => refreshList());
 
+  // The side panel (panel-chat.js) follows which chat and profile are open and whether a reply is running.
+  let lastChatState = "";
+  function chatState() { return { id: current?.id || null, profile: chatProfile(current).id, busy: chatBusy(current) }; }
+  function emitChatState() {
+    const d = chatState(), key = `${d.id}|${d.profile}|${d.busy}|${current?.messages?.length || 0}`;
+    if (key === lastChatState) return;
+    lastChatState = key;
+    window.dispatchEvent(new CustomEvent("frith:chatstate", { detail: d }));
+  }
   function updateBusy() {
+    emitChatState();
+    paintTitle();
     const b = chatBusy(current);
     els.send.classList.toggle("busy", b);
     els.send.setAttribute("aria-label", b ? "Stop" : "Send");
@@ -1655,6 +1881,8 @@
   });
 
   function paintControls() {
+    emitChatState();
+    paintTitle();
     const d = S().defaults || {};
     effortMenu.setValue(d.effort || "high");
     els.web.setAttribute("aria-pressed", String(d.web !== false));

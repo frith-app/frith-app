@@ -5,7 +5,8 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1D4AF2?style=flat-square&labelColor=0A0A0B"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-1D4AF2?style=flat-square&labelColor=0A0A0B">
-  <img alt="Platforms: macOS (Apple Silicon) and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux-1D4AF2?style=flat-square&labelColor=0A0A0B">
+  <a href="https://github.com/frith-app/frith-app/releases"><img alt="Release" src="https://img.shields.io/github/v/release/frith-app/frith-app?include_prereleases&style=flat-square&labelColor=0A0A0B&color=1D4AF2"></a>
+  <img alt="Platforms: macOS (Apple Silicon), Windows and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-1D4AF2?style=flat-square&labelColor=0A0A0B">
   <img alt="No build step" src="https://img.shields.io/badge/build%20step-none-1D4AF2?style=flat-square&labelColor=0A0A0B">
 </p>
 
@@ -53,9 +54,18 @@ HTML, CSS and JavaScript in `static/`.
 
 ## Quick start
 
+> **Frith is in public beta** (current version: see [`VERSION`](VERSION) and the [changelog](CHANGELOG.md)).
+> Expect rough edges, back up your data before upgrading, and please [report issues](https://github.com/frith-app/frith-app/issues).
+
 ### Option A: Frith Desktop (easiest, no terminal)
 
-Download and open **Frith Desktop** (a native Tauri v2 app, built from [`desktop/`](desktop/README.md)), then
+Download **Frith Desktop** from the [Releases page](https://github.com/frith-app/frith-app/releases): the `.dmg`
+for macOS (Apple Silicon), the `-setup.exe` for Windows, or the `.deb` for Debian/Ubuntu. The beta builds are
+not notarized or code-signed yet: on macOS, open Frith once, then allow it under **System Settings → Privacy &
+Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Frith.app`); on Windows, choose
+**More info → Run anyway** in SmartScreen.
+
+Open **Frith Desktop** (a native Tauri v2 app, built from [`desktop/`](desktop/README.md)), then
 click **Set up this computer (1 click)**. Frith inspects your computer, picks a model that fits your memory,
 downloads everything and opens right into Chat. The desktop app also keeps your chat history, Code sessions
 and gallery readable offline.
@@ -63,7 +73,9 @@ and gallery readable offline.
 ### Option B: One-command install (macOS, Linux, Windows)
 
 No `sudo`, no Homebrew and no manual Python setup. The installer creates a private Python environment and opens
-Frith's **Setup Wizard** in your browser, with a **One-click Express Setup** button.
+Frith's **Setup Wizard** in your browser, with a **One-click Express Setup** button. The commands below install
+the latest code on `main`; to install a specific release, use the `install.sh` / `install.ps1` attached to it on
+the [Releases page](https://github.com/frith-app/frith-app/releases) (or set `FRITH_REPO_BRANCH=v<version>`).
 
 **macOS and Linux:**
 
@@ -563,6 +575,10 @@ Draw Things maps weights from disk, so most of its memory is file-backed and the
 - It restarts the daemon with `launchctl kickstart` on macOS (`local.frith.code`) or `systemctl --user restart`
   on Linux (`frith-code`) using the service named in `code_service`. Set `code_service` to `null` to turn that
   off.
+- Your messages have the same tools as in Chat (copy, edit), plus **Rewind** (go back to before a message,
+  optionally putting back the files changed since) and **Fork** (under each reply: a new session with the
+  conversation up to there). They need an agent that can do it: Qwen Code's daemon can; ACP agents don't, and
+  the page hides what an agent lacks (`capabilities.rewind` / `.fork`).
 - **Other agents:** `code_agents.json` defines agents that speak the Agent Client Protocol (every field is
   documented in `code_acp.py`). Turn them on with `"code_agents": {"enabled": [...], "default": "..."}` in
   `webui.json`. Each session gets its own sandboxed process (Seatbelt on macOS, `bubblewrap` on Linux). On Linux,
@@ -701,6 +717,26 @@ Most tests use temporary folders and mocked network calls. CI runs the suite on 
 bubblewrap installed so the Code sandbox tests really run) and builds the desktop app (macOS, Linux and Windows) when `desktop/` or the
 setup files change. Static files are read from disk on each request, so front-end changes show up on reload
 without restarting the server.
+
+<details>
+<summary><b>Versions and releases</b>: cutting a tagged release</summary>
+
+&nbsp;
+
+The version lives in [`VERSION`](VERSION) (semver; betas are `X.Y.Z-beta.N`). To cut a release:
+
+```bash
+python3 scripts/set_version.py 0.1.0-beta.2   # writes VERSION and the desktop app's copies
+# add a "## [0.1.0-beta.2]" section to CHANGELOG.md, commit, then:
+git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2
+```
+
+The tag runs [`release.yml`](.github/workflows/release.yml): it checks the tag against `VERSION`, builds Frith
+Desktop for macOS, Windows and Linux, and publishes a GitHub Release (a pre-release for `-alpha`/`-beta`/`-rc`)
+with the changelog section as its notes. The app shows its version in Settings → Data, and `frith --version`
+prints it.
+
+</details>
 
 <details>
 <summary><b>Design system</b>: how Frith looks, in four rules</summary>

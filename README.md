@@ -149,9 +149,10 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 </details>
 
 > [!WARNING]
-> With `auth_mode` set to `local` (or no config at all), anyone who can reach the port has full access,
-> including the admin dashboard and Code mode. Keep `listen` on `127.0.0.1`, or turn on built-in sign-in or
-> Cloudflare Access first. See [Accounts and sign-in](#accounts-and-sign-in).
+> With `auth_mode` set to `local` (or no config at all), Frith only answers this computer: requests must be
+> addressed to `localhost`/`127.0.0.1` and carry no proxy headers, and it refuses to listen on another address.
+> To reach it from other devices, turn on built-in sign-in or Cloudflare Access first. See
+> [Accounts and sign-in](#accounts-and-sign-in).
 
 ### Requirements
 
@@ -201,7 +202,7 @@ Open any section to see what it covers.
 
 &nbsp;
 
-- A Connectors dialog (the Connectors button in the sidebar footer, `/connectors`, or Settings) to add and
+- A Connectors page (the Connectors button in the sidebar footer, `/connectors`, or Settings) to add and
   remove remote MCP servers, skills and Claude plugins. Each account picks its own; nobody else sees them.
 - Directories: a list of popular remote MCP servers, search of the official
   [MCP Registry](https://registry.modelcontextprotocol.io), skills from [skills.sh](https://skills.sh) and
@@ -211,8 +212,9 @@ Open any section to see what it covers.
   Tokens stay on the server.
 - Type `/` in the message box for a menu of your skills, plugin commands, apps and their prompts.
 - Read-only tools run on their own. Others ask first in the reply (Allow once, Always allow, Deny), and you
-  can set each tool to Auto, Ask or Off. Past 30 tools, the model looks tools up instead of getting all of them.
-- Servers that run on the host (stdio, such as `npx` packages) and private-network addresses are admin-only.
+  can set each tool to Ask, Always allow or Never. Past 30 tools, the model looks tools up instead of getting all of them.
+- Servers that run on the host (stdio, such as `npx` packages) and private-network addresses are limited to
+  admins and the accounts listed in `connectors_stdio_users` (host servers) or `connectors_local_users` (private addresses).
 
 </details>
 
@@ -821,9 +823,10 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 
 ## Security
 
-Frith is meant to sit behind its built-in sign-in or Cloudflare Access, which also supplies its accounts.
-Without either, anyone who can reach the port is the admin. If you find a vulnerability, please report it
-privately through [GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
+Frith has three sign-in modes: built-in accounts (`"auth_mode": "builtin"`, with optional GitHub/Discord
+sign-in), Cloudflare Access, or none. With none, the server only answers direct requests to `localhost` from
+this computer, and whoever uses it there is the admin. If you find a vulnerability, please report it privately
+through [GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
 rather than in a public issue.
 
 ## License

@@ -1593,13 +1593,14 @@ def public_origin(h, cfg):
     host = (h.headers.get("X-Forwarded-Host") or h.headers.get("Host") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?|\[[0-9a-fA-F:]+\](:\d+)?", host):
         raise ConnectorError("Can't tell this app's address for the sign-in.")
-    proto = (h.headers.get("X-Forwarded-Proto") or "").lower()
+    proto = (h.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
     if not proto:
         visitor = h.headers.get("Cf-Visitor") or ""
         proto = "https" if '"https"' in visitor else ""
-    if not proto:
-        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host
-        proto = "http" if name in ("localhost", "127.0.0.1", "[::1]") or name.endswith(".localhost") else "https"
+    if proto not in ("http", "https"):
+        # same rule as auth.origin_of: https only when public_url or the proxy says so. Behind a proxy
+        # that sends neither header, set "public_url" in webui.json.
+        proto = "http"
     return f"{proto}://{host}"
 
 

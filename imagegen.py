@@ -28,7 +28,6 @@ import hashlib
 import io
 import json
 import os
-import pty
 import random
 import re
 import secrets
@@ -1474,6 +1473,7 @@ class Service:
                     "--cfg", str(p["cfg"]), "--seed", str(p["seed"] % 2**32),   # its seeds are 32-bit
                     "--config-json", json.dumps(conf), "-o", out]
             # On a pipe the CLI holds its progress back until it exits; a pseudo-terminal gets each step live.
+            import pty   # POSIX only (Draw Things runs on macOS); a top-level import broke Windows
             master, slave = pty.openpty()
             try:
                 proc = subprocess.Popen(argv, stdout=slave, stderr=slave, stdin=subprocess.DEVNULL, cwd=tmp)

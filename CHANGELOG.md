@@ -6,6 +6,45 @@ Frith follows [Semantic Versioning](https://semver.org). The version lives in [`
 (`.github/workflows/release.yml`). Versions with `-alpha.N`, `-beta.N` or `-rc.N` are published as
 pre-releases.
 
+## [0.1.0-beta.2] - 2026-12-06
+
+Fixes found while writing the Frith docs, plus a refreshed README.
+
+### Downloads
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `Frith_0.1.0-beta.2_aarch64.dmg` |
+| Windows (64-bit) | `Frith_0.1.0-beta.2_x64-setup.exe` (or the `.msi`) |
+| Linux (Debian, Ubuntu) | `Frith_0.1.0-beta.2_amd64.deb` |
+| Command line (macOS, Linux) | `curl -fsSL https://github.com/frith-app/frith-app/releases/download/v0.1.0-beta.2/install.sh \| bash` |
+| Command line (Windows) | `irm https://github.com/frith-app/frith-app/releases/download/v0.1.0-beta.2/install.ps1 \| iex` |
+
+The install notes for beta.1 below still apply: the macOS build is not notarized (open it once, then
+**System Settings → Privacy & Security → Open Anyway**), and Windows SmartScreen needs **More info → Run anyway**.
+
+### Fixed
+
+- **Windows:** the server starts (an import that only exists on macOS and Linux was loaded at start-up).
+- `frith status` and `frith open` see a running app when sign-in is on, and use the port from `webui.json`;
+  `frith open` no longer starts a second copy.
+- `frith start` (without system services, as on Windows) also restarts the model API proxy.
+- Setup wizard: a custom ComfyUI address is saved where Image mode reads it; choosing Tailscale turns on
+  built-in sign-in with your tailnet address (instead of a setup that refused every request); Linux services
+  keep running after you log out.
+- Qwen4 35B downloads from a mirror of the same model when the official repository isn't available, instead
+  of falling back to Qwen3 30B.
+- Connector sign-in uses the same http/https rule as the rest of the app.
+- Clearer wording in the admin dashboard's Tokens tab and the local-server connector form.
+- Release builds: the three platforms no longer cancel each other.
+
+### Known limitations
+
+- Some wizard choices are not applied yet: the Unfiltered adapter download, Qwen Code's own settings,
+  ComfyUI model downloads and a custom SearXNG address.
+- Express setup can pick a low-quality quantization on 32–36 GB Macs, and 8 GB machines fail its check.
+- No updater or uninstaller yet; reinstall a new version from the Releases page.
+
 ## [0.1.0-beta.1] - 2026-12-06
 
 The first public beta of Frith: a private, self-hosted AI workspace for a local model, with Chat, Image

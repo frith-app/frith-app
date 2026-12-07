@@ -44,8 +44,8 @@ import json
 import os
 import re
 
-import importer
-from importer import ImportProblem, clip, columns, open_sqlite, tables
+from shiel.importers import importer
+from shiel.importers.importer import ImportProblem, clip, columns, open_sqlite, tables
 
 SOURCE = "openwebui"
 LABEL = "Open WebUI"

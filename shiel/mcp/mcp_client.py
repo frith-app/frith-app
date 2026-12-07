@@ -21,7 +21,7 @@ import time
 import urllib.parse
 
 import hostos
-import tools
+from shiel.chat import tools
 
 PROTOCOL = "2025-06-18"
 CLIENT = {"name": "shiel", "title": "Shiel", "version": "1.0"}

@@ -12,8 +12,8 @@ this Mac user: {"accounts": {"email": {"key": "qk-...", "created": unix time}}}.
 server.py writes it, api_proxy.py rereads it when it changes.
 
 From a terminal:
-  venv/bin/python api_keys.py list             accounts with a key
-  venv/bin/python api_keys.py revoke EMAIL     delete an account's key (it can make a new one
+  venv/bin/python -m shiel.accounts.api_keys list             accounts with a key
+  venv/bin/python -m shiel.accounts.api_keys revoke EMAIL     delete an account's key (it can make a new one
                                                in Settings while api_users still allows it)
 """
 import hashlib

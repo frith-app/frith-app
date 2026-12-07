@@ -88,8 +88,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import code_policy
-import code_subagents
+from shiel.code import code_policy
+from shiel.code import code_subagents
 
 READ_TIMEOUT = 45          # qwen serve sends a heartbeat every 15 s
 

@@ -341,7 +341,7 @@ Open any section to see what it covers.
 - **Admin dashboard** at `/admin`: sign-in sessions, activity, token usage by account, source and model,
   request timing, and CSV export.
 - A **System** tab shows live telemetry for the computer Shiel runs on.
-- Users, roles, invite links and password resets are managed from `/admin#users` or the `auth.py` command line.
+- Users, roles, invite links and password resets are managed from `/admin#users` or the `shiel/accounts/auth.py` command line.
 
 </details>
 
@@ -378,9 +378,9 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `webui.json` | server.py | Main config ([below](#webuijson)). `SHIEL_WEBUI_CONFIG` overrides the path. |
 | `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `SHIEL_API_PROXY_CONFIG` overrides the path. |
 | `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `SHIEL_API_KEYS` overrides the path. |
-| `imagegen.json` | imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `imagegen.py`. |
-| `brave-api-key` | tools.py | Brave Search API key. Used if SearXNG isn't running. |
-| `civitai-api-key` | imagegen.py | Civitai key. Set it from Settings; some downloads need it. |
+| `imagegen.json` | shiel/image/imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `shiel/image/imagegen.py`. |
+| `brave-api-key` | shiel/chat/tools.py | Brave Search API key. Used if SearXNG isn't running. |
+| `civitai-api-key` | shiel/image/imagegen.py | Civitai key. Set it from Settings; some downloads need it. |
 
 </details>
 
@@ -421,7 +421,7 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `api_users` | `"*"` or a list of emails. Matching accounts get a key of their own from Settings. **At startup, keys of accounts no longer listed are deleted.** |
 | `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names. |
 | `model_id`, `model_name` | The model's name on llama-server (`--alias`) and the name the page shows. |
-| `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `codemode.py`. |
+| `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `shiel/code/codemode.py`. |
 | `connectors_stdio_users`, `connectors_local_users` | `"*"` or a list of emails, besides admins, that may add MCP servers that run on this machine, or that live at private-network addresses. |
 | `public_url` | This app's public address, used as the OAuth redirect for SSO and connector sign-ins. Without it, the address comes from the request (`Host` and proxy scheme headers). |
 
@@ -451,7 +451,7 @@ redirect. A Cloudflare Tunnel can still route HTTPS traffic to `127.0.0.1:8090` 
      Secret.
 
    Users can sign in with a password, with SSO, or link both in **Settings → Account**.
-3. **Managing users:** Use `/admin#users` (or `venv/bin/python auth.py create-admin|invite|reset-password|list-users`)
+3. **Managing users:** Use `/admin#users` (or `venv/bin/python -m shiel.accounts.auth create-admin|invite|reset-password|list-users`)
    to manage roles, whitelisted emails, one-time invite and password reset links, and active sessions.
 4. **Cloudflare Access instead:** Keep `"auth_mode": "cloudflare"` (or `"require_access": true` with
    `cf_team_domain` and `cf_aud`) if you prefer delegating authentication to Cloudflare Zero Trust.
@@ -482,7 +482,7 @@ what the wizard picked.
 
 &nbsp;
 
-`tools.py` tries these in order:
+`shiel/chat/tools.py` tries these in order:
 
 1. A [SearXNG](https://docs.searxng.org/) instance on `127.0.0.1:8888` with the JSON format enabled.
 2. The Brave Search API, if `brave-api-key` exists.
@@ -616,7 +616,7 @@ Draw Things maps weights from disk, so most of its memory is file-backed and the
   conversation up to there). They need an agent that can do it: Qwen Code's daemon can; ACP agents don't, and
   the page hides what an agent lacks (`capabilities.rewind` / `.fork`).
 - **Other agents:** `code_agents.json` defines agents that speak the Agent Client Protocol (every field is
-  documented in `code_acp.py`). Turn them on with `"code_agents": {"enabled": [...], "default": "..."}` in
+  documented in `shiel/code/code_acp.py`). Turn them on with `"code_agents": {"enabled": [...], "default": "..."}` in
   `webui.json`. Each session gets its own sandboxed process (Seatbelt on macOS, `bubblewrap` on Linux). On Linux,
   install `bubblewrap`; `docs/linux.md` covers the AppArmor profile newer Ubuntu releases need.
 
@@ -637,7 +637,7 @@ venv/bin/python api_proxy.py
 Adapter ids are the ones llama-server lists on `GET /lora-adapters`. Manage account keys from a terminal with:
 
 ```bash
-venv/bin/python api_keys.py list
+venv/bin/python -m shiel.accounts.api_keys list
 ```
 
 </details>
@@ -716,7 +716,7 @@ Shiel was tuned for one setup. These are the places to change for yours:
 - **Branding.** The mark and logo are `static/shiel-*.svg` (source and alternates in `design/shiel-logo/`), the
   app icons are `static/icon*` and `static/favicon*`, and the name appears in `static/index.html`,
   `static/admin.html` and `static/manifest.webmanifest`. The welcome card is in `static/welcome.js`.
-- **The Unfiltered profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no adapter
+- **The Unfiltered profile** expects a LoRA at adapter id 0 (`shiel/chat/profiles.py`, `api_proxy.py`). With no adapter
   loaded, the switch stays hidden.
 - **Ports and service names** are defaults in each module, and most can be set in config.
 - **Memory tuning.** `MAX_RUNNING` in `server.py`, the idle timeout in `imagegen.json`, and the bit depth and
@@ -808,36 +808,35 @@ Read DESIGN.md before changing anything in `static/`.
 &nbsp;
 
 ```
-server.py        HTTP server, chat jobs, tool loop, routes
-auth.py          built-in sign-in, sessions, GitHub/Discord SSO, first-admin setup
-store.py         per-account sqlite storage (chats, settings, files, memories)
-profiles.py      profiles and memories
-tools.py         web_search, fetch_url (SSRF-safe)
-media.py         uploads and the image proxy
-connectors.py    MCP servers, skills and plugins;  mcp_client.py, mcp_oauth.py  their clients
-imagegen.py      Image mode: models, queue, gallery, ComfyUI/MLX/Draw Things clients, Civitai
-imageskill.py    the chat model's image tools (Danbooru prompts, queue, settings)
-mlx_engine.py    standalone MLX image engine (own venv)
-codemode.py      Code mode routes;  code_bridge.py  Qwen Code daemon bridge;  code_policy.py  approval rules
-code_acp.py      Agent Client Protocol agents;  code_agents.py/.json  agent definitions
-code_sandbox.py  Seatbelt (macOS) and bubblewrap (Linux) sandboxes for agent processes
-importer.py      import core;  import_hermes.py, import_openwebui.py  the app readers
-hostos.py        what differs between macOS and Linux (config dir, caches, service restarts)
-hwprobe.py       hardware probe;  gguf_header.py  model fit estimates
-setup_plan.py    setup planning;  setup_apply.py  installs;  setup_server.py  the Setup Wizard backend
-shielctl.py      the `shiel` command;  updater.py  releases for `shiel update`;  uninstaller.py  `shiel uninstall`
+server.py          HTTP server, chat jobs, tool loop, routes
+api_proxy.py       model-name/LoRA proxy and per-account key swap
+mlx_engine.py      standalone MLX image engine (own venv)
+shielctl.py        the `shiel` command
+setup_plan.py, setup_apply.py, setup_server.py   the Setup Wizard: planning, installs, backend
+hostos.py          what differs between macOS and Linux (config dir, caches, service restarts)
+hwprobe.py, gguf_header.py   hardware probe and model fit estimates
+version.py, VERSION   the version, written once
+catalog.json       downloadable runtimes and models for setup
 install.sh, install.ps1, Install Shiel.*   one-command and double-click installers
-catalog.json     downloadable runtimes and models for setup
-api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
-telemetry.py     usage and activity recording;  sysstats.py  live system stats;  admin.py  dashboard routes
-notify.py        activity marks (running / needs approval / finished) and Web Push
-desktop/         Shiel Desktop (Tauri v2)
-deploy/          systemd user units and the Qwen Code launcher for Linux
-static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
-tests/           unittest suite
-design/          logo explorations and the build script for the mark
-docs/            Linux guide, design specs and plans; docs/assets/ holds README images
-DESIGN.md        the Shiel design system
+
+shiel/             the server's library, grouped by what it is for
+  accounts/        auth (sign-in, sessions, GitHub/Discord SSO), api_keys, admin routes
+  chat/            store (per-account sqlite), profiles, compaction, media, tools (web_search, fetch_url)
+  code/            Code mode: codemode routes, code_bridge, code_policy, code_acp + code_agents(.json),
+                   code_sandbox (Seatbelt / bubblewrap), code_env, code_subagents
+  image/           imagegen (models, queue, gallery, ComfyUI/MLX/Draw Things, Civitai), imageskill
+  importers/       importer (core), import_hermes, import_openwebui
+  mcp/             connectors (MCP servers, skills, plugins), mcp_client, mcp_oauth, directory
+  ops/             telemetry, sysstats, notify (Web Push), updater, uninstaller
+
+static/            the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
+desktop/           Shiel Desktop (Tauri v2)
+deploy/            systemd user units and the Qwen Code launcher for Linux
+tests/             unittest suite
+scripts/           version bump, desktop benchmark
+design/            logo explorations and the build script for the mark
+docs/              Linux guide and fixes, design specs and plans; docs/assets/ holds README images
+DESIGN.md          the Shiel design system
 ```
 
 </details>
@@ -847,6 +846,7 @@ DESIGN.md        the Shiel design system
 | Read | For |
 |---|---|
 | [docs/linux.md](docs/linux.md) | Running Shiel on Linux: GPU drivers, systemd units, ComfyUI, Code sandbox |
+| [docs/linux-fixes.md](docs/linux-fixes.md) | The Linux install review: each issue, its fix, and how to check it |
 | [desktop/README.md](desktop/README.md) | Shiel Desktop: architecture, offline mirror, building |
 | [DESIGN.md](DESIGN.md) | The design system, before touching anything in `static/` |
 | [docs/superpowers/](docs/superpowers) | Design specs and plans behind each feature |

@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 
-import tools
+from shiel.chat import tools
 
 MAX_IMAGE_DOWNLOAD = 12 * 1024 * 1024
 MAX_UPLOAD = 25 * 1024 * 1024

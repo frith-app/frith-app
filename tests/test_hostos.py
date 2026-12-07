@@ -147,7 +147,7 @@ class ToolPath(unittest.TestCase):
 
 class CodeModels(unittest.TestCase):
     def test_follow_model_id(self):
-        import codemode
+        from shiel.code import codemode
         self.assertEqual(codemode.code_models({}), {"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"})
         self.assertEqual(codemode.code_models({"model_id": "llama"}), {"normal": "llama", "unfiltered": "llama-unfiltered"})
         self.assertEqual(codemode.code_models({"model_id": "llama", "code_models": {"unfiltered": "x"}}),
@@ -197,8 +197,8 @@ class NodeDirs(unittest.TestCase):
 
     def test_acp_and_mcp_include_fnm_node_on_path(self):
         import io
-        import code_acp
-        import mcp_client
+        from shiel.code import code_acp
+        from shiel.mcp import mcp_client
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home, True)
         fnm_bin = os.path.join(home, ".local", "share", "fnm", "aliases", "default", "bin")

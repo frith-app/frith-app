@@ -21,8 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import imagegen
-from imagegen import ImageError
+from shiel.image import imagegen
+from shiel.image.imagegen import ImageError
 
 TOOL_NAMES = {"danbooru_prompt", "queue_images", "image_queue", "image_settings", "remove_lora"}
 MAX_TASKS = 8

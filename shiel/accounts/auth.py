@@ -11,10 +11,10 @@ owner_key so existing chats, files, memories, galleries, connectors and API keys
 without migration.
 
 CLI:
-  venv/bin/python auth.py create-admin EMAIL [--name NAME] [--password PASS]
-  venv/bin/python auth.py invite [--email EMAIL] [--admin] [--code] [--api] [--days 7]
-  venv/bin/python auth.py reset-password EMAIL
-  venv/bin/python auth.py list-users
+  venv/bin/python -m shiel.accounts.auth create-admin EMAIL [--name NAME] [--password PASS]
+  venv/bin/python -m shiel.accounts.auth invite [--email EMAIL] [--admin] [--code] [--api] [--days 7]
+  venv/bin/python -m shiel.accounts.auth reset-password EMAIL
+  venv/bin/python -m shiel.accounts.auth list-users
 """
 import argparse
 import base64
@@ -36,7 +36,8 @@ import urllib.parse
 import urllib.request
 
 import hostos
-import tools
+from shiel import ROOT
+from shiel.chat import tools
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 10
@@ -1031,7 +1032,7 @@ class AuthController:
 
     def _device_name(self, ua):
         if self.tele:
-            import telemetry as _t
+            from shiel.ops import telemetry as _t
             return _t.device_of(ua)
         return "Browser"
 
@@ -1732,8 +1733,7 @@ class AuthController:
 
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
-    here = os.path.dirname(os.path.abspath(__file__))
-    data_dir = os.path.join(here, "data")
+    data_dir = os.path.join(ROOT, "data")
     cfg_path = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
     cfg = {}
     if os.path.exists(cfg_path):

@@ -634,6 +634,12 @@ def tmp_dir(root, sid):
 
 
 # ---------------------------------------------------------------- the shared daemon (deploy/shiel-code.sh)
+def _repo_root():
+    """The checkout (shiel/code/code_sandbox.py is three levels down). This file also runs as a plain
+    script (the daemon prefix, and the relay inside bubblewrap), so it imports nothing from shiel."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def daemon_argv(projects, qwen_home, port, home=None):
     """Prefix for `qwen serve` when code_sandbox.daemon is on (macOS): writes only to the projects,
     QWEN_HOME and a temp folder; the home folder hidden except those, toolchains and SENSITIVE denied.
@@ -645,7 +651,7 @@ def daemon_argv(projects, qwen_home, port, home=None):
     s = dict(DEFAULTS, network="all")
     p = plan(projects[0], tmp, qwen_home, s, home=home, exe=None,
              path_dirs=[d for d in os.environ.get("PATH", "").split(":") if d],
-             protect=[os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")])
+             protect=[os.path.join(_repo_root(), "data")])
     p.write = [x for x in _clean(projects) if x not in p.write]
     p.stat_all = True    # node stats its stdout/stderr at start: launchd's log files live in hidden folders
     p.deny = [d for d in p.deny if not any(_inside(x, d) for x in [_real(qwen_home)] + p.write)]

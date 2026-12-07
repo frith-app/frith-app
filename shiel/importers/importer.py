@@ -100,13 +100,13 @@ import threading
 import time
 import zipfile
 
-import profiles as profiles_mod
+from shiel.chat import profiles as profiles_mod
 import hostos
-import store as store_mod
+from shiel.chat import store as store_mod
 
 SOURCES = {   # key -> (module, label); module None = not available yet (shown disabled)
-    "hermes": ("import_hermes", "Hermes Agent"),
-    "openwebui": ("import_openwebui", "Open WebUI"),
+    "hermes": ("shiel.importers.import_hermes", "Hermes Agent"),
+    "openwebui": ("shiel.importers.import_openwebui", "Open WebUI"),
 }
 
 MAX_UPLOAD = 1024 ** 3              # one upload or one copied server folder
@@ -990,7 +990,7 @@ class Writer:
                                    "can add that kind; ask them, or add a web address version of it in Connectors.")
             body = {"stdio": {"command": str(command), "args": spec["args"]}}
         elif url:
-            import mcp_client
+            from shiel.mcp import mcp_client
             try:
                 mcp_client.check_url(url, self.can_private)
             except Exception as e:  # noqa: BLE001  (McpError: not https, or a private address)
@@ -1022,7 +1022,7 @@ def approve_skill(connectors):
         origin = pl.get("origin") if isinstance(pl.get("origin"), dict) else {}
         source = {"imported": {k: origin[k] for k in ("source", "label", "id", "hub") if origin.get(k)}}
         if kind == "skill":
-            import connectors as cx_mod
+            from shiel.mcp import connectors as cx_mod
             fields, rest = cx_mod.frontmatter(body)
             if not fields.get("name"):   # a SKILL.md needs front matter with a name and a description
                 body = cx_mod.skill_md(cx_mod.slug(pl.get("name") or "skill", "skill"),

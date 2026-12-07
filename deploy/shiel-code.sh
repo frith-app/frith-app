@@ -9,7 +9,7 @@
 # QWEN_CODE_PORT (4170).
 #
 # Sandbox (macOS, off by default): with "code_sandbox": {"daemon": true} in webui.json the daemon runs
-# inside a Seatbelt profile from code_sandbox.py - writes only to the projects, QWEN_HOME and its temp
+# inside a Seatbelt profile from shiel/code/code_sandbox.py - writes only to the projects, QWEN_HOME and its temp
 # folder; the rest of the home folder hidden except toolchains; keys, browser profiles and Shiel's own
 # config and data denied. Network stays open. It is one process for every user and project, so it
 # can't keep one project's session out of another project: per-session isolation needs the ACP agents.
@@ -69,7 +69,7 @@ except Exception:
 print("1" if isinstance(s, dict) and s.get("daemon") is True else "0")
 ' "$cfg")
 if [[ $want == 1 ]]; then
-  while IFS= read -r -d '' a; do sandbox+=("$a"); done < <(python3 -I "$here/../code_sandbox.py" daemon "$QWEN_HOME" "${QWEN_CODE_PORT:-4170}" "${projects[@]}")
+  while IFS= read -r -d '' a; do sandbox+=("$a"); done < <(python3 -I "$here/../shiel/code/code_sandbox.py" daemon "$QWEN_HOME" "${QWEN_CODE_PORT:-4170}" "${projects[@]}")
   if (( ${#sandbox[@]} )); then export TMPDIR=$QWEN_HOME/tmp; else
     echo "code_sandbox.daemon is on, but this computer has no sandbox: starting without one" >&2; fi
 fi

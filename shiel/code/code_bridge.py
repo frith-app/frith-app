@@ -11,8 +11,8 @@ import difflib
 import secrets
 import threading
 
-import code_agents
-import code_policy
+from shiel.code import code_agents
+from shiel.code import code_policy
 
 EFFORTS = ("none", "low", "medium", "xhigh")   # Shiel's thinking levels (adapters map them)
 DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}

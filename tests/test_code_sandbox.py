@@ -14,8 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import code_acp  # noqa: E402
-import code_sandbox as cs  # noqa: E402
+from shiel.code import code_acp  # noqa: E402
+from shiel.code import code_sandbox as cs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE = os.path.join(HERE, "fixtures", "fake_acp_agent.py")
@@ -461,7 +461,7 @@ class RealEnforcement(unittest.TestCase):
 
     def test_acp_agent_runs_inside(self):
         """The whole agent process (here the scripted ACP agent) is sandboxed by AcpAdapter._launch."""
-        import code_bridge as cb
+        from shiel.code import code_bridge as cb
         defn = {"id": "fake-acp", "label": "Fake", "command": "/bin/sh",
                 "args": ["-c", f'echo escaped > "{self.r}/escape.txt"; exec /usr/bin/python3 -I "$0"', FAKE],
                 "mode": "default", "env": {}, "capabilities": {"resume": True}}

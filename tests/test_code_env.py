@@ -10,11 +10,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import code_agents  # noqa: E402
-import code_bridge  # noqa: E402
-import code_env  # noqa: E402
-import codemode  # noqa: E402
-import store  # noqa: E402
+from shiel.code import code_agents  # noqa: E402
+from shiel.code import code_bridge  # noqa: E402
+from shiel.code import code_env  # noqa: E402
+from shiel.code import codemode  # noqa: E402
+from shiel.chat import store  # noqa: E402
 from test_codemode import FakeDaemon, FakeHandler, run  # noqa: E402
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@x.com", GIT_COMMITTER_NAME="T",
@@ -413,8 +413,8 @@ class AcpAgent(Tmp):
         self.wt = os.path.join(self.root, "wt")
         os.makedirs(self.wt)
         self.log = os.path.join(self.root, "agent.log")
-        import code_acp
-        import code_sandbox
+        from shiel.code import code_acp
+        from shiel.code import code_sandbox
         creds = lambda owner: {"base_url": "http://127.0.0.1:9/v1", "api_key": "k", "model": "m1"}  # noqa: E731
         self.agent = code_acp.AcpAdapter(ta.defn(FAKE_ACP_LOG=self.log), os.path.join(self.root, "state"), credentials=creds,
                                          sandbox=code_sandbox.Box(code_sandbox.settings({}), have=None))
@@ -567,7 +567,7 @@ class Wired(unittest.TestCase):
         s2 = codemode.hub().get(sid)
         self.assertEqual((s2.project, s2.cwd), (self.repo, path))
         # approvals are judged against the worktree: an edit there goes ahead, one in the project doesn't
-        import code_policy
+        from shiel.code import code_policy
         edit = lambda p: code_policy.Intent(kind="edit", paths=[p], builtin=True)   # noqa: E731
         self.assertTrue(code_policy.decide(edit(os.path.join(path, "x.py")), s2.root, "manual"))
         self.assertFalse(code_policy.decide(edit(os.path.join(self.repo, "x.py")), s2.root, "manual"))
@@ -652,7 +652,7 @@ class Wired(unittest.TestCase):
         self.assertEqual({p["path"]: p["git"] for p in h.body["projects"]}, {self.repo: True, self.plain: False})
 
     def test_sandbox_box_gives_a_worktree_its_git_data_but_not_hooks(self):
-        import code_sandbox
+        from shiel.code import code_sandbox
         h = self.new(environment="worktree")
         path = h.body["path"]
         box = codemode.sandbox_box()

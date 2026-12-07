@@ -7,7 +7,7 @@
   job's events and can reconnect at any point (GET .../events?from=N).
 - Adds the llama-server API key server-side (the chat never sends it to the browser;
   only accounts in api_key_viewers can read it, from Settings, for coding agents).
-  Accounts allowed by api_users get a key of their own instead (api_keys.py)
+  Accounts allowed by api_users get a key of their own instead (shiel/accounts/api_keys.py)
 - When Cloudflare Access is configured, verifies the Cf-Access-Jwt-Assertion
   header on every request and rejects anything without a valid token
   (defence in depth behind the Access policy at Cloudflare's edge)
@@ -26,7 +26,7 @@ Standard library only. Config: ~/.config/shiel/webui.json
     "api_models_from": "http://127.0.0.1:8081"     (optional) where Settings lists model names (api_proxy.py)
   }
 
-Accounts: each Cloudflare Access email has its own settings, chats and files (store.py),
+Accounts: each Cloudflare Access email has its own settings, chats and files (shiel/chat/store.py),
 so they follow the user to every device. Without Access everything belongs to "local".
 
 API (all JSON):
@@ -62,9 +62,9 @@ API (all JSON):
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
-  GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see notify.py
-  /api/connectors/*                    MCP servers, skills and plugins of the account: see connectors.py
-  /api/import/*                        bring chats, notes, skills and servers in from another app: see importer.py
+  GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see shiel/ops/notify.py
+  /api/connectors/*                    MCP servers, skills and plugins of the account: see shiel/mcp/connectors.py
+  /api/import/*                        bring chats, notes, skills and servers in from another app: see shiel/importers/importer.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
         {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
@@ -91,25 +91,25 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import tools  # noqa: E402  (web_search / fetch_url; needs the venv)
-import media  # noqa: E402
-import store  # noqa: E402
-import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
-import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
-import imageskill  # noqa: E402  (the model's image skill: queue, image settings, Danbooru prompts)
-import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
-import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
-import admin  # noqa: E402  (admin dashboard routes)
-import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
-import api_keys  # noqa: E402  (per-account model API keys)
-import compaction  # noqa: E402  (long chats: older turns folded into a summary)
-import notify  # noqa: E402  (activity marks and Web Push notifications)
+from shiel.chat import tools  # noqa: E402  (web_search / fetch_url; needs the venv)
+from shiel.chat import media  # noqa: E402
+from shiel.chat import store  # noqa: E402
+from shiel.chat import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
+from shiel.image import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
+from shiel.image import imageskill  # noqa: E402  (the model's image skill: queue, image settings, Danbooru prompts)
+from shiel.code import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
+from shiel.ops import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
+from shiel.accounts import admin  # noqa: E402  (admin dashboard routes)
+from shiel.ops import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
+from shiel.accounts import api_keys  # noqa: E402  (per-account model API keys)
+from shiel.chat import compaction  # noqa: E402  (long chats: older turns folded into a summary)
+from shiel.ops import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
-import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
-import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
-import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
+from shiel.mcp import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
+from shiel.importers import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
+from shiel.accounts import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
-import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
+from shiel.ops import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -945,7 +945,7 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
 
 
 def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
-    """Auto-compaction (compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
+    """Auto-compaction (shiel/chat/compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
     would pass the threshold, which older turns to summarize, the model messages to summarize them from,
     and how to rebuild the prompt once the summary is stored on `chat`."""
     limit = compaction.threshold(context_window(), CFG.get("auto_compact", compaction.AUTO_FRACTION))
@@ -962,7 +962,7 @@ def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
 
 
 # The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
-# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
+# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in shiel/chat/store.py, where
 # the search index walks the same branches.
 _branch_lists = store.branch_lists
 iter_messages = store.iter_messages   # every message, including those in hidden branch tails
@@ -1283,7 +1283,7 @@ class Job:
             self.save()  # so a restart can recover what was written so far
 
     def approve(self, call_id, info):
-        """Waits for the user to allow a tool (connectors.py asks): "once", "always", "deny" or "timeout"."""
+        """Waits for the user to allow a tool (shiel/mcp/connectors.py asks): "once", "always", "deny" or "timeout"."""
         slot = {"event": threading.Event(), "decision": None}
         self.approvals[call_id] = slot
         self.emit({"tool_progress": {"id": call_id, "approval": info}})

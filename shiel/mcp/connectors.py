@@ -54,10 +54,10 @@ import time
 import urllib.parse
 import zipfile
 
-import directory
-import mcp_client
-import mcp_oauth
-from mcp_client import AuthRequired, McpError
+from shiel.mcp import directory
+from shiel.mcp import mcp_client
+from shiel.mcp import mcp_oauth
+from shiel.mcp.mcp_client import AuthRequired, McpError
 
 MAX_SERVERS = 40
 MAX_SKILLS = 200

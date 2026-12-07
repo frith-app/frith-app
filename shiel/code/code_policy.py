@@ -12,7 +12,7 @@ import os
 import re
 import shlex
 
-import code_subagents
+from shiel.code import code_subagents
 import hostos
 
 # Inside a project, writes here can run code later (git hooks), grant a coding agent new

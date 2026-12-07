@@ -10,11 +10,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import code_acp  # noqa: E402
-import code_agents  # noqa: E402
-import code_bridge as cb  # noqa: E402
-import code_policy  # noqa: E402
-import code_sandbox  # noqa: E402
+from shiel.code import code_acp  # noqa: E402
+from shiel.code import code_agents  # noqa: E402
+from shiel.code import code_bridge as cb  # noqa: E402
+from shiel.code import code_policy  # noqa: E402
+from shiel.code import code_sandbox  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "fake_acp_agent.py")
 KEY = "qk-test-key-not-on-disk"

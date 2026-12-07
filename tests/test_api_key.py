@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import server  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
-import telemetry as _telemetry  # noqa: E402
+from shiel.ops import telemetry as _telemetry  # noqa: E402
 
 # keep test replies out of the real admin dashboard
 server.TELE = _telemetry.Telemetry(os.path.join(_tempfile.mkdtemp(), "telemetry.db"))

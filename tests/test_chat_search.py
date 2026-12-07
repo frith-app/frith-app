@@ -12,8 +12,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import store  # noqa: E402
-import profiles  # noqa: E402
+from shiel.chat import store  # noqa: E402
+from shiel.chat import profiles  # noqa: E402
 import server  # noqa: E402
 
 ME, YOU = "me@x", "you@x"
@@ -263,7 +263,7 @@ class ToolList(unittest.TestCase):
         names = [t["function"]["name"] for t in profiles.TOOLS]
         self.assertEqual(names, ["remember", "forget", "search_chat"])
         self.assertEqual(profiles.TOOL_NAMES, set(names))
-        import tools
+        from shiel.chat import tools
         self.assertNotIn("search_chat", [t["function"]["name"] for t in tools.TOOLS])
 
 

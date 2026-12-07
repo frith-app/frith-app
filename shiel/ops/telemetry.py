@@ -25,8 +25,9 @@ import sys
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_PATH = os.path.join(HERE, "data", "telemetry.db")
+from shiel import ROOT
+
+DEFAULT_PATH = os.path.join(ROOT, "data", "telemetry.db")
 ONLINE_S = 150            # a session seen this recently counts as connected (the app checks in every 60 s)
 KEEP_REQUESTS_S = 30 * 86400
 KEEP_HISTORY_S = 365 * 86400

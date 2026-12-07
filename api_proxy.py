@@ -11,9 +11,9 @@ API (/v1/messages) ignores per-request adapters, so names that need one are refu
 Everything else (paths, headers, streaming) passes through untouched.
 
 Keys: a request with llama-server's own key (admins) goes through as it is, and llama-server
-checks it. A request with an account key (api_keys.py, made in the web UI's Settings) has it
+checks it. A request with an account key (shiel/accounts/api_keys.py, made in the web UI's Settings) has it
 swapped for llama-server's key here, and may only reach the model endpoints.
-Token counts of each reply are recorded for the web UI's admin dashboard (telemetry.py):
+Token counts of each reply are recorded for the web UI's admin dashboard (shiel/ops/telemetry.py):
 source "api" for requests that came through Cloudflare (the public API), "code" for local
 ones (Qwen Code on this Mac), under the account whose key was used.
 
@@ -35,9 +35,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
-import api_keys  # noqa: E402  (per-account keys)
+from shiel.accounts import api_keys  # noqa: E402  (per-account keys)
 import hostos  # noqa: E402  (config dir per OS)
-import telemetry  # noqa: E402  (token usage for the admin dashboard)
+from shiel.ops import telemetry  # noqa: E402  (token usage for the admin dashboard)
 
 CONFIG_PATH = hostos.env("API_PROXY_CONFIG") or hostos.config_path("api-proxy.json")
 MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64

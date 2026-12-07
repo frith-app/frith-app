@@ -269,7 +269,7 @@ class ChatPanel(unittest.TestCase):
         s = server.ensure_settings(self.owner)
         self.st.put_settings(self.owner, {"defaults": {**(s.get("defaults") or {}), "web": False}})
         _, off = self.get("")
-        self.assertGreater(self.cats(on)["tools"], self.cats(off)["tools"])
+        self.assertGreater(self.cats(on)["tools"], self.cats(off).get("tools", 0))   # none left on a machine without image tools
 
     def test_tools_aggregate_calls_errors_and_tokens(self):
         a = {"id": "a1", "role": "assistant", "content": "ok", "steps": [

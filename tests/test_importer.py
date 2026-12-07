@@ -196,19 +196,23 @@ class TrustTests(Base):
 
     def test_skills_are_drafts_until_approved(self):
         self.writer().run(bundle(), write=True)
-        self.assertEqual(self.cx._skills(ME), [], "nothing is installed before the OK")
+
+        def mine():
+            return [s for s in self.cx._skills(ME) if not s.get("builtin")]   # built-ins belong to everyone
+
+        self.assertEqual(mine(), [], "nothing is installed before the OK")
         drafts = [p for p in self.st.list_proposals(ME) if p["kind"] == "skill"]
         self.assertEqual(sorted(p["payload"]["skill_kind"] for p in drafts), ["command", "skill"])
         skill = next(p for p in drafts if p["payload"]["skill_kind"] == "skill")
         p, result = self.st.approve_proposal(ME, skill["id"])
         self.assertEqual(p["status"], "approved")
-        installed = self.cx._skills(ME)
+        installed = mine()
         self.assertEqual(len(installed), 1)
         self.assertEqual(installed[0]["source"], {"imported": {"source": "test", "label": "Test App", "id": "k1"}})
         self.assertEqual(installed[0]["files"], ["references/a.md"])
         cmd = next(p for p in drafts if p["payload"]["skill_kind"] == "command")
         self.st.approve_proposal(ME, cmd["id"])
-        self.assertEqual(sorted(s["kind"] for s in self.cx._skills(ME)), ["command", "skill"])
+        self.assertEqual(sorted(s["kind"] for s in mine()), ["command", "skill"])
         # a changed skill comes back for review, and approving it replaces the installed copy
         b = bundle()
         b["skills"][0]["body"] += "\nAnd check spelling."
@@ -217,7 +221,7 @@ class TrustTests(Base):
         upd = [p for p in self.st.list_proposals(ME) if p["kind"] == "skill"]
         self.assertEqual(len(upd), 1)
         self.st.approve_proposal(ME, upd[0]["id"])
-        self.assertEqual(len([s for s in self.cx._skills(ME) if s["kind"] == "skill"]), 1)
+        self.assertEqual(len([s for s in mine() if s["kind"] == "skill"]), 1)
         self.assertIn("check spelling", self.cx.skill_text(ME, installed[0]["id"])[1])
 
     def test_servers_added_off_unchecked_without_secrets(self):

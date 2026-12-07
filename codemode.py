@@ -1066,6 +1066,11 @@ def handle(h, method, path, query, email, owner, read_json):
         if method == "GET" and sub == "status":
             return _status(h, admin, ceiling_for(email), agents_for(email, admin), owner) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
+        if method == "GET" and sub == "branches":
+            p = _project_arg(q1("project"), admin, owner)
+            if not p or not code_env.is_git_root(p):
+                return h._json(400, {"error": "That folder isn't a Git project."}) or True
+            return h._json(200, code_env.list_branches(p)) or True
             hub().adapter().ping()   # raises AgentDown -> 503 when it's down
             items = list_all(visible_projects(admin, owner), _list_sessions)
             return h._json(200, {"sessions": visible_sessions(items, owner, admin)}) or True
@@ -1096,11 +1101,17 @@ def handle(h, method, path, query, email, owner, read_json):
             if branch is not None and not isinstance(branch, str):
                 return h._json(400, {"error": "Use a branch name like frith/fix-login."}) or True
             wt = None
-            if kind == "worktree":
-                try:
-                    wt = code_env.create_worktree(p, worktrees_root(), (branch or "").strip() or None)
-                except code_env.EnvError as e:
-                    return h._json(400, {"error": str(e)}) or True
+            base = body.get("base")        # the branch the session starts from (Local: checked out; Worktree: branched off)
+            if base is not None and not isinstance(base, str):
+                return h._json(400, {"error": "Choose a branch from the list."}) or True
+            base = (base or "").strip() or None
+            try:
+                if kind == "worktree":
+                    wt = code_env.create_worktree(p, worktrees_root(), (branch or "").strip() or None, base)
+                elif base:
+                    code_env.switch_branch(p, base)
+            except code_env.EnvError as e:
+                return h._json(400, {"error": str(e)}) or True
             try:
                 s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent, owner=owner,
                                    cwd=wt["path"] if wt else None)

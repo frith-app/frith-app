@@ -73,6 +73,7 @@
     clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>',
     shield: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/></svg>',
     bulb: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>',
+    fork: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2"/><circle cx="18" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M6 7.5v1a3 3 0 003 3h6a3 3 0 003-3v-1M12 11.5v5"/></svg>',
     chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
   const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
@@ -80,7 +81,8 @@
                  ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
   const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
-  const ENV_HINT = "Local works in your project folder. Worktree: work on a separate branch in its own folder so your project stays untouched.";
+  const ENVS = [["local", "Local", "Edits your project folder directly."],
+                ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -150,6 +152,7 @@
       svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
     els.whereMenu = window.appShell.pillMenu(els.wherePill, {
       heading: "Repository",
+      top: envPicker,
       options: [],
       value: "",
       onSelect: (v) => {
@@ -167,13 +170,16 @@
       value: "",
       onSelect: (v) => { st.agent = v; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); },
     });
-    // where a new session works: the project folder itself, or its own branch in a separate folder (git projects only)
-    els.env = h("div", { class: "segmented pc-env", role: "radiogroup", "aria-label": "Environment", hidden: true, title: ENV_HINT },
-      ...[["local", "Local"], ["worktree", "Worktree"]].map(([v, t]) =>
-        h("button", { type: "button", role: "radio", "data-v": v, "aria-checked": "false", text: t, onclick: () => setEnv(v) })));
-    els.env.addEventListener("keydown", (e) => {
-      if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
-      e.preventDefault(); setEnv(envChoice === "local" ? "worktree" : "local"); els.env.querySelector('[aria-checked="true"]')?.focus();
+    // which branch a new session starts from (Local: checked out first; Worktree: its own branch is cut from it)
+    els.branchPill = h("button", { type: "button", class: "pill menu-pill code-branch-pill", "aria-label": "Branch for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      svg(ICON.branch), h("span", { class: "menu-val", text: "" }), svg(ICON.chev));
+    els.branchMenu = window.appShell.pillMenu(els.branchPill, {
+      heading: "Branch",
+      search: 8,
+      options: [],
+      value: "",
+      note: branchNote,
+      onSelect: (v) => { if (st.project) st.base[st.project] = v; paintBranch(); },
     });
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
@@ -188,7 +194,7 @@
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
     });
-    els.effortPill = h("button", { type: "button", class: "pill menu-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
       title: "How much Frith thinks before acting" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
@@ -203,7 +209,7 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, els.wherePill, els.env, els.agentPill, els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -235,20 +241,70 @@
 
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
-  const st = { prefs: savedPrefs(), files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
+  const st = { prefs: savedPrefs(), base: {}, branches: {}, files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
-  // Local | Worktree for a new session; remembered in this browser, applies to git projects only
+  // Local | Worktree for a new session, offered at the top of the repository menu; remembered in this browser,
+  // for git projects only
   let envChoice = localStorage.getItem("code.env") === "worktree" ? "worktree" : "local";
-  function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintEnv(); }
-  function paintEnv() {
-    if (!els.env) return;
-    els.env.hidden = !!st.sid || projectOf(st.project)?.git !== true;
-    for (const b of els.env.children) { const on = b.dataset.v === envChoice; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+  const canEnv = () => !st.sid && projectOf(st.project)?.git === true;
+  function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintBranch(); }
+  function envPicker() {
+    if (!canEnv()) return null;
+    const hint = h("div", { class: "pill-env-hint" });
+    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": "Work in" },
+      ...ENVS.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setEnv(v); paint(); } })));
+    const paint = () => {
+      for (const b of seg.children) { const on = b.dataset.v === envChoice; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      hint.textContent = ENVS.find(([v]) => v === envChoice)[2];
+    };
+    seg.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation(); setEnv(envChoice === "local" ? "worktree" : "local"); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
+    });
+    paint();
+    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: "Work in" }), seg, hint);
+  }
+
+  // the branch picker: only for a new session in a git project
+  const currentBranch = (p) => st.branches[p]?.current ?? projectOf(p)?.branch ?? null;
+  const chosenBranch = (p) => st.base[p] || currentBranch(p);
+  function branchNote() {
+    const sel = chosenBranch(st.project), cur = currentBranch(st.project);
+    if (!sel) return "";
+    if (envChoice === "worktree") return `The worktree starts from ${sel}; your project folder stays as it is.`;
+    return sel === cur ? `The session runs on ${sel}, the branch checked out now.` : `The project folder switches to ${sel} when the session starts. This needs a clean folder.`;
+  }
+  function paintBranch() {
+    if (!els.branchPill) return;
+    const p = st.project, on = canEnv();
+    els.branchPill.hidden = !on;
+    if (on) {
+      const info = st.branches[p], cur = currentBranch(p), sel = chosenBranch(p);
+      const names = info?.branches?.length ? info.branches : (cur ? [{ name: cur, remote: false }] : []);
+      els.branchMenu.setOptions(names.map((b) => ({ value: b.name, label: b.name, title: b.name,
+        desc: b.name === cur ? "Checked out now" : b.remote ? "On the remote only" : "" })));
+      els.branchMenu.setValue(sel || "");
+      els.branchPill.hidden = !names.length;
+      // a fork glyph while a worktree is chosen: its own branch is cut from this one
+      if (els.branchPill.dataset.env !== envChoice) els.branchPill.firstChild.replaceWith(svg(envChoice === "worktree" ? ICON.fork : ICON.branch));
+      els.branchPill.dataset.env = envChoice;
+      els.branchPill.title = !sel ? "" : envChoice === "worktree" ? `New worktree branch from ${sel}` : `Branch ${sel}`;
+    }
     paintRowEnd();
+  }
+  // a project's branches, fetched when it is picked (and again after a session started, which may have moved them)
+  async function loadBranches(p) {
+    if (!p || projectOf(p)?.git !== true) return;
+    try {
+      const r = await api("GET", "/api/code/branches?project=" + encodeURIComponent(p));
+      st.branches[p] = r;
+      if (st.base[p] && !r.branches.some((b) => b.name === st.base[p])) delete st.base[p];
+      if (p === st.project) paintBranch();
+    } catch { /* the pill falls back to the branch the status listed */ }
   }
 
   async function start() {
@@ -307,6 +363,8 @@
   // Frith Desktop's script is added after this one: once it has loaded, the menu can offer "Add local folder…"
   addEventListener("load", () => { if (window.FrithDesktop?.pickFolder && els.whereMenu) paintWhere(); });
   const projectOf = (path) => st.projects.find((p) => p.path === path);
+  // the pill has little room: the name without its owner; the menu and the tooltip carry the whole thing
+  const shortRepo = (p) => p.self ? p.name : (p.repo || p.name).split("/").pop();
   const repoLabel = (p) => p ? (p.self ? `${p.name} (this app)` : (p.repo || p.name)) : "";
   function paintGroup() {
     els.group.replaceChildren(...[["repo", "Repos"], ["recent", "Recent"]].map(([v, t]) => {
@@ -322,7 +380,7 @@
   }
   function paintWhere() {
     const opts = st.projects.length
-      ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), desc: tidyPath(p.path), title: p.path }))
+      ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), shortLabel: shortRepo(p), desc: tidyPath(p.path), title: p.path }))
       : [{ value: "", label: "No repository", disabled: true }];
     if (!st.sid) {
       opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
@@ -331,9 +389,10 @@
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
     els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
-    els.wherePill.title = st.sid ? "This session's repository" : "Repository for the new session";
-    paintRowEnd(); paintEnv();
     const p = projectOf(st.project);
+    els.wherePill.title = p ? repoLabel(p) + (st.sid ? "" : "\nChange repository or where it works") : "Repository for the new session";
+    paintBranch();
+    if (!st.sid && p?.git === true && !st.branches[p.path]) loadBranches(p.path);
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
     els.emptyText.textContent = st.up && !st.projects.length
       ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
@@ -729,13 +788,10 @@
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
     del.onclick = () => deleteSessions([s.id]);
     // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
-    const more = h("button", { type: "button", class: "chat-more", html: ICON.more, "aria-expanded": "false",
+    const more = h("button", { type: "button", class: "chat-more", html: ICON.more,
       "aria-label": `More for "${s.title || "New session"}"` });
-    more.onclick = () => {
-      const open = !row.classList.contains("tools-open");
-      for (const r of els.list.querySelectorAll(".chat-item.tools-open")) { r.classList.remove("tools-open"); r.querySelector(".chat-more")?.setAttribute("aria-expanded", "false"); }
-      row.classList.toggle("tools-open", open); more.setAttribute("aria-expanded", String(open));
-    };
+    more.setAttribute("aria-haspopup", "menu");
+    more.onclick = () => { const r = more.getBoundingClientRect(); sessionMenu([s.id], { x: r.right - 200, y: r.bottom + 4 }); };
     const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, title: "Archive" });
     arc.onclick = (e) => { e.preventDefault(); archiveSessions([s.id], true); };
     row.append(a, h("span", { class: "chat-tools" }, arc, del, more));
@@ -1528,7 +1584,10 @@
     try {
       if (!st.sid) {
         const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}),
-          ...(projectOf(st.project)?.git === true ? { environment: envChoice } : {}) });
+          ...(projectOf(st.project)?.git === true ? { environment: envChoice, ...(st.base[st.project] ? { base: st.base[st.project] } : {}) } : {}) });
+        const used = st.base[st.project];
+        if (used && r.environment !== "worktree" && projectOf(st.project)) projectOf(st.project).branch = used;   // Local switched the folder
+        delete st.base[st.project]; delete st.branches[st.project];   // the next new session starts from what is checked out now
         st.list.unshift({ id: r.id, title: shortTitle(text || st.files[0]?.name || "New session"), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent, environment: r.environment, branch: r.branch, path: r.path });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);

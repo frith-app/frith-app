@@ -201,6 +201,49 @@ class Remote(Tmp):
         self.assertEqual((env["kind"], env["ahead"], env["behind"], env["repo"], env["is_git"]), ("local", 2, 1, "acme/widgets", True))
 
 
+class Branches(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.repo = make_repo(self.root)
+        self.origin = os.path.join(self.root, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.origin], check=True, env=ENV)
+        g(self.repo, "remote", "add", "origin", self.origin)
+        g(self.repo, "branch", "feature/a")
+        g(self.repo, "checkout", "-q", "-b", "far")
+        write(self.repo, "far.txt", "f\n")
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-qm", "far")
+        g(self.repo, "push", "-q", "origin", "main", "far")
+        g(self.repo, "checkout", "-q", "main")
+        g(self.repo, "branch", "-D", "far")
+        g(self.repo, "fetch", "-q", "origin")
+
+    def test_list_puts_the_checkout_first_and_flags_remote_only(self):
+        info = code_env.list_branches(self.repo)
+        self.assertEqual(info["current"], "main")
+        self.assertEqual(info["branches"][0], {"name": "main", "remote": False})
+        got = {b["name"]: b["remote"] for b in info["branches"]}
+        self.assertEqual(got, {"main": False, "feature/a": False, "far": True})     # no "origin" (origin/HEAD), no duplicates
+
+    def test_switch_to_a_local_and_a_remote_only_branch(self):
+        code_env.switch_branch(self.repo, "feature/a")
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "feature/a")
+        code_env.switch_branch(self.repo, "far")
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "far")
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, "far.txt")))
+        code_env.switch_branch(self.repo, "far")                                    # already there: nothing to do
+
+    def test_switch_refuses_a_dirty_folder_and_unknown_names(self):
+        write(self.repo, "a.txt", "edited\n")
+        with self.assertRaises(code_env.EnvError) as e:
+            code_env.switch_branch(self.repo, "feature/a")
+        self.assertIn("uncommitted changes", str(e.exception))
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "main")
+        for bad in ["nope", "-c", "a..b"]:
+            with self.assertRaises(code_env.EnvError):
+                code_env.switch_branch(self.repo, bad)
+
+
 class Worktrees(Tmp):
     def setUp(self):
         super().setUp()
@@ -229,6 +272,21 @@ class Worktrees(Tmp):
         wt = code_env.create_worktree(self.repo, self.wts, "feature/login-fix")
         self.assertEqual(wt["branch"], "feature/login-fix")
         self.assertIn("feature/login-fix", g(self.repo, "branch", "--list", "feature/*"))
+
+    def test_worktree_starts_from_the_chosen_branch(self):
+        g(self.repo, "branch", "side")
+        g(self.repo, "checkout", "-q", "side")
+        write(self.repo, "side.txt", "s\n")
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-qm", "side")
+        g(self.repo, "checkout", "-q", "main")
+        wt = code_env.create_worktree(self.repo, self.wts, None, "side")
+        self.assertEqual(wt["base_branch"], "side")
+        self.assertTrue(os.path.isfile(os.path.join(wt["path"], "side.txt")))
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "main")      # the project stays put
+        for bad in ["nope", "-x", "a..b", "$(id)"]:
+            with self.assertRaises(code_env.EnvError):
+                code_env.create_worktree(self.repo, self.wts, None, bad)
 
     def test_branch_names_are_validated(self):
         for bad in ["-x", "--detach", "a b", "a..b", "x;rm -rf", "a@{1}", "a\nb", "$(id)", "a~1", "a:b", "a^", "a/",
@@ -539,6 +597,29 @@ class Wired(unittest.TestCase):
             self.assertEqual(h.status, 400, (body, h.body))
         self.assertEqual(self.fake.made, [])
         self.assertFalse(os.path.exists(self.wts) and os.listdir(self.wts))
+
+    def test_branches_route_and_base_of_a_new_session(self):
+        g(self.repo, "branch", "side")
+        _, h = run("GET", "/api/code/branches", {"project": [self.repo]}, email="a@x.com")
+        self.assertEqual((h.status, h.body["current"], [b["name"] for b in h.body["branches"]]), (200, "main", ["main", "side"]))
+        _, h = run("GET", "/api/code/branches", {"project": [self.plain]}, email="a@x.com")
+        self.assertEqual(h.status, 400)
+        # a worktree is cut from the chosen branch; Local checks it out in the project folder
+        h = self.new(environment="worktree", base="side")
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertEqual(self.env(h.body["id"]).body["environment"]["base_branch"], "side")
+        h = self.new(environment="local", base="side")
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(g(self.repo, "symbolic-ref", "--short", "HEAD"), "side")
+        # a branch that doesn't exist, a dirty folder and a non-string are refused before any session starts
+        made = len(self.fake.made)
+        write(self.repo, "a.txt", "dirty\n")
+        self.assertEqual(self.new(environment="local", base="main").status, 400)
+        g(self.repo, "checkout", "--", "a.txt")
+        for base in ["nope", ["x"], 5]:
+            self.assertEqual(self.new(environment="local", base=base).status, 400, base)
+        self.assertEqual(len(self.fake.made), made)
 
     def test_failed_start_rolls_the_new_worktree_back(self):
         def boom(*a, **k):

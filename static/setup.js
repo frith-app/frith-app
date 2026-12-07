@@ -1365,6 +1365,7 @@
       document.body.classList.add("embedded");
       if (/Mac/i.test(navigator.platform || navigator.userAgent)) document.body.classList.add("platform-macos");
       const top = $(".top");
+      if (top) top.setAttribute("data-tauri-drag-region", "deep");
       if (top && !$("#backToApp")) {
         const backBtn = document.createElement("button");
         backBtn.id = "backToApp";

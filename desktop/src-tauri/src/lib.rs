@@ -10,6 +10,7 @@ use crate::sync::{probe_server, ProbeOutcome};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -54,6 +55,19 @@ fn maybe_prewarm_setup(state: Arc<AppState>) {
             state.setup.prewarm();
         }
     });
+}
+
+/// Grants the loopback gateway origin on the `main` window only the minimal Tauri window IPC
+/// needed by Tauri's built-in `data-tauri-drag-region` handler (window dragging + titlebar
+/// double-click maximize/restore). Scoped dynamically to the exact bound loopback port because
+/// `gateway::start_server` may fall back to an ephemeral port.
+pub fn gateway_drag_capability(port: u16) -> CapabilityBuilder {
+    CapabilityBuilder::new("gateway-drag")
+        .window("main")
+        .local(false)
+        .remote(format!("http://127.0.0.1:{port}/*"))
+        .permission("core:window:allow-start-dragging")
+        .permission("core:window:allow-internal-toggle-maximize")
 }
 
 fn focus_main_window(app: &AppHandle) {
@@ -220,6 +234,10 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
+fn app_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -260,6 +278,9 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 match gateway::start_server(state_for_server.clone()).await {
                     Ok(port) => {
+                        if let Err(e) = app_handle.add_capability(gateway_drag_capability(port)) {
+                            tracing::warn!("Failed to register gateway drag capability: {e}");
+                        }
                         sync::spawn_background_loops(state_for_server.clone());
                         let boot_url = format!(
                             "http://127.0.0.1:{port}/?_ft={}",
@@ -300,7 +321,7 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(app_context())
         .expect("error while running Shiel Desktop");
 }
 
@@ -317,5 +338,76 @@ mod tests {
         assert!(should_prewarm_setup(&cfg));
         cfg.server_url = "http://127.0.0.1:8090".into();
         assert!(!should_prewarm_setup(&cfg));
+    }
+
+    #[test]
+    fn gateway_drag_capability_allows_only_drag_and_maximize_on_main_gateway_origin() {
+        use tauri::ipc::Origin;
+
+        let mut ctx = app_context();
+        let auth = ctx.runtime_authority_mut();
+
+        // Local boot splash (`tauri://localhost`) has drag + maximize via default.json.
+        assert!(auth
+            .resolve_access("plugin:window|start_dragging", "main", "main", &Origin::Local)
+            .is_some());
+        assert!(auth
+            .resolve_access(
+                "plugin:window|internal_toggle_maximize",
+                "main",
+                "main",
+                &Origin::Local
+            )
+            .is_some());
+
+        let gateway_root = Origin::Remote {
+            url: url::Url::parse("http://127.0.0.1:18490/").unwrap(),
+        };
+        let gateway_setup = Origin::Remote {
+            url: url::Url::parse("http://127.0.0.1:18490/setup?embedded=1").unwrap(),
+        };
+        let wrong_port = Origin::Remote {
+            url: url::Url::parse("http://127.0.0.1:18491/").unwrap(),
+        };
+        let external = Origin::Remote {
+            url: url::Url::parse("https://example.com/").unwrap(),
+        };
+
+        // Before adding the runtime capability, the loopback gateway cannot call window drag IPC.
+        assert!(auth
+            .resolve_access("plugin:window|start_dragging", "main", "main", &gateway_root)
+            .is_none());
+
+        auth.add_capability(gateway_drag_capability(18490))
+            .expect("add gateway drag capability");
+
+        // Exact gateway origin on `main` can drag and double-click maximize on both `/` and `/setup`.
+        for origin in [&gateway_root, &gateway_setup] {
+            assert!(auth
+                .resolve_access("plugin:window|start_dragging", "main", "main", origin)
+                .is_some());
+            assert!(auth
+                .resolve_access(
+                    "plugin:window|internal_toggle_maximize",
+                    "main",
+                    "main",
+                    origin
+                )
+                .is_some());
+        }
+
+        // Different port, external origins, other windows, and unrelated commands stay denied.
+        assert!(auth
+            .resolve_access("plugin:window|start_dragging", "main", "main", &wrong_port)
+            .is_none());
+        assert!(auth
+            .resolve_access("plugin:window|start_dragging", "main", "main", &external)
+            .is_none());
+        assert!(auth
+            .resolve_access("plugin:window|start_dragging", "auth", "auth", &gateway_root)
+            .is_none());
+        assert!(auth
+            .resolve_access("plugin:opener|open_url", "main", "main", &gateway_root)
+            .is_none());
     }
 }

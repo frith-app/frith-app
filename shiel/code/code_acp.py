@@ -535,6 +535,7 @@ class _Sess:
     def __init__(self, sid, meta):
         self.sid, self.meta = sid, meta
         self.agent_sid = meta.get("agent_sid")
+        self.model = meta.get("model")
         self.q = collections.deque()
         self.cond = threading.Condition()
         self.gen = 0               # bumped when the session is loaded again: older event readers stop
@@ -572,7 +573,8 @@ class AcpAdapter:
         self.description = str(defn.get("description") or "")
         self.verified = defn.get("verified") is True
         caps = defn.get("capabilities") if isinstance(defn.get("capabilities"), dict) else {}
-        self.capabilities = {"resume": caps.get("resume") is True, "list": True, "delete": True, "models": False,
+        self.capabilities = {"resume": caps.get("resume") is True, "list": True, "delete": True,
+                             "models": bool(caps.get("models", True)),
                              "images": caps.get("images") is True, "options": {}}
         self.service = None
         self.spec = code_agents.make_spec(defn.get("normalize"))
@@ -673,9 +675,13 @@ class AcpAdapter:
             # the model's URL as seen from inside the sandbox (bwrap moves a port below 1024)
             inside_url = self.sandbox.model_url_inside(str(creds.get("base_url") or ""))
             api_origin = inside_url[:-3] if inside_url.endswith("/v1") else inside_url
+            model = str(s.model or creds.get("model") or "")
+            if model and not s.model:
+                s.model = model
+                s.meta["model"] = model
             ctx = {"home": home, "project": project,
                    "base_url": inside_url, "api_origin": api_origin, "anthropic_url": api_origin,
-                   "model": str(creds.get("model") or ""), "api_key": str(creds["api_key"])}
+                   "model": model, "api_key": str(creds["api_key"])}
             files_ctx = dict(ctx, api_key="")       # the key goes in the environment, never on disk
             for rel, content in (self.defn.get("files") or {}).items():
                 path = os.path.normpath(os.path.join(home, rel))
@@ -761,6 +767,8 @@ class AcpAdapter:
         now = time.time()
         meta = {"id": sid, "agent": self.name, "project": project, "owner": owner, "title": "",
                 "created": now, "updated": now}
+        if isinstance(prefs, dict) and isinstance(prefs.get("model"), str) and prefs["model"].strip():
+            meta["model"] = prefs["model"].strip()
         if cwd:
             meta["cwd"] = cwd
         s = _Sess(sid, meta)
@@ -919,7 +927,26 @@ class AcpAdapter:
         return True
 
     def set_model(self, sid, model):
-        pass
+        """Switches the session's active model, persisting it for future restarts and best-effort
+        notifying any live ACP process via session/set_model."""
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("Model must be a non-empty string.")
+        model = model.strip()
+        s = self._live(sid)
+        if s.model == model:
+            return
+        s.model = model
+        s.meta["model"] = model
+        try:
+            self.journal.update(sid, model=model)
+        except ValueError:
+            pass
+        remote_sid = s.agent_sid or getattr(s, "remote_id", None)
+        if s.rpc and s.rpc.alive and remote_sid:
+            try:
+                s.rpc.request("session/set_model", {"sessionId": remote_sid, "modelId": model}, timeout=15)
+            except (AgentDown, RuntimeError):
+                pass
 
     def set_option(self, sid, key, value):
         pass

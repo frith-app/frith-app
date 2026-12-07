@@ -45,6 +45,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 from shiel import ROOT
 from shiel.accounts import api_keys
@@ -89,6 +90,10 @@ _github_token = None  # owner -> the token of their connected GitHub account (or
 _connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...]}
 _lock = threading.Lock()
 _env_lock = threading.Lock()
+_models_lock = threading.Lock()
+_models_cache = {"key": None, "ts": 0.0, "items": None}
+_MODELS_TTL = 15.0
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
 
 
 def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None):
@@ -105,6 +110,10 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
     _agents.clear()
     _title_tried.clear()
     _access_mem.clear()
+    with _models_lock:
+        _models_cache["key"] = None
+        _models_cache["ts"] = 0.0
+        _models_cache["items"] = None
     setup_subagents()
     if store and notifier and getattr(notifier, "code_owners", None):
         # owners recorded before they were kept in the store; an owner already on record wins
@@ -334,11 +343,107 @@ def enabled_agents():
     return defs, [default] + [a for a in on if a != default]
 
 
-def model_api():
-    if _cfg.get("code_model_api"):
-        return str(_cfg["code_model_api"]).rstrip("/")
-    base = str(_cfg.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
+def model_api(cfg=None):
+    c = _cfg if cfg is None else cfg
+    if c.get("code_model_api"):
+        return str(c["code_model_api"]).rstrip("/")
+    base = str(c.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
     return base if base.endswith("/v1") else base + "/v1"
+
+
+def _master_api_key(cfg=None):
+    c = _cfg if cfg is None else cfg
+    key = c.get("api_key")
+    if isinstance(key, str) and key.strip():
+        return key.strip()
+    path = os.path.expanduser(str(c.get("api_key_path") or hostos.config_path("api-key")))
+    try:
+        with open(path) as f:
+            return f.readline().strip() or None
+    except OSError:
+        return None
+
+
+def _model_entry(item):
+    mid = str(item.get("id") or item.get("name") or "").strip()
+    if not mid:
+        return None
+    sh = item.get("shiel") if isinstance(item.get("shiel"), dict) else {}
+    name = str(item.get("name") or sh.get("name") or mid)
+    state = str(sh.get("status") or sh.get("state") or item.get("state") or "available")
+    vision = bool(sh.get("vision") if "vision" in sh else item.get("vision", False))
+    pinned = bool(sh.get("pinned") if "pinned" in sh else item.get("pinned", False))
+    return {"id": mid, "name": name, "state": state, "vision": vision, "pinned": pinned}
+
+
+def available_models(cfg=None, force=False):
+    """Models available to Code mode: queries model_api()/models (with a short cache) and merges with
+    configured code_models aliases so Code mode always returns at least the configured models."""
+    c = _cfg if cfg is None else cfg
+    aliases = code_models(c)
+    api_url = model_api(c)
+    key = _master_api_key(c)
+    cache_key = (api_url, tuple(sorted(aliases.items())), key or "")
+    now = time.monotonic()
+    if not force:
+        with _models_lock:
+            if _models_cache["items"] is not None and _models_cache["key"] == cache_key \
+                    and (now - _models_cache["ts"]) < _MODELS_TTL:
+                return [dict(m) for m in _models_cache["items"]]
+
+    discovered = []
+    seen = set()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    req = urllib.request.Request(api_url + "/models", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=2.0) as r:
+            doc = json.loads(r.read())
+        if isinstance(doc, dict):
+            raw_list = doc.get("data") if isinstance(doc.get("data"), list) else (
+                doc.get("models") if isinstance(doc.get("models"), list) else [])
+            for raw in raw_list:
+                if not isinstance(raw, dict):
+                    continue
+                entry = _model_entry(raw)
+                if entry and entry["id"] not in seen:
+                    seen.add(entry["id"])
+                    discovered.append(entry)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    for mid in aliases.values():
+        if isinstance(mid, str) and mid.strip() and mid.strip() not in seen:
+            m = mid.strip()
+            seen.add(m)
+            discovered.append({"id": m, "name": m, "state": "configured", "vision": False, "pinned": False})
+
+    with _models_lock:
+        _models_cache["key"] = cache_key
+        _models_cache["ts"] = time.monotonic()
+        _models_cache["items"] = [dict(m) for m in discovered]
+    return discovered
+
+
+def _validate_prefs_patch(raw):
+    """Normalizes and validates a prefs dict (including optional explicit 'model' id)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "Preferences must be a JSON object."
+    patch = dict(raw)
+    if "model" in patch:
+        val = patch["model"]
+        if val is None or val == "":
+            patch["model"] = ""
+        else:
+            if not isinstance(val, str) or not _MODEL_ID_RE.fullmatch(val):
+                return None, "Invalid model identifier."
+            if "unfiltered" not in patch:
+                patch["unfiltered"] = (val == code_models(_cfg).get("unfiltered"))
+    elif "unfiltered" in patch and isinstance(patch["unfiltered"], bool):
+        patch["model"] = ""
+    return patch, None
 
 
 def _anthropic_origin():
@@ -1163,6 +1268,9 @@ def handle(h, method, path, query, email, owner, read_json):
     try:
         if method == "GET" and sub == "status":
             return _status(h, admin, ceiling_for(email), agents_for(email, admin), owner) or True
+        if method == "GET" and sub == "models":
+            return h._json(200, {"default": code_models(_cfg)["normal"], "models": available_models(),
+                                 "aliases": code_models(_cfg)}) or True
         if method == "GET" and sub == "branches":
             p = _project_arg(q1("project"), admin, owner)
             if not p or not code_env.is_git_root(p):
@@ -1210,8 +1318,11 @@ def handle(h, method, path, query, email, owner, read_json):
                     code_env.switch_branch(p, base)
             except code_env.EnvError as e:
                 return h._json(400, {"error": str(e)}) or True
+            session_prefs, prefs_err = _validate_prefs_patch(body.get("prefs"))
+            if prefs_err:
+                return h._json(400, {"error": prefs_err}) or True
             try:
-                s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent, owner=owner,
+                s = hub().open_new(p, session_prefs, ceiling_for(email), agent, owner=owner,
                                    cwd=wt["path"] if wt else None)
             except BaseException:
                 if wt:
@@ -1253,7 +1364,7 @@ def handle(h, method, path, query, email, owner, read_json):
             at = body.get("archived")
             return h._json(200, _store.set_code_meta(m.group(1), pinned=body.get("pinned"), title=body.get("title"),
                                                      archived=None if at is None else (at or 0))) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|attachments|owner|environment|rewind|fork)", sub)
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|prefs|attachments|owner|environment|rewind|fork)", sub)
         if m:
             sid, action = m.groups()
             if not admin:
@@ -1318,13 +1429,29 @@ def handle(h, method, path, query, email, owner, read_json):
                     if not _session(sid, body.get("project"), admin, owner):
                         return h._json(404, {"error": "No such Code session."}) or True
                     if body.get("prefs"):
-                        hub().set_prefs(sid, body["prefs"])
+                        p_patch, p_err = _validate_prefs_patch(body["prefs"])
+                        if p_err:
+                            return h._json(400, {"error": p_err}) or True
+                        hub().set_prefs(sid, p_patch)
                     _auto_title(sid, text, owner)
                     return h._json(200, hub().prompt(sid, text[:100000], files)) or True
-                if action == "settings":
-                    if body.get("project"):
-                        _session(sid, body["project"], admin, owner)
-                    return h._json(200, {"prefs": hub().set_prefs(sid, body)}) or True
+                if action in ("settings", "prefs"):
+                    patch, err = _validate_prefs_patch(body)
+                    if err:
+                        return h._json(400, {"error": err}) or True
+                    if patch.get("project"):
+                        _session(sid, patch["project"], admin, owner)
+                    prefs = hub().set_prefs(sid, patch)
+                    if hub().get(sid) is None and ("model" in patch or "unfiltered" in patch):
+                        a = hub().adapter_for(sid)
+                        if a.capabilities.get("models"):
+                            m_val = (code_models(_cfg)["unfiltered"] if prefs.get("unfiltered")
+                                     else (prefs.get("model") or code_models(_cfg)["normal"]))
+                            try:
+                                a.set_model(sid, m_val)
+                            except (code_bridge.DaemonDown, RuntimeError):
+                                pass
+                    return h._json(200, {"prefs": prefs}) or True
                 if action == "cancel":
                     if body.get("agent"):    # one subagent's Stop button: its tool call id
                         return h._json(200, {"ok": hub().cancel_agent(sid, str(body["agent"])[:200])}) or True

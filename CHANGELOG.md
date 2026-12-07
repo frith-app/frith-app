@@ -8,6 +8,12 @@ pre-releases.
 
 ## [Unreleased]
 
+### Dynamic multi-model switching & memory coordination
+- **Model Broker (`shiel/runtime/`):** Added a central multi-model registry (`models.json` with automatic single-model fallback and local GGUF/Ollama discovery), heterogeneous engine adapters (`llama-server` Router Mode with `--no-models-autoload`, plus standalone `llama`, `Strata`, `Basalt`, `Radiance`, and external endpoints), and a turn-level lease scheduler with anti-thrashing batching, pinned small-model co-residency, and task aliases (`shiel:default`, `shiel:fast`, `shiel:code`, `shiel:vision`).
+- **Cross-platform memory & swap hot-swapping (`shiel/runtime/memctl.py`):** Enforces `--load-mode mmap` (disallowing `mlock` on switchable models) so weights stay warm in OS file caches; adds macOS Metal wired-memory pressure guards, Linux cgroup v2 `memory.reclaim` / anonymous-only `process_madvise(MADV_PAGEOUT)` / `zram` detection / NVIDIA R570+ `cuda-checkpoint` suspend-resume, and strict dedicated-VRAM admission on Windows to avoid WDDM spillover. Automatically gates off disk KV slot restore on hybrid SSM/recurrent models while enabling LRU slot caching on full-attention models.
+- **LLM ↔ Image Generation GPU yielding (`shiel/image/imagegen.py`):** Image jobs acquire batched GPU leases from the Model Broker, running co-resident when memory fits or cleanly pausing/yielding the LLM when contended, immediately freeing ComfyUI/MLX when an LLM turn is queued, and supporting on-demand idle reclamation via `/api/internal/image/reclaim`.
+- **Multi-model Chat, Code & Admin UI:** Added per-chat model selection (`#modelPill` composer menu when multiple models exist, live swap status in `#chatTitleBusy`), model-aware context windows and fast-model helper routing, authenticated `probe_slots()` and optional per-role `role_models` for Code subagents, live `AcpAdapter.set_model()` without restarting sandboxes, and a *Loaded models & hot-swap* panel in Admin → System.
+
 ## [0.1.0-beta.2] - 2026-12-07
 
 The Unfiltered adapter downloads, Linux setup bundles its own runtimes and picks the fastest engine, and

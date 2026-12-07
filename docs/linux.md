@@ -191,14 +191,17 @@ These work the same as on macOS.
 
 - **SearXNG** runs well in Docker on port 8888, with `formats: [html, json]` in its settings.
 - **The API proxy** needs `~/.config/shiel/api-proxy.json` (the example is at the top of `api_proxy.py`).
+- **The API proxy** (`api_proxy.py`) also hosts Shiel's **Model Broker** (`shiel/runtime/broker.py`). With an optional `~/.config/shiel/models.json`, it dynamically loads, sleeps, and hot-swaps multiple local LLM models across `llama-server`, `Strata`, `Basalt`, and `Radiance` using turn-level leases so concurrent coding agents and chats never break mid-turn.
+- **Linux swap & VRAM hot-swapping tips:**
+  - Keep `load_mode: "mmap"` (the default; never `mlock` on switchable models) so evicted GGUF weights stay warm in Linux's file page cache (`~1–3 s` reload into VRAM over PCIe) with zero swap write amplification. Avoid `dio` (DirectIO) when you have plenty of host RAM.
+  - **NVIDIA drivers R570+ (`cuda-checkpoint`):** When `cuda-checkpoint` is installed on `PATH`, sleeping workers (`llama`, `Strata`, `Basalt`) automatically evacuate VRAM to host RAM and restore without losing in-RAM KV / hybrid-SSM checkpoints.
+  - **cgroup v2 + `zram`:** Configure `zram` (25–50% of RAM) alongside disk swap for anonymous state (KV caches, Python/ComfyUI heaps, checkpointed CUDA contexts). When host RAM is tight during a handoff, `shiel/runtime/memctl.py` proactively triggers cgroup v2 `memory.reclaim` (or anonymous-only `process_madvise(MADV_PAGEOUT)`, never touching `.gguf` mappings).
 - **Cloudflare:** install `cloudflared` from Cloudflare's apt repository. `cloudflared service install`
   sets it up as a system service.
 
 ## 6. Image generation
 
-There's one GPU, so the LLM and the image model share 32 GB of VRAM. llama-server keeps its memory the
-whole time. The web UI unloads image models after `idle_free_minutes`, but only that frees VRAM. Plan for
-the LLM plus one image model fitting together.
+There's one GPU, so the LLM and the image model share VRAM. When `api_proxy.py` is running, `shiel/image/imagegen.py` coordinates GPU leases with the Model Broker: if an image model fits alongside the LLM it runs co-resident; if VRAM is tight (`yield_policy: "auto"`), the Broker drains in-flight LLM turns, sleeps/unloads the LLM, renders the queued image batch in one lease, and immediately frees ComfyUI (`POST /free`) when an LLM request is waiting (or leaves ComfyUI warm with on-demand reclamation via `/api/internal/image/reclaim`). Without the Broker, ComfyUI still unloads image models after `idle_free_minutes`.
 
 **ComfyUI.** Clone ComfyUI into `~/ComfyUI`, create a venv at `~/ComfyUI/venv`, install PyTorch for your GPU
 (CUDA on NVIDIA, or follow AMD's guide for ROCm: [ComfyUI on Radeon RX 9000](https://rocm.blogs.amd.com/artificial-intelligence/comfyui-radeon-9000/README.html)

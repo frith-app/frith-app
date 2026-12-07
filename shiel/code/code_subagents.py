@@ -20,6 +20,8 @@ import os
 import re
 import urllib.request
 
+import hostos
+
 MARK = "# shiel-managed: edit code_subagents.py, not this file"
 MAX_CAP = 3                # slots beyond this only add KV pressure and queueing on one Mac
 DEFAULT_SLOTS = 2
@@ -103,10 +105,19 @@ def _int(v, lo, hi):
     return min(max(v, lo), hi) if isinstance(v, int) and not isinstance(v, bool) else None
 
 
-def probe_slots(url, timeout=1.5):
+def probe_slots(url, timeout=1.5, api_key=None):
     """The model server's parallel slots from llama-server's /props, or None (it needs a key on most installs)."""
+    if api_key is None:
+        try:
+            with open(hostos.config_path("api-key")) as f:
+                api_key = f.readline().strip() or None
+        except OSError:
+            api_key = None
+    headers = {"Authorization": f"Bearer {api_key.strip()}"} if isinstance(api_key, str) and api_key.strip() else {}
+    req = urllib.request.Request(url.rstrip("/") + "/props", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/props", timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             n = json.loads(r.read()).get("total_slots")
     except (OSError, ValueError, AttributeError):
         return None
@@ -124,10 +135,12 @@ def max_parallel(cfg, upstream=None):
 
 
 # ---------------------------------------------------------------- role files
-def role_file(name, limit):
+def role_file(name, limit, model=None):
     r = ROLES[name]
     lines = ["---", MARK, f"name: {name}", "description: " + json.dumps(r["description"].format(max=limit)),
              "approvalMode: bubble", "background: false", f"maxTurns: {r['turns']}", f"color: {r['color']}"]
+    if isinstance(model, str) and model.strip():
+        lines.append("model: " + model.strip().splitlines()[0].strip())
     if r["tools"]:
         lines.append("tools: " + json.dumps(r["tools"]))
     else:
@@ -160,13 +173,15 @@ def install(home, cfg, upstream=None, models=None):
                     pass
         return {"roles": [], "max_parallel": None, "skipped": []}
     limit = max_parallel(cfg, upstream)
+    role_models = settings(cfg).get("role_models")
+    role_models = role_models if isinstance(role_models, dict) else {}
     os.makedirs(d, exist_ok=True)
     for n in ROLE_NAMES:
         p = os.path.join(d, n + ".md")
         if os.path.exists(p) and not _ours(p):
             skipped.append(n)
             continue
-        text = role_file(n, limit)
+        text = role_file(n, limit, model=role_models.get(n))
         try:
             with open(p) as f:
                 if f.read() == text:
@@ -228,6 +243,8 @@ _CLAUDE_NO_NEST = ["Agent", "Task", "EnterPlanMode", "ExitPlanMode", "AskUserQue
 def claude_roles(cfg, upstream=None):
     """Shiel's scout/builder/checker subagent definitions formatted for `claude --agents`."""
     limit = max_parallel(cfg, upstream)
+    role_models = settings(cfg).get("role_models")
+    role_models = role_models if isinstance(role_models, dict) else {}
     out = {}
     for name in ROLE_NAMES:
         r = ROLES[name]
@@ -237,6 +254,9 @@ def claude_roles(cfg, upstream=None):
             "permissionMode": "default",
             "maxTurns": r["turns"],
         }
+        m = role_models.get(name)
+        if isinstance(m, str) and m.strip():
+            entry["model"] = m.strip().splitlines()[0].strip()
         if r["tools"]:
             entry["tools"] = [_CLAUDE_TOOLS[t] for t in r["tools"] if t in _CLAUDE_TOOLS]
         else:

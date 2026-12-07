@@ -85,6 +85,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -109,6 +110,8 @@ import hostos  # noqa: E402  (what differs between macOS and Linux)
 from shiel.mcp import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 from shiel.importers import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 from shiel.accounts import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
+from shiel.runtime import memctl  # noqa: E402  (memory/VRAM snapshot for runtime status)
+from shiel.runtime import registry  # noqa: E402  (multi-model registry and alias fallback)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
 from shiel.ops import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
 
@@ -129,7 +132,7 @@ MAX_TOOL_ROUNDS = 24               # model -> tools -> model cycles per reply (~
 
 ALLOWED_CHAT_FIELDS = {
     "messages", "reasoning_effort", "temperature", "top_p", "top_k", "min_p",
-    "presence_penalty", "max_tokens", "lora", "chat_template_kwargs",
+    "presence_penalty", "max_tokens", "lora", "chat_template_kwargs", "model",
 }
 
 
@@ -239,6 +242,132 @@ def read_api_key():
             return f.readline().strip()
     except FileNotFoundError:
         return ""
+
+
+RUNTIME_REGISTRY = registry.RegistryStore()
+_REGISTRY_LOCK = threading.Lock()
+
+
+def _runtime_registry():
+    global RUNTIME_REGISTRY
+    if RUNTIME_REGISTRY is None:
+        with _REGISTRY_LOCK:
+            if RUNTIME_REGISTRY is None:
+                RUNTIME_REGISTRY = registry.RegistryStore()
+    return RUNTIME_REGISTRY
+
+
+def broker_origin():
+    """Base URL of the local Model Broker / api_proxy, or None when unconfigured."""
+    return (CFG.get("broker") or CFG.get("api_models_from") or "").strip().rstrip("/") or None
+
+
+def broker_json(method, path, body=None, timeout=5.0):
+    """Send a loopback/no-proxy JSON request to the configured Model Broker."""
+    origin = broker_origin()
+    if not origin:
+        return 0, None
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {}
+    key = read_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(origin + path, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read()
+            return e.code, json.loads(raw) if raw else None
+        except (OSError, ValueError):
+            return e.code, None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return 0, None
+
+
+def _chat_upstream_parts():
+    """Parsed URL for chat completions: Broker when explicitly enabled, else UP."""
+    broker = (CFG.get("broker") or "").strip()
+    if broker:
+        return urllib.parse.urlsplit(broker)
+    if CFG.get("use_broker_for_chat") is True and (CFG.get("api_models_from") or "").strip():
+        return urllib.parse.urlsplit(CFG["api_models_from"].strip())
+    return UP
+
+
+def _clean_model_id(val):
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s or len(s) > 160:
+        return None
+    return s
+
+
+def _compact_model_entry(m):
+    if hasattr(m, "to_dict"):
+        d = m.to_dict()
+    elif isinstance(m, dict):
+        d = dict(m)
+    else:
+        return None
+    mid = _clean_model_id(d.get("id"))
+    if not mid:
+        return None
+    lora_val = d.get("lora")
+    return {
+        "id": mid,
+        "name": str(d.get("name") or mid),
+        "state": str(d.get("state") or "configured"),
+        "engine": str(d.get("engine") or "llama"),
+        "vision": bool(d.get("vision") or d.get("mmproj")),
+        "lora": bool(lora_val),
+        "pinned": bool(d.get("pinned", False)),
+        "hybrid_ssm": bool(d.get("hybrid_ssm", False)),
+        "ctx": int(d.get("ctx") or 0),
+        "est_total_gb": float(d.get("est_total_gb") or 0.0),
+    }
+
+
+def _models_payload(online=None):
+    """Build the public/UI models catalog from the Broker if reachable, else local RegistryStore."""
+    if broker_origin():
+        st, data = broker_json("GET", "/api/runtime/models", timeout=2.0)
+        if st == 200 and isinstance(data, dict):
+            models = [e for m in (data.get("models") or []) if (e := _compact_model_entry(m))]
+            aliases = data.get("aliases") if isinstance(data.get("aliases"), dict) else {}
+            default_id = str(data.get("default") or MODEL_ID)
+            return {"default": default_id, "models": models, "aliases": aliases, "multi_model": len(models) > 1}
+    reg = _runtime_registry()
+    specs = reg.list_models()
+    aliases = reg.aliases()
+    if not os.path.exists(reg.config_path) and (
+        not specs or (len(specs) == 1 and specs[0].id == "default" and MODEL_ID != "default")
+    ):
+        models = [{
+            "id": MODEL_ID,
+            "name": CFG["model_name"],
+            "state": "loaded" if online else "configured",
+            "engine": "llama",
+            "vision": False,
+            "lora": bool(_LORA_PROTO),
+            "pinned": False,
+            "hybrid_ssm": False,
+            "ctx": int(_ctx_window.get("value") or 0),
+            "est_total_gb": 0.0,
+        }]
+        default_id = MODEL_ID
+    else:
+        models = [e for s in specs if (e := _compact_model_entry(s))]
+        if online and len(models) == 1:
+            models[0]["state"] = "loaded"
+        default_id = MODEL_ID if any(m["id"] == MODEL_ID for m in models) else (reg.default_model_id() or MODEL_ID)
+    return {"default": default_id, "models": models, "aliases": aliases, "multi_model": len(models) > 1}
 
 
 def list_api_models():
@@ -426,10 +555,11 @@ elif AUTH_MODE == "builtin":
 
 # ---------------------------------------------------------------- upstream
 def upstream(method, path, body=None, timeout=900):
-    if UP.scheme == "https":
-        conn = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=timeout)
+    target = _chat_upstream_parts()
+    if target.scheme == "https":
+        conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=timeout)
     else:
-        conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=timeout)
+        conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=timeout)
     headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -665,23 +795,70 @@ def knowledge_prompt(owner, prof):
 # ---------------------------------------------------------------- what a chat's context holds (the session panel)
 CONTEXT_WINDOW_TTL = 300           # seconds the model server's context size is remembered
 _ctx_window = {"at": 0.0, "value": None}
+_ctx_windows = {}
 
 
-def context_window():
-    """Tokens one reply can use (llama-server /props: n_ctx of a slot), or None. Cached; a down server
-    costs one short attempt per half minute, never a stalled request."""
+def _resolve_registry_spec(model_id):
+    mid = _clean_model_id(model_id)
+    if not mid:
+        return None
+    reg = _runtime_registry()
+    spec = reg.get_model(mid)
+    if spec is None:
+        spec = reg.resolve(mid)[0]
+    if spec is None and ":" in mid:
+        base = mid.partition(":")[0]
+        spec = reg.get_model(base) or reg.resolve(base)[0]
+    return spec
+
+
+def context_window(model_id=None):
+    """Tokens one reply can use (llama-server /props: n_ctx of a slot, or RegistryStore spec.ctx for
+    other models), or None. Cached per model_id; a down server costs one short attempt per half minute."""
+    mid = _clean_model_id(model_id) or MODEL_ID
     now = time.time()
-    if now - _ctx_window["at"] < (CONTEXT_WINDOW_TTL if _ctx_window["value"] else 30):
-        return _ctx_window["value"]
+    is_default = (mid == MODEL_ID)
+    cache = _ctx_window if is_default else _ctx_windows.setdefault(mid, {"at": 0.0, "value": None})
+    if now - cache["at"] < (CONTEXT_WINDOW_TTL if cache["value"] else 30):
+        return cache["value"]
+    spec = _resolve_registry_spec(mid)
     value = None
-    try:
-        st, props = upstream_json("/props", timeout=1.5)
-        n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
-        value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
-    except (OSError, ValueError, AttributeError, http.client.HTTPException):
-        pass
-    _ctx_window.update(at=now, value=value)
+    if not is_default and spec is not None and isinstance(spec.ctx, int) and spec.ctx > 0:
+        value = min(spec.ctx, compaction.MAX_WINDOW)
+    else:
+        try:
+            st, props = upstream_json("/props", timeout=1.5)
+            n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
+            value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass
+        if value is None and spec is not None and isinstance(spec.ctx, int) and spec.ctx > 0:
+            value = min(spec.ctx, compaction.MAX_WINDOW)
+    cache.update(at=now, value=value)
+    _ctx_windows[mid] = dict(cache)
     return value
+
+
+def _context_window_for(model_id=None):
+    """Call context_window(model_id) while staying compatible with zero-arg test mocks."""
+    try:
+        return context_window(model_id)
+    except TypeError:
+        return context_window()
+
+
+def fast_model_id():
+    """Return the configured fast helper model id if distinct from MODEL_ID, else MODEL_ID."""
+    try:
+        reg = _runtime_registry()
+        fid = reg.fast_model_id()
+        if not fid or fid == MODEL_ID:
+            return MODEL_ID
+        if fid == "default" and not os.path.exists(reg.config_path) and "shiel:fast" not in reg.aliases():
+            return MODEL_ID
+        return fid
+    except Exception:  # noqa: BLE001
+        return MODEL_ID
 
 
 def _loaded_skills(text):
@@ -884,7 +1061,8 @@ def chat_panel(owner, chat, prof, settings):
     every = jobs(iter_messages(path))
     usage = TELE.usage_by_refs(owner, every)
     usage["last_prompt"] = TELE.usage_by_refs(owner, jobs(path))["last_prompt"]
-    window = context_window()
+    chat_model = _clean_model_id((chat or {}).get("model"))
+    window = _context_window_for(chat_model)
     usage["context_window"] = window
     defaults = settings.get("defaults") or {}
     # after a /compact the last real prompt is from before it: estimate instead
@@ -897,12 +1075,16 @@ def chat_panel(owner, chat, prof, settings):
         usage["last_prompt"] = breakdown["used"] or 0
     usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
     tool_stats, connector_stats = _tool_activity(owner, path)
+    model_label = CFG["model_name"]
+    if chat_model and chat_model != MODEL_ID:
+        spec = _resolve_registry_spec(chat_model)
+        model_label = spec.name if spec else chat_model
     return {
         "chat": (chat or {}).get("id"),
         "profile": {"id": prof["id"], "name": prof["name"], "unfiltered": prof.get("lora", 0) > 0,
                     "about_chars": len(prof.get("about") or ""), "instructions_chars": len(prof.get("instructions") or ""),
                     "notes_chars": len(prof.get("notes") or ""), "has_instructions": bool(prof.get("instructions"))},
-        "settings": {"model": CFG["model_name"], "thinking": defaults.get("effort") or None,
+        "settings": {"model": model_label, "thinking": defaults.get("effort") or None,
                      "web": defaults.get("web") is not False, "memory": memory_on, "review": bool(prof.get("review")),
                      "reply_font": (settings.get("display") or {}).get("font") or None},
         "memories": {"enabled": memory_on, "count": len(items), "chars": sum(len(m["text"]) for m in items),
@@ -1037,7 +1219,8 @@ def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
     """Auto-compaction (shiel/chat/compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
     would pass the threshold, which older turns to summarize, the model messages to summarize them from,
     and how to rebuild the prompt once the summary is stored on `chat`."""
-    limit = compaction.threshold(context_window(), CFG.get("auto_compact", compaction.AUTO_FRACTION))
+    limit = compaction.threshold(_context_window_for(chat.get("model") if chat else None),
+                                 CFG.get("auto_compact", compaction.AUTO_FRACTION))
     if not limit:
         return None
     need = compaction.estimate(messages, _toolset_for_panel(owner, settings, web, has_docs, bool(prof.get("memory"))))
@@ -1079,6 +1262,8 @@ def protect_replies(owner, doc, keep_streaming=None):
         lst[:] = [_protect_one(m, stored.get(m.get("id")), keep_streaming) for m in lst if isinstance(m, dict)]
     if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
         doc["profile"] = cur["profile"]
+    if "model" not in doc and cur and isinstance(cur.get("model"), str):
+        doc["model"] = cur["model"]
     # the context snapshot is the server's: a client can neither drop nor forge it
     doc.pop("ctx", None)
     if cur and isinstance(cur.get("ctx"), dict):
@@ -1168,11 +1353,11 @@ def fold_events(events):
     return m
 
 
-def record_usage(account, source, reply, ref=None):
+def record_usage(account, source, reply, ref=None, model=None):
     """Stores the tokens a finished (non-streamed) model call used."""
     tok = telemetry.tokens_from(reply)
     if tok:
-        TELE.usage(account, source, MODEL_ID, *tok, ref=ref)
+        TELE.usage(account, source, model or MODEL_ID, *tok, ref=ref)
 
 
 TITLE_PROMPT = ("You name chat conversations and sum them up. Reply with exactly two lines and nothing else:\n"
@@ -1214,18 +1399,25 @@ def make_title(chat, account=None):
     reply = next((m.get("content") for m in chat["messages"] if m.get("role") == "assistant"
                   and isinstance(m.get("content"), str) and m["content"].strip()), "")
     convo = f"User:\n{text}" + (f"\n\nAssistant:\n{reply.strip()[:1200]}" if reply else "")
-    try:
-        st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
-            "messages": [
-                {"role": "system", "content": TITLE_PROMPT},
-                {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
-            timeout=60)
-        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
-        record_usage(account, "title", r)
-    except Exception:
-        return None, None
-    return parse_title(raw)
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    for mid in models_to_try:
+        try:
+            st, r = upstream_json("/v1/chat/completions", "POST", {
+                "model": mid, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
+                "messages": [
+                    {"role": "system", "content": TITLE_PROMPT},
+                    {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
+                timeout=60)
+            raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+            if st == 200 and raw:
+                record_usage(account, "title", r, model=mid)
+                title, gist = parse_title(raw)
+                if title or gist:
+                    return title, gist
+        except Exception:
+            continue
+    return None, None
 
 
 CODE_TITLE_PROMPT = ("You name coding sessions for a sidebar list. Reply with the title only: 2 to 5 words in the "
@@ -1239,35 +1431,42 @@ def make_code_title(text, account=None):
     text = (text or "").strip()[:1500]
     if not text:
         return None
-    try:
-        st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.2, "reasoning_effort": "off",
-            "messages": [{"role": "system", "content": CODE_TITLE_PROMPT},
-                         {"role": "user", "content": f"First message of the session:\n\n{text}"}]}, timeout=60)
-        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
-        record_usage(account, "title", r)
-    except Exception:
-        return None
-    title = parse_title(raw)[0] or ""
-    if len(title) > 48:       # a title that ran on: cut at a word
-        title = (title[:48].rsplit(" ", 1)[0] if " " in title[:48] else title[:48]).rstrip(" ,;:-")
-    return title or None
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    for mid in models_to_try:
+        try:
+            st, r = upstream_json("/v1/chat/completions", "POST", {
+                "model": mid, "max_tokens": 24, "temperature": 0.2, "reasoning_effort": "off",
+                "messages": [{"role": "system", "content": CODE_TITLE_PROMPT},
+                             {"role": "user", "content": f"First message of the session:\n\n{text}"}]}, timeout=60)
+            raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+            if st == 200 and raw:
+                record_usage(account, "title", r, model=mid)
+                title = parse_title(raw)[0] or ""
+                if len(title) > 48:       # a title that ran on: cut at a word
+                    title = (title[:48].rsplit(" ", 1)[0] if " " in title[:48] else title[:48]).rstrip(" ,;:-")
+                if title:
+                    return title
+        except Exception:
+            continue
+    return None
 
 
-def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
+def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None, model=None):
     """One short model call without thinking (a tool's helper). lora: the reply's Unfiltered adapter, if on."""
-    body = {"model": MODEL_ID, "max_tokens": max_tokens, "temperature": temperature,
+    target_model = model or MODEL_ID
+    body = {"model": target_model, "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off", "messages": messages}
     if lora:
         if _LORA_PROTO.get("protocol") == "radiance":
             if any(a.get("scale", 0) > 0 for a in lora):
-                body["model"] = f"{MODEL_ID}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+                body["model"] = f"{target_model}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
         else:
             body["lora"] = lora
     st, r = upstream_json("/v1/chat/completions", "POST", body, timeout=timeout)
     if st != 200:
         raise RuntimeError(f"the model server returned {st}")
-    record_usage(account, "helper", r)
+    record_usage(account, "helper", r, model=target_model)
     return r["choices"][0]["message"].get("content") or ""
 
 
@@ -1297,20 +1496,23 @@ def greeting_line(owner, prof, settings, account=None):
     hit = _GREETING_CACHE.get(key)
     if hit and hit[0] == fp and time.time() - hit[1] < GREETING_TTL_S:
         return hit[2]
-    try:
-        raw = quick_completion([
-            {"role": "system", "content": GREETING_PROMPT},
-            {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
-                                        f"\nToday: {datetime.now():%A}.\nWhat you remember:\n{notes}"}],
-            max_tokens=48, temperature=0.9, timeout=20, account=account)
-    except Exception:
-        return None
-    line = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip().splitlines()
-    line = (line[0] if line else "").strip().strip('"“”\'*#').strip()
-    if not line or len(line) > 140:
-        return None
-    _GREETING_CACHE[key] = (fp, time.time(), line)
-    return line
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    msgs = [
+        {"role": "system", "content": GREETING_PROMPT},
+        {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
+                                    f"\nToday: {datetime.now():%A}.\nWhat you remember:\n{notes}"}]
+    for mid in models_to_try:
+        try:
+            raw = quick_completion(msgs, max_tokens=48, temperature=0.9, timeout=20, account=account, model=mid)
+        except Exception:
+            continue
+        line = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip().splitlines()
+        line = (line[0] if line else "").strip().strip('"“”\'*#').strip()
+        if line and len(line) <= 140:
+            _GREETING_CACHE[key] = (fp, time.time(), line)
+            return line
+    return None
 
 
 # ---------------------------------------------------------------- jobs
@@ -1417,6 +1619,7 @@ class Job:
         self.tps = None
         self.think_start = self.think_ms = None
         self.content_len = 0
+        self.model = _clean_model_id(req.get("model")) or MODEL_ID
         # Where fetch_url may go: sites the user typed, and exact links from the user, search results
         # and pages already read — so a prompt-injected page can't smuggle the conversation out in a URL.
         self.links = tools.LinkPolicy(user_texts or ())
@@ -1434,7 +1637,7 @@ class Job:
                 messages = self._compact(req, toolset, messages, compact)
             while messages is not None:   # None: a /compact, which has no reply
                 final = rounds >= MAX_TOOL_ROUNDS
-                body = dict(req, messages=messages, model=MODEL_ID, stream=True)
+                body = dict(req, messages=messages, model=(req.get("model") or MODEL_ID), stream=True)
                 if toolset:
                     body["tools"] = toolset
                     if final:
@@ -1632,7 +1835,8 @@ class Job:
             return None
         self.emit({"tool": {"id": sid, "name": "compact_context", "args": {"auto": plan["auto"]}}})
         # the chat's own prompt and tools plus one instruction: the model server reuses its cached prefix
-        body = dict(req, model=MODEL_ID, stream=True, max_tokens=compaction.SUMMARY_MAX_TOKENS, reasoning_effort="off",
+        body = dict(req, model=(req.get("model") or MODEL_ID), stream=True, max_tokens=compaction.SUMMARY_MAX_TOKENS,
+                    reasoning_effort="off",
                     messages=plan["source"] + [{"role": "user", "content": compaction.prompt(plan.get("focus"))}])
         body.pop("chat_template_kwargs", None)
         if toolset:
@@ -1727,9 +1931,15 @@ class Job:
         quiet: a call of the server's own (a summary), not shown in the reply nor counted as one of its rounds."""
         if self.cancelled:
             raise ConnectionAbortedError
-        self.conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=900)
-        self.conn.request("POST", "/v1/chat/completions", body=body,
-                          headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"})
+        target = _chat_upstream_parts()
+        if target.scheme == "https":
+            self.conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=900)
+        else:
+            self.conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=900)
+        headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+        if self.chat_id:
+            headers["X-Shiel-Chat-Id"] = str(self.chat_id)
+        self.conn.request("POST", "/v1/chat/completions", body=body, headers=headers)
         if self.cancelled:
             raise ConnectionAbortedError
         r = self.conn.getresponse()
@@ -1745,9 +1955,17 @@ class Job:
         calls = {}
         first_content = True
         pending, stray = "", False   # text held back in case it starts a TOOL_TAG; one was seen
+        last_status = None
         for line in sse_lines(r):
             if self.cancelled:
                 break
+            if line.startswith(b":"):
+                if not quiet:
+                    comment_text = line[1:].decode("utf-8", errors="replace").strip()
+                    if comment_text and comment_text != last_status:
+                        last_status = comment_text
+                        self.emit({"status": comment_text})
+                continue
             if line.startswith(b"error:"):
                 line = b"data:" + line[6:]
             if not line.startswith(b"data:"):
@@ -1804,8 +2022,8 @@ class Job:
         self.conn.close()
         if round_tokens:
             self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
-            TELE.usage(self.account, "compact" if quiet else "chat", MODEL_ID, *round_tokens,
-                       ms=(time.time() - started) * 1000, ref=self.id)
+            TELE.usage(self.account, "compact" if quiet else "chat", getattr(self, "model", None) or MODEL_ID,
+                       *round_tokens, ms=(time.time() - started) * 1000, ref=self.id)
         if pending and not stray and not self.cancelled:
             if not quiet:
                 self._emit_content(pending, first_content)
@@ -2125,6 +2343,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             return self._config(email)
+        if path == "/api/models":
+            return self._json(200, _models_payload())
+        if path == "/api/runtime/status":
+            return self._runtime_status(email)
         if path == "/api/update-check":   # the user pressed "Check for updates"; answers are cached for an hour
             return self._json(200, updater.check_cached(__version__))
         if path == "/api/api-key":
@@ -2203,13 +2425,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._static(path, url)
 
     def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/internal/image/reclaim":
+            return self._internal_image_reclaim()
         ok, email = self._authorize()
         if not ok:
             return
         if not self._same_origin():
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
-        path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "POST", path, {}, self._auth_user, self._auth_session):
             return
         if admin.handle(self, "POST", path, {}, email, self._admin_ctx()):
@@ -2271,6 +2495,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if path == "/api/chat":  # endpoint of the previous page version, which may still be cached
             return self._json(410, {"error": "This page is out of date. Reload it to get the latest version."})
+        if path in ("/api/models/load", "/api/models/unload", "/api/models/sleep"):
+            return self._model_action(email, path.rsplit("/", 1)[-1])
+        if path == "/api/models/discover":
+            return self._models_discover(email)
         self._send(404, b"Not found\n", "text/plain")
 
     def do_PUT(self):
@@ -2289,6 +2517,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if CONN.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
+        if path == "/api/models":
+            return self._models_put(email)
         if path == "/api/settings":
             patch = self._json_body(store.MAX_SETTINGS_BYTES)
             if patch is None:
@@ -2547,7 +2777,133 @@ class Handler(BaseHTTPRequestHandler):
             info["lora_available"] = _probe_lora_upstream(timeout=3)
         except OSError:
             pass
+        models_info = _models_payload(online=info["online"])
+        info["models"] = models_info["models"]
+        info["multi_model"] = models_info["multi_model"]
         self._json(200, info)
+
+    def _runtime_status(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        if broker_origin():
+            st, data = broker_json("GET", "/api/runtime/status", timeout=5.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        reg = _runtime_registry()
+        models_out = []
+        for s in reg.list_models():
+            models_out.append({
+                "model_id": s.id,
+                "name": s.name,
+                "state": "configured",
+                "engine": s.engine,
+                "pinned": s.pinned,
+                "vision": s.vision,
+                "ctx": s.ctx,
+                "est_total_gb": s.est_total_gb,
+            })
+        return self._json(200, {
+            "models": models_out,
+            "aliases": reg.aliases(),
+            "policy": reg.policy(),
+            "memory": memctl.snapshot().to_dict(),
+            "active_gpu_leases": [],
+            "queued_turns": 0,
+            "stats": {},
+        })
+
+    def _model_action(self, email, action):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        body = self._json_body(16384)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Request must be an object."})
+        if not broker_origin():
+            return self._json(503, {"error": "Model broker is not configured."})
+        timeout = 35.0
+        if action == "load":
+            try:
+                timeout = min(180.0, max(5.0, float(body.get("timeout_s") or 120.0) + 5.0))
+            except (TypeError, ValueError):
+                timeout = 125.0
+        st, data = broker_json("POST", f"/api/runtime/models/{action}", body, timeout=timeout)
+        if st == 0:
+            return self._json(503, {"error": "Model broker is unreachable."})
+        return self._json(st, data if data is not None else {"error": "Model broker error."})
+
+    def _models_discover(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        if raw_len in ("", "0"):
+            body = {}
+        else:
+            body = self._json_body(16384)
+            if body is None:
+                return
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Request must be an object."})
+        if broker_origin():
+            st, data = broker_json("POST", "/api/runtime/models/discover", body, timeout=30.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        extra_dirs = body.get("extra_dirs")
+        if extra_dirs is not None and not isinstance(extra_dirs, list):
+            return self._json(400, {"error": "'extra_dirs' must be a list."})
+        specs = registry.discover_local_models(extra_dirs=extra_dirs)
+        return self._json(200, {"models": [s.to_dict() for s in specs]})
+
+    def _models_put(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        body = self._json_body(256 * 1024)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Request must be an object."})
+        if broker_origin():
+            st, data = broker_json("PUT", "/api/runtime/models", body, timeout=10.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        reg = _runtime_registry()
+        payload = dict(body)
+        if "models" not in payload:
+            payload["models"] = {s.id: s.to_dict() for s in reg.list_models()}
+        if "aliases" not in payload:
+            payload["aliases"] = reg.aliases()
+        if "policy" not in payload:
+            payload["policy"] = reg.policy()
+        try:
+            reg.save(payload)
+        except (ValueError, TypeError) as exc:
+            return self._json(400, {"error": f"Invalid models configuration: {exc}"})
+        except OSError as exc:
+            return self._json(500, {"error": f"Failed to save models configuration: {exc}"})
+        return self._json(200, _models_payload())
+
+    def _internal_image_reclaim(self):
+        client_ip = self.client_address[0] if getattr(self, "client_address", None) else ""
+        if not _is_loopback(client_ip) or any(self.headers.get(hd) for hd in _PROXY_HEADERS):
+            return self._json(403, {"error": "Loopback access only."})
+        auth_hdr = (self.headers.get("Authorization") or "").strip()
+        token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        master = read_api_key()
+        if master:
+            if not token or not hmac.compare_digest(token.encode("utf-8"), master.encode("utf-8")):
+                return self._json(401, {"error": "Invalid or missing master API key."})
+        elif AUTH_MODE != "local" or os.path.exists(KEY_PATH):
+            return self._json(401, {"error": "Master API key required."})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 4096:
+            self.rfile.read(length)
+        svc = getattr(imagegen, "SERVICE", None)
+        reclaimed = bool(svc.reclaim_now()) if svc is not None and hasattr(svc, "reclaim_now") else False
+        return self._json(200, {"reclaimed": reclaimed})
 
     def _api_key(self, email, new=False):
         # 404 rather than 403: accounts that aren't allowed don't learn the endpoint exists.
@@ -2601,13 +2957,19 @@ class Handler(BaseHTTPRequestHandler):
         settings = ensure_settings(owner)
         prof = profiles.for_chat(settings, chat, upto=idx)
         chat["profile"] = prof["id"]
+        raw_model = _clean_model_id(body.get("model"))
+        chat_model = _clean_model_id(chat.get("model"))
+        chosen_model = raw_model or chat_model or MODEL_ID
+        if raw_model or chat_model or chosen_model != MODEL_ID:
+            chat["model"] = chosen_model
+        body["model"] = chosen_model
         if "lora" in body:  # the page sends it only while the adapter is loaded; the profile sets the strength
             if _LORA_PROTO.get("protocol") == "radiance":
                 body.pop("lora", None)
                 if prof["lora"] > 0:
-                    body["model"] = f"{MODEL_ID}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+                    body["model"] = f"{chosen_model}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
                 else:
-                    body["model"] = MODEL_ID
+                    body["model"] = chosen_model
             else:
                 body["lora"] = [{"id": 0, "scale": prof["lora"]}]
             msgs[idx]["lora"] = prof["lora"] > 0
@@ -2722,12 +3084,22 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-if __name__ == "__main__":
+def _wire_imagegen_broker():
+    origin = broker_origin()
+    if origin and imagegen is not None and isinstance(getattr(imagegen, "CFG", None), dict):
+        if not imagegen.CFG.get("broker"):
+            imagegen.CFG["broker"] = origin
+        if not imagegen.CFG.get("reclaim_url"):
+            imagegen.CFG["reclaim_url"] = f"http://127.0.0.1:{CFG['port']}/api/internal/image/reclaim"
+
+
+def main():
     err = check_listen_safety(CFG, AUTH_MODE)
     if err:
         sys.exit(err)
     recover_jobs()
     tools.configure(CFG)
+    _wire_imagegen_broker()
     codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token,
                        connectors_fn=CONN.code_exports if CONN else None)
     codemode.titler = make_code_title
@@ -2760,3 +3132,7 @@ if __name__ == "__main__":
         print(f"initial admin setup: open http://{CFG['listen']}:{CFG['port']}/auth/setup "
               f"(remote setup token: {tok})", flush=True)
     srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

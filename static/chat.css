@@ -740,6 +740,13 @@
 .profile-pill .ico { color: var(--muted); }
 .profile-pill.locked { cursor: default; }
 .profile-pill.locked:hover { background: var(--fill-1); color: var(--ink-2); }
+/* model picker: status dot reflects loaded / sleeping / unloaded */
+.model-pill { max-width: 14rem; }
+.model-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.model-pill[data-state="loaded"] .model-pill-dot,
+.model-pill.loaded .model-pill-dot { background: var(--ok-dot); }
+.model-pill[data-state="sleeping"] .model-pill-dot,
+.model-pill.sleeping .model-pill-dot { background: var(--signal); }
 
 /* send: the primary action, the inverse of the tile; stop while a reply is being written */
 .send {
@@ -947,6 +954,7 @@
   #webToggle { width: 2.5rem; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .send { width: 2.5rem; height: 2.5rem; }
   .tools .code-where-pill { max-width: 8.5rem; }
+  .tools .model-pill { max-width: 10rem; }
 
   .msg.assistant .body { font-size: calc(var(--reply-size) * .97); }
   .msg.assistant + .msg.user { margin-top: var(--s8); }

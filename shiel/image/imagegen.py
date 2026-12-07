@@ -70,6 +70,11 @@ DEFAULT_CFG = {
     "drawthings_loras": True,
     "drawthings_lora_converter": "",                     # its path; empty: PATH, then Homebrew's bin folders
     "drawthings_models": os.path.join(HOME, "Library/Containers/com.liuliu.draw-things/Data/Documents/Models"),
+    "broker": "",                             # optional URL of Shiel Model Broker / api_proxy (or SHIEL_BROKER_URL)
+    "yield_policy": "auto",                   # "auto" | "always" | "never"
+    "gpu_batch_max_images": 4,                # max consecutive queued images per GPU lease if LLMs wait
+    "gpu_batch_max_seconds": 180,             # max seconds to hold a batch lease if LLMs wait
+    "reclaim_url": "",                        # optional loopback POST URL for remote Broker VRAM reclaim
 }
 
 # Settings that aren't tied to a model, and the fallbacks for the per-model ones.
@@ -295,6 +300,224 @@ def free_engine(model_id):
             mlx("POST", "/free", {}, timeout=10)
         except Exception:
             pass
+
+
+def model_peak_gb(model_id, dt=False):
+    """Estimate peak GPU/unified memory footprint (GB) for model_id on Draw Things, MLX, or ComfyUI."""
+    m = get_model(model_id) or (CFG.get("models") or {}).get(model_id) or BUILTIN_MODELS.get(model_id)
+    kind = (m or {}).get("kind", "")
+    if not kind and isinstance(model_id, str):
+        s = model_id.lower()
+        if "wai" in s or "sdxl" in s:
+            kind = "sdxl"
+        elif "krea2" in s or "krea" in s:
+            kind = "krea2"
+        elif "flux2" in s or "flux" in s:
+            kind = "flux2"
+        elif "sd1" in s:
+            kind = "sd1"
+    if dt:
+        if m and m.get("dt_peak_gb") is not None:
+            return float(m["dt_peak_gb"])
+        return {"sdxl": 2.5, "krea2": 2.0, "flux2": 10.0, "sd1": 1.5}.get(kind, 4.0)
+    if m and m.get("peak_gb") is not None:
+        return float(m["peak_gb"])
+    eng = (m or {}).get("engine") or "comfy"
+    if eng == "mlx":
+        return 10.0 if kind in ("flux2", "krea2") else 8.0
+    return {"flux2": 12.5, "krea2": 14.0, "sdxl": 8.5, "sd1": 4.0}.get(kind, 8.5)
+
+
+class BrokerGpuClient:
+    """Client for ModelBroker GPU leases in either in-process or HTTP control mode.
+
+    Degrades gracefully to a no-op lease when no broker is configured or the HTTP control
+    endpoint is unreachable so standalone Image mode never breaks.
+    """
+
+    def __init__(self, broker=None, base_url=None, api_key_path=None):
+        self.broker = broker
+        self._explicit_base_url = base_url
+        self.api_key_path = api_key_path or hostos.config_path("api-key")
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @property
+    def base_url(self):
+        if self._explicit_base_url is not None:
+            return str(self._explicit_base_url).strip().rstrip("/")
+        return str(CFG.get("broker") or hostos.env("BROKER_URL") or "").strip().rstrip("/")
+
+    @base_url.setter
+    def base_url(self, value):
+        self._explicit_base_url = value
+
+    def _api_key(self):
+        try:
+            with open(self.api_key_path) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def _headers(self, json_body=False):
+        h = {}
+        if json_body:
+            h["Content-Type"] = "application/json"
+        key = self._api_key()
+        if key:
+            h["Authorization"] = f"Bearer {key}"
+        return h
+
+    def _request(self, method, path, body=None, timeout=10.0):
+        url = self.base_url
+        if not url:
+            raise OSError("No broker URL configured")
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(
+            url + path,
+            data=data,
+            method=method,
+            headers=self._headers(json_body=data is not None),
+        )
+        with self._opener.open(req, timeout=timeout) as r:
+            raw = r.read()
+        return json.loads(raw) if raw else {}
+
+    @staticmethod
+    def _noop_lease():
+        return {"lease_id": None, "exclusive": False, "noop": True}
+
+    def acquire(self, peak_gb, engine, requester="imagegen", timeout_s=300.0):
+        """Acquire a GPU lease from the broker, or return a no-op lease if unconfigured/unreachable."""
+        if self.broker is not None:
+            lease = self.broker.acquire_gpu(
+                requester,
+                peak_gb,
+                engine=engine,
+                timeout_s=timeout_s,
+                yield_policy=CFG.get("yield_policy", "auto"),
+            )
+            return {
+                "lease_id": lease.lease_id,
+                "requester": lease.requester,
+                "engine": lease.engine,
+                "peak_gb": lease.peak_gb,
+                "exclusive": lease.exclusive,
+                "acquired_at": lease.acquired_at,
+                "waited_s": lease.waited_s,
+                "yielded_models": list(lease.yielded_models),
+                "noop": False,
+                "_gpu_lease": lease,
+            }
+        if not self.base_url:
+            return self._noop_lease()
+        try:
+            res = self._request(
+                "POST",
+                "/api/runtime/gpu/acquire",
+                {
+                    "requester": requester,
+                    "peak_gb": float(peak_gb or 0.0),
+                    "engine": engine,
+                    "timeout_s": float(timeout_s),
+                    "yield_policy": CFG.get("yield_policy", "auto"),
+                },
+                timeout=max(5.0, float(timeout_s) + 5.0),
+            )
+        except (urllib.error.URLError, OSError, ValueError):
+            return self._noop_lease()
+        if not isinstance(res, dict) or not res.get("lease_id"):
+            return self._noop_lease()
+        out = dict(res)
+        out.setdefault("exclusive", False)
+        out["noop"] = False
+        return out
+
+    def release(self, lease, still_resident=False, reclaim_cb=None, reclaim_url=""):
+        """Release a GPU lease back to the broker."""
+        if not lease or (isinstance(lease, dict) and (lease.get("noop") or not lease.get("lease_id"))):
+            return {"llm_waiting": False, "released": True}
+        if self.broker is not None:
+            gpu_lease = lease.get("_gpu_lease") if isinstance(lease, dict) else lease
+            if gpu_lease is None:
+                return {"llm_waiting": False, "released": True}
+            res = self.broker.release_gpu(
+                gpu_lease,
+                still_resident=bool(still_resident),
+                reclaim_cb=reclaim_cb,
+            )
+            return {
+                "llm_waiting": bool((res or {}).get("llm_waiting", False)),
+                "released": bool((res or {}).get("released", True)),
+            }
+        if not self.base_url:
+            return {"llm_waiting": False, "released": True}
+        lease_id = lease.get("lease_id") if isinstance(lease, dict) else getattr(lease, "lease_id", None)
+        engine = (lease.get("engine") if isinstance(lease, dict) else getattr(lease, "engine", "")) or ""
+        try:
+            res = self._request(
+                "POST",
+                "/api/runtime/gpu/release",
+                {
+                    "lease_id": lease_id,
+                    "engine": engine,
+                    "still_resident": bool(still_resident),
+                    "reclaim_url": reclaim_url or CFG.get("reclaim_url", "") or "",
+                },
+                timeout=10.0,
+            )
+        except (urllib.error.URLError, OSError, ValueError):
+            return {"llm_waiting": False, "released": False}
+        return {
+            "llm_waiting": bool((res or {}).get("llm_waiting", False)),
+            "released": bool((res or {}).get("released", True)),
+        }
+
+    def should_skip_warm(self, peak_gb=0.0):
+        """Return True if an LLM is active/memory-tight on the broker and yield_policy != 'always'."""
+        if str(CFG.get("yield_policy", "auto")).strip().lower() == "always":
+            return False
+        st = None
+        if self.broker is not None:
+            try:
+                st = self.broker.status()
+            except Exception:
+                return False
+        elif self.base_url:
+            try:
+                st = self._request("GET", "/api/runtime/status", timeout=2.0)
+            except (urllib.error.URLError, OSError, ValueError):
+                return False
+        if not isinstance(st, dict):
+            return False
+        if int(st.get("queued_turns") or 0) > 0:
+            return True
+        models_list = st.get("models") or []
+        if any((m.get("active_turns") or 0) > 0 or m.get("state") in ("loading", "unloading") for m in models_list):
+            return True
+        loaded_models = [m for m in models_list if m.get("state") == "loaded"]
+        if not loaded_models:
+            return False
+        mem = st.get("memory") or {}
+        if mem.get("pressure") in ("warn", "critical"):
+            return True
+        loaded_vram = sum(float(m.get("est_vram_gb") or 0.0) for m in loaded_models)
+        need = max(0.0, float(peak_gb or 0.0))
+        if mem.get("unified"):
+            budget = float(mem.get("metal_budget_gb") or 0.0)
+            wired = max(float(mem.get("wired_gb") or 0.0), loaded_vram)
+            avail = float(mem.get("avail_ram_gb") or 0.0)
+            if (budget > 0 and wired + need > budget) or (avail > 0 and avail < need + 2.0):
+                return True
+        else:
+            vram_total = float(mem.get("vram_total_gb") or 0.0)
+            vram_used = max(float(mem.get("vram_used_gb") or 0.0), loaded_vram)
+            if vram_total > 0:
+                vram_free = max(0.0, vram_total - vram_used)
+                if mem.get("vram_free_gb") is not None:
+                    vram_free = min(vram_free, float(mem.get("vram_free_gb") or 0.0))
+                if vram_free < need + 1.0:
+                    return True
+        return False
 
 
 # ---------------------------------------------------------------- Draw Things (draw-things-cli)
@@ -1167,10 +1390,58 @@ class Service:
         self.loaded_model = None       # which one
         self.downloads = Downloads(self)
         self.step_s = {}               # model id -> running estimate of seconds per step at 1280² (for ETAs)
+        self.broker_client = BrokerGpuClient()
+        self._gpu_lease = None
+        self._gpu_peak = 0.0
+        self._gpu_engine = None
+        self._batch_count = 0
+        self._batch_started = 0.0
+        self._reclaim_lock = threading.Lock()
         threading.Thread(target=self._worker, daemon=True, name="image-worker").start()
         threading.Thread(target=self._idle, daemon=True, name="image-idle").start()
         if dt_loras_on():
             dt_lora_kick()   # LoRAs from before, or put in the folder by hand
+
+    def _get_broker_client(self):
+        client = self.__dict__.get("broker_client")
+        if client is None:
+            client = BrokerGpuClient()
+            self.broker_client = client
+        return client
+
+    def set_broker(self, broker_or_client):
+        """Attach an in-process ModelBroker or BrokerGpuClient (or clear with None)."""
+        if broker_or_client is None:
+            self.broker_client = BrokerGpuClient()
+        elif isinstance(broker_or_client, BrokerGpuClient):
+            self.broker_client = broker_or_client
+        else:
+            self.broker_client = BrokerGpuClient(broker=broker_or_client)
+        return self.broker_client
+
+    def _has_queued(self):
+        with self.cond:
+            return any(j.status == "queued" for j in self.jobs)
+
+    def reclaim_now(self):
+        """Free an idle-warm ComfyUI/MLX model immediately; returns False if an active render is in flight."""
+        reclaim_lock = self.__dict__.get("_reclaim_lock")
+        if reclaim_lock is None:
+            reclaim_lock = threading.Lock()
+            self._reclaim_lock = reclaim_lock
+        with reclaim_lock:
+            with self.cond:
+                if self.current is not None:
+                    return False
+                if not self.loaded and not self.loaded_model:
+                    return True
+                mid = self.loaded_model
+            free_engine(mid)
+            with self.cond:
+                if self.loaded_model == mid:
+                    self.loaded, self.loaded_model = False, None
+            self._changed()
+            return True
 
     @property
     def avg_step_s(self):   # older callers: the WAI estimate
@@ -1322,23 +1593,92 @@ class Service:
                         return j
                 self.cond.wait(60)
 
+    def _release_gpu_lease(self, eng=""):
+        lease = self.__dict__.get("_gpu_lease")
+        if lease is None:
+            return {"llm_waiting": False, "released": True}
+        self._gpu_lease = None
+        self._gpu_peak = 0.0
+        lease_eng = (lease.get("engine") if isinstance(lease, dict) else getattr(lease, "engine", "")) or self.__dict__.get("_gpu_engine") or eng or ""
+        self._gpu_engine = None
+        client = self._get_broker_client()
+        loaded_eng = ((get_model(self.loaded_model) or {}).get("engine") or "comfy") if self.loaded_model else lease_eng
+        still_resident = bool(self.loaded and loaded_eng in ("comfy", "mlx"))
+        res = client.release(
+            lease,
+            still_resident=still_resident,
+            reclaim_cb=self.reclaim_now,
+            reclaim_url=CFG.get("reclaim_url", ""),
+        )
+        if res.get("llm_waiting") and (self.loaded or self.loaded_model):
+            free_engine(self.loaded_model)
+            self.loaded, self.loaded_model = False, None
+        return res
+
     def _worker(self):
         while True:
             j = self._next()
+            mid = j.params.get("model")
+            dt = use_drawthings(j.params)
+            eng = "drawthings" if dt else ((get_model(mid) or {}).get("engine") or "comfy")
+            peak = model_peak_gb(mid, dt=dt)
             try:
-                self._render(j)
-                j.status = "cancelled" if j.cancelled else "done"
+                client = self._get_broker_client()
+                cur_lease = self.__dict__.get("_gpu_lease")
+                cur_peak = self.__dict__.get("_gpu_peak", 0.0)
+                cur_eng = self.__dict__.get("_gpu_engine")
+                if cur_lease is None or peak > cur_peak or (cur_eng and cur_eng != eng):
+                    if cur_lease is not None:
+                        self._release_gpu_lease(eng)
+                    with self.cond:
+                        j.phase = "waiting_gpu"
+                    self._changed()
+                    lease = client.acquire(peak, eng)
+                    self._gpu_lease = lease
+                    self._gpu_peak = peak
+                    self._gpu_engine = eng
+                    self._batch_started = time.time()
+                    self._batch_count = 0
+                if j.cancelled:
+                    j.status = "cancelled"
+                else:
+                    with self.cond:
+                        j.phase = "loading"
+                    self._changed()
+                    reclaim_lock = self.__dict__.get("_reclaim_lock")
+                    if reclaim_lock is not None:
+                        with reclaim_lock:
+                            pass
+                    self._render(j)
+                    self._batch_count = self.__dict__.get("_batch_count", 0) + 1
+                    j.status = "cancelled" if j.cancelled else "done"
             except Exception as e:
                 if j.cancelled:
                     j.status = "cancelled"
                 else:
                     j.status, j.error = "error", str(e) if isinstance(e, ImageError) else f"{type(e).__name__}: {e}"
             finally:
-                j.finished = time.time()
-                j.phase = None
-                self.current = None
+                with self.cond:
+                    j.finished = time.time()
+                    j.phase = None
+                    self.current = None
                 self.last_activity = time.time()
+                max_images = int(CFG.get("gpu_batch_max_images", 4) or 0)
+                max_seconds = float(CFG.get("gpu_batch_max_seconds", 180) or 0)
+                hold_lease = (
+                    self.__dict__.get("_gpu_lease") is not None
+                    and not j.cancelled
+                    and j.status != "error"
+                    and self._has_queued()
+                    and self.__dict__.get("_batch_count", 0) < max_images
+                    and (time.time() - self.__dict__.get("_batch_started", 0.0)) < max_seconds
+                )
+                rel_res = None
+                if not hold_lease and self.__dict__.get("_gpu_lease") is not None:
+                    rel_res = self._release_gpu_lease(eng)
                 self._changed()
+                if rel_res and rel_res.get("llm_waiting") and self._has_queued():
+                    time.sleep(0.05)
 
     def _learn_step(self, j, mid, t_steps, dt=False):
         if len(t_steps) > 2:   # the first step includes warm-up; time the ones after it
@@ -1640,6 +1980,8 @@ class Service:
         with self.cond:
             busy = self.current is not None or any(j.status == "queued" for j in self.jobs)
         if not mid or busy or (self.loaded and self.loaded_model == mid):
+            return False
+        if self._get_broker_client().should_skip_warm(model_peak_gb(mid, dt=False)):
             return False
         threading.Thread(target=self._warm, args=(mid,), daemon=True, name="image-warm").start()
         return True

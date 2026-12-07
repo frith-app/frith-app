@@ -80,6 +80,33 @@
         "value": "inter",
         "createdAt": "2026-12-06T00:11:00.823Z",
         "reason": "user confirmed: the redesign brief says 'Use Inter as the primary typeface'"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "desktop/dist-static/shiel.css"
+        ],
+        "createdAt": "2026-12-07T04:26:56.518Z",
+        "reason": "Sanctioned exception: DESIGN.md allows gradient text only for .live-text (Shiel working right now); this is the shared .live-text rule, unchanged in this session"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "desktop/dist-static/setup.html"
+        ],
+        "createdAt": "2026-12-07T04:26:56.538Z",
+        "reason": "Sanctioned exception: DESIGN.md allows gradient text only for .live-text (Shiel working right now); this is the shared .live-text rule, unchanged in this session"
+      },
+      {
+        "rule": "gradient-text",
+        "value": "*",
+        "files": [
+          "static/setup.html"
+        ],
+        "createdAt": "2026-12-07T04:26:56.560Z",
+        "reason": "Sanctioned exception: DESIGN.md allows gradient text only for .live-text (Shiel working right now); this is the shared .live-text rule, unchanged in this session"
       }
     ]
   }

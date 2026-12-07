@@ -1107,10 +1107,17 @@ class InstallJob:
 
     def _write_comfy_extra_paths(self, comfy_dir, shared_models):
         yaml_path = os.path.join(comfy_dir, "extra_model_paths.yaml")
+        mode, lead = "w", ""
         if os.path.exists(yaml_path):
-            return
-        with open(yaml_path, "w", encoding="utf-8") as f:
+            with open(yaml_path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if re.search(r"(?m)^frith:", text):
+                return
+            # keep the user's own entries and add Frith's shared folder, where setup downloads the models
+            mode, lead = "a", ("\n" if text and not text.endswith("\n") else "")
+        with open(yaml_path, mode, encoding="utf-8") as f:
             f.write(
+                lead +
                 f"frith:\n"
                 f"  base_path: {shared_models}\n"
                 f"  checkpoints: checkpoints\n"
@@ -1121,9 +1128,96 @@ class InstallJob:
             )
 
     def _do_comfy_model_note(self, idx, p):
+        """Plans saved before comfy_model_download existed: just the folders."""
         shared = os.path.join(self.paths["comfy_shared"], "models")
         for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
             os.makedirs(os.path.join(shared, sub), exist_ok=True)
+
+    def _civitai_key(self, p):
+        key = (p.get("civitai_key") or "").strip()
+        if key:
+            return key
+        try:   # the key Settings → Image saved (imagegen.CIVITAI_KEY_PATH), from an earlier setup
+            with open(os.path.join(self.paths["config_dir"], "civitai-api-key"), encoding="utf-8") as f:
+                return f.readline().strip()
+        except OSError:
+            return ""
+
+    def _do_comfy_model_download(self, idx, p):
+        """Fetches an image model's ComfyUI files (checkpoint or diffusion model, text encoder, VAE) into
+        ~/ComfyUI-Shared/models/<sub>/<name>, the names imagegen.BUILTIN_MODELS expects. A file already there
+        with the catalog's size is kept."""
+        shared = os.path.join(self.paths["comfy_shared"], "models")
+        for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
+            os.makedirs(os.path.join(shared, sub), exist_ok=True)
+        name = p.get("name") or p.get("id") or "the image model"
+        downloads = list(p.get("downloads") or [])
+        todo = []
+        for d in downloads:
+            rel = str(d["dest"]).replace("\\", "/")
+            parts = rel.split("/")
+            if len(parts) != 2 or not all(parts) or ".." in parts:
+                raise RuntimeError(f"Bad destination for {name}: {rel}")
+            dest = os.path.join(shared, *parts)
+            size = int(d.get("bytes") or 0)
+            if os.path.isfile(dest) and size and os.path.getsize(dest) == size:
+                self._log(f"  {rel} already there")
+                continue
+            todo.append((d, rel, dest, size))
+        hf_token = (p.get("hf_token") or "").strip()
+        if any(d.get("auth") == "hf" for d, *_ in todo):
+            page = p.get("license_page") or "its Hugging Face page"
+            if not p.get("license_accepted", True):
+                raise RuntimeError(f"{name} needs its license accepted. Tick it on the Images step, accept it "
+                                   f"at {page} too, then run setup again.")
+            if len(hf_token) < 8:
+                raise RuntimeError(f"{name} is gated on Hugging Face and no token was given. Accept the license at "
+                                   f"{page} signed in, create a read token at https://huggingface.co/settings/tokens, "
+                                   f"paste it on the Images step, then run setup again.")
+        civitai_key = self._civitai_key(p) if any(d.get("auth") == "civitai" for d, *_ in todo) else ""
+
+        total = sum(max(s, 1) for *_, s in todo) or 1
+        done = 0
+        for d, rel, dest, size in todo:
+            auth = d.get("auth")
+            token = hf_token if auth == "hf" else civitai_key if auth == "civitai" else ""
+            if os.path.isfile(dest) and size:
+                # same name, wrong size: an interrupted copy or another build; imagegen would load it and fail
+                self._log(f"  replacing {rel} ({os.path.getsize(dest)} bytes, expected {size})")
+                os.remove(dest)
+            self._log(f"  fetching {rel} from {urllib.parse.urlsplit(d['url']).hostname}")
+
+            def prog(frac, base=done, sz=max(size, 1)):
+                self._update_item(idx, p=round(min(0.99, (base + frac * sz) / total), 3))
+
+            try:
+                self.downloader(d["url"], dest, expected_sha256=d.get("sha256"), token=token,
+                                on_progress=prog, catalog=self.catalog)
+            except urllib.error.HTTPError as e:
+                raise RuntimeError(self._comfy_auth_hint(name, rel, auth, e.code, p, bool(token))) from e
+            except RuntimeError as e:
+                if auth == "civitai" and "Checksum mismatch" in str(e):
+                    raise RuntimeError(f"{rel}: Civitai sent something other than the model (it may want you "
+                                       f"signed in). Add a Civitai API key in Settings → Image "
+                                       f"(civitai.com → Account settings → API keys), then retry.") from e
+                raise
+            if size and os.path.getsize(dest) != size:
+                raise RuntimeError(f"{rel} is {os.path.getsize(dest)} bytes, expected {size}; delete it and retry.")
+            done += max(size, 1)
+
+    @staticmethod
+    def _comfy_auth_hint(name, rel, auth, code, p, had_token):
+        if auth == "hf" and code in (401, 403):
+            page = p.get("license_page") or "its Hugging Face page"
+            return (f"Hugging Face refused {rel} ({code}). Accept the license at {page} while signed in to the "
+                    f"account your token belongs to (access can take a few minutes), check the token can read "
+                    f"gated repos, then retry.")
+        if auth == "civitai" and code in (401, 403):
+            return (f"Civitai refused {rel} ({code}). " +
+                    ("Check your Civitai API key in Settings → Image" if had_token else
+                     "Add a Civitai API key in Settings → Image (civitai.com → Account settings → API keys)") +
+                    ", then retry.")
+        return f"Download of {rel} for {name} failed: HTTP {code}"
 
     def _do_code_install(self, idx, p):
         npm = shutil.which("npm")

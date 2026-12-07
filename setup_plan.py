@@ -162,6 +162,22 @@ def _image_variant(im, accel):
     return (im.get("variants") or {}).get(accel)
 
 
+def comfy_downloads(variant):
+    """The files a ComfyUI image variant needs, from catalog `comfy_downloads`: url, dest (relative to the
+    shared models folder, e.g. "checkpoints/x.safetensors"), bytes, sha256 (or None), auth ("hf", "civitai" or
+    None). Entries with an unsafe dest are dropped."""
+    out = []
+    for d in (variant or {}).get("comfy_downloads") or []:
+        dest = str(d.get("dest") or "").replace("\\", "/")
+        parts = dest.split("/")
+        if len(parts) != 2 or not all(parts) or ".." in parts or not d.get("url"):
+            continue
+        size = int(d.get("bytes") or round(float(d.get("size_gb") or 0) * 1e9))
+        out.append({"url": d["url"], "dest": dest, "bytes": size, "sha256": d.get("sha256") or None,
+                    "auth": d.get("auth") or None, "license": d.get("license") or ""})
+    return out
+
+
 def selected_images(probe, choices, catalog):
     if not choices.get("wantImages"):
         return []
@@ -764,15 +780,37 @@ def build_plan(probe, choices, catalog):
                 "gb": 0.0,
                 "params": {"url": c.get("comfyUrl", "")},
             })
+        accepted = set(c.get("licenses") or [])
         for im in comfy_imgs:
             v = _image_variant(im, accel)
+            downloads = comfy_downloads(v)
+            if cmode == "url":
+                # A ComfyUI on another computer reads its own models folder: nothing to fetch here.
+                actions.append({
+                    "id": f"img-{im['id']}",
+                    "kind": "noop",
+                    "what": f"Put {im['name']} on your ComfyUI computer",
+                    "detail": "Into its models folder: " + ", ".join(d["dest"] for d in downloads),
+                    "gb": 0.0,
+                    "params": {"id": im["id"], "downloads": downloads},
+                })
+                continue
+            gb = round(sum(d["bytes"] for d in downloads) / 1e9, 1)
             actions.append({
                 "id": f"img-{im['id']}",
-                "kind": "comfy_model_note",
-                "what": f"Configure {im['name']} in ComfyUI",
-                "detail": f"{v['label']} — ready in ~/ComfyUI-Shared/models",
-                "gb": 0.0,
-                "params": {"id": im["id"], "variant": v},
+                "kind": "comfy_model_download",
+                "what": f"Download {im['name']}",
+                "detail": f"{v['label']}, {len(downloads)} file{'s' if len(downloads) != 1 else ''} into ~/ComfyUI-Shared/models",
+                "gb": gb,
+                "params": {
+                    "id": im["id"],
+                    "name": im["name"],
+                    "downloads": downloads,
+                    "hf_token": c.get("hfToken", "") if any(d["auth"] == "hf" for d in downloads) else "",
+                    "civitai_key": c.get("civitaiKey", "") if any(d["auth"] == "civitai" for d in downloads) else "",
+                    "license_accepted": (not im.get("license")) or im["id"] in accepted,
+                    "license_page": ("https://huggingface.co/" + v["hf_repo"]) if v.get("hf_repo") else im.get("page", ""),
+                },
             })
 
     # Extras

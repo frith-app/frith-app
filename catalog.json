@@ -12,6 +12,7 @@
     "cdn-lfs-us-1.hf.co",
     "cdn-lfs-eu-1.hf.co",
     "civitai.com",
+    "civitai-delivery-worker-prod.5ac0637cfd0766c97916cefa3764fbdf.r2.cloudflarestorage.com",
     "pypi.org",
     "download.pytorch.org",
     "registry.npmjs.org"
@@ -197,24 +198,84 @@
         "cuda": {
           "engine": "comfy",
           "label": "ComfyUI, fp16",
-          "dl": 6.9,
+          "dl": 7.3,
           "peak": 8.5,
-          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+          "comfy_downloads": [
+            {
+              "url": "https://civitai.com/api/download/models/2883731?fileId=2763986",
+              "dest": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+              "bytes": 6938040682,
+              "size_gb": 6.94,
+              "sha256": "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04",
+              "auth": "civitai",
+              "license": "https://civitai.com/models/827184"
+            },
+            {
+              "url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
+              "dest": "vae/sdxl-vae-fp16-fix.safetensors",
+              "bytes": 334641162,
+              "size_gb": 0.33,
+              "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
+              "auth": null,
+              "license": "mit"
+            }
+          ]
         },
         "rocm": {
           "engine": "comfy",
           "label": "ComfyUI, fp16",
-          "dl": 6.9,
+          "dl": 7.3,
           "peak": 8.5,
-          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+          "comfy_downloads": [
+            {
+              "url": "https://civitai.com/api/download/models/2883731?fileId=2763986",
+              "dest": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+              "bytes": 6938040682,
+              "size_gb": 6.94,
+              "sha256": "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04",
+              "auth": "civitai",
+              "license": "https://civitai.com/models/827184"
+            },
+            {
+              "url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
+              "dest": "vae/sdxl-vae-fp16-fix.safetensors",
+              "bytes": 334641162,
+              "size_gb": 0.33,
+              "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
+              "auth": null,
+              "license": "mit"
+            }
+          ]
         },
         "cpu": {
           "engine": "comfy",
           "label": "ComfyUI on the processor",
-          "dl": 6.9,
+          "dl": 7.3,
           "peak": 9.0,
           "slow": true,
-          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors"
+          "comfy_file": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+          "comfy_downloads": [
+            {
+              "url": "https://civitai.com/api/download/models/2883731?fileId=2763986",
+              "dest": "checkpoints/WAI-Nsfw-Illustrious-17.safetensors",
+              "bytes": 6938040682,
+              "size_gb": 6.94,
+              "sha256": "f116b0c78ff441467b0cdc8f1936e1ed18ea31e9997c7b132b1b8db533f0bd04",
+              "auth": "civitai",
+              "license": "https://civitai.com/models/827184"
+            },
+            {
+              "url": "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
+              "dest": "vae/sdxl-vae-fp16-fix.safetensors",
+              "bytes": 334641162,
+              "size_gb": 0.33,
+              "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
+              "auth": null,
+              "license": "mit"
+            }
+          ]
         }
       }
     },
@@ -239,16 +300,74 @@
         "cuda": {
           "engine": "comfy",
           "label": "ComfyUI, fp8",
-          "dl": 12.1,
+          "dl": 18.4,
           "peak": 12.5,
-          "hf_repo": "black-forest-labs/FLUX.2-klein-9B"
+          "hf_repo": "black-forest-labs/FLUX.2-klein-9b-fp8",
+          "comfy_downloads": [
+            {
+              "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8/resolve/main/flux-2-klein-9b-fp8.safetensors",
+              "dest": "diffusion_models/flux-2-klein-9b-fp8.safetensors",
+              "bytes": 9433061528,
+              "size_gb": 9.43,
+              "sha256": null,
+              "auth": "hf",
+              "license": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8"
+            },
+            {
+              "url": "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+              "dest": "text_encoders/qwen_3_8b_fp8mixed.safetensors",
+              "bytes": 8664848742,
+              "size_gb": 8.66,
+              "sha256": "abad16806e0cbabc54e0325d6565847443fe396d5f0be38bb3cd3fe75a1201d6",
+              "auth": null,
+              "license": "flux-non-commercial-license"
+            },
+            {
+              "url": "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors",
+              "dest": "vae/flux2-vae.safetensors",
+              "bytes": 336211292,
+              "size_gb": 0.34,
+              "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+              "auth": null,
+              "license": "flux-non-commercial-license"
+            }
+          ]
         },
         "rocm": {
           "engine": "comfy",
           "label": "ComfyUI, fp8",
-          "dl": 12.1,
+          "dl": 18.4,
           "peak": 12.5,
-          "hf_repo": "black-forest-labs/FLUX.2-klein-9B"
+          "hf_repo": "black-forest-labs/FLUX.2-klein-9b-fp8",
+          "comfy_downloads": [
+            {
+              "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8/resolve/main/flux-2-klein-9b-fp8.safetensors",
+              "dest": "diffusion_models/flux-2-klein-9b-fp8.safetensors",
+              "bytes": 9433061528,
+              "size_gb": 9.43,
+              "sha256": null,
+              "auth": "hf",
+              "license": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8"
+            },
+            {
+              "url": "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+              "dest": "text_encoders/qwen_3_8b_fp8mixed.safetensors",
+              "bytes": 8664848742,
+              "size_gb": 8.66,
+              "sha256": "abad16806e0cbabc54e0325d6565847443fe396d5f0be38bb3cd3fe75a1201d6",
+              "auth": null,
+              "license": "flux-non-commercial-license"
+            },
+            {
+              "url": "https://huggingface.co/Comfy-Org/Flux-2-Klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors",
+              "dest": "vae/flux2-vae.safetensors",
+              "bytes": 336211292,
+              "size_gb": 0.34,
+              "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+              "auth": null,
+              "license": "flux-non-commercial-license"
+            }
+          ]
         }
       }
     },

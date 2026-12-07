@@ -504,6 +504,14 @@ class ModelBroker:
                 ram += float(rt.est_ram_gb or 0.0)
         return vram, ram
 
+    def _loading_footprint_locked(self, exclude_id: str | None = None) -> tuple[float, float]:
+        """What models still loading will take: not in a memory snapshot yet."""
+        loading = [rt for mid, rt in self._states.items() if mid != exclude_id and rt.state == "loading"]
+        return (
+            sum(float(rt.est_vram_gb or 0.0) for rt in loading),
+            sum(float(rt.est_ram_gb or 0.0) for rt in loading),
+        )
+
     def _loaded_vram_locked(self, exclude_id: str | None = None) -> float:
         total = 0.0
         for mid, rt in self._states.items():
@@ -534,13 +542,16 @@ class ModelBroker:
                 ram += float(rt.est_ram_gb or 0.0)
             elif rt.state == "sleeping":
                 ram += float(rt.est_ram_gb or 0.0)
+        loading_vram, loading_ram = self._loading_footprint_locked(exclude_id=spec.id)
         return self._memctl.can_fit(
             spec.est_vram_gb,
             spec.est_ram_gb,
             snap=snap,
             safety_margin_gb=margin,
-            extra_used_vram_gb=vram,
-            extra_used_ram_gb=ram,
+            extra_used_vram_gb=loading_vram,
+            extra_used_ram_gb=loading_ram,
+            committed_vram_gb=vram,
+            committed_ram_gb=ram,
         )
 
     def _active_waiters_for_locked(self, model_id: str) -> list[_TurnWaiter]:
@@ -888,13 +899,16 @@ class ModelBroker:
                     continue
                 margin = policy.get("safety_margin_gb", None)
                 vram, ram = self._committed_footprint_locked(exclude_id=spec.id)
+                loading_vram, loading_ram = self._loading_footprint_locked(exclude_id=spec.id)
                 both_fit, _ = self._memctl.can_fit(
                     float(spec.est_vram_gb) + float(e_spec.est_vram_gb),
                     float(spec.est_ram_gb) + float(e_spec.est_ram_gb),
                     snap=snap,
                     safety_margin_gb=margin,
-                    extra_used_vram_gb=vram,
-                    extra_used_ram_gb=ram,
+                    extra_used_vram_gb=loading_vram,
+                    extra_used_ram_gb=loading_ram,
+                    committed_vram_gb=vram,
+                    committed_ram_gb=ram,
                 )
                 if not both_fit:
                     return True
@@ -1270,7 +1284,8 @@ class ModelBroker:
                 0.0,
                 snap=snap,
                 safety_margin_gb=margin,
-                extra_used_vram_gb=loaded_vram,
+                extra_used_vram_gb=self._loading_footprint_locked()[0],
+                committed_vram_gb=loaded_vram,
             )
 
             any_llm_active = any(
@@ -1347,7 +1362,7 @@ class ModelBroker:
                                 0.0,
                                 snap=snap,
                                 safety_margin_gb=margin,
-                                extra_used_vram_gb=loaded_vram,
+                                committed_vram_gb=loaded_vram,
                             )
                             need_more_yield = (eff_policy == "always" and any(
                                 rt.state == "loaded" for rt in self._states.values()

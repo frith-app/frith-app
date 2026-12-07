@@ -81,10 +81,32 @@ class Obsidian(unittest.TestCase):
         path = json.loads(text)["saved"]
         self.assertTrue(step["ok"])
         self.assertTrue(path.startswith("Shiel/Profiles/normal/Knowledge/"))
-        self.assertEqual(linked.read_note("normal", path, 0)["text"], "# Page\n\nEclipse design\n")
+        self.assertTrue(linked.read_note("normal", path, 0)["text"].endswith("# Page\n\nEclipse design\n"))
         with self.assertRaises(vault.VaultError):
             linked.read_note("work", path, 0)
         self.assertEqual((root / "Work" / "Page.md").read_text(), "Eclipse reference in Work")
+
+    def test_notes_and_memories_are_connected_for_the_graph(self):
+        v = self.store.connect_vault("alice", mode="managed", folders=[])
+        v.save_memory("normal", {"id": 1, "created": 1.0, "text": "Loves lighthouse photography across Atlantic coastlines"})
+        first = v.save_note("normal", "Lighthouse trip", "Planning Atlantic lighthouse photography coastline visits")
+        second = v.save_note("normal", "Lighthouse gear", "Tripod and lighthouse photography gear for Atlantic coastline trips")
+        text = v.read_note("normal", second, 0)["text"]
+        self.assertIn("title: \"Lighthouse gear\"", text)
+        self.assertIn(f"[[{first[:-3]}|Lighthouse trip]]", text)
+        self.assertIn("[[Shiel/Profiles/normal/Memories/m1|m1]]", text)
+        index = v.read_note("normal", "Shiel/Profiles/normal/Knowledge/index.md", 0)["text"]
+        self.assertIn(f"[[{second[:-3]}|Lighthouse gear]]", index)
+        v.save_memory("normal", {"id": 2, "created": 2.0, "text": "Wants lighthouse photography coastline trips this Atlantic summer"})
+        self.assertIn("Related: [[", (v.root / "Shiel/Profiles/normal/Memories/m2.md").read_text())
+        self.assertEqual([m["text"] for m in v.memories("normal")][1], "Wants lighthouse photography coastline trips this Atlantic summer")
+        v.append_note("normal", first, "More Atlantic notes")
+        body = v.read_note("normal", first, 0)["text"]
+        self.assertIn("\n\nMore Atlantic notes\n", body)
+        with self.assertRaises(vault.VaultError):
+            v.append_note("normal", "Shiel/Profiles/normal/Memories/m1.md", "nope")
+        with self.assertRaises(vault.VaultError):
+            v.append_note("work", first, "nope")
 
     def test_links_cannot_be_used_for_reading_or_writing_outside_the_vault(self):
         v = self.store.connect_vault("alice", mode="managed", folders=[])

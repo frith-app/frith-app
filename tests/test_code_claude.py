@@ -155,7 +155,7 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertIn("suggestion", types)
         self.assertEqual(s.suggestion, "Summarize changes")
         self.assertEqual(s.usage["calls"], 1)
-        self.assertGreater(s.usage["cost_usd"], 0)
+        self.assertNotIn("cost_usd", s.usage)   # this fixture's model URL is on this computer
         self.assertEqual(s.context, {"used": 58, "size": 200000})
 
         # Connectors & plugin_dirs passed to CLI, MCP listed by plugins()
@@ -169,6 +169,39 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.hub.prompt(s.id, "look", attachments=[att["attachmentId"]])
         self.assertTrue(wait_for(lambda: [f["type"] for f in s.frames].count("turn_end") >= 2))
         self.assertTrue(any(e.get("has_image") for e in self.logs()))
+
+    def test_context_is_the_last_request_not_the_session_total(self):
+        """result.modelUsage adds up every request of the session; the context window holds only the last one,
+        so the meter passed 100% and still grew after /compact."""
+        s = self.hub.open_new(self.P, owner="u1")
+        self.turn(s, "one")
+        self.turn(s, "two", 2)
+        self.assertEqual(s.context, {"used": 58, "size": 200000})
+        self.turn(s, "subagent", 3)
+        self.assertEqual(s.context, {"used": 75, "size": 200000})
+        self.hub.compact(s.id)
+        self.assertTrue(wait_for(lambda: [f["type"] for f in s.frames].count("turn_end") >= 4), s.frames)
+        self.assertEqual(s.context, {"used": 30, "size": 200000})
+
+    def test_no_cost_estimate_for_a_local_model(self):
+        """Claude Code prices a model it doesn't know as if it were a paid one; a local model costs nothing."""
+        for creds in ({"provider": "proxy", "anthropic_url": "http://127.0.0.1:8081", "auth_token": "qk-test"},
+                      {"provider": "anthropic", "anthropic_url": "http://localhost:11434", "api_key": "x"}):
+            self.adapter.credentials = lambda owner, c=creds: dict(c, model="qwen")
+            s = self.hub.open_new(self.P, owner="u1")
+            self.turn(s, "hello")
+            self.assertEqual(s.usage["calls"], 1, creds)
+            self.assertNotIn("cost_usd", s.usage, creds)
+            self.turn(s, "runbg", 2)
+            self.hub.compact(s.id)   # a result with a cost and no streamed request of its own
+            self.assertTrue(wait_for(lambda: [f["type"] for f in s.frames].count("turn_end") >= 3), s.frames)
+            self.assertNotIn("cost_usd", s.usage, creds)
+
+    def test_a_paid_model_still_shows_its_cost(self):
+        self.adapter.credentials = lambda owner: {"provider": "anthropic", "api_key": "sk-test", "model": "sonnet"}
+        s = self.hub.open_new(self.P, owner="u1")
+        self.turn(s, "hello")
+        self.assertGreater(s.usage["cost_usd"], 0)
 
     def test_permissions_manual_edit_and_bash_install(self):
         s = self.hub.open_new(self.P, owner="u1")

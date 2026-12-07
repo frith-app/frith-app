@@ -30,6 +30,7 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 import weakref
 
@@ -75,6 +76,14 @@ def resolve_command(command=None):
 def _search_path():
     dirs = hostos.node_dirs() + hostos.tool_dirs() + [os.path.expanduser("~/.local/bin")]
     return os.pathsep.join(dict.fromkeys(d for d in dirs if d))
+
+
+def _is_local(creds):
+    """True when the model is ours (Shiel's proxy, or a server on this computer), so nobody is billed for it."""
+    if creds.get("provider") == "proxy":
+        return True
+    host = urllib.parse.urlsplit(str(creds.get("anthropic_url") or "")).hostname or ""
+    return host in ("localhost", "::1") or host.startswith("127.")
 
 
 def _path_for(cmd):
@@ -295,6 +304,9 @@ class _Sess:
         self.relay = None
         self.plan = None
         self.call_usage = False
+        self.ctx_prompt = self.ctx_used = 0   # the main conversation's last request, not the session's total
+        self.ctx_model = None
+        self.local = False       # a local model: Claude Code's price estimate means nothing
         self.model = meta.get("model")
         self.effort = meta.get("effort") or "xhigh"
         self.mode = meta.get("mode") or "manual"
@@ -507,6 +519,7 @@ class ClaudeAdapter:
         creds = self.credentials(owner) if self.credentials else {}
         if not (creds.get("api_key") or creds.get("auth_token") or creds.get("oauth_token") or creds.get("use_oauth")):
             raise RuntimeError("Shiel couldn't get a model key for your account. Ask an admin to check Settings, Coding agents.")
+        s.local = _is_local(creds)
         self.sandbox.check()
         key = (self.name, s.sid)
         self.pool.reserve(key, owner)
@@ -1073,9 +1086,12 @@ class ClaudeAdapter:
         mid = msg.get("api_message_id") or ""
         idx = ev.get("index")
         if et == "message_start":
-            u = ((ev.get("message") or {}).get("usage") if isinstance(ev.get("message"), dict) else None)
-            uf = code_agents.anthropic_usage_frame(u)
+            m = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            uf = code_agents.anthropic_usage_frame(m.get("usage"))
             if uf:
+                if not parent:
+                    s.ctx_model, s.ctx_prompt = m.get("model"), uf["prompt"]
+                    s.ctx_used = uf["prompt"] + uf["completion"]
                 s.call_usage = True
                 self._emit(s, uf, journal=False)
         elif et == "content_block_start":
@@ -1105,6 +1121,9 @@ class ClaudeAdapter:
             u = ev.get("usage")
             uf = code_agents.anthropic_usage_frame(u, calls=0)
             if uf:
+                if not parent:
+                    s.ctx_prompt = uf["prompt"] or s.ctx_prompt
+                    s.ctx_used = s.ctx_prompt + uf["completion"]
                 self._emit(s, uf, journal=False)
 
     def _on_assistant(self, s, msg):
@@ -1206,6 +1225,11 @@ class ClaudeAdapter:
             if command and tid in s.tasks:
                 s.tasks = {**s.tasks, tid: {**s.tasks[tid], "command": command}}
         elif sub == "compact_boundary":
+            # no request is streamed for a compact, so this is the only word on what's left (the summarized
+            # history; the next request adds the system prompt and tools back)
+            meta = msg.get("compact_metadata") if isinstance(msg.get("compact_metadata"), dict) else {}
+            post = meta.get("post_tokens")
+            s.ctx_prompt = s.ctx_used = post if isinstance(post, int) and post > 0 else 0
             self._emit(s, {"type": "notice", "text": "Claude Code compacted earlier conversation context."})
 
     def _on_result(self, s, msg):
@@ -1214,21 +1238,21 @@ class ClaudeAdapter:
         s.fork_from = None
         s.resume_at = None
         # Usage & context window
+        cost = None if s.local else msg.get("total_cost_usd")
         if not s.call_usage:
-            uf = code_agents.anthropic_usage_frame(msg.get("usage"), cost_usd=msg.get("total_cost_usd"),
+            uf = code_agents.anthropic_usage_frame(msg.get("usage"), cost_usd=cost,
                                                    calls=msg.get("num_turns") or 1)
             if uf:
                 self._emit(s, uf, journal=False)
-        elif isinstance(msg.get("total_cost_usd"), (int, float)):
+        elif isinstance(cost, (int, float)):
             self._emit(s, {"type": "usage", "prompt": 0, "cached": 0, "completion": 0, "calls": 0,
-                           "cost_usd": float(msg["total_cost_usd"])}, journal=False)
+                           "cost_usd": float(cost)}, journal=False)
+        # modelUsage is a running total over the session: only its window size belongs on the context meter
         mu = msg.get("modelUsage")
-        if isinstance(mu, dict) and mu:
-            first = next((v for v in mu.values() if isinstance(v, dict)), None)
-            if first:
-                used = (int(first.get("inputTokens") or 0) + int(first.get("cacheReadInputTokens") or 0)
-                        + int(first.get("cacheCreationInputTokens") or 0) + int(first.get("outputTokens") or 0))
-                cf = code_agents.context_frame(used, first.get("contextWindow"))
+        if s.ctx_used and isinstance(mu, dict) and mu:
+            entry = mu.get(s.ctx_model) or next((v for v in mu.values() if isinstance(v, dict)), None)
+            if entry:
+                cf = code_agents.context_frame(s.ctx_used, entry.get("contextWindow"))
                 if cf:
                     self._emit(s, cf, journal=False)
 

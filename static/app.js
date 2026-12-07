@@ -677,32 +677,39 @@
     return docs.get(id);
   }
 
-  // The remember/forget steps (in any version of a chat) that offered proposal pid.
-  function proposalSteps(o, pid, out = []) {
-    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pid, out);
+  // The memory steps (in any version of a chat) that offered any of the proposals pids.
+  const stepRows = (st) => (st?.proposal ? [st.proposal] : st?.proposals || []);
+  function proposalSteps(o, pids, out = []) {
+    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pids, out);
     else if (o && typeof o === "object") {
-      for (const st of Array.isArray(o.steps) ? o.steps : []) if (st?.proposal?.id === pid) out.push(st);
-      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pid, out);
+      for (const st of Array.isArray(o.steps) ? o.steps : []) if (stepRows(st).some((p) => pids.includes(p?.id))) out.push(st);
+      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pids, out);
     }
     return out;
   }
 
-  // A note under a reply was answered (learning.js): the server wrote the answer into the step that offered
-  // it (doc: the saved chat). If ours is the copy just before, carry on from the server's revision; otherwise
+  // Notes under a reply were answered (learning.js): the server wrote the answers into the steps that offered
+  // them (doc: the saved chat). If ours is the copy just before, carry on from the server's revision; otherwise
   // take the server's copy. Either way the change is made to our step objects too (a reply this page just
   // streamed keeps its own message object through adopt).
   function proposalAnswered(doc, pid) {
+    const pids = [].concat(pid);
     const local = doc && docs.get(doc.id);
-    const theirs = doc && proposalSteps(doc.messages, pid)[0];
-    if (!local?._loaded || !theirs) return;
+    const theirs = doc ? proposalSteps(doc.messages, pids) : [];
+    if (!local?._loaded || !theirs.length) return;
     const inPlace = local.rev === doc.rev - 1;
     if (inPlace) local.rev = doc.rev;
     else adopt(doc);
-    for (const st of proposalSteps(local.messages, pid)) { st.decided = theirs.decided; st.summary = theirs.summary; }
+    for (const st of proposalSteps(local.messages, pids)) {
+      const t = theirs.find((x) => x.id === st.id);
+      if (!t) continue;
+      if (t.proposals) st.proposals = t.proposals;
+      else { st.decided = t.decided; st.summary = t.summary; }
+    }
     if (local !== current) return;
     if (!inPlace) { renderThread(); followAll(current); updateBusy(); return; }
     current.messages.forEach((m, i) => {
-      if (m.role !== "assistant" || !proposalSteps([m], pid).length) return;
+      if (m.role !== "assistant" || !proposalSteps([m], pids).length) return;
       const w = [...els.messages.children].find((x) => x.dataset.id === m.id);
       if (w?._parts) updateAssistant(w, m, i === current.messages.length - 1);
     });
@@ -1084,7 +1091,7 @@
     } else p.thinking.innerHTML = "";
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary]));
+    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.proposals?.map((r) => r.decided)]));
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
       p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
@@ -1119,7 +1126,7 @@
     if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Shiel to continue."));
 
     // what it asked to remember or forget, waiting for your OK (learning.js)
-    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => s.proposal?.id || "").join(",");
+    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => stepRows(s).map((r) => r.id).join(",")).join(",");
     if (full || learnSig !== wrap._learnSig) {
       wrap._learnSig = learnSig;
       if (learnSig.replace(/,/g, "") && window.Learning) window.Learning.mount(p.learn, m, current);
@@ -1255,7 +1262,7 @@
     if (st.name === "web_search") return "search";
     if (st.name === "fetch_url") return "page";
     if (st.name === "read_file") return "doc";
-    if (st.name === "remember" || st.name === "forget") return "memory";
+    if (["remember", "forget", "review_memories"].includes(st.name)) return "memory";
     if (st.name === "search_chat") return "chats";
     if (st.name === "compact_context") return "compact";
     if (IMAGE_LABELS[st.name]) return "imgtool";
@@ -1300,6 +1307,14 @@
           ? { approved: "Remembered", dismissed: "Not saved" }[st.decided] || "Asked you before remembering"
           : { approved: "Forgot", dismissed: "Kept" }[st.decided] || "Asked you before forgetting";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
+      } else if (st.name === "review_memories") {
+        ico = icon.memory;
+        const rows = st.proposals || [];
+        label.textContent = st.running ? "Reviewing memory…" : st.ok === false ? "Couldn't review memory"
+          : !rows.length ? "Reviewed memory: nothing to change"
+          : rows.every((r) => r.decided) && window.Learning
+            ? window.Learning.summary(rows.map((r) => ({ kind: r.kind, status: r.decided }))).replace(/\.$/, "")
+            : `Asked you about ${rows.length} memory change${rows.length === 1 ? "" : "s"}`;
       } else if (st.name === "search_chat") {
         ico = icon.search;
         const reading = !!st.args?.chat_id;
@@ -1322,7 +1337,7 @@
       sum.innerHTML = st.ok === false ? icon.warn : st.running ? '<span class="door sm live" aria-hidden="true"></span>' : ico;
       if (st.running) label.classList.add("live-text");
       sum.append(label);
-      const quiet = ["read_file", "remember", "forget"].includes(st.name);
+      const quiet = ["read_file", "remember", "forget", "review_memories"].includes(st.name);
       if (st.ok === false) {
         // the reason gets its own line and wraps; a summary next to the label would push it off screen
         sum.append(el("span", "step-error", st.error || "Failed."));

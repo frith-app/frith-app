@@ -29,6 +29,17 @@ def main():
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
+    total = {"inputTokens": 0, "outputTokens": 0}
+
+    def request(prompt, out, parent=None):
+        """One model request's stream usage; returns the session's running modelUsage, as the CLI reports it."""
+        total["inputTokens"] += prompt
+        total["outputTokens"] += out
+        for ev in ({"type": "message_start", "message": {"model": "test-model", "usage": {"input_tokens": prompt, "output_tokens": 0}}},
+                   {"type": "message_delta", "usage": {"output_tokens": out}}):
+            emit({"type": "stream_event", "event": ev, "parent_tool_use_id": parent})
+        return {"test-model": {**total, "contextWindow": 200000}}
+
     waiting_perm = {}
     turn_n = 0
 
@@ -122,12 +133,15 @@ def main():
                 emit({"type": "control_request", "request_id": rid,
                       "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tid, "input": inp}})
             elif text.startswith("/compact"):
-                emit({"type": "system", "subtype": "compact_boundary", "session_id": session_id})
+                emit({"type": "system", "subtype": "compact_boundary", "session_id": session_id,
+                      "compact_metadata": {"trigger": "manual", "pre_tokens": 58, "post_tokens": 30}})
+                total["inputTokens"] += 20   # the summary request isn't streamed, but it is counted
+                total["outputTokens"] += 5
                 emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
                       "session_id": session_id, "num_turns": 1, "total_cost_usd": 0.001,
                       "uuid": f"asst-{turn_n}",
                       "usage": {"input_tokens": 20, "output_tokens": 5},
-                      "modelUsage": {"test-model": {"inputTokens": 20, "outputTokens": 5, "contextWindow": 200000}}})
+                      "modelUsage": {"test-model": {**total, "contextWindow": 200000}}})
             elif "subagent" in text:
                 tid = f"tu_sa_{turn_n}"
                 emit({"type": "assistant", "uuid": f"asst-{turn_n}", "session_id": session_id, "parent_tool_use_id": None,
@@ -135,13 +149,15 @@ def main():
                                                                     "input": {"subagent_type": "scout", "description": "Find files"}}]}})
                 emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Found 2 files"}},
                       "parent_tool_use_id": tid, "api_message_id": f"msa_{turn_n}"})
+                request(70, 5)
+                usage = request(900, 5, parent=tid)   # the subagent's context is its own
                 emit({"type": "user", "parent_tool_use_id": None, "session_id": session_id,
                       "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "Found 2 files", "is_error": False}]}})
                 emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
                       "session_id": session_id, "num_turns": 1, "total_cost_usd": 0.002,
                       "uuid": f"asst-{turn_n}",
                       "usage": {"input_tokens": 80, "output_tokens": 10},
-                      "modelUsage": {"test-model": {"inputTokens": 80, "outputTokens": 10, "contextWindow": 200000}}})
+                      "modelUsage": usage})
             else:
                 emit({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "pre-check"})
                 emit({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "pre-check", "outcome": "success", "output": "clean"})
@@ -149,12 +165,13 @@ def main():
                       "parent_tool_use_id": None, "api_message_id": f"m_{turn_n}"})
                 emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": f"Echo: {text}"}},
                       "parent_tool_use_id": None, "api_message_id": f"m_{turn_n}"})
+                usage = request(50, 8)
                 emit({"type": "prompt_suggestion", "suggestion": "Summarize changes"})
                 emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
                       "session_id": session_id, "num_turns": 1, "total_cost_usd": 0.001,
                       "uuid": f"asst-{turn_n}",
                       "usage": {"input_tokens": 50, "output_tokens": 8},
-                      "modelUsage": {"test-model": {"inputTokens": 50, "outputTokens": 8, "contextWindow": 200000}}})
+                      "modelUsage": usage})
 
 
 if __name__ == "__main__":

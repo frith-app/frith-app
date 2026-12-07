@@ -537,6 +537,11 @@ input, textarea { caret-color: var(--accent); }
 .scroll-x.at-end { --fade-r: 0rem; }       /* at the end: lift the right fade */
 .field.error input, .field.error textarea, .input.error { border-color: var(--danger); }
 
+/* a path field with its "Browse…" button (browse.js): the field fills the row */
+.browse-row { display: flex; align-items: stretch; gap: var(--s2); min-width: 0; }
+.browse-row > input, .field .browse-row > input[type="text"] { flex: 1 1 auto; width: auto; min-width: 0; }
+.browse-row > .btn-quiet { flex: none; min-height: 2.5rem; }
+
 /* iOS zooms the page when a focused field's text is under 16px */
 @media (pointer: coarse) {
   .input, .field input, .field textarea, .field select { font-size: 1rem; }

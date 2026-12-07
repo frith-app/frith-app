@@ -872,7 +872,10 @@
     // a local (stdio) server, admins only
     if (data.can?.stdio) {
       const f = el("form", "cx-form"); f.noValidate = true;
-      const cmd = input("Command", "text", "npx", true);
+      const cmd = input("Command", "text", "npx", true, "A command name, or the path to a program.");
+      const cmdRow = el("div", "browse-row");
+      cmd.input.replaceWith(cmdRow);
+      cmdRow.append(cmd.input, window.Browse.attach(cmd.input, { kind: "file", title: "Choose the program to run" }));
       const args = input("Arguments", "text", "-y @modelcontextprotocol/server-everything");
       const env = input("Environment (one NAME=value a line)", "textarea", "");
       env.input.rows = 3;

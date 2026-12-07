@@ -39,10 +39,10 @@ not the latest `main`.
 
 - **Chat** with a local model through llama.cpp's `llama-server`: replies run as server-side jobs that
   survive closed tabs, web search and page reading, uploads, profiles with their own instructions and
-  memories, an Archive, and push notifications.
+  memories, long-chat compaction (older turns folded into a summary), an Archive, and push notifications.
 - **Image** generation through Draw Things, ComfyUI or MLX, with a gallery and Civitai LoRAs.
 - **Code**: a coding agent (Qwen Code and other agent-protocol agents) on your own project folders, with
-  per-tool approval, subagents, rewind and a sandbox on Linux.
+  per-tool approval, subagents, rewind, a branch picker and a sandbox on Linux.
 - **Connectors**: remote MCP servers, skills and Claude plugins per account, with OAuth sign-in.
 - **Accounts** with built-in sign-in (or Cloudflare Access), per-account API keys and an admin dashboard.
 - **Frith Desktop** (Tauri): a small native app with a first-run setup wizard that checks your computer,

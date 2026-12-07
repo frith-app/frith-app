@@ -224,9 +224,9 @@
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       els.suggest,
-      h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.restricted, els.unf),
-        els.send)));
+      h("div", { class: "composer-bar" },
+        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.restricted, els.unf)),
+      h("div", { class: "box" }, els.files, els.attach, els.input, els.send));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];

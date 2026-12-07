@@ -139,15 +139,8 @@
       </section>
 
       <form class="composer" id="composer" autocomplete="off">
-        <div class="box">
-          <div class="attachments" id="attachments" hidden></div>
-          <textarea id="input" rows="1" placeholder="Ask Shiel, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
-          <div class="controls">
-            <div class="tools">
-            <label class="icon-btn attach" aria-label="Attach photos, videos, or files" data-tooltip="Attach files">
-              <input type="file" id="fileInput" multiple hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
-            </label>
+        <div class="composer-bar">
+          <div class="tools">
             <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
               <span class="lbl">Thinking</span>
@@ -167,12 +160,19 @@
               <span class="menu-val">Model</span>
               <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            </div>
-            <button type="submit" class="send" id="send" aria-label="Send" data-tooltip="Send" disabled>
-              <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-              <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
-            </button>
           </div>
+        </div>
+        <div class="box">
+          <div class="attachments" id="attachments" hidden></div>
+          <label class="icon-btn attach" aria-label="Attach photos, videos, or files" data-tooltip="Attach files">
+            <input type="file" id="fileInput" multiple hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
+          </label>
+          <textarea id="input" rows="1" placeholder="Ask Shiel, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
+          <button type="submit" class="send" id="send" aria-label="Send" data-tooltip="Send" disabled>
+            <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+            <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+          </button>
         </div>
       </form>
       <div class="drop-hint" id="dropHint" hidden><p>Drop to attach</p></div>

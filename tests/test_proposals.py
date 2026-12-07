@@ -309,6 +309,18 @@ class JobDispatch(Base):
                 profile={"id": "normal", "memory": True, "review": review})
         return [e["tool_done"] for e in job.events if "tool_done" in e]
 
+    def test_vault_tools_dispatch_and_flag_memories_from_reference_notes(self):
+        vault = self.st.connect_vault(ME, mode="managed", folders=[])
+        with mock.patch.object(server.Job, "approve", return_value="once") as approve:
+            out = self.run_job([("save_vault_note", {"title": "Plans", "text": "Research eclipses"}),
+                                ("search_vault", {"query": "eclipses"}),
+                                ("remember", {"text": "Interested in eclipses"})], review=False)
+        self.assertTrue(approve.call_args.args[1]["once_only"])
+        self.assertTrue((vault.root / out[0]["summary"]).is_file())
+        self.assertEqual(out[1]["summary"], "1 note")
+        self.assertTrue(out[2]["proposal"]["flagged"])
+        self.assertEqual(self.st.list_memories(ME, "normal"), [])
+
     def test_review_on_queues(self):
         out = self.run_job([("remember", {"text": "Likes tea"})], review=True)
         self.assertFalse(out[-1]["proposal"]["flagged"])

@@ -261,7 +261,7 @@ def _waiting(verb):
 
 
 def _queued(p, how, flagged, verb):
-    why = ("(It came up while web pages or apps were being read, so the user decides.) "
+    why = ("(It came up while reading web pages or apps, or searching the vault, so the user decides.) "
            if flagged else "")
     if how == "pending":
         text = f"Not {verb} yet: the same note was already offered to the user. {_waiting(verb)}"
@@ -301,6 +301,8 @@ def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=Fal
             m = st.add_memory(owner, pid, args.get("text"))
         except ValueError as e:
             return f"Error: {e}", {"ok": False, "error": str(e)}
+        if st.vault(owner):
+            return f"Saved to Obsidian as m{m['id']}.", {"ok": True, "summary": m["text"], "memory_id": m["id"]}
         return (f"Saved as m{m['id']}. New chats will see it; the memory listed in this chat stays as it was "
                 "when the chat began."), {"ok": True, "summary": m["text"], "memory_id": m["id"]}
     if name == "forget":
@@ -308,6 +310,8 @@ def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=Fal
         gone = st.get_memory(owner, pid, int(raw)) if raw.isdigit() else None
         if not gone or not st.delete_memory(owner, pid, gone["id"]):
             return "Error: no memory with that id.", {"ok": False, "error": "no such memory"}
+        if st.vault(owner):
+            return f"Removed m{gone['id']} from the Obsidian vault.", {"ok": True, "summary": gone["text"]}
         return (f"Forgot m{gone['id']}. New chats won't see it; it may still be listed in this chat, but treat "
                 "it as gone."), {"ok": True, "summary": gone["text"]}
     return "Error: unknown tool.", {"ok": False, "error": "unknown tool"}

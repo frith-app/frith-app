@@ -1239,6 +1239,11 @@
         label.textContent = `${st.running ? "Reading" : st.ok === false ? "Couldn't open" : "Read"} ${host(st.args?.url || "")}`;
       } else if (st.name === "read_file") {
         label.textContent = `${st.running ? "Reading" : "Read"} ${st.summary || "your document"}`;
+      } else if (st.name === "search_vault") {
+        ico = icon.search;
+        label.textContent = st.running ? "Searching Obsidian" : st.ok === false ? "Couldn't search Obsidian" : "Searched Obsidian";
+      } else if (st.name === "read_vault_note") {
+        label.textContent = st.running ? "Reading Obsidian note" : st.ok === false ? "Couldn't read Obsidian note" : "Read Obsidian note";
       } else if (st.name === "remember" || st.name === "forget") {
         ico = icon.memory;
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];

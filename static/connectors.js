@@ -1053,7 +1053,7 @@
   })();
 
   // ------------------------------------------------------------ steps in replies
-  const isStep = (name) => /^mcp__/.test(name) || ["use_skill", "read_skill_file", "find_tools", "call_tool"].includes(name);
+  const isStep = (name) => /^mcp__/.test(name) || ["use_skill", "read_skill_file", "find_tools", "call_tool", "save_vault_note"].includes(name);
   const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   function appOf(st) {
     const name = st.name === "call_tool" ? String(st.args?.name || "") : st.name;
@@ -1062,6 +1062,7 @@
     return { app: st.app || s?.title || (m ? m[1] : "an app"), tool: st.tool || (m ? m[2] : name), icon_p: st.icon_p || s?.icon_p, known: !!(st.app || s || m) };
   }
   function stepLabel(st) {
+    if (st.name === "save_vault_note") return { label: st.approval ? "Approve Obsidian note" : st.running ? "Saving Obsidian note" : st.ok === false ? "Obsidian note wasn't saved" : "Saved Obsidian note", icon: ICON.book };
     if (st.name === "use_skill") return { label: st.running ? `Loading the ${st.args?.name || ""} skill` : st.ok === false ? "Couldn't load the skill" : `Used the ${st.summary || st.args?.name || ""} skill`, icon: ICON.book };
     if (st.name === "read_skill_file") return { label: st.running ? "Reading a skill file" : `Read ${st.summary || st.args?.path || "a skill file"}`, icon: ICON.book };
     if (st.name === "find_tools") return { label: st.running ? `Looking for app tools: ${st.args?.query || ""}` : `Looked for app tools: ${st.args?.query || ""}`, icon: ICON.search };
@@ -1090,7 +1091,7 @@
     return wrap;
   }
   function stepBody(st, m) {
-    if (!/^mcp__/.test(st.name) && st.name !== "call_tool") return null;
+    if (!/^mcp__/.test(st.name) && st.name !== "call_tool" && st.name !== "save_vault_note") return null;
     const d = el("div", "step-app-body");
     if (st.approval) {
       // the "needs your OK" moment: the reply waits here until you answer
@@ -1102,7 +1103,7 @@
       const who = el("span", "approve-app");
       who.append(avatar(a.icon_p, st.approval.app || a.app, "approve-ico"), el("span", null, st.approval.app || a.app));
       head.append(who);
-      card.append(head, el("p", "approve-q", `Allow ${st.approval.app} to use ${st.approval.tool}?`));
+      card.append(head, el("p", "approve-q", st.name === "save_vault_note" ? "Save this note to your Obsidian vault?" : `Allow ${st.approval.app} to use ${st.approval.tool}?`));
       if (st.approval.args && st.approval.args !== "{}") card.append(argsBlock(pretty(st.approval.args)));
       const row = el("div", "btn-row approve-acts");
       const said = { once: "Allowed once.", always: "Always allowed.", deny: "Denied." };
@@ -1118,7 +1119,9 @@
         if (decision === "deny") b.classList.add("approve-deny");
         return b;
       };
-      row.append(send("once"), send("always"), send("deny"));
+      row.append(send("once"));
+      if (!st.approval.once_only) row.append(send("always"));
+      row.append(send("deny"));
       card.append(row);
       d.classList.add("asking");
       d.append(card);

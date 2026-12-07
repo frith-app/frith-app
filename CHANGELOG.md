@@ -8,15 +8,47 @@ pre-releases.
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-07
+
+The Unfiltered adapter downloads, Linux setup bundles its own runtimes and picks the fastest engine, and
+the macOS desktop app's top bar can be dragged.
+
+### Downloads
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon) | `Shiel_0.1.0-beta.2_aarch64.dmg` |
+| Windows (64-bit) | `Shiel_0.1.0-beta.2_x64-setup.exe` (or the `.msi`) |
+| Linux (Debian, Ubuntu) | `Shiel_0.1.0-beta.2_amd64.deb` |
+| Command line (macOS, Linux) | `curl -fsSL https://github.com/shiel-app/shiel-app/releases/download/v0.1.0-beta.2/install.sh \| bash` |
+| Command line (Windows) | `irm https://github.com/shiel-app/shiel-app/releases/download/v0.1.0-beta.2/install.ps1 \| iex` |
+
+The install notes for beta.1 below still apply: the macOS build is not notarized (open it once, then
+**System Settings → Privacy & Security → Open Anyway**), and Windows SmartScreen needs **More info → Run
+anyway**. `SHA256SUMS.txt` lists the checksum of every file.
+
 ### Setup wizard
 
 - **The Unfiltered adapter now downloads.** Qwen4 35B uses OpenUncensored's
   [Qwen4-35B-A3B-Uncensored-LoRA](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA)
   (138 MB, Apache 2.0). It is published as a PEFT adapter, which llama.cpp can't load, so setup converts it
-  to GGUF after downloading (`lora_gguf.py`, no extra packages). The output was checked byte for byte
-  against a GGUF adapter that llama-server already loads. The wizard's Unfiltered switch is no longer disabled for this model.
+  to GGUF after downloading (`lora_gguf.py`, no extra packages).
+
+### Linux
+
+- **Setup needs no system Node, CUDA Toolkit or `/opt/rocm`:** it bundles Node.js 22 LTS (checksum
+  verified), the CUDA 12/13 runtimes and ROCm user-space libraries, without `sudo`.
+- **Setup benchmarks the engines that fit your GPU** and keeps the fastest: llama.cpp (CUDA, ROCm or
+  Vulkan), Strata, Basalt on NVIDIA Blackwell and Radiance on AMD, each with its own model format.
+  `shiel bench` runs it again.
+- Fixed finding llama.cpp's Linux CUDA, ROCm and Vulkan downloads.
+
+### Desktop
+
+- macOS: drag the window by its top bar.
 
 ### Changed
+
 - The server's library modules now live in a `shiel/` package, grouped into `accounts`, `chat`, `code`,
   `image`, `importers`, `mcp` and `ops`. The entry points and the files the desktop wizard bundles
   (`server.py`, `api_proxy.py`, `setup_*.py`, `shielctl.py`, `hostos.py`, ...) stay at the repo root, so

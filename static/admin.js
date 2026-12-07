@@ -1511,7 +1511,119 @@
     return ul;
   }
 
+  function formatModelMem(m) {
+    const vram = Number(m.est_vram_gb || 0);
+    const ram = Number(m.est_ram_gb || 0);
+    const total = Number(m.est_total_gb || 0);
+    if (vram > 0 && ram > 0) return `${vram.toFixed(1)} GB VRAM · ${ram.toFixed(1)} GB RAM`;
+    if (vram > 0) return `${vram.toFixed(1)} GB VRAM`;
+    if (ram > 0) return `${ram.toFixed(1)} GB RAM`;
+    if (total > 0) return `${total.toFixed(1)} GB`;
+    return "—";
+  }
+
+  function runtimeStateTag(st) {
+    const cls = st === "loaded" ? "tag ok"
+      : st === "sleeping" ? "tag signal"
+      : (st === "loading" || st === "unloading") ? "tag accent"
+      : "tag";
+    return el("span", cls, st);
+  }
+
+  async function runtimeAction(action, modelId, btns) {
+    for (const b of btns) b.disabled = true;
+    try {
+      const r = await fetch(`/api/models/${action}`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      let d = null;
+      try { d = await r.json(); } catch {}
+      if (!r.ok) throw new Error(d?.error || `The server returned ${r.status}.`);
+      await loadRuntime();
+    } catch (e) {
+      const hint = $("runtimeHint");
+      if (hint) hint.textContent = e.message || `Failed to ${action} ${modelId}`;
+      for (const b of btns) b.disabled = false;
+    }
+  }
+
+  function renderRuntime(rt) {
+    const leases = Array.isArray(rt.active_gpu_leases) ? rt.active_gpu_leases.length : (Number(rt.active_gpu_leases) || 0);
+    const queued = Number(rt.queued_turns || 0);
+    const mem = rt.memory || {};
+    const stats = rt.stats || {};
+    const parts = [`GPU leases: ${leases}`, `queued: ${queued}`];
+    if (Number(mem.zram_gb) > 0) parts.push(`zram ${Number(mem.zram_gb).toFixed(1)} GB`);
+    if (mem.swap_used_gb != null && (Number(mem.swap_total_gb) > 0 || Number(mem.swap_used_gb) > 0)) {
+      parts.push(`swap ${Number(mem.swap_used_gb).toFixed(1)} GB`);
+    }
+    if (mem.pressure) parts.push(`pressure ${mem.pressure}`);
+    parts.push(`swaps ${full(stats.swaps || 0)}`);
+    parts.push(`yields ${full(stats.gpu_yields || 0)}`);
+    $("runtimeHint").textContent = parts.join(" · ");
+
+    table($("runtimeModels"), [
+      {
+        label: "Model",
+        cell: (m) => {
+          const id = m.id || m.model_id || "";
+          const name = m.name || id || "—";
+          const wrap = el("span", "cell-text");
+          wrap.append(el("span", "primary", name));
+          const sub = [id && id !== name ? id : "", m.pinned ? "pinned" : "", m.last_error || ""].filter(Boolean).join(" · ");
+          if (sub) wrap.append(el("span", "secondary", sub));
+          return wrap;
+        },
+      },
+      { label: "Engine", cell: (m) => m.engine || "—" },
+      { label: "State", cell: (m) => runtimeStateTag((m.state || "unloaded").toLowerCase()) },
+      { label: "Active turns", num: true, cell: (m) => full(m.active_turns || 0) },
+      { label: "Est. memory", num: true, cell: formatModelMem },
+      {
+        label: "Actions",
+        cell: (m) => {
+          const id = m.id || m.model_id || "";
+          const st = (m.state || "unloaded").toLowerCase();
+          const row = el("div", "btn-row");
+          const loadBtn = el("button", "btn small", "Load");
+          const sleepBtn = el("button", "btn small", "Sleep");
+          const unloadBtn = el("button", "btn small", "Unload");
+          for (const b of [loadBtn, sleepBtn, unloadBtn]) b.type = "button";
+          loadBtn.disabled = !id || st === "loaded" || st === "loading";
+          sleepBtn.disabled = !id || st === "sleeping" || st === "unloaded" || st === "unloading";
+          unloadBtn.disabled = !id || st === "unloaded" || st === "unloading";
+          const btns = [loadBtn, sleepBtn, unloadBtn];
+          loadBtn.addEventListener("click", () => runtimeAction("load", id, btns));
+          sleepBtn.addEventListener("click", () => runtimeAction("sleep", id, btns));
+          unloadBtn.addEventListener("click", () => runtimeAction("unload", id, btns));
+          row.append(loadBtn, sleepBtn, unloadBtn);
+          return row;
+        },
+      },
+    ], rt.models);
+  }
+
+  async function loadRuntime() {
+    const panel = $("runtimePanel");
+    if (!panel) return;
+    try {
+      const r = await fetch("/api/runtime/status", { cache: "no-store", credentials: "same-origin" });
+      if (!r.ok) { panel.hidden = true; return; }
+      const rt = await r.json();
+      if (!rt || !Array.isArray(rt.models)) { panel.hidden = true; return; }
+      panel.hidden = false;
+      renderRuntime(rt);
+    } catch {
+      panel.hidden = true;
+    }
+  }
+
   async function loadSystem() {
+    const runtimePromise = loadRuntime();
     const d = await get("system", { window: state.window });
     const c = d.current || {}, mem = c.memory || {}, host = d.host || {};
     const F = Object.fromEntries(d.fields.map((f, i) => [f, i]));
@@ -1608,6 +1720,7 @@
         ? "Memory “used” counts apps, wired, and compressed memory, the way Activity Monitor does; files the system keeps cached (model weights read from disk among them) are shown apart."
         : "Memory “used” is MemTotal minus MemAvailable (what apps and the kernel hold); files the system keeps cached (model weights read from disk among them) are shown apart.";
     }
+    await runtimePromise;
   }
 
   const LOADERS = { overview: loadOverview, usage: loadUsage, people: loadPeople, users: loadUsers, sessions: loadSessions, activity: loadActivity, telemetry: loadTelemetry, system: loadSystem };

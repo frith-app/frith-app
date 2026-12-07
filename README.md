@@ -399,6 +399,7 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `api-key` | server.py, api_proxy.py | llama-server's API key (first line). |
 | `webui.json` | server.py | Main config ([below](#webuijson)). `SHIEL_WEBUI_CONFIG` overrides the path. |
 | `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `SHIEL_API_PROXY_CONFIG` overrides the path. |
+| `models.json` | shiel/runtime/registry.py, api_proxy.py, server.py | Optional multi-model registry, task aliases (`shiel:fast`, `shiel:code`, `shiel:vision`), and Model Broker swap/yield policy. `SHIEL_MODELS_CONFIG` overrides the path. |
 | `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `SHIEL_API_KEYS` overrides the path. |
 | `imagegen.json` | shiel/image/imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `shiel/image/imagegen.py`. |
 | `brave-api-key` | shiel/chat/tools.py | Brave Search API key. Used if SearXNG isn't running. |
@@ -441,7 +442,8 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `api_public_url` | Public address of the model API, shown in Settings. |
 | `api_key_viewers` | Emails shown llama-server's own key. |
 | `api_users` | `"*"` or a list of emails. Matching accounts get a key of their own from Settings. **At startup, keys of accounts no longer listed are deleted.** |
-| `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names. |
+| `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names and enable Model Broker coordination. |
+| `broker`, `use_broker_for_chat` | Optional explicit Model Broker URL (defaults to `api_models_from` for status/control) and flag to route web chat turns through the Broker for multi-model hot-swapping. |
 | `model_id`, `model_name` | The model's name on llama-server (`--alias`) and the name the page shows. |
 | `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `shiel/code/codemode.py`. |
 | `connectors_stdio_users`, `connectors_local_users` | `"*"` or a list of emails, besides admins, that may add MCP servers that run on this machine, or that live at private-network addresses. |
@@ -851,6 +853,7 @@ shiel/             the server's library, grouped by what it is for
   importers/       importer (core), import_hermes, import_openwebui
   mcp/             connectors (MCP servers, skills, plugins), mcp_client, mcp_oauth, directory
   ops/             telemetry, sysstats, notify (Web Push), updater, uninstaller
+  runtime/         dynamic multi-model registry, OS memory/swap controller, engine adapters, Model Broker
 
 static/            the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 desktop/           Shiel Desktop (Tauri v2)

@@ -8,13 +8,13 @@
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
-    profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
+    profilePill: $("#profilePill"), modelPill: $("#modelPill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
     toast: $("#toast"), drop: $("#dropHint"),
   };
   // the title bar at the top of the thread (index.html #chatTitle): the chat's name, its profile, "Working"
-  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), profile: $("#chatTitleProfile") };
+  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), busyText: $("#chatTitleBusy .live-text"), profile: $("#chatTitleProfile") };
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -25,6 +25,10 @@
   const followers = new Map();   // assistant message -> follower state
   const openSteps = new Set();   // step ids the user expanded
   let loraAvailable = false;
+  let modelsList = [];
+  let multiModel = false;
+  let defaultModelId = "";
+  let configModelName = "Shiel";
   let signedOut = false;
   let authMode = "local";
 
@@ -54,9 +58,16 @@
     skill: '<svg viewBox="0 0 24 24"><path d="M5 4.5h9.5l4.5 4.5v10.5H5z"/><path d="M14.5 4.5V9H19M8.5 13l2 2 4-4.5"/></svg>',
   };
 
-  // ---------------------------------------------------------------- profiles
+  // ---------------------------------------------------------------- profiles & models
   const profilesList = () => { const ps = S().profiles; return Array.isArray(ps) && ps.length ? ps : [{ id: "normal", name: "Normal", lora: 0 }]; };
   const profileById = (id) => { const ps = profilesList(); return ps.find((p) => p.id === id) || ps[0]; };
+  const modelById = (id) => modelsList.find((m) => m.id === id) || modelsList.find((m) => m.id === defaultModelId) || modelsList[0] || null;
+  function chosenModelId(chat) {
+    if (chat?.model && (!modelsList.length || modelsList.some((m) => m.id === chat.model))) return chat.model;
+    const def = S().defaults?.model;
+    if (def && modelsList.some((m) => m.id === def)) return def;
+    return defaultModelId || modelsList[0]?.id || "";
+  }
   // The profile shown in the sidebar: its chats are listed, and new chats start in it.
   const modeId = () => profileById(S().defaults?.profile).id;
   // The profile a chat uses. A new chat takes the one picked next to the message box; older chats
@@ -401,11 +412,15 @@
       paintStatus();
       const tip = c.online ? "Model is running" : "Model server is not responding";
       const name = c.model || "Shiel";
+      configModelName = name;
       els.dot.title = tip;
       els.model.textContent = name;
       if (els.drawerDot) els.drawerDot.title = tip;
       if (els.drawerModel) els.drawerModel.textContent = name;
       loraAvailable = !!c.lora_available;
+      modelsList = Array.isArray(c.models) ? c.models.filter((m) => m && m.id) : [];
+      multiModel = !!c.multi_model || modelsList.length >= 2;
+      defaultModelId = c.model_id || modelsList[0]?.id || "";
       paintControls();
       els.userLine.textContent = c.user || (c.host === "server" ? "This server" : "This Mac");
       els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
@@ -634,7 +649,12 @@
     bar.profile.hidden = profilesList().length < 2;
     bar.profile.textContent = prof.name;
     bar.profile.classList.toggle("chat-title-unf", prof.id === "unfiltered");
-    bar.busy.hidden = !chatBusy(current);
+    const busy = chatBusy(current);
+    bar.busy.hidden = !busy;
+    if (bar.busyText) {
+      const nextText = (busy && lastMsg(current)?.swapStatus) || "Working";
+      if (bar.busyText.textContent !== nextText) bar.busyText.textContent = nextText;
+    }
     paintTitleEdge();
   }
   function paintTitleEdge() { bar.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
@@ -1062,6 +1082,7 @@
     // status
     p.status.replaceChildren();
     if (m.reconnecting) p.status.append(el("p", "note", m.reconnecting));
+    else if (m.swapStatus && m.streaming && !m.content && !m.reasoning && !(m.steps?.length)) p.status.append(el("p", "note", m.swapStatus));
     if (m.error) {
       // what happened, and (on the latest reply) a way to try again
       const e = el("div", "error");
@@ -1384,6 +1405,8 @@
     if (p.reasoning_effort === "off") Object.assign(p, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
     // the server sets the strength from the chat's profile; this says the adapter is loaded
     if (loraAvailable) p.lora = [{ id: 0, scale: chatProfile(chat).lora > 0 ? 1.0 : 0.0 }];
+    const chosenModel = chosenModelId(chat);
+    if (chosenModel && (multiModel || chat?.model)) p.model = chosenModel;
     return p;
   }
 
@@ -1401,6 +1424,8 @@
       const title = (text || ready[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
       current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
                   profile: profileById(S().defaults?.profile).id };
+      const chosenModel = chosenModelId(null);
+      if (chosenModel && multiModel) current.model = chosenModel;
       docs.set(current.id, current);
       upsertMeta(current);
       history.replaceState(null, "", "#c=" + current.id);
@@ -1594,12 +1619,30 @@
   }
 
   function apply(chat, m, ev) {
-    if (ev.r) { m.reasoning = (m.reasoning || "") + ev.r; if (!m.content) m.thinkingLive = true; }
-    if (ev.c) { m.thinkingLive = false; m.content = (m.content || "") + ev.c; }
+    if (!ev.done && typeof ev.status === "string" && ev.status) {
+      if (!m.content && !m.reasoning && !(m.steps?.length)) {
+        m.swapStatus = ev.status;
+        if (current === chat) paintTitle();
+      }
+    }
+    if (ev.r) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      m.reasoning = (m.reasoning || "") + ev.r;
+      if (!m.content) m.thinkingLive = true;
+    }
+    if (ev.c) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      m.thinkingLive = false;
+      m.content = (m.content || "") + ev.c;
+    }
     if (ev.think_ms) { m.thinkMs = ev.think_ms; m.thinkingLive = false; }
     if (ev.tps) m.tps = ev.tps;
     if (ev.truncated) m.truncated = true;
-    if (ev.tool) { (m.steps ||= []).push({ ...ev.tool, running: true }); m.thinkingLive = false; }
+    if (ev.tool) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      (m.steps ||= []).push({ ...ev.tool, running: true });
+      m.thinkingLive = false;
+    }
     if (ev.tool_progress) {
       const st = (m.steps || []).find((x) => x.id === ev.tool_progress.id);
       if (st) Object.assign(st, ev.tool_progress);
@@ -1612,6 +1655,7 @@
       if (st && ["remove_lora", "add_lora"].includes(st.name) && ev.tool_done.ok) window.refreshImageLoras?.();
     }
     if (ev.done) {
+      delete m.swapStatus;
       m.streaming = false; m.thinkingLive = false;
       if (ev.status === "cancelled") m.stopped = true;
       if (ev.status === "error") m.error = ev.error || "The model stopped with an error.";
@@ -1685,7 +1729,7 @@
     followers.delete(m);
     if (raf) cancelAnimationFrame(raf);
     if (!m.reconnecting?.startsWith("You've been signed out")) m.reconnecting = null;
-    delete m.thinkingOpen; delete m.seen;
+    delete m.thinkingOpen; delete m.seen; delete m.swapStatus;
     chat.updated = Date.now();
     upsertMeta(chat); renderList();
     paintMsg(chat, m, true);
@@ -1892,6 +1936,17 @@
     value: "normal",
     onSelect: (v) => setDefault({ profile: v }),
   });
+  const modelMenu = createPillMenu(els.modelPill, {
+    heading: "Model",
+    options: [],
+    value: "",
+    search: 6,
+    onSelect: (v) => {
+      if (current) current.model = v;
+      setDefault({ model: v });
+      paintControls();
+    },
+  });
 
   function paintControls() {
     emitChatState();
@@ -1915,6 +1970,35 @@
     const prof = chatProfile(current);
     profileMenu.setValue(prof.id);
     profileMenu.setDisabled(locked);
+    // model: hidden on single-model hosts; selectable for new or active chats
+    els.modelPill.hidden = modelsList.length < 2;
+    if (modelsList.length >= 2) {
+      const msig = modelsList.map((m) => `${m.id}:${m.name || m.id}:${m.state || ""}:${!!m.vision}:${!!m.lora}:${!!m.pinned}`).join("|");
+      if (els.modelPill.dataset.sig !== msig) {
+        modelMenu.setOptions(modelsList.map((m) => {
+          const desc = [m.state || "unloaded", m.vision ? "vision" : "", m.lora ? "lora" : "", m.pinned ? "pinned" : ""].filter(Boolean).join(" · ");
+          return { value: m.id, label: m.name || m.id, desc };
+        }));
+        els.modelPill.dataset.sig = msig;
+      }
+      const mid = chosenModelId(current);
+      const active = modelById(mid);
+      const mState = active?.state || "unloaded";
+      modelMenu.setValue(mid);
+      els.modelPill.dataset.state = mState;
+      els.modelPill.classList.toggle("loaded", mState === "loaded");
+      els.modelPill.classList.toggle("sleeping", mState === "sleeping");
+      const topName = active?.name || mid || configModelName;
+      if (topName) {
+        els.model.textContent = topName;
+        if (els.drawerModel) els.drawerModel.textContent = topName;
+      }
+    } else {
+      els.model.textContent = configModelName;
+      if (els.drawerModel) els.drawerModel.textContent = configModelName;
+      delete els.modelPill.dataset.state;
+      els.modelPill.classList.remove("loaded", "sleeping");
+    }
     rowEnds();
   }
   // On phones a composer's pill row scrolls sideways and fades at the right while it continues;

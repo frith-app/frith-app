@@ -119,6 +119,14 @@
       "moe": true,
       "vision": true,
       "lora": true,
+      "lora_adapter": {
+        "repo": "OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA",
+        "file": "adapter_model.safetensors",
+        "config": "adapter_config.json",
+        "sha256": "06d3def6a8db4cb0024aa90af66f18c88dd719d203d9471ec7ea7a27cf035156",
+        "gb": 0.14,
+        "gguf": {"architecture": "qwen4exp", "name": "Qwen/Qwen4-35B-A3B", "finetune": "Uncensored", "basename": "Qwen4", "size_label": "35B-A3B", "ssm_heads": {"k_heads": 16, "v_heads": 32, "head_dim": 128}}
+      },
       "kvKB": 20,
       "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 256, "used": 8, "expertFrac": 0.555, "moeLayers": 41, "leadingDense": 0}, "from": "GGUF header, Qwen4-35B-A3B-UD-Q5_K_M (10 of 41 layers use attention)"},
       "desc": "A mixture of experts, so it's quick for its size. Reads images."

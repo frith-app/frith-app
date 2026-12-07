@@ -57,6 +57,7 @@
       "../../hwprobe.py": "wizard/hwprobe.py",
       "../../hostos.py": "wizard/hostos.py",
       "../../gguf_header.py": "wizard/gguf_header.py",
+      "../../lora_gguf.py": "wizard/lora_gguf.py",
       "../../catalog.json": "wizard/catalog.json"
     },
     "windows": {

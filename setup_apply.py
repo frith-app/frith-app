@@ -32,6 +32,7 @@ import zipfile
 
 import gguf_header
 import hostos
+import lora_gguf
 import setup_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1087,20 +1088,56 @@ class InstallJob:
         self.state_ctx["mmproj_path"] = dest
 
     def _do_lora_download(self, idx, p):
-        """The catalog's "lora_adapter" file, into the model's folder; write_config loads it switched off."""
+        """The catalog's "lora_adapter" file, into the model's folder; write_config loads it switched off.
+
+        llama-server loads GGUF adapters. A GGUF file is kept as downloaded. A PEFT .safetensors adapter
+        is converted to unfiltered.gguf next to it (the download is 0-70% of the step, the conversion the
+        rest), and the safetensors file is removed."""
         repo, path = str(p.get("repo") or "").strip(), str(p.get("file") or "").strip().lstrip("/")
         if not repo or not path or ".." in path.split("/"):
             raise RuntimeError("This model has no Unfiltered adapter to download")
-        dest = os.path.join(self.paths["models_dir"], p["model_id"], os.path.basename(path))
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        self._log(f"  fetching {os.path.basename(path)} from {repo}")
-        self.downloader(
-            f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(path)}", dest,
-            expected_sha256=p.get("sha256") or None,
-            token=p.get("hf_token", ""),
-            on_progress=lambda frac: self._update_item(idx, p=round(frac, 3)),
-            catalog=self.catalog,
-        )
+        models_dir = os.path.join(self.paths["models_dir"], p["model_id"])
+        os.makedirs(models_dir, exist_ok=True)
+        convert = path.endswith(".safetensors")
+        base = f"https://huggingface.co/{repo}/resolve/main/"
+
+        def fetch(name, dest, sha, scale):
+            self._log(f"  fetching {os.path.basename(name)} from {repo}")
+            self.downloader(
+                base + urllib.parse.quote(name), dest,
+                expected_sha256=sha or None,
+                token=p.get("hf_token", ""),
+                on_progress=lambda frac: self._update_item(idx, p=round(frac * scale, 3)),
+                catalog=self.catalog,
+            )
+
+        if not convert:
+            dest = os.path.join(models_dir, os.path.basename(path))
+            fetch(path, dest, p.get("sha256"), 1.0)
+            self.state_ctx["lora_path"] = dest
+            return
+
+        cfg = str(p.get("config") or "").strip().lstrip("/")
+        meta = p.get("gguf")
+        if not cfg or ".." in cfg.split("/") or not isinstance(meta, dict) or not meta.get("architecture"):
+            raise RuntimeError("This adapter is a PEFT file but the catalog does not say how to convert it")
+        src, cfg_dest = os.path.join(models_dir, "adapter_model.safetensors"), os.path.join(models_dir, "adapter_config.json")
+        dest = os.path.join(models_dir, "unfiltered.gguf")
+        fetch(path, src, p.get("sha256"), 0.7)
+        fetch(cfg, cfg_dest, None, 0.0)
+        self._log("  converting the adapter to GGUF")
+        try:
+            n = lora_gguf.convert_peft_dir(src, cfg_dest, dest, meta)
+        except (lora_gguf.ConvertError, OSError, KeyError, ValueError) as e:
+            raise RuntimeError(f"Could not convert the Unfiltered adapter to GGUF: {e}") from e
+        finally:
+            for f in (src, cfg_dest):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        self._update_item(idx, p=1.0)
+        self._log(f"  wrote {os.path.basename(dest)} ({n} tensors)")
         self.state_ctx["lora_path"] = dest
 
     def _do_api_key(self, idx, p):

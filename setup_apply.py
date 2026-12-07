@@ -30,6 +30,10 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+try:
+    import engine_bench
+except ImportError:
+    engine_bench = None
 import gguf_header
 import hostos
 import lora_gguf
@@ -55,6 +59,9 @@ def default_paths(app_dir=None, config_dir=None, home=None):
         "app_dir": app,
         "config_dir": cfg,
         "bin_dir": os.path.join(app, "bin"),
+        "node_dir": os.path.join(app, "node"),
+        "runtimes_dir": os.path.join(app, "runtimes"),
+        "engines_dir": os.path.join(app, "engines"),
         "models_dir": os.path.join(app, "models"),
         "local_bin": os.path.join(h, ".local", "bin"),
         "logs_dir": logs,
@@ -184,36 +191,72 @@ def match_release_asset(assets, patterns):
 
 
 def resolve_llama_release(target, catalog, fetch_json=_http_json):
-    """Look up the latest ggml-org/llama.cpp GitHub release asset for `target`."""
+    """Look up the newest ggml-org/llama.cpp GitHub release asset for `target` (plus companion cudart)."""
     lc = catalog["llama_cpp"]
     repo = lc["repo"]
     t_info = lc["targets"].get(target)
     if not t_info:
         raise RuntimeError(f"Unsupported llama.cpp target: {target}")
+    try:
+        rel = engine_bench.resolve_github_release(
+            repo,
+            t_info["patterns"],
+            catalog,
+            fetch_json,
+            fallback_tag=lc.get("fallback_tag", "b13043"),
+            extra_patterns=t_info.get("cudart_patterns"),
+        )
+    except Exception as e:
+        raise RuntimeError(f"Could not find a prebuilt llama.cpp archive for {target}: {e}") from e
+    if "extra" in rel:
+        rel["cudart"] = rel.pop("extra")
+    return rel
 
-    urls = [
-        f"https://api.github.com/repos/{repo}/releases/latest",
-        f"https://api.github.com/repos/{repo}/releases/tags/{lc.get('fallback_tag', 'b7311')}",
-    ]
-    last_err = None
-    for url in urls:
+
+def parse_node_shasums(text, filename):
+    """Extract the expected SHA-256 hex digest for `filename` from Node.js SHASUMS256.txt."""
+    for line in (text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].lstrip("*") == filename and len(parts[0]) == 64:
+            return parts[0].lower()
+    return None
+
+
+def resolve_node_release(os_kind, arch, catalog, fetch_text=None):
+    """Return `{version, name, url, sha256}` for official standalone Node.js LTS."""
+    nc = (catalog or {}).get("node") or {}
+    ver = nc.get("version", "22.14.0")
+    base = (nc.get("base_url") or f"https://nodejs.org/dist/v{ver}").rstrip("/")
+    targets = nc.get("targets") or {}
+    key = f"{os_kind}-{arch}"
+    # Prefer .tar.gz on macOS or when lzma module is unavailable.
+    if os_kind == "linux":
         try:
-            rel = fetch_json(url, catalog=catalog)
-        except Exception as e:
-            last_err = e
-            continue
-        asset = match_release_asset(rel.get("assets") or [], t_info["patterns"])
-        if asset and asset.get("browser_download_url"):
-            digest = asset.get("digest") or ""
-            sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else None
-            return {
-                "tag": rel.get("tag_name") or "",
-                "name": asset["name"],
-                "url": asset["browser_download_url"],
-                "size": int(asset.get("size") or 0),
-                "sha256": sha,
-            }
-    raise RuntimeError(f"Could not find a prebuilt llama.cpp archive for {target}: {last_err or 'no matching asset'}")
+            import lzma  # noqa: F401, PLC0415
+            name = targets.get(key) or targets.get(key + "-gz")
+        except ImportError:
+            name = targets.get(key + "-gz") or targets.get(key)
+    else:
+        name = targets.get(key)
+    if not name:
+        raise RuntimeError(f"No bundled Node.js archive configured for {key}")
+    url = f"{base}/{name}"
+    sha = None
+    sums_url = f"{base}/SHASUMS256.txt"
+    if fetch_text:
+        try:
+            sha = parse_node_shasums(fetch_text(sums_url), name)
+        except Exception:
+            sha = None
+    else:
+        try:
+            if not catalog or setup_plan.check_allowed_url(sums_url, catalog):
+                req = urllib.request.Request(sums_url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    sha = parse_node_shasums(r.read().decode("utf-8", errors="replace"), name)
+        except Exception:
+            sha = None
+    return {"version": ver, "name": name, "url": url, "sha256": sha}
 
 
 def select_gguf_files(tree_entries, quant):
@@ -617,6 +660,20 @@ def llama_server_args(stack, paths):
     return args
 
 
+def engine_server_spec(stack, paths):
+    """Return `{argv, env, working_dir, ...}` for the active managed inference engine (llama, Strata, Basalt, Radiance)."""
+    eng = stack.get("engine")
+    if isinstance(eng, dict) and eng.get("family"):
+        return engine_bench.engine_launch_spec(eng, stack, paths, host="127.0.0.1", port=8080)
+    argv = llama_server_args(stack, paths)
+    env = {}
+    if sys.platform.startswith("linux"):
+        ld = engine_bench._merge_ld_library_path(paths, extra_dirs=[paths["bin_dir"]])
+        if ld:
+            env["LD_LIBRARY_PATH"] = ld
+    return {"argv": argv, "env": env, "working_dir": paths["app_dir"]}
+
+
 def render_launchd_plist(label, argv, log_path, working_dir=None, env=None):
     """Return XML bytes for a macOS launchd user agent plist."""
     payload = {
@@ -831,7 +888,7 @@ class InstallJob:
     """Executes a `setup_plan.build_plan()` action list in a background thread with SSE updates."""
 
     def __init__(self, plan, probe, catalog, paths=None, run_cmd=None, fetch_json=None, downloader=None,
-                 runtime=None):
+                 runtime=None, bench_fn=None, fetch_text=None):
         """`runtime`: when the Shiel repo/venv may not exist yet, a dict {"script": path-or-None,
         optional "prepare": callable(app_dir, script, log)} — prepends a "Prepare Shiel runtime" step
         that waits for (or runs) the bootstrap before any step that needs the venv."""
@@ -843,6 +900,8 @@ class InstallJob:
         self.run_cmd = run_cmd or subprocess.run
         self.fetch_json = fetch_json or _http_json
         self.downloader = downloader or download_file
+        self.bench_fn = bench_fn
+        self.fetch_text = fetch_text
 
         self.lock = threading.Lock()
         self.items = [
@@ -982,6 +1041,7 @@ class InstallJob:
         bin_dir = self.paths["bin_dir"]
         os.makedirs(bin_dir, exist_ok=True)
         exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+        bench_name = "llama-bench.exe" if sys.platform == "win32" else "llama-bench"
         exe_path = os.path.join(bin_dir, exe_name)
         if os.path.isfile(exe_path) and os.access(exe_path, os.X_OK):
             self.state_ctx["llama_bin"] = exe_path
@@ -994,7 +1054,7 @@ class InstallJob:
         self.downloader(
             rel["url"], archive,
             expected_sha256=rel.get("sha256"),
-            on_progress=lambda frac: self._update_item(idx, p=round(frac * 0.9, 3)),
+            on_progress=lambda frac: self._update_item(idx, p=round(frac * 0.7, 3)),
             catalog=self.catalog,
         )
         stage = os.path.join(bin_dir, "_extract")
@@ -1005,12 +1065,12 @@ class InstallJob:
         for fpath in extracted:
             base = os.path.basename(fpath)
             dst = os.path.join(bin_dir, base)
-            if base == exe_name or base.endswith((".dylib", ".so", ".dll", ".metallib")) or ".so." in base:
+            if base in (exe_name, bench_name) or base.endswith((".dylib", ".so", ".dll", ".metallib")) or ".so." in base:
                 shutil.copy2(fpath, dst)
+                if base in (exe_name, bench_name) and sys.platform != "win32":
+                    os.chmod(dst, 0o755)
                 if base == exe_name:
                     found_exe = dst
-                    if sys.platform != "win32":
-                        os.chmod(dst, 0o755)
         shutil.rmtree(stage, ignore_errors=True)
         try:
             os.remove(archive)
@@ -1018,7 +1078,275 @@ class InstallJob:
             pass
         if not found_exe or not os.path.isfile(found_exe):
             raise RuntimeError("llama-server binary not found inside downloaded archive")
+
+        # Bundle companion CUDA runtime libraries when present (no host CUDA Toolkit required).
+        cudart = rel.get("cudart")
+        if cudart:
+            self._log(f"  bundling CUDA runtime: {cudart['name']}")
+            rt_archive = os.path.join(bin_dir, cudart["name"])
+            self.downloader(
+                cudart["url"], rt_archive,
+                expected_sha256=cudart.get("sha256"),
+                on_progress=lambda frac: self._update_item(idx, p=round(0.7 + frac * 0.25, 3)),
+                catalog=self.catalog,
+            )
+            rt_stage = os.path.join(bin_dir, "_cudart")
+            if os.path.isdir(rt_stage):
+                shutil.rmtree(rt_stage)
+            rt_files = extract_archive(rt_archive, rt_stage)
+            cuda_lib = os.path.join(self.paths["runtimes_dir"], "cuda", "lib")
+            engine_bench._copy_shared_libs(rt_files, cuda_lib)
+            engine_bench._copy_shared_libs(rt_files, bin_dir)
+            shutil.rmtree(rt_stage, ignore_errors=True)
+            try:
+                os.remove(rt_archive)
+            except OSError:
+                pass
+
         self.state_ctx["llama_bin"] = found_exe
+
+    def _do_node_install(self, idx, p):
+        """Bundle official standalone Node.js 22 LTS into `<app_dir>/node` (no sudo)."""
+        node_dir = self.paths["node_dir"]
+        node_exe = os.path.join(node_dir, "bin", "node")
+        if os.path.isfile(node_exe) and os.access(node_exe, os.X_OK):
+            self.state_ctx["node_bin"] = node_exe
+            self._log(f"  bundled Node.js already installed at {node_exe}")
+            return
+        os_kind = p.get("os_kind", self.probe.get("osKind", "linux"))
+        arch = p.get("arch", self.probe.get("arch", "x64"))
+        rel = resolve_node_release(os_kind, arch, self.catalog, fetch_text=self.fetch_text)
+        self._log(f"  Node.js v{rel['version']} ({rel['name']})")
+        os.makedirs(self.paths["app_dir"], exist_ok=True)
+        archive = os.path.join(self.paths["app_dir"], rel["name"])
+        self.downloader(
+            rel["url"], archive,
+            expected_sha256=rel.get("sha256"),
+            on_progress=lambda frac: self._update_item(idx, p=round(frac * 0.85, 3)),
+            catalog=self.catalog,
+        )
+        stage = os.path.join(self.paths["app_dir"], "_node_extract")
+        if os.path.isdir(stage):
+            shutil.rmtree(stage)
+        extract_archive(archive, stage)
+        try:
+            os.remove(archive)
+        except OSError:
+            pass
+        top_dirs = [os.path.join(stage, d) for d in os.listdir(stage) if os.path.isdir(os.path.join(stage, d))]
+        src = top_dirs[0] if len(top_dirs) == 1 else stage
+        if os.path.isdir(node_dir):
+            shutil.rmtree(node_dir)
+        shutil.move(src, node_dir)
+        shutil.rmtree(stage, ignore_errors=True)
+        if not os.path.isfile(node_exe):
+            raise RuntimeError(f"Bundled Node.js archive did not contain bin/node ({rel['name']})")
+        if sys.platform != "win32":
+            for b in ("node", "npm", "npx"):
+                bp = os.path.join(node_dir, "bin", b)
+                if os.path.isfile(bp):
+                    os.chmod(bp, 0o755)
+        self.state_ctx["node_bin"] = node_exe
+        self._log(f"  Node.js v{rel['version']} ready at {node_exe}")
+
+    def _do_rocm_runtime_install(self, idx, p):
+        """Bundle user-space ROCm libraries via pip/uv (`rocm[libraries]`) into `<app_dir>/runtimes/rocm`."""
+        rt_dir = os.path.join(self.paths["runtimes_dir"], "rocm")
+        os.makedirs(os.path.dirname(rt_dir), exist_ok=True)
+        uv = shutil.which("uv") or os.path.join(self.paths["local_bin"], "uv")
+        has_uv = os.path.isfile(uv) or bool(shutil.which("uv"))
+        vpy = os.path.join(rt_dir, "bin", "python")
+        if not os.path.isfile(vpy):
+            if has_uv:
+                self.run_cmd([uv, "venv", "--python", "3.12", rt_dir], check=True, capture_output=True)
+            else:
+                self.run_cmd([sys.executable, "-m", "venv", rt_dir], check=True, capture_output=True)
+        self._update_item(idx, p=0.25)
+        rocm_idx = (self.catalog.get("comfyui", {}).get("torch_index") or {}).get(
+            "rocm_sdk_index", "https://repo.amd.com/rocm/whl-multi-arch/"
+        )
+        gfx = str(p.get("gfx_target") or "").strip().lower()
+        pkg = f"rocm[libraries,device-{gfx}]" if re.fullmatch(r"gfx[0-9a-f]{3,4}", gfx) else "rocm[libraries]"
+        pip_cmd = [uv, "pip", "install", "--python", vpy] if has_uv else [vpy, "-m", "pip", "install"]
+        self._log(f"  installing {pkg} from {rocm_idx}")
+        r = self.run_cmd(pip_cmd + ["--index-url", rocm_idx, pkg], capture_output=True, text=True, check=False)
+        if getattr(r, "returncode", 1) != 0 and pkg != "rocm[libraries]":
+            self._log(f"  retrying with multi-arch rocm[libraries] (no wheel for {gfx})")
+            r = self.run_cmd(pip_cmd + ["--index-url", rocm_idx, "rocm[libraries]"], capture_output=True, text=True, check=False)
+        if getattr(r, "returncode", 1) != 0:
+            err = (getattr(r, "stderr", "") or getattr(r, "stdout", "") or "rocm[libraries] install failed").strip()[-300:]
+            self._log(f"  warning: bundled ROCm libraries did not install ({err}); Vulkan backend remains available")
+            return
+        self.state_ctx["rocm_runtime_dir"] = rt_dir
+
+    def _do_engine_install(self, idx, p):
+        """Install one inference engine candidate into `<app_dir>/engines/<id>/`."""
+        eid = p["engine_id"]
+        has_bench = any(it["kind"] == "engine_benchmark" for it in self.items)
+        try:
+            meta = engine_bench.install_engine(
+                eid,
+                self.probe,
+                self.catalog,
+                self.paths,
+                fetch_json=self.fetch_json,
+                downloader=self.downloader,
+                extract_archive=extract_archive,
+                run_cmd=self.run_cmd,
+                log=self._log,
+                on_progress=lambda frac: self._update_item(idx, p=frac),
+                engine_params=p.get("engine") or {},
+            )
+        except Exception as e:
+            # In multi-engine auto-benchmarking, a secondary engine failing to install (e.g. Docker
+            # daemon unavailable for Radiance, or transient download error) shouldn't block setup
+            # as long as other engines remain.
+            other_engines = [it for it in self.items if it["kind"] == "engine_install" and it["id"] != f"engine-{eid}"]
+            if has_bench and other_engines:
+                self._log(f"  skipping {eid} (install failed: {e})")
+                self.state_ctx.setdefault("engine_install_errors", {})[eid] = str(e)
+                return
+            raise
+
+        installed = self.state_ctx.setdefault("installed_engines", [])
+        installed[:] = [e for e in installed if e["id"] != eid]
+        installed.append(meta)
+        if not has_bench:
+            self.state_ctx["active_engine"] = meta
+            if meta.get("family") == "llama":
+                self.state_ctx["llama_bin"] = meta["bin"]
+
+    def _do_engine_model_prep(self, idx, p):
+        """Download an engine's optimal native model pack, or convert the downloaded GGUF into its format."""
+        fam = p["family"]
+        mplan = p.get("model_plan") or {}
+        installed = self.state_ctx.get("installed_engines") or []
+        matching = [e for e in installed if e.get("family") == fam]
+        has_bench = any(it["kind"] == "engine_benchmark" for it in self.items)
+        if not matching:
+            if has_bench:
+                self._log(f"  skipping {fam} model prep (engine not installed)")
+                return
+            eng_meta = {"family": fam, "dir": os.path.join(self.paths["engines_dir"], fam)}
+        else:
+            eng_meta = matching[0]
+        try:
+            prep = engine_bench.prepare_engine_model(
+                eng_meta,
+                mplan,
+                p["model_id"],
+                self.paths,
+                gguf_path=self.state_ctx.get("model_path", ""),
+                mmproj_path=self.state_ctx.get("mmproj_path", ""),
+                hf_token=p.get("hf_token", ""),
+                catalog=self.catalog,
+                fetch_json=self.fetch_json,
+                downloader=self.downloader,
+                run_cmd=self.run_cmd,
+                log=self._log,
+                on_progress=lambda frac: self._update_item(idx, p=frac),
+            )
+        except Exception as e:
+            other_engines = [e for e in installed if e.get("family") != fam]
+            if has_bench and other_engines:
+                self._log(f"  skipping {fam} (model prep failed: {e})")
+                # Remove engines of this family from benchmark candidates so they don't fail later.
+                installed[:] = [e for e in installed if e.get("family") != fam]
+                return
+            raise
+        for eng in matching:
+            eng["model_path"] = prep["model_path"]
+            eng["model_dir"] = prep["dir"]
+            eng["model_format"] = prep["format"]
+            eng["model_strategy"] = prep["strategy"]
+            if prep.get("ple_path"):
+                eng["ple_path"] = prep["ple_path"]
+            if prep.get("vision_path"):
+                eng["vision_path"] = prep["vision_path"]
+            if prep.get("mtp_path"):
+                eng["mtp_path"] = prep["mtp_path"]
+        self.state_ctx.setdefault("engine_models", {})[fam] = prep
+        if not has_bench:
+            self.state_ctx["model_path"] = prep["model_path"]
+
+    def _do_engine_benchmark(self, idx, p):
+        """Benchmark all installed candidate engines on the selected model, keep the fastest, delete the rest."""
+        candidates = list(self.state_ctx.get("installed_engines") or [])
+        if not candidates:
+            errs = self.state_ctx.get("engine_install_errors") or {}
+            raise RuntimeError(f"No inference engines installed successfully to benchmark ({errs})")
+
+        profile = p.get("profile") or "balanced"
+        stack_preview = {
+            "model_id": p.get("model_id") or self.plan.get("model_id") or "default",
+            "model_path": self.state_ctx.get("model_path", ""),
+            "mmproj_path": self.state_ctx.get("mmproj_path", ""),
+            "lora_path": self.state_ctx.get("lora_path", ""),
+            "lora_info": self.state_ctx.get("lora_info") or {},
+            "llama_run": p.get("llama_run") or {},
+        }
+        if len(candidates) == 1:
+            winner = candidates[0]
+            self._log(f"  only one candidate installed ({winner['name']}); keeping it without benchmark")
+            report = {
+                "profile": profile,
+                "winner": winner["id"],
+                "winner_name": winner["name"],
+                "winner_backend": winner.get("backend", ""),
+                "results": [{"id": winner["id"], "name": winner["name"], "backend": winner.get("backend", ""), "ok": True, "score": 1.0}],
+            }
+        else:
+            report = engine_bench.benchmark_engines(
+                candidates,
+                stack_preview,
+                self.paths,
+                profile=profile,
+                log=self._log,
+                on_progress=lambda frac: self._update_item(idx, p=round(frac * 0.9, 3)),
+                bench_one=self.bench_fn,
+                run_cmd=self.run_cmd,
+            )
+            winner = next(c for c in candidates if c["id"] == report["winner"])
+
+        unused_ggufs = list(self.state_ctx.get("downloaded_gguf_paths") or [])
+        prune = engine_bench.prune_losing_engines(
+            winner["id"],
+            candidates,
+            self.paths,
+            keep_rocm_runtime=bool(p.get("keep_rocm_runtime")),
+            unused_gguf_paths=unused_ggufs,
+            run_cmd=self.run_cmd,
+            log=self._log,
+        )
+        report["pruned"] = prune["removed"]
+        report["freed_bytes"] = prune["freed_bytes"]
+        self.state_ctx["active_engine"] = winner
+        self.state_ctx["benchmark"] = report
+        if winner.get("model_path"):
+            self.state_ctx["model_path"] = winner["model_path"]
+        if winner.get("family") == "llama":
+            self.state_ctx["llama_bin"] = winner["bin"]
+        # Keep the winning engine's prepared LoRA format and remove losing formats.
+        lora_by_fam = self.state_ctx.get("lora_by_family") or {}
+        win_fam = winner.get("family", "llama")
+        if lora_by_fam:
+            win_lora = lora_by_fam.get(win_fam)
+            if win_lora:
+                self.state_ctx["lora_path"] = win_lora["path"]
+                self.state_ctx["lora_info"] = win_lora
+            for fam, info in list(lora_by_fam.items()):
+                if fam == win_fam:
+                    continue
+                lp = info.get("path")
+                if lp and win_lora and os.path.realpath(lp) == os.path.realpath(win_lora.get("path") or ""):
+                    continue
+                if lp and os.path.isdir(lp):
+                    shutil.rmtree(lp, ignore_errors=True)
+                elif lp and os.path.isfile(lp):
+                    try:
+                        os.remove(lp)
+                    except OSError:
+                        pass
 
     def _use_local_file(self, p, what):
         """If the plan points at a GGUF already on disk, use it in place (no copy, no symlink)."""
@@ -1063,6 +1391,7 @@ class InstallJob:
             done_bytes += fsize
             downloaded.append(dest)
         self.state_ctx["model_path"] = downloaded[0]
+        self.state_ctx.setdefault("downloaded_gguf_paths", []).extend(downloaded)
 
     def _do_mmproj_download(self, idx, p):
         lp = self._use_local_file(p, "image reader")
@@ -1086,19 +1415,25 @@ class InstallJob:
             catalog=self.catalog,
         )
         self.state_ctx["mmproj_path"] = dest
+        self.state_ctx.setdefault("downloaded_gguf_paths", []).append(dest)
 
     def _do_lora_download(self, idx, p):
-        """The catalog's "lora_adapter" file, into the model's folder; write_config loads it switched off.
+        """Download the catalog's Unfiltered LoRA and prepare it for every target engine family.
 
-        llama-server loads GGUF adapters. A GGUF file is kept as downloaded. A PEFT .safetensors adapter
-        is converted to unfiltered.gguf next to it (the download is 0-70% of the step, the conversion the
-        rest), and the safetensors file is removed."""
+        - `llama`: GGUF adapter (`unfiltered.gguf`, converted from PEFT safetensors via `lora_gguf.py`)
+        - `radiance`: PEFT directory (`lora-radiance/`, converted from GGUF if source was GGUF-only)
+        - `strata` / `basalt`: PEFT directory + engine capability manifest
+        Temporary raw download files are cleaned up after preparation."""
         repo, path = str(p.get("repo") or "").strip(), str(p.get("file") or "").strip().lstrip("/")
         if not repo or not path or ".." in path.split("/"):
             raise RuntimeError("This model has no Unfiltered adapter to download")
         models_dir = os.path.join(self.paths["models_dir"], p["model_id"])
         os.makedirs(models_dir, exist_ok=True)
-        convert = path.endswith(".safetensors")
+        is_peft = path.endswith(".safetensors")
+        families = list(p.get("engine_families") or [])
+        if not families:
+            active = self.state_ctx.get("active_engine")
+            families = [active["family"]] if (active and active.get("family")) else ["llama"]
         base = f"https://huggingface.co/{repo}/resolve/main/"
 
         def fetch(name, dest, sha, scale):
@@ -1111,34 +1446,77 @@ class InstallJob:
                 catalog=self.catalog,
             )
 
-        if not convert:
+        meta = p.get("gguf") if isinstance(p.get("gguf"), dict) else None
+        model_gguf = self.state_ctx.get("model_path") if str(self.state_ctx.get("model_path") or "").endswith(".gguf") else None
+
+        if not is_peft:
             dest = os.path.join(models_dir, os.path.basename(path))
-            fetch(path, dest, p.get("sha256"), 1.0)
-            self.state_ctx["lora_path"] = dest
+            fetch(path, dest, p.get("sha256"), 0.8 if len(families) > 1 or families != ["llama"] else 1.0)
+            lora_by_fam = {}
+            for fam in families:
+                if fam == "llama":
+                    lora_by_fam["llama"] = {
+                        "engine_family": "llama", "format": "gguf", "path": dest,
+                        "adapter_name": "unfiltered", "protocol": "llama", "runtime_toggle": True,
+                    }
+                else:
+                    self._log(f"  converting GGUF adapter for {fam}")
+                    lora_by_fam[fam] = lora_gguf.prepare_adapter_for_engine(
+                        dest, models_dir, fam, meta=meta, model_gguf=model_gguf,
+                    )
+            if "llama" not in families and os.path.isfile(dest):
+                try:
+                    os.remove(dest)
+                except OSError:
+                    pass
+            primary_fam = families[0]
+            self.state_ctx["lora_by_family"] = lora_by_fam
+            self.state_ctx["lora_path"] = lora_by_fam[primary_fam]["path"]
+            self.state_ctx["lora_info"] = lora_by_fam[primary_fam]
+            self._update_item(idx, p=1.0)
             return
 
         cfg = str(p.get("config") or "").strip().lstrip("/")
-        meta = p.get("gguf")
-        if not cfg or ".." in cfg.split("/") or not isinstance(meta, dict) or not meta.get("architecture"):
+        if "llama" in families and (not cfg or ".." in cfg.split("/") or (not (meta and meta.get("architecture")) and not model_gguf)):
             raise RuntimeError("This adapter is a PEFT file but the catalog does not say how to convert it")
-        src, cfg_dest = os.path.join(models_dir, "adapter_model.safetensors"), os.path.join(models_dir, "adapter_config.json")
-        dest = os.path.join(models_dir, "unfiltered.gguf")
+        if cfg and ".." in cfg.split("/"):
+            raise RuntimeError("This adapter config path is invalid")
+
+        src = os.path.join(models_dir, "adapter_model.safetensors")
+        cfg_dest = os.path.join(models_dir, "adapter_config.json")
         fetch(path, src, p.get("sha256"), 0.7)
-        fetch(cfg, cfg_dest, None, 0.0)
-        self._log("  converting the adapter to GGUF")
+        if cfg:
+            fetch(cfg, cfg_dest, None, 0.0)
+
+        lora_by_fam = {}
         try:
-            n = lora_gguf.convert_peft_dir(src, cfg_dest, dest, meta)
+            for fam in families:
+                self._log(f"  preparing Unfiltered adapter for {fam}")
+                info = lora_gguf.prepare_adapter_for_engine(
+                    src, models_dir, fam,
+                    config_path=cfg_dest if cfg else None,
+                    meta=meta,
+                    model_gguf=model_gguf,
+                )
+                lora_by_fam[fam] = info
+                if info.get("note"):
+                    self._log(f"  note ({fam}): {info['note']}")
+                elif info.get("tensors"):
+                    self._log(f"  wrote {os.path.basename(info['path'])} ({info['tensors']} tensors)")
         except (lora_gguf.ConvertError, OSError, KeyError, ValueError) as e:
-            raise RuntimeError(f"Could not convert the Unfiltered adapter to GGUF: {e}") from e
+            raise RuntimeError(f"Could not convert the Unfiltered adapter: {e}") from e
         finally:
             for f in (src, cfg_dest):
                 try:
                     os.remove(f)
                 except OSError:
                     pass
+
+        primary_fam = families[0]
+        self.state_ctx["lora_by_family"] = lora_by_fam
+        self.state_ctx["lora_path"] = lora_by_fam[primary_fam]["path"]
+        self.state_ctx["lora_info"] = lora_by_fam[primary_fam]
         self._update_item(idx, p=1.0)
-        self._log(f"  wrote {os.path.basename(dest)} ({n} tensors)")
-        self.state_ctx["lora_path"] = dest
 
     def _do_api_key(self, idx, p):
         key_path = os.path.join(self.paths["config_dir"], "api-key")
@@ -1202,14 +1580,47 @@ class InstallJob:
             else:
                 self.run_cmd([sys.executable, "-m", "venv", os.path.join(cdir, "venv")], check=True, capture_output=True)
         self._update_item(idx, p=0.55)
-        torch_idx = (self.catalog.get("comfyui", {}).get("torch_index") or {}).get(p.get("accel", "cpu"), "")
+        accel = p.get("accel", "cpu")
+        t_idx_map = self.catalog.get("comfyui", {}).get("torch_index") or {}
+        torch_idx = t_idx_map.get(accel, "")
         pip_cmd = [uv, "pip", "install", "--python", vpy] if (os.path.isfile(uv) or shutil.which("uv")) else [vpy, "-m", "pip", "install"]
+        # Mirror ComfyUI/TheRock Linux bundling: on AMD without /opt/rocm, bundle user-space ROCm libs
+        # inside ComfyUI's venv before installing ROCm PyTorch.
+        if accel == "rocm" and not p.get("rocm_found"):
+            rocm_sdk_idx = t_idx_map.get("rocm_sdk_index", "https://repo.amd.com/rocm/whl-multi-arch/")
+            gfx = str(p.get("gfx_target") or "").strip().lower()
+            rocm_pkg = f"rocm[libraries,device-{gfx}]" if re.fullmatch(r"gfx[0-9a-f]{3,4}", gfx) else "rocm[libraries]"
+            self._log(f"  bundling {rocm_pkg} in ComfyUI venv (no /opt/rocm needed)")
+            rr = self.run_cmd(pip_cmd + ["--index-url", rocm_sdk_idx, rocm_pkg], capture_output=True, text=True, check=False)
+            if getattr(rr, "returncode", 0) != 0 and rocm_pkg != "rocm[libraries]":
+                self.run_cmd(pip_cmd + ["--index-url", rocm_sdk_idx, "rocm[libraries]"], capture_output=True, text=True, check=False)
         tcmd = pip_cmd + ["torch", "torchvision", "torchaudio"] + (["--index-url", torch_idx] if torch_idx else [])
         r = self.run_cmd(tcmd, capture_output=True, text=True, check=False)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[-300:] or "PyTorch install failed")
         self._update_item(idx, p=0.8)
-        r = self.run_cmd(pip_cmd + ["-r", os.path.join(cdir, "requirements.txt")], capture_output=True, text=True, check=False)
+        reqs_path = os.path.join(cdir, "requirements.txt")
+        install_reqs = reqs_path
+        tmp_reqs = None
+        # Filter out bare torch/torchvision/torchaudio lines so pip doesn't overwrite ROCm/CUDA PyTorch.
+        if accel in ("cuda", "rocm") and os.path.isfile(reqs_path):
+            try:
+                with open(reqs_path, encoding="utf-8") as rf:
+                    filtered = [ln for ln in rf if not re.match(r"^\s*(torch|torchvision|torchaudio)\b", ln, re.I)]
+                tmp_reqs = os.path.join(cdir, ".shiel-comfy-reqs.txt")
+                with open(tmp_reqs, "w", encoding="utf-8") as wf:
+                    wf.writelines(filtered)
+                install_reqs = tmp_reqs
+            except OSError:
+                tmp_reqs = None
+        try:
+            r = self.run_cmd(pip_cmd + ["-r", install_reqs], capture_output=True, text=True, check=False)
+        finally:
+            if tmp_reqs and os.path.isfile(tmp_reqs):
+                try:
+                    os.remove(tmp_reqs)
+                except OSError:
+                    pass
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[-300:] or "ComfyUI requirements install failed")
         self._write_comfy_extra_paths(cdir, shared)
@@ -1336,14 +1747,24 @@ class InstallJob:
                     ", then retry.")
         return f"Download of {rel} for {name} failed: HTTP {code}"
 
+    def _find_npm(self):
+        search_dirs = [os.path.join(self.paths["node_dir"], "bin"), *hostos.node_dirs(app_dir=self.paths["app_dir"])]
+        for d in search_dirs:
+            cand = os.path.join(d, "npm")
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+        return shutil.which("npm")
+
     def _do_code_install(self, idx, p):
-        npm = shutil.which("npm")
+        npm = self._find_npm()
         if not npm:
             raise RuntimeError("npm not found on PATH; install Node.js 20+ first")
         prefix = self.paths["qwen_prefix"]
         os.makedirs(prefix, exist_ok=True)
         pkg = self.catalog["qwen_code"]["package"]
-        r = self.run_cmd([npm, "install", "--prefix", prefix, pkg], capture_output=True, text=True, check=False)
+        npm_dir = os.path.dirname(os.path.abspath(npm))
+        run_env = {**os.environ, "PATH": npm_dir + os.pathsep + os.environ.get("PATH", "")}
+        r = self.run_cmd([npm, "install", "--prefix", prefix, pkg], capture_output=True, text=True, check=False, env=run_env)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "npm install failed").strip()[-300:])
         qhome = self.paths["qwen_home"]
@@ -1480,12 +1901,30 @@ class InstallJob:
         if c.get("api"):
             proxy_path = os.path.join(cfg_dir, "api-proxy.json")
             if not os.path.exists(proxy_path):
+                lora_info = self.state_ctx.get("lora_info") or {}
+                proxy_models = {p["model_id"]: {"lora": []}}
+                if lora_info.get("protocol") == "radiance":
+                    aname = lora_info.get("adapter_name", "unfiltered")
+                    proxy_models = {
+                        p["model_id"]: {},
+                        f"{p['model_id']}-unfiltered": {"model": f"{p['model_id']}:{aname}"},
+                    }
+                elif self.state_ctx.get("lora_path"):
+                    proxy_models = {
+                        p["model_id"]: {"lora": [{"id": 0, "scale": 0.0}]},
+                        f"{p['model_id']}-unfiltered": {"model": p["model_id"], "lora": [{"id": 0, "scale": 1.0}]},
+                    }
                 _write_json(proxy_path, {
                     "listen": "127.0.0.1",
                     "port": 8081,
                     "upstream": p["upstream"],
-                    "models": {p["model_id"]: {"lora": []}},
+                    "models": proxy_models,
                 })
+
+        active_engine = self.state_ctx.get("active_engine")
+        llama_bin = self.state_ctx.get("llama_bin", "")
+        if not llama_bin and active_engine and active_engine.get("family") == "llama":
+            llama_bin = active_engine.get("bin", "")
 
         stack = {
             "version": 1,
@@ -1503,12 +1942,18 @@ class InstallJob:
             "autostart": bool(c.get("autostart", True)),
             "code": bool(c.get("code")),
             "api": bool(c.get("api")),
-            "llama_bin": self.state_ctx.get("llama_bin", ""),
+            "llama_bin": llama_bin,
             "model_path": self.state_ctx.get("model_path", ""),
             "mmproj_path": self.state_ctx.get("mmproj_path", ""),
             "lora_path": self.state_ctx.get("lora_path", ""),
             "llama_run": p.get("llama_run"),
         }
+        if self.state_ctx.get("lora_info"):
+            stack["lora_info"] = self.state_ctx["lora_info"]
+        if active_engine:
+            stack["engine"] = active_engine
+        if self.state_ctx.get("benchmark"):
+            stack["benchmark"] = self.state_ctx["benchmark"]
         _write_json(os.path.join(cfg_dir, "stack.json"), stack)
         self.state_ctx["stack"] = stack
 
@@ -1543,25 +1988,31 @@ class InstallJob:
 
         services = []
         if stack.get("backend") == "managed" and stack.get("model_path"):
-            services.append(("server", "local.shiel.server", "shiel-server", "llama-server (Shiel's model)",
-                             llama_server_args(stack, self.paths), os.path.join(self.paths["logs_dir"], "llama-server.log")))
+            srv_spec = engine_server_spec(stack, self.paths)
+            eng_name = (stack.get("engine") or {}).get("name") or "llama-server"
+            services.append(("server", "local.shiel.server", "shiel-server", f"{eng_name} (Shiel's model)",
+                             srv_spec["argv"], os.path.join(self.paths["logs_dir"], "llama-server.log"),
+                             srv_spec.get("env") or {}, srv_spec.get("working_dir") or app_dir))
         services.append(("app", "local.shiel.app", "shiel-app", "Shiel web workspace",
-                         [py, "-I", os.path.join(app_dir, "server.py")], os.path.join(self.paths["logs_dir"], "webui.log")))
+                         [py, "-I", os.path.join(app_dir, "server.py")], os.path.join(self.paths["logs_dir"], "webui.log"),
+                         {}, app_dir))
         if stack.get("api"):
             services.append(("apiproxy", "local.shiel.apiproxy", "shiel-apiproxy", "Shiel model API proxy",
-                             [py, "-I", os.path.join(app_dir, "api_proxy.py")], os.path.join(self.paths["logs_dir"], "apiproxy.log")))
+                             [py, "-I", os.path.join(app_dir, "api_proxy.py")], os.path.join(self.paths["logs_dir"], "apiproxy.log"),
+                             {}, app_dir))
         if stack.get("code") and os_kind != "windows":
             services.append(("code", "local.shiel.code", "shiel-code", "Qwen Code daemon for Shiel",
-                             [os.path.join(app_dir, "deploy", "shiel-code.sh")], os.path.join(self.paths["logs_dir"], "code.log")))
+                             [os.path.join(app_dir, "deploy", "shiel-code.sh")], os.path.join(self.paths["logs_dir"], "code.log"),
+                             {}, app_dir))
 
-        env = {"SHIEL_CONFIG_DIR": self.paths["config_dir"]}
+        base_env = {"SHIEL_CONFIG_DIR": self.paths["config_dir"]}
         if autostart and os_kind == "mac" and shutil.which("launchctl"):
             os.makedirs(self.paths["launch_agents"], exist_ok=True)
             uid = os.getuid()
-            for _, label, _, _, argv, logf in services:
+            for _, label, _, _, argv, logf, extra_env, wdir in services:
                 plist_path = os.path.join(self.paths["launch_agents"], f"{label}.plist")
                 with open(plist_path, "wb") as f:
-                    f.write(render_launchd_plist(label, argv, logf, working_dir=app_dir, env=env))
+                    f.write(render_launchd_plist(label, argv, logf, working_dir=wdir, env={**base_env, **extra_env}))
                 self.run_cmd(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True, check=False)
                 self.run_cmd(["launchctl", "bootstrap", f"gui/{uid}", plist_path], capture_output=True, check=False)
                 self.run_cmd(["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"], capture_output=True, check=False)
@@ -1570,11 +2021,11 @@ class InstallJob:
         if autostart and os_kind == "linux" and shutil.which("systemctl"):
             os.makedirs(self.paths["systemd_user"], exist_ok=True)
             unit_names = []
-            for _, _, unit, desc, argv, _ in services:
+            for _, _, unit, desc, argv, _, extra_env, wdir in services:
                 exec_s = " ".join(f'"{a}"' if " " in a else a for a in argv)
                 upath = os.path.join(self.paths["systemd_user"], f"{unit}.service")
                 with open(upath, "w", encoding="utf-8") as f:
-                    f.write(render_systemd_unit(desc, exec_s, app_dir, env=env))
+                    f.write(render_systemd_unit(desc, exec_s, wdir, env={**base_env, **extra_env}))
                 unit_names.append(f"{unit}.service")
             self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
             self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, check=False)
@@ -1589,10 +2040,10 @@ class InstallJob:
         # Windows or autostart=False: start directly via detached background processes (and write logon task on Windows)
         pid_file = os.path.join(self.paths["config_dir"], "pids.json")
         pids = {}
-        for role, _, _, _, argv, logf in services:
+        for role, _, _, _, argv, logf, extra_env, wdir in services:
             with open(logf, "ab") as lf:
-                proc_env = {**os.environ, **env}
-                kwargs = {"cwd": app_dir, "stdout": lf, "stderr": lf, "env": proc_env}
+                proc_env = {**os.environ, **base_env, **extra_env}
+                kwargs = {"cwd": wdir, "stdout": lf, "stderr": lf, "env": proc_env}
                 if sys.platform != "win32":
                     kwargs["start_new_session"] = True
                 proc = subprocess.Popen(argv, **kwargs)

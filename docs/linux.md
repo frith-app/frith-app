@@ -14,6 +14,26 @@ paths and service manager by itself (`hostos.py`), so no Python edits are needed
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
 Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included where they differ.
 
+## One-click install (bundled runtimes & auto-benchmarking)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.sh | bash
+```
+
+Like ComfyUI's Linux packaging (`uv` + pip GPU wheels + bundled runtimes), Shiel's Linux one-click
+installer bundles its user-space dependencies into `~/.local/share/shiel-app` with **no `sudo`**:
+
+- **Python 3.12 (`uv`):** isolated venv in `~/.local/share/shiel-app/venv`.
+- **Node.js 22 LTS:** standalone official tarball verified against `SHASUMS256.txt` in `~/.local/share/shiel-app/node` (avoids Ubuntu 24.04's older apt Node 18 and Snap's `bwrap` sandbox restrictions; picked up automatically by `shiel-code.sh`, `qwen-acp`, and MCP `npx` servers).
+- **CUDA runtime (`cudart`):** bundled automatically alongside `llama.cpp` (CUDA 12.8 or CUDA 13.5 matching your NVIDIA driver) into `~/.local/share/shiel-app/runtimes/cuda/lib` — only the host NVIDIA display driver is needed, not `nvidia-cuda-toolkit`.
+- **ROCm user-space libraries:** on AMD GPUs without `/opt/rocm`, Shiel bundles `rocm[libraries]` via `uv` from AMD's wheel index (`https://repo.amd.com/rocm/whl-multi-arch/`) for both ROCm LLM inference and ComfyUI. Only the Linux kernel `amdgpu` driver and `render`/`video` group membership are needed on the host.
+- **Multi-engine bundling & auto-benchmarking:** during setup, Shiel bundles the eligible inference engines for your GPU, benchmarks them sequentially on your chosen model and use-case profile (`balanced`, `chat`, or `code`), keeps the fastest engine, and deletes the rest:
+  - **NVIDIA Linux:** `llama.cpp` (CUDA 12/13), **Strata** (`Niko1221/Strata`, bundles its own CUDA runtime), and **Basalt** (`jesdga95/basalt`, on Blackwell `sm_120`/`sm_121` cards with driver 580+ and glibc 2.38+).
+  - **AMD Linux:** benchmarks **ROCm vs Vulkan** head-to-head across `llama.cpp` (Vulkan via Mesa RADV), `llama.cpp` (ROCm/HIP), and **Radiance** (`StillDeadcode/radiance`, via `stilldeadcode/radiance` Docker image or local `radiance` binary; plus Radiance's Vulkan backend when exposed by the build).
+  - You can re-run benchmarking anytime with `shiel bench --profile code` (or `--profile chat` / `--profile balanced`, and `--radiance-vulkan` on AMD).
+
+The manual sections below are still available if you prefer to build or manage components yourself.
+
 ## 1. GPU drivers
 
 - **NVIDIA (CUDA):** install the proprietary NVIDIA driver and the CUDA toolkit (`nvidia-smi` should show your

@@ -15,11 +15,14 @@
     "civitai-delivery-worker-prod.5ac0637cfd0766c97916cefa3764fbdf.r2.cloudflarestorage.com",
     "pypi.org",
     "download.pytorch.org",
+    "repo.amd.com",
+    "nodejs.org",
+    "codeberg.org",
     "registry.npmjs.org"
   ],
   "llama_cpp": {
     "repo": "ggml-org/llama.cpp",
-    "fallback_tag": "b7311",
+    "fallback_tag": "b13043",
     "targets": {
       "mac-arm64": {
         "label": "macOS arm64, Metal",
@@ -32,12 +35,53 @@
         "patterns": ["llama-.*-bin-macos-x64\\.(tar\\.gz|zip)$"]
       },
       "linux-cuda": {
-        "label": "Linux x64, CUDA 12",
+        "label": "Linux x64, CUDA 12 (bundled runtime)",
         "mb": 612,
         "patterns": [
+          "llama-.*-bin-ubuntu-cuda-12\\..*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-cuda-.*-x64\\.(tar\\.gz|zip)$",
           "llama-.*-bin-ubuntu-x64-cuda.*\\.(tar\\.gz|zip)$",
-          "llama-.*-bin-ubuntu-x64-vulkan\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$",
           "llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"
+        ],
+        "cudart_patterns": [
+          "cudart-llama-.*-bin-ubuntu-cuda-12\\..*-x64\\.(tar\\.gz|zip)$",
+          "cudart-llama-.*-bin-ubuntu-cuda-.*-x64\\.(tar\\.gz|zip)$"
+        ]
+      },
+      "linux-cuda13": {
+        "label": "Linux x64, CUDA 13 (bundled runtime)",
+        "mb": 640,
+        "patterns": [
+          "llama-.*-bin-ubuntu-cuda-13\\..*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-cuda-12\\..*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-cuda-.*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$"
+        ],
+        "cudart_patterns": [
+          "cudart-llama-.*-bin-ubuntu-cuda-13\\..*-x64\\.(tar\\.gz|zip)$",
+          "cudart-llama-.*-bin-ubuntu-cuda-12\\..*-x64\\.(tar\\.gz|zip)$"
+        ]
+      },
+      "linux-arm64-cuda13": {
+        "label": "Linux arm64, CUDA 13 (bundled runtime)",
+        "mb": 590,
+        "patterns": [
+          "llama-.*-bin-ubuntu-cuda-13\\..*-arm64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-vulkan-arm64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-arm64\\.(tar\\.gz|zip)$"
+        ],
+        "cudart_patterns": [
+          "cudart-llama-.*-bin-ubuntu-cuda-13\\..*-arm64\\.(tar\\.gz|zip)$"
+        ]
+      },
+      "linux-rocm": {
+        "label": "Linux x64, ROCm/HIP",
+        "mb": 140,
+        "patterns": [
+          "llama-.*-bin-ubuntu-rocm-.*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-hip-.*-x64\\.(tar\\.gz|zip)$",
+          "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$"
         ]
       },
       "linux-vulkan": {
@@ -78,6 +122,130 @@
       }
     }
   },
+  "node": {
+    "version": "22.14.0",
+    "base_url": "https://nodejs.org/dist/v22.14.0",
+    "mb": 26,
+    "targets": {
+      "linux-x64": "node-v22.14.0-linux-x64.tar.xz",
+      "linux-x64-gz": "node-v22.14.0-linux-x64.tar.gz",
+      "linux-arm64": "node-v22.14.0-linux-arm64.tar.xz",
+      "linux-arm64-gz": "node-v22.14.0-linux-arm64.tar.gz",
+      "mac-arm64": "node-v22.14.0-darwin-arm64.tar.gz",
+      "mac-x64": "node-v22.14.0-darwin-x64.tar.gz"
+    }
+  },
+  "inference_engines": {
+    "llama-cuda": {
+      "name": "llama.cpp (CUDA 12)",
+      "family": "llama",
+      "backend": "cuda",
+      "accel": "cuda",
+      "llama_target": "linux-cuda",
+      "mb": 612,
+      "desc": "Universal GGUF engine with bundled CUDA 12 runtime."
+    },
+    "llama-cuda13": {
+      "name": "llama.cpp (CUDA 13)",
+      "family": "llama",
+      "backend": "cuda",
+      "accel": "cuda",
+      "llama_target": "linux-cuda13",
+      "min_driver": 580,
+      "mb": 640,
+      "desc": "Universal GGUF engine with bundled CUDA 13 runtime."
+    },
+    "llama-vulkan": {
+      "name": "llama.cpp (Vulkan)",
+      "family": "llama",
+      "backend": "vulkan",
+      "accel": "rocm",
+      "llama_target": "linux-vulkan",
+      "mb": 41,
+      "desc": "GGUF engine using Mesa RADV Vulkan cooperative matrices."
+    },
+    "llama-rocm": {
+      "name": "llama.cpp (ROCm/HIP)",
+      "family": "llama",
+      "backend": "rocm",
+      "accel": "rocm",
+      "llama_target": "linux-rocm",
+      "mb": 140,
+      "desc": "GGUF engine using AMD ROCm/HIP (with bundled user-space ROCm libs when needed)."
+    },
+    "strata": {
+      "name": "Strata",
+      "family": "strata",
+      "backend": "cuda",
+      "accel": "cuda",
+      "repo": "Niko1221/Strata",
+      "feed_url": "https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json",
+      "models": ["qwen4-35b-a3b"],
+      "model_format": "strata",
+      "runtime_lora": false,
+      "mb": 700,
+      "control_patterns": {
+        "x64": ["strata-control-.*-linux-x86_64\\.tar\\.gz$"],
+        "arm64": ["strata-control-.*-linux-aarch64\\.tar\\.gz$"]
+      },
+      "engine_patterns": {
+        "cuda13-x64": ["strata-q4-lite-.*-linux-x86_64-cuda-cuda13\\.tar\\.gz$", "strata-engine-.*-linux-x86_64-cuda-cuda13\\.tar\\.gz$"],
+        "cuda12-x64": ["strata-q4-lite-.*-linux-x86_64-cuda-cuda12\\.tar\\.gz$", "strata-engine-.*-linux-x86_64-cuda-cuda12\\.tar\\.gz$"],
+        "cuda13-arm64": ["strata-q4-lite-.*-linux-aarch64-cuda-cuda13\\.tar\\.gz$", "strata-engine-.*-linux-aarch64-cuda-cuda13\\.tar\\.gz$"]
+      },
+      "desc": "High-throughput MoE engine with bundled CUDA runtime and tiered expert caching."
+    },
+    "basalt": {
+      "name": "Basalt",
+      "family": "basalt",
+      "backend": "cuda",
+      "accel": "cuda",
+      "repo": "jesdga95/basalt",
+      "min_compute_cap": 12.0,
+      "min_driver": 580,
+      "min_glibc": [2, 38],
+      "models": ["qwen4-35b-a3b"],
+      "model_format": "basalt",
+      "runtime_lora": false,
+      "mb": 115,
+      "patterns": {
+        "x64": ["basalt-.*-linux-x64\\.tar\\.gz$"],
+        "arm64": ["basalt-.*-linux-arm64\\.tar\\.gz$"]
+      },
+      "desc": "Blackwell-optimized (RTX 50-series / DGX Spark) CUDA 13 engine with speculative drafting."
+    },
+    "radiance-rocm": {
+      "name": "Radiance (ROCm)",
+      "family": "radiance",
+      "backend": "rocm",
+      "accel": "rocm",
+      "repo": "https://codeberg.org/StillDeadcode/radiance",
+      "docker_image": "stilldeadcode/radiance",
+      "gfx_prefixes": ["gfx1200", "gfx1201", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1151", "gfx1152", "gfx906", "gfx908"],
+      "models": ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"],
+      "model_format": "rad",
+      "runtime_lora": true,
+      "lora_format": "peft",
+      "mb": 950,
+      "desc": "Native AMD C++/HIP engine (RDNA4/RDNA3/Strix Halo kernels) with bundled ROCm runtime."
+    },
+    "radiance-vulkan": {
+      "name": "Radiance (Vulkan)",
+      "family": "radiance",
+      "backend": "vulkan",
+      "accel": "rocm",
+      "repo": "https://codeberg.org/StillDeadcode/radiance",
+      "docker_image": "stilldeadcode/radiance",
+      "gfx_prefixes": ["gfx1200", "gfx1201", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1151", "gfx1152"],
+      "models": ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"],
+      "model_format": "rad",
+      "runtime_lora": true,
+      "lora_format": "peft",
+      "mb": 950,
+      "optional_backend": true,
+      "desc": "Radiance Vulkan backend (benchmarked alongside ROCm when supported by the installed build)."
+    }
+  },
   "draw_things": {
     "repo": "drawthingsai/draw-things-community",
     "version": "v26.1128.0",
@@ -88,8 +256,9 @@
     "repo": "comfyanonymous/ComfyUI",
     "mb": 4600,
     "torch_index": {
-      "cuda": "https://download.pytorch.org/whl/cu124",
-      "rocm": "https://download.pytorch.org/whl/rocm6.2",
+      "cuda": "https://download.pytorch.org/whl/cu128",
+      "rocm": "https://download.pytorch.org/whl/rocm7.2",
+      "rocm_sdk_index": "https://repo.amd.com/rocm/whl-multi-arch/",
       "cpu": "https://download.pytorch.org/whl/cpu",
       "mac": ""
     }
@@ -126,6 +295,41 @@
         "sha256": "06d3def6a8db4cb0024aa90af66f18c88dd719d203d9471ec7ea7a27cf035156",
         "gb": 0.14,
         "gguf": {"architecture": "qwen4exp", "name": "Qwen/Qwen4-35B-A3B", "finetune": "Uncensored", "basename": "Qwen4", "size_label": "35B-A3B", "ssm_heads": {"k_heads": 16, "v_heads": 32, "head_dim": 128}}
+      },
+      "engine_formats": {
+        "strata": {
+          "repo": "strata-engine/Qwen4-35B-A3B-Strata",
+          "format": "strata",
+          "convert_from_gguf": true,
+          "vision_file": "Qwen4-35B-A3B-Vision.strata",
+          "vision_gb": 0.83,
+          "mtp_file": "Qwen4-35B-A3B-MTP.strata",
+          "mtp_gb": 0.35,
+          "tokenizer_files": ["tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json", "tokenizer/chat_template.jinja", "tokenizer/generation_config.json"],
+          "packs": [
+            {"id": "ultra", "label": "Strata Ultra", "min_vram_gb": 28, "gb": 36.9, "files": ["Qwen4-35B-A3B-Ultra.strata", "Qwen4-35B-A3B-PLE-Q4.gguf"], "primary": "Qwen4-35B-A3B-Ultra.strata", "ple": "Qwen4-35B-A3B-PLE-Q4.gguf"},
+            {"id": "balanced", "label": "Strata Balanced", "min_vram_gb": 20, "gb": 31.8, "files": ["Qwen4-35B-A3B-Balanced.strata", "Qwen4-35B-A3B-PLE-Q4.gguf"], "primary": "Qwen4-35B-A3B-Balanced.strata", "ple": "Qwen4-35B-A3B-PLE-Q4.gguf"},
+            {"id": "compact", "label": "Strata Compact", "min_vram_gb": 6, "gb": 21.4, "files": ["Qwen4-35B-A3B-Compact.strata", "Qwen4-35B-A3B-PLE-Q4.gguf"], "primary": "Qwen4-35B-A3B-Compact.strata", "ple": "Qwen4-35B-A3B-PLE-Q4.gguf"}
+          ]
+        },
+        "basalt": {
+          "repo": "jesdga/Qwen4-35B-A3B-Basalt",
+          "format": "basalt",
+          "includes_vision": true,
+          "convert_from_gguf": true,
+          "packs": [
+            {"id": "nvfp4", "label": "Basalt NVFP4 + DFlash2", "min_vram_gb": 12, "min_total_mem_gb": 44, "gb": 32.02, "files": ["Qwen4-35B-A3B-NVFP4.basalt"], "primary": "Qwen4-35B-A3B-NVFP4.basalt"}
+          ]
+        },
+        "radiance": {
+          "repo": "StillDeadcode/qwen4-35b-a3b-iq8r-rtn",
+          "format": "rad",
+          "includes_vision": true,
+          "convert_from_gguf": true,
+          "packs": [
+            {"id": "iq8r-df2", "label": "Radiance IQ8R + DFlash2", "min_vram_gb": 24, "min_total_mem_gb": 60, "gb": 54.2, "files": ["qwen4-35b-a3b-iq8r-df2.rad"], "primary": "qwen4-35b-a3b-iq8r-df2.rad"}
+          ]
+        }
       },
       "kvKB": 20,
       "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 256, "used": 8, "expertFrac": 0.555, "moeLayers": 41, "leadingDense": 0}, "from": "GGUF header, Qwen4-35B-A3B-UD-Q5_K_M (10 of 41 layers use attention)"},

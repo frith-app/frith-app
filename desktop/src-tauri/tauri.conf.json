@@ -54,6 +54,7 @@
       "../../setup_server.py": "wizard/setup_server.py",
       "../../setup_apply.py": "wizard/setup_apply.py",
       "../../setup_plan.py": "wizard/setup_plan.py",
+      "../../engine_bench.py": "wizard/engine_bench.py",
       "../../hwprobe.py": "wizard/hwprobe.py",
       "../../hostos.py": "wizard/hostos.py",
       "../../gguf_header.py": "wizard/gguf_header.py",

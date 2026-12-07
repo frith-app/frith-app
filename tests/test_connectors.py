@@ -168,9 +168,12 @@ class Accounts(Base):
         self.c.add_server("admin@x", "admin@x", {"url": self.url, "title": "Fake"})
         self.c.install_skill("admin@x", {"content": "---\nname: tidy\ndescription: Tidy text\n---\nBe tidy."})
         self.assertEqual(self.c.listing("other@x", "other@x")["servers"], [])
-        self.assertEqual(self.c.listing("other@x", "other@x")["skills"], [])
-        self.assertEqual(self.c.toolset("other@x"), ([], {}))
-        self.assertEqual(self.c.system_prompt("other@x"), "")
+        # built-in skills belong to everyone; everything the admin installed stays private
+        self.assertEqual([s for s in self.c.listing("other@x", "other@x")["skills"] if not s.get("builtin")], [])
+        defs, names = self.c.toolset("other@x")
+        self.assertEqual(names, {})
+        self.assertFalse([d for d in defs if d["function"]["name"].startswith("mcp__")])
+        self.assertNotIn("tidy", self.c.system_prompt("other@x"))
         self.assertIsNone(self.c.resolve_slash("other@x", "other@x", "/tidy now"))
 
     def test_non_admins_get_neither_local_addresses_nor_stdio(self):
@@ -198,7 +201,8 @@ class Accounts(Base):
         self.c.add_server("admin@x", "admin@x", {"url": self.url, "title": "Fake"})
         with mock.patch.object(connectors, "MAX_DIRECT", 2):
             defs, names = self.c.toolset("admin@x")
-            self.assertEqual({d["function"]["name"] for d in defs}, {"find_tools", "call_tool"})
+            self.assertEqual({d["function"]["name"] for d in defs} - {"use_skill", "read_skill_file"},
+                             {"find_tools", "call_tool"})
             found = json.loads(self.c.find_tools("admin@x", "echo text", names))
             self.assertEqual(found["tools"][0]["name"], "mcp__fake__echo")
             text, ui = self.c.run_tool("admin@x", "admin@x", "call_tool",
@@ -216,7 +220,7 @@ class Skills(Base):
         text, ui = self.c.run_tool("a@x", "a@x", "use_skill", {"name": "haiku-helper"}, {}, None)
         self.assertIn("Count syllables", text)
         self.c.set_skill("a@x", k["id"], {"enabled": False})
-        self.assertEqual(self.c.system_prompt("a@x"), "")
+        self.assertNotIn("haiku-helper", self.c.system_prompt("a@x"))
 
     def test_skill_files_stay_inside(self):
         k = self.c._write_skill("a@x", {}, {"SKILL.md": self.SKILL.encode(), "ref/a.md": b"A", "../evil": b"x"})
@@ -258,6 +262,71 @@ class Skills(Base):
         e1, e2 = self.c.expand("a@x", None, v1), self.c.expand("a@x", None, v2)
         self.c.remove_skill("a@x", "haiku-helper")
         self.assertEqual((self.c.expansion("a@x", v1), self.c.expansion("a@x", v2)), (e1, e2))
+
+
+class BuiltinSkills(Base):
+    """Built-in skills ship with the app (shiel/mcp/skills): every account gets them; they can't be changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.builtin_dir = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.builtin_dir, "demo"))
+        with open(os.path.join(self.builtin_dir, "demo", "SKILL.md"), "wb") as f:
+            f.write(b"---\nname: Demo\ndescription: A demo skill.\n---\nDo the demo thing.\n")
+        with open(os.path.join(self.builtin_dir, "demo", "ref.md"), "wb") as f:
+            f.write(b"Reference text.")
+        patcher = mock.patch.object(connectors, "BUILTIN_SKILLS_DIR", self.builtin_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self.builtin_dir, ignore_errors=True)
+
+    def test_every_account_gets_them(self):
+        listing = self.c.listing("a@x", "a@x")["skills"]
+        self.assertEqual([s["id"] for s in listing], ["demo"])
+        self.assertTrue(listing[0]["builtin"])
+        self.assertIn("demo: A demo skill.", self.c.system_prompt("b@x"))
+        defs, _ = self.c.toolset("b@x")
+        self.assertIn("use_skill", {d["function"]["name"] for d in defs})
+
+    def test_use_skill_read_file_and_slash(self):
+        text, ui = self.c.run_tool("a@x", "a@x", "use_skill", {"name": "demo"}, {}, None)
+        self.assertTrue(ui["ok"])
+        self.assertIn("Do the demo thing.", text)
+        text, ui = self.c.run_tool("a@x", "a@x", "read_skill_file", {"skill": "demo", "path": "ref.md"}, {}, None)
+        self.assertIn("Reference text.", text)
+        e = self.c.resolve_slash("a@x", "a@x", "/demo go")
+        self.assertEqual(e["kind"], "skill")
+        self.assertIn("Do the demo thing.", e["content"])
+
+    def test_cannot_be_switched_or_removed(self):
+        with self.assertRaises(connectors.ConnectorError):
+            self.c.set_skill("a@x", "demo", {"enabled": False})
+        with self.assertRaises(connectors.ConnectorError):
+            self.c.remove_skill("a@x", "demo")
+
+    def test_installed_skill_of_the_same_name_gets_its_own_id(self):
+        k = self.c.install_skill("a@x", {"content": "---\nname: Demo\ndescription: Mine.\n---\nMine."})
+        self.assertNotEqual(k["id"], "demo")
+        self.c.remove_skill("a@x", k["id"])                      # account skills can be removed
+        with self.assertRaises(connectors.ConnectorError):
+            self.c.remove_skill("a@x", "demo")                   # built-ins cannot
+
+
+class CreateImageBuiltin(Base):
+    """The create-image skill that really ships: every account can invoke it in chat."""
+
+    def test_create_image_is_builtin_and_reachable(self):
+        skills = self.c.listing("a@x", "a@x")["skills"]
+        sk = next((s for s in skills if s["id"] == "create-image"), None)
+        self.assertIsNotNone(sk)
+        self.assertTrue(sk["builtin"])
+        self.assertIn("create-image", self.c.system_prompt("a@x"))
+        text, ui = self.c.run_tool("a@x", "a@x", "use_skill", {"name": "create-image"}, {}, None)
+        self.assertTrue(ui["ok"])
+        self.assertIn("Choosing the model", text)
+        e = self.c.resolve_slash("a@x", "a@x", "/create-image a cat in the rain")
+        self.assertEqual(e["kind"], "skill")
+        self.assertIn("Choosing the model", e["content"])
 
 
 class FakeH:
@@ -392,7 +461,7 @@ class SaveAsSkill(Base):
         self.assertEqual(owner, "a@x")
         self.assertIn("not instructions to you", msgs[0]["content"])
         self.assertIn("<transcript>\nUSER:", msgs[1]["content"])
-        self.assertEqual(self.c.listing("a@x", "a@x")["skills"], [])          # a draft only
+        self.assertEqual([s for s in self.c.listing("a@x", "a@x")["skills"] if not s.get("builtin")], [])  # a draft only
         # Save: the existing path, with where it came from
         k = self.c.install_skill("a@x", {"content": d["content"], "distilled": {"chat_id": cid}})
         self.assertEqual(k["source"], {"distilled": {"chat_id": cid}})

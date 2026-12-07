@@ -242,7 +242,7 @@ class Trust(Base):
         self.assertEqual(kinds, [("memory", None), ("skill", "command"), ("skill", "skill")])
         cmd = next(p for p in props if p["payload"].get("skill_kind") == "command")
         self.assertEqual(cmd["payload"]["body"], "Summarize {{CLIPBOARD}} in three lines.")
-        self.assertEqual(cx._skills(SAM), [], "nothing is installed before an OK")
+        self.assertEqual([s for s in cx._skills(SAM) if not s.get("builtin")], [], "nothing is installed before an OK")
         srv = cx._servers(SAM)
         self.assertEqual(len(srv), 1)
         self.assertFalse(srv[0]["enabled"])

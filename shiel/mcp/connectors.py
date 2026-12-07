@@ -1,7 +1,8 @@
 """Connectors: MCP servers, skills and plugins, chosen per account.
 
 Each account (the Access email) keeps its own list. Nothing here is shared between accounts: the
-servers it connected, their tokens, its skills and the plugins it installed.
+servers it connected, their tokens, its skills and the plugins it installed. The exception is the
+built-in skills that ship with the app (shiel/mcp/skills/<id>/SKILL.md): every account gets them.
 
 - MCP servers: remote ones (Streamable HTTP or SSE) for everyone; stdio ones and private-network
   addresses only for admins (they run code on, or reach into, this machine). Sign-in is OAuth with
@@ -9,9 +10,10 @@ servers it connected, their tokens, its skills and the plugins it installed.
 - Tools: each enabled server's tools go to the model as mcp__<server>__<tool>. Read-only tools run on
   their own; others wait for the user's OK in the reply (once / always / deny). Past MAX_DIRECT tools
   the model gets find_tools + call_tool instead, so a large server doesn't fill the context.
-- Skills: SKILL.md folders from GitHub (or pasted). The system prompt lists the enabled ones; use_skill
-  loads one, read_skill_file reads its other files. Plugin commands (commands/*.md) are skills that only
-  run from the slash menu.
+- Skills: SKILL.md folders from GitHub (or pasted), plus the built-in ones under shiel/mcp/skills/. The
+  system prompt lists the enabled ones; use_skill loads one, read_skill_file reads its other files.
+  Plugin commands (commands/*.md) are skills that only run from the slash menu. Built-in skills are
+  always on and can't be switched, edited or removed.
 - Slash commands: a user message starting with /name is expanded on the server when the reply starts
   (a skill's instructions, a command's text, an MCP prompt, or "use this connector"), and the expansion is
   kept per message so later turns rebuild the same prompt.
@@ -76,6 +78,7 @@ READ_VERBS = ("get", "list", "search", "read", "fetch", "find", "query", "resolv
               "lookup", "retrieve", "ask", "explain", "check", "count", "browse", "summarize")
 SKILL_NAME_CHARS = 64           # the agentskills SKILL.md limits
 SKILL_DESC_CHARS = 1024
+BUILTIN_SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 # "Save as a skill": what the model sees of a chat, and how long it may take
 DRAFT_DIGEST_CHARS = 12000      # the whole digest
 DRAFT_USER_CHARS = 1200         # one user message
@@ -441,10 +444,39 @@ class Connectors:
                             "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, secret=excluded.secret, "
                             "updated=excluded.updated", (owner, doc["id"], json.dumps(doc), json.dumps(secret), now, now))
 
+    def _builtin_skills(self):
+        """The skills that ship with the app (shiel/mcp/skills/<id>/SKILL.md): every account gets them, always
+        on, and they can't be switched, edited or removed. Docs have the shape of stored skill docs, plus builtin."""
+        out = []
+        try:
+            kids = sorted(os.listdir(BUILTIN_SKILLS_DIR))
+        except OSError:
+            return out
+        for kid in kids:
+            try:
+                with open(os.path.join(BUILTIN_SKILLS_DIR, kid, "SKILL.md"), "rb") as f:
+                    text = f.read(SKILL_FILE_BYTES).decode("utf-8", "replace")
+            except OSError:
+                continue
+            fields, body = frontmatter(text)
+            if not body.strip():
+                continue
+            try:
+                files = sorted(n for n in os.listdir(os.path.join(BUILTIN_SKILLS_DIR, kid))
+                               if n != "SKILL.md" and SAFE_PATH.match(n))[:SKILL_FILES]
+            except OSError:
+                files = []
+            out.append({"id": kid, "name": slug(fields.get("name") or kid, "skill"),
+                        "description": str(fields.get("description") or "").strip()[:SKILL_DESC_CHARS],
+                        "kind": "skill", "enabled": True, "source": {"builtin": True}, "plugin": None,
+                        "files": files, "installed": 0, "builtin": True,
+                        "argument_hint": str(fields.get("argument-hint") or "")[:120] or None})
+        return out
+
     def _skills(self, owner):
         with self.lock:
             rows = self.db.execute("SELECT doc FROM connector_skills WHERE owner=? ORDER BY created", (owner,)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+        return self._builtin_skills() + [json.loads(r[0]) for r in rows]
 
     def _skill(self, owner, kid):
         with self.lock:
@@ -467,6 +499,7 @@ class Connectors:
         base = slug(base)[:40]
         with self.lock:
             taken = {r[0] for r in self.db.execute(f"SELECT id FROM {table} WHERE owner=?", (owner,))}
+        taken |= {s["id"] for s in self._builtin_skills()}
         if base not in taken:
             return base
         for i in range(2, 200):
@@ -494,7 +527,7 @@ class Connectors:
 
     def public_skill(self, doc):
         return {k: doc.get(k) for k in ("id", "name", "description", "kind", "enabled", "source", "plugin", "files",
-                                        "argument_hint", "installed")}
+                                        "argument_hint", "installed", "builtin")}
 
     def listing(self, owner, email):
         servers = []
@@ -795,7 +828,7 @@ class Connectors:
         name = slug(meta.get("name") or fields.get("name") or "skill", "skill")
         if kind == "skill" and not body.strip():
             raise ConnectorError("This SKILL.md has no instructions.")
-        if not replace_id and len(self._skills(owner)) >= MAX_SKILLS:
+        if not replace_id and len([s for s in self._skills(owner) if not s.get("builtin")]) >= MAX_SKILLS:
             raise ConnectorError(f"You can install up to {MAX_SKILLS} skills.")
         kid = replace_id or self._free_id(owner, name, "connector_skills")
         d = self._skill_dir(owner, kid)
@@ -888,6 +921,8 @@ class Connectors:
         return out
 
     def set_skill(self, owner, kid, patch):
+        if any(s["id"] == kid for s in self._builtin_skills()):
+            raise ConnectorError("Built-in skills are always on; they can't be switched or edited.")
         doc = self._skill(owner, kid)
         if not doc:
             raise ConnectorError("No such skill.")
@@ -897,19 +932,26 @@ class Connectors:
         return doc
 
     def remove_skill(self, owner, kid):
+        if any(s["id"] == kid for s in self._builtin_skills()):
+            raise ConnectorError("Built-in skills ship with the app; they can't be removed.")
         with self.lock:
             self.db.execute("DELETE FROM connector_skills WHERE owner=? AND id=?", (owner, kid))
         shutil.rmtree(self._skill_dir(owner, kid), ignore_errors=True)
 
     def skill_text(self, owner, kid, rel=None):
-        doc = self._skill(owner, kid)
+        builtin = next((s for s in self._builtin_skills() if s["id"] == kid), None)
+        if builtin:
+            doc, root = builtin, os.path.join(BUILTIN_SKILLS_DIR, kid)
+        else:
+            doc = self._skill(owner, kid)
+            root = self._skill_dir(owner, kid)
         if not doc:
             return None, None
         main = "SKILL.md" if doc.get("kind") != "command" else "COMMAND.md"
         rel = rel or main
         if not SAFE_PATH.match(rel) or ".." in rel.split("/"):
             return doc, None
-        path = os.path.join(self._skill_dir(owner, kid), rel)
+        path = os.path.join(root, rel)
         try:
             with open(path, "rb") as f:
                 return doc, f.read(SKILL_FILE_BYTES).decode("utf-8", "replace")

@@ -42,6 +42,7 @@ API (JSON, per account):
   GET    /api/connectors/directory/plugins?q=     {results, marketplaces}
 """
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -54,6 +55,7 @@ import time
 import urllib.parse
 import zipfile
 
+from shiel.chat import profiles
 from shiel.mcp import directory
 from shiel.mcp import mcp_client
 from shiel.mcp import mcp_oauth
@@ -341,8 +343,8 @@ class Connectors:
         self.oauth_pending = {}       # state -> {...}
         self.drafts = {}              # draft id -> {owner, key, done (Event), result, error, at}: "Save as a skill"
         self.drafts_lock = threading.Lock()
-        self.llm = None               # (owner, messages, max_tokens) -> text; server.py's quick_completion if unset
-        # where a draft can come from: body key -> loader(owner, value) -> (title, messages)
+        self.llm = None               # (owner, messages, max_tokens[, lora]) -> text; server.py's quick_completion if unset
+        # where a draft can come from: body key -> loader(owner, value) -> (title, messages[, lora])
         self.draft_sources = {"chat_id": self._chat_source}
         with self.lock:
             self.db.executescript("""
@@ -948,21 +950,31 @@ class Connectors:
 
     # ------------------------------------------------------------ "Save as a skill": a draft from a chat
     def _chat_source(self, owner, chat_id):
-        """(title, messages) of one of the account's chats: only its last DRAFT_MESSAGES messages are used."""
+        """(title, messages, lora) of one of the account's chats: only its last DRAFT_MESSAGES messages are used."""
         chat = self.store.get_chat(owner, chat_id) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat_id) else None
         if not chat:
             raise ConnectorError("No such chat.")
         msgs = chat.get("messages") if isinstance(chat.get("messages"), list) else []
-        return str(chat.get("title") or "")[:200], msgs[-DRAFT_MESSAGES:]
+        prof = profiles.for_chat(self.store.get_settings(owner), chat)
+        return str(chat.get("title") or "")[:200], msgs[-DRAFT_MESSAGES:], float(prof.get("lora") or 0)
 
-    def _complete(self, owner, messages, max_tokens):
+    def _complete(self, owner, messages, max_tokens, lora=0.0):
         """One model call without thinking: self.llm if set, else server.py's quick_completion."""
+        lora_req = [{"id": 0, "scale": lora}] if lora and lora > 0 else None
         if self.llm:
+            params = inspect.signature(self.llm).parameters
+            if "lora" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                return self.llm(owner, messages, max_tokens, lora=lora_req)
             return self.llm(owner, messages, max_tokens)
         for mod in (sys.modules.get("__main__"), sys.modules.get("server")):
             fn = getattr(mod, "quick_completion", None)
             if callable(fn):
-                return fn(messages, max_tokens, temperature=0.3, timeout=300, account=owner)
+                use_lora = lora_req
+                if use_lora:
+                    probe = getattr(mod, "lora_loaded", None)
+                    if callable(probe) and not probe():
+                        use_lora = None
+                return fn(messages, max_tokens, lora=use_lora, temperature=0.3, timeout=300, account=owner)
         raise ConnectorError("the model isn't reachable from here")
 
     def _prune_drafts(self):
@@ -978,7 +990,9 @@ class Connectors:
         src = next(((k, body[k]) for k in self.draft_sources if isinstance(body.get(k), str) and body[k]), None)
         if not src:
             raise ConnectorError("Say which chat to learn from.")
-        title, messages = self.draft_sources[src[0]](owner, src[1])
+        loaded = self.draft_sources[src[0]](owner, src[1])
+        title, messages = loaded[0], loaded[1]
+        lora = float(loaded[2]) if len(loaded) > 2 and loaded[2] else 0.0
         asked = any(isinstance(m, dict) and m.get("role") == "user" and str(m.get("text") or m.get("content") or "").strip()
                     for m in messages)
         answered = any(isinstance(m, dict) and m.get("role") == "assistant" and (m.get("content") or m.get("steps"))
@@ -996,7 +1010,7 @@ class Connectors:
                 did = secrets.token_urlsafe(12)
                 self.drafts[did] = {"owner": owner, "src": src, "done": threading.Event(), "result": None,
                                     "error": None, "at": time.time()}
-                threading.Thread(target=self._run_draft, args=(self.drafts[did], owner, title, digest, used, src),
+                threading.Thread(target=self._run_draft, args=(self.drafts[did], owner, title, digest, used, src, lora),
                                  daemon=True, name="skill-draft").start()
             d = self.drafts[did]
         d["done"].wait(wait)
@@ -1018,9 +1032,9 @@ class Connectors:
             d["done"].set()
         return len(ds)
 
-    def _run_draft(self, d, owner, title, digest, used, src):
+    def _run_draft(self, d, owner, title, digest, used, src, lora=0.0):
         try:
-            raw = self._complete(owner, draft_prompt(title, digest), DRAFT_TOKENS)
+            raw = self._complete(owner, draft_prompt(title, digest), DRAFT_TOKENS, lora=lora)
             if d.get("cancelled"):
                 return
             if not str(raw or "").strip():

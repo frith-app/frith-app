@@ -307,7 +307,8 @@
 .cx-sk[open] { display: flex; animation: cx-in var(--dur-2) var(--ease); }
 .cx-sk::backdrop { background: var(--scrim); animation: cx-fade var(--dur-2) var(--ease); }
 .cx-sk .cx-head { padding: var(--s8) var(--s8) 0; }
-.cx-sk-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s6) var(--s8) var(--s8); }
+/* flex-basis: auto (not 0% from `flex: 1`), so WebKit/Safari <dialog> (height: fit-content) grows to fit the body */
+.cx-sk-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s6) var(--s8) var(--s8); }
 .cx-sk-body > .cx-warn { margin-bottom: var(--s5); }
 .cx-sk-body > .cx-form-acts { margin-top: var(--s6); }
 .cx-sk .cx-form { max-width: none; }

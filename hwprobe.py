@@ -899,19 +899,44 @@ def _tool_docker():
     }]
 
 
+def _tool_claude():
+    claude_bin = _which("claude", [os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])
+    ver = ""
+    if claude_bin:
+        rc, out, _ = _run([claude_bin, "--version"], timeout=2)
+        if rc == 0 and out:
+            ver = out.splitlines()[0].strip()[:40]
+    if claude_bin:
+        return {"claude": True}, {"claude_bin": claude_bin, "claude_version": ver}, [{
+            "ok": True,
+            "k": "claude",
+            "t": f"Claude Code {ver}" if ver else "Claude Code",
+            "d": "Default coding harness ready",
+        }]
+    return {}, {}, [{
+        "ok": False,
+        "k": "claude",
+        "t": "No Claude Code",
+        "d": "Setup can install Claude Code automatically when Code mode is enabled",
+        "fixT": "Claude Code",
+        "fixD": "Default coding harness ready",
+    }]
+
+
 _TOOL_FNS = {
     "ollama": _tool_ollama,
     "llama": _tool_llama,
     "comfy": _tool_comfy,
     "drawthings": _tool_drawthings,
     "node": _tool_node,
+    "claude": _tool_claude,
     "tailscale": _tool_tailscale,
     "docker": _tool_docker,
 }
 # Merge order (matches the original sequential probe). "rocm" is computed inline, without I/O.
-_TOOL_ORDER = ("ollama", "llama", "comfy", "drawthings", "rocm", "node", "tailscale", "docker")
+_TOOL_ORDER = ("ollama", "llama", "comfy", "drawthings", "rocm", "node", "claude", "tailscale", "docker")
 # Submission order: slowest first so they start before the quick loopback pings.
-_TOOL_SUBMIT_ORDER = ("docker", "node", "drawthings", "tailscale", "comfy", "ollama", "llama")
+_TOOL_SUBMIT_ORDER = ("docker", "node", "claude", "drawthings", "tailscale", "comfy", "ollama", "llama")
 
 
 def _wants_drawthings(accel, os_kind):

@@ -55,9 +55,10 @@ class Base(unittest.TestCase):
         d = self.td.name
         self.paths = setup_apply.default_paths(app_dir=d, config_dir=os.path.join(d, "cfg"), home=d)
 
-    def job(self, choices, catalog=CATALOG, downloader=None, run_cmd=None):
-        plan = setup_plan.build_plan(_probe(), choices, catalog)
-        return setup_apply.InstallJob(plan, _probe(), catalog, paths=self.paths, downloader=downloader,
+    def job(self, choices, catalog=CATALOG, downloader=None, run_cmd=None, probe=None):
+        pr = probe or _probe()
+        plan = setup_plan.build_plan(pr, choices, catalog)
+        return setup_apply.InstallJob(plan, pr, catalog, paths=self.paths, downloader=downloader,
                                       run_cmd=run_cmd), plan
 
     def write_config(self, job, plan):
@@ -292,6 +293,45 @@ class UnfilteredAdapter(Base):
         job, _ = self.job(_choices())
         with self.assertRaises(RuntimeError):
             job._do_lora_download(0, {"model_id": "m", "repo": "a/b", "file": "../../x.gguf"})
+
+
+class CodeHarnessSetupTests(Base):
+    def test_claude_harness_is_default_in_express_and_writes_config(self):
+        ex = setup_plan.express_choices(_probe(), CATALOG)
+        self.assertEqual(ex["codeHarness"], "claude")
+
+        probe = dict(_probe(), has={"claude": True}, details={"claude_bin": "/usr/local/bin/claude"})
+        c = _choices(code=True, codeHarness="claude", claudeProvider="proxy")
+        job, plan = self.job(c, probe=probe)
+        kinds = [a["kind"] for a in plan["actions"]]
+        self.assertIn("claude_setup", kinds)
+        self.assertNotIn("code_install", kinds)
+        self.assertIn("api", [a["id"] for a in plan["actions"]])
+        svc_params = next(a["params"] for a in plan["actions"] if a["kind"] == "install_services")
+        self.assertFalse(svc_params["code_qwen"])
+        self.assertTrue(svc_params["api"])
+
+        webui = self.write_config(job, plan)
+        self.assertEqual(webui["code_agents"], {"enabled": ["claude"], "default": "claude"})
+        self.assertEqual(webui["claude"]["provider"], "proxy")
+        self.assertTrue(os.path.exists(os.path.join(self.paths["config_dir"], "api-proxy.json")))
+
+    def test_both_and_custom_harnesses(self):
+        c_both = _choices(code=True, codeHarness="both", claudeProvider="anthropic", claudeApiKey="sk-ant-123")
+        job_b, plan_b = self.job(c_both)
+        kinds_b = [a["kind"] for a in plan_b["actions"]]
+        self.assertIn("claude_install", kinds_b)
+        self.assertIn("code_install", kinds_b)
+        wb = self.write_config(job_b, plan_b)
+        self.assertEqual(wb["code_agents"], {"enabled": ["claude", "qwen"], "default": "claude"})
+        self.assertEqual(wb["claude"], {"provider": "anthropic", "api_key": "sk-ant-123"})
+
+        c_custom = _choices(code=True, codeHarness="custom", customAgentId="opencode",
+                            customAgentLabel="OpenCode", customAgentCmd="opencode", customAgentArgs="acp")
+        job_c, plan_c = self.job(c_custom)
+        wc = self.write_config(job_c, plan_c)
+        self.assertEqual(wc["code_agents"]["default"], "opencode")
+        self.assertEqual(wc["code_agents"]["definitions"][0]["command"], "opencode")
 
 
 if __name__ == "__main__":

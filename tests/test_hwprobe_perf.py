@@ -28,6 +28,7 @@ _ENV_CLEAR = ("OLLAMA_MODELS", "HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME",
 
 _WHICH = {
     "node": "/fake/bin/node",
+    "claude": "/fake/bin/claude",
     "docker": "/fake/bin/docker",
     "tailscale": "/fake/bin/tailscale",
     "llama-server": "/fake/bin/llama-server",
@@ -44,6 +45,8 @@ def _fake_run_output(args):
         return 0, '+-o AGXAccelerator\n  "model" = "Apple M1 Max"\n  "gpu-core-count" = 32\n', ""
     if name == "node":
         return 0, "v22.12.0", ""
+    if name == "claude":
+        return 0, "2.1.319 (Claude Code)", ""
     if name == "tailscale":
         return 0, json.dumps({"BackendState": "Running", "Self": {"DNSName": "box.tail.ts.net."}}), ""
     if name == "docker":
@@ -137,10 +140,11 @@ class ParallelMatchesSequentialTests(_FakeToolsCase):
     def test_found_and_details_order(self):
         has, details, found = hwprobe.probe_tools(accel="mac", os_kind="mac")
         self.assertEqual([f.get("k") for f in found],
-                         ["ollama", "llama", "comfy", "drawthings", "node", "tailscale", "docker"])
+                         ["ollama", "llama", "comfy", "drawthings", "node", "claude", "tailscale", "docker"])
         self.assertEqual(list(details), ["ollama_tags", "llama_bin", "comfy_url", "drawthings_bin",
-                                         "drawthings_version", "node_version", "tailscale", "docker_version"])
-        self.assertEqual(list(has), ["ollama", "llama", "comfy", "drawthings", "xcode", "node", "tailscale", "docker"])
+                                         "drawthings_version", "node_version", "claude_bin", "claude_version",
+                                         "tailscale", "docker_version"])
+        self.assertEqual(list(has), ["ollama", "llama", "comfy", "drawthings", "xcode", "node", "claude", "tailscale", "docker"])
         self.assertEqual(details["drawthings_version"], "1.2.3")
 
         _, _, found = hwprobe.probe_tools(accel="cpu", os_kind="linux")
@@ -149,7 +153,7 @@ class ParallelMatchesSequentialTests(_FakeToolsCase):
 
         _, _, found = hwprobe.probe_tools(accel="rocm", os_kind="linux", rocm_found=True, rocm_version="6.2")
         self.assertEqual([f.get("k") for f in found],
-                         ["ollama", "llama", "comfy", "rocm", "node", "tailscale", "docker"])
+                         ["ollama", "llama", "comfy", "rocm", "node", "claude", "tailscale", "docker"])
 
 
 # ------------------------------------------------------------------ actually concurrent

@@ -51,6 +51,7 @@ from shiel.accounts import api_keys
 from shiel.code import code_acp
 from shiel.code import code_agents
 from shiel.code import code_bridge
+from shiel.code import code_claude
 from shiel.code import code_env
 from shiel.code import code_policy
 from shiel.code import code_sandbox
@@ -85,16 +86,18 @@ _title_tried = set()  # sessions already given a try at a title this run
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _env_store = None     # code_env.EnvStore: which sessions run in a worktree (None until first used)
 _github_token = None  # owner -> the token of their connected GitHub account (or None), to clone private repos
+_connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...]}
 _lock = threading.Lock()
 _env_lock = threading.Lock()
 
 
-def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None):
-    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store
+def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None):
+    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store, _connectors_fn
     shutdown()
     _env_store = None
     _notifier = notifier
     _github_token = github_token
+    _connectors_fn = connectors_fn
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
@@ -324,7 +327,8 @@ def enabled_agents():
     defs = code_acp.load_definitions(extra=c.get("definitions") if isinstance(c.get("definitions"), list) else None)
     loose = c.get("allow_unverified") is True
     want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["qwen"]
-    on = [a for a in dict.fromkeys(want) if a == "qwen" or (a in defs and (defs[a].get("verified") is True or loose))]
+    on = [a for a in dict.fromkeys(want)
+          if a in ("qwen", "claude") or (a in defs and (defs[a].get("verified") is True or loose))]
     on = on or ["qwen"]
     default = c.get("default") if c.get("default") in on else on[0]
     return defs, [default] + [a for a in on if a != default]
@@ -337,6 +341,11 @@ def model_api():
     return base if base.endswith("/v1") else base + "/v1"
 
 
+def _anthropic_origin():
+    u = model_api()
+    return u[:-3] if u.endswith("/v1") else u
+
+
 def _credentials(owner):
     """What an ACP agent needs to reach the model as the session's owner: Shiel's API proxy and the
     owner's own API key (made for the account if it has none yet)."""
@@ -345,6 +354,54 @@ def _credentials(owner):
     except (OSError, ValueError, KeyError):
         key = None
     return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+
+
+def _claude_cfg():
+    c = _cfg.get("claude")
+    return c if isinstance(c, dict) else {}
+
+
+def _claude_models():
+    cc = _claude_cfg()
+    if isinstance(cc.get("models"), list) and cc["models"]:
+        return [str(m) for m in cc["models"] if isinstance(m, str) and m.strip()]
+    if cc.get("provider") == "anthropic" or cc.get("api_key") or cc.get("oauth_token"):
+        return ["sonnet", "opus", "haiku"]
+    return [code_models(_cfg)["normal"]]
+
+
+def _claude_credentials(owner):
+    """Model URL, auth token/API key, default/fallback models, and budget for ClaudeAdapter."""
+    cc = _claude_cfg()
+    provider = cc.get("provider")
+    if not provider:
+        provider = "anthropic" if (cc.get("api_key") or cc.get("oauth_token") or cc.get("use_oauth")) else "proxy"
+    out = {
+        "provider": provider,
+        "fallback_model": cc.get("fallback_model"),
+        "max_budget_usd": cc.get("max_budget_usd"),
+        "add_dirs": cc.get("add_dirs") or [],
+        "models": _claude_models(),
+    }
+    if provider == "anthropic":
+        if cc.get("base_url"):
+            out["anthropic_url"] = str(cc["base_url"]).rstrip("/")
+        if cc.get("api_key"):
+            out["api_key"] = str(cc["api_key"])
+        if cc.get("oauth_token"):
+            out["oauth_token"] = str(cc["oauth_token"])
+        if cc.get("use_oauth"):
+            out["use_oauth"] = True
+        out["model"] = cc.get("model") or "sonnet"
+    else:
+        try:
+            key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
+        except (OSError, ValueError, KeyError):
+            key = None
+        out["anthropic_url"] = _anthropic_origin()
+        out["auth_token"] = key
+        out["model"] = cc.get("model") or code_models(_cfg)["normal"]
+    return out
 
 
 def agents():
@@ -358,6 +415,12 @@ def agents():
         if name == "qwen":
             out[name] = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
                                                 service=_cfg.get("code_service", SERVICE))
+        elif name == "claude":
+            out[name] = code_claude.ClaudeAdapter(
+                state, command=_agents_cfg().get("claude_command"),
+                credentials=_claude_credentials, pool=pool, sandbox=box,
+                cfg_fn=lambda: _cfg, connectors_fn=_connectors_fn,
+            )
         else:
             out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box)
     return out
@@ -822,17 +885,36 @@ def remove_repo(path):
 
 
 # ---------------------------------------------------------------- plugins
-def plugins():
-    a = hub().adapter()
-    return a.plugins() if getattr(a, "plugins", None) else []
+def _call_with_owner(fn, owner, *args):
+    try:
+        return fn(*args, owner=owner or "local")
+    except TypeError:
+        return fn(*args)
 
 
-def _remove_plugin(name):
-    a = hub().adapter()
-    if not getattr(a, "remove_plugin", None) or not a.remove_plugin(name):
-        return False
-    a.reload_plugins()
-    return True
+def plugins(owner=None):
+    out, seen = [], set()
+    for a in hub().agents.values():
+        fn = getattr(a, "plugins", None)
+        if not fn:
+            continue
+        for p in _call_with_owner(fn, owner) or []:
+            key = (p.get("name"), p.get("command"))
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    return out
+
+
+def _remove_plugin(name, owner=None):
+    removed = False
+    for a in hub().agents.values():
+        fn = getattr(a, "remove_plugin", None)
+        if fn and _call_with_owner(fn, owner, name):
+            removed = True
+            if getattr(a, "reload_plugins", None):
+                a.reload_plugins()
+    return removed
 
 
 # ---------------------------------------------------------------- sessions
@@ -1003,8 +1085,15 @@ def _environment(h, sid, project, admin, owner):
     models = hub().models
     model = None
     if a is not None:
-        model = models["unfiltered" if (s.prefs or {}).get("unfiltered") else "normal"] \
-            if a.capabilities.get("models") else code_models(_cfg)["normal"]
+        if (s.prefs or {}).get("model"):
+            model = s.prefs["model"]
+        elif s.applied.get("model"):
+            model = s.applied["model"]
+        elif a.name == "claude":
+            model = _claude_credentials(owner)["model"]
+        else:
+            model = models["unfiltered" if (s.prefs or {}).get("unfiltered") else "normal"] \
+                if a.capabilities.get("models") else code_models(_cfg)["normal"]
     with s.cond:
         usage, ctx, seen = dict(s.usage), dict(s.context) if s.context else None, s.usage_seen
         frames_n = s.n
@@ -1017,8 +1106,9 @@ def _environment(h, sid, project, admin, owner):
         else {"used": None, "size": None, "pct": None}
     # where the context went, and the tools and connectors used: estimated from the session's frames (the
     # Hub's copy of its transcript, replayed from the agent's history when the session was opened)
+    agent_home = a.home(owner or "local") if (a is not None and callable(getattr(a, "home", None))) else code_home()
     breakdown, tools, connectors = code_env.insights(sid, s.epoch, frames_n, tail, context["used"], context["size"],
-                                                       code_env.loaded_parts(code_home(), s.project))
+                                                       code_env.loaded_parts(agent_home, s.project))
     return h._json(200, {"environment": env, "changes": changes,
                          "session": {"agent": s.agent, "label": getattr(a, "label", None), "model": model,
                                      "alive": bool(s.alive), "busy": bool(s.busy)},
@@ -1244,10 +1334,10 @@ def handle(h, method, path, query, email, owner, read_json):
                     return (h._json(200, {"ok": True}) if ok else
                             h._json(409, {"error": "This request was already answered or has ended."})) or True
         if method == "GET" and sub == "plugins":
-            return h._json(200, {"plugins": plugins(), "installs": _store.list_installs(owner, 50) if _store else []}) or True
+            return h._json(200, {"plugins": plugins(owner), "installs": _store.list_installs(owner, 50) if _store else []}) or True
         m = re.fullmatch(r"plugins/([\w.@/-]{1,200})", sub)
         if m and method == "DELETE":
-            if not _remove_plugin(m.group(1)):
+            if not _remove_plugin(m.group(1), owner):
                 return h._json(404, {"error": "No such plugin."}) or True
             return h._json(200, {"ok": True}) or True
         if method == "POST" and sub == "repos":
@@ -1358,7 +1448,8 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
     acp = [n for n, a in hub().agents.items() if getattr(a, "protection", None)]
     h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
                   "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
-                              "capabilities": a.capabilities, "protected": n in acp and box.active}
+                              "capabilities": a.capabilities, "protected": n in acp and box.active,
+                              "models": _claude_models() if n == "claude" else None}
                              for n, a in hub().agents.items() if n in mine],
                   "projects": projs, "people": people if any(x["manage"] for x in projs) or admin else [],
                   "me": owner,

@@ -2728,7 +2728,8 @@ if __name__ == "__main__":
         sys.exit(err)
     recover_jobs()
     tools.configure(CFG)
-    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token)
+    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token,
+                       connectors_fn=CONN.code_exports if CONN else None)
     codemode.titler = make_code_title
     imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {

@@ -1193,6 +1193,7 @@ class InstallJob:
             "model_name": p["model_name"],
         })
         if c.get("access") == "cloudflare":
+            webui["auth_mode"] = "cloudflare"
             webui["require_access"] = True
             webui["cf_team_domain"] = c.get("cfDomain", "").strip()
             webui["cf_aud"] = c.get("cfAud", "").strip()
@@ -1201,7 +1202,15 @@ class InstallJob:
                 if c["cfAdmin"].strip() not in admins:
                     admins.append(c["cfAdmin"].strip())
                 webui["admins"] = admins
+        elif c.get("access") == "tailscale":
+            # Tailscale Serve is a proxy: a no-sign-in server refuses proxied requests, so use built-in
+            # sign-in (the first account is made at /auth/setup) with the tailnet address as its origin
+            webui["auth_mode"] = "builtin"
+            webui["require_access"] = False
+            if str(p.get("access_url") or "").startswith("https://"):
+                webui["public_url"] = p["access_url"]
         else:
+            webui["auth_mode"] = webui.get("auth_mode") if webui.get("auth_mode") == "builtin" else "local"
             webui["require_access"] = False
 
         if c.get("api"):
@@ -1222,7 +1231,7 @@ class InstallJob:
                 if dt_cli:
                     ig["drawthings_cli"] = os.path.expanduser(dt_cli)
             if p.get("uses_comfy") and c.get("comfy") == "url" and c.get("comfyUrl"):
-                ig["comfy_url"] = c["comfyUrl"].strip().rstrip("/")
+                ig["comfy"] = c["comfyUrl"].strip().rstrip("/")   # the key imagegen reads
             _write_json(ig_path, ig)
 
         if c.get("api"):
@@ -1324,6 +1333,12 @@ class InstallJob:
                 unit_names.append(f"{unit}.service")
             self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
             self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, check=False)
+            # user services stop at logout (and don't start at boot) unless the account lingers
+            if shutil.which("loginctl"):
+                r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False)
+                if getattr(r, "returncode", 0) != 0:
+                    self._log("  couldn't turn on lingering; Frith stops when you log out. "
+                              "Run: sudo loginctl enable-linger $USER")
             return
 
         # Windows or autostart=False: start directly via detached background processes (and write logon task on Windows)

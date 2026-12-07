@@ -61,7 +61,7 @@ body {
 .strip .mark { flex: none; display: block; width: auto; height: 1.125rem; }
 .strip h1 {
   margin: 0; color: var(--on-ground);
-  font-size: var(--t-md); font-weight: 600; line-height: 1; letter-spacing: -.01em;
+  font-size: var(--t-md); font-weight: 600; line-height: 1.3; letter-spacing: -.01em;
 }
 .strip-status { flex: none; display: flex; align-items: center; gap: var(--s1); margin-left: auto; min-width: 0; }
 .updated {
@@ -75,7 +75,7 @@ body {
 .tabs a {
   display: inline-flex; align-items: center; flex: none;
   height: 2rem; padding: 0 .9rem; border-radius: var(--r-pill);
-  color: var(--on-ground-muted); font: 500 var(--t-base)/1 var(--font); letter-spacing: var(--track-body);
+  color: var(--on-ground-muted); font: 500 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
   text-decoration: none; white-space: nowrap;
   transition: background var(--dur-2) var(--ease), color var(--dur-1) var(--ease);
 }
@@ -88,7 +88,7 @@ body {
   position: relative; justify-self: end;
   display: inline-flex; align-items: center; gap: .5rem;
   min-height: 2rem; padding: 0 .8rem; border-radius: var(--r-pill);
-  color: var(--on-ground-muted); font: 500 var(--t-sm)/1 var(--font); cursor: pointer; white-space: nowrap;
+  color: var(--on-ground-muted); font: 500 var(--t-sm)/1.3 var(--font); cursor: pointer; white-space: nowrap;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .live-toggle:hover { background: var(--ground-fill); color: var(--on-ground); }
@@ -133,7 +133,7 @@ body {
 }
 .head .title { min-width: 0; overflow-wrap: anywhere; }
 /* the view title: the same scale as Settings and Connectors */
-@media (min-width: 1100px) { .head .title { font-size: var(--t-2xl); line-height: 1.04; letter-spacing: var(--track-display); } }
+@media (min-width: 1100px) { .head .title { font-size: var(--t-2xl); line-height: 1.25; letter-spacing: var(--track-display); } }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
 body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-tab="system"] #range, body[data-tab="users"] #range { display: none; }
 .filters .segmented { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
@@ -143,7 +143,7 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
 .pill.select { position: relative; padding: 0; min-height: 2.25rem; }
 .pill.select select {
   min-height: 2.25rem; max-width: 16rem; padding: 0 2rem 0 .9rem;
-  border-radius: var(--r-pill); text-overflow: ellipsis;
+  border-radius: var(--r-pill); text-overflow: ellipsis; line-height: 1.3;
   background: var(--chevron) no-repeat right .65rem center / 1rem 1rem;
 }
 
@@ -162,7 +162,7 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
   min-height: 2.25rem; margin-bottom: var(--s4);
 }
-.panel-head h2 { margin: 0; color: var(--c-ink); font-size: var(--t-lg); font-weight: 600; line-height: 1.2; letter-spacing: var(--track-lg); }
+.panel-head h2 { margin: 0; color: var(--c-ink); font-size: var(--t-lg); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-lg); }
 .panel-head .more, .panel-head .hint, .panel-head .toggle, .panel-head .segmented, .panel-head .select { margin-left: auto; }
 .panel-head .hint { color: var(--c-muted); font-size: var(--t-sm); }
 .panel-head .more { font-size: var(--t-sm); font-weight: 500; text-decoration: none; }
@@ -196,7 +196,7 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
   letter-spacing: var(--track-display); white-space: nowrap;
 }
 /* the unit beside a figure is Inter, like every small label */
-.kpi .unit { color: var(--muted); font: 500 var(--t-md)/1 var(--font); letter-spacing: var(--track-md); font-variant-numeric: tabular-nums; }
+.kpi .unit { color: var(--muted); font: 500 var(--t-md)/1.3 var(--font); letter-spacing: var(--track-md); font-variant-numeric: tabular-nums; }
 .kpi .sub { margin-top: var(--s3); color: var(--muted); font-size: var(--t-sm); line-height: 1.4; }
 .kpi .delta { align-self: center; margin-left: var(--s2); letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .kpi .delta .ico { width: .8rem; height: .8rem; stroke-width: 2.25; }
@@ -204,7 +204,7 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
 /* ------------------------------------------------------------ running now */
 .work-status {
   display: flex; align-items: center; gap: .6rem; margin: 0;
-  color: var(--on-stage); font-family: var(--font-display); font-size: var(--t-xl); font-weight: 600; line-height: 1.15; letter-spacing: var(--track-xl);
+  color: var(--on-stage); font-family: var(--font-display); font-size: var(--t-xl); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-xl);
 }
 .work-status .door { font-size: 1.1em; }
 .work-groups {
@@ -353,7 +353,7 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .chart-foot { display: flex; justify-content: flex-end; margin-top: var(--s3); }
 .linkish {
   padding: .25rem 0; border: 0; background: none; color: var(--c-muted);
-  font: 500 var(--t-xs)/1.2 var(--font); cursor: pointer;
+  font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer;
 }
 .linkish:hover { color: var(--c-ink); text-decoration: underline; text-underline-offset: .2em; }
 .chart-table { max-height: 22rem; margin-top: var(--s2); overflow: auto; }

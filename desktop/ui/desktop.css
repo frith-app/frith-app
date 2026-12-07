@@ -263,7 +263,7 @@ dialog.desk-dlg:not([open]) {
   font-family: var(--font-display);
   font-size: var(--t-xl);
   letter-spacing: var(--track-xl);
-  line-height: 1.12;
+  line-height: 1.25;
 }
 .desk-connect p {
   margin: 0;
@@ -425,6 +425,7 @@ dialog.desk-dlg:not([open]) {
 .desk-hit-title {
   font-size: var(--t-sm);
   font-weight: 600;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -436,6 +437,7 @@ dialog.desk-dlg:not([open]) {
 }
 .desk-hit-snip {
   font-size: var(--t-xs);
+  line-height: 1.35;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;

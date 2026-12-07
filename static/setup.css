@@ -39,7 +39,7 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
   min-width: 0; max-width: 24rem; min-height: 1.75rem; padding: 0 1.9rem 0 .75rem;
   border: 0; border-radius: var(--r-pill); color-scheme: dark;
   background-color: var(--ground-fill); color: var(--on-ground);
-  font: 500 var(--t-xs)/1 var(--font); text-overflow: ellipsis; cursor: pointer;
+  font: 500 var(--t-xs)/1.3 var(--font); text-overflow: ellipsis; cursor: pointer;
   appearance: none; -webkit-appearance: none;
   background-image: var(--chevron-on-ground); background-position: right .55rem center;
   background-size: .875rem .875rem; background-repeat: no-repeat;
@@ -48,7 +48,7 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 .proto-pick select:hover { background-color: var(--ground-fill-2); }
 .proto-reset {
   min-height: 1.75rem; padding: 0 .7rem; border: 0; border-radius: var(--r-pill);
-  background: none; color: var(--on-ground-muted); font: 500 var(--t-xs)/1 var(--font);
+  background: none; color: var(--on-ground-muted); font: 500 var(--t-xs)/1.3 var(--font);
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .proto-reset:hover { background: var(--ground-fill); color: var(--on-ground); }
@@ -65,7 +65,7 @@ body.embedded.platform-macos .top { padding-left: 5.25rem; }
 /* the same brand as the app's strip: glyph + wordmark in the display voice, then "Set up" quieter in Inter */
 .brand {
   display: flex; align-items: center; gap: .5rem; margin: 0; min-width: 0;
-  font-size: var(--t-md); font-weight: 400; line-height: 1; letter-spacing: 0; white-space: nowrap;
+  font-size: var(--t-md); font-weight: 400; line-height: 1.3; letter-spacing: 0; white-space: nowrap;
 }
 .brand .mark { width: auto; height: 1.125rem; display: block; }
 .brand-name { font-family: var(--font-display); font-weight: 600; letter-spacing: -.01em; }

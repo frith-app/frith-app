@@ -12,7 +12,7 @@
 .ctx-item {
   display: flex; align-items: center; gap: .625rem; width: 100%;
   min-height: 2.125rem; padding: .375rem .625rem; border: 0; border-radius: var(--r-ctl);
-  background: none; color: var(--ink); text-align: left; font: 400 var(--t-base)/1.25 var(--font);
+  background: none; color: var(--ink); text-align: left; font: 400 var(--t-base)/1.3 var(--font);
   cursor: default; outline: none;
 }
 .ctx-item:hover, .ctx-item:focus-visible { background: var(--fill-2); }
@@ -24,7 +24,7 @@
 .ctx-item.danger .ctx-icon { color: inherit; }
 .ctx-item[aria-disabled="true"] .ctx-icon { color: inherit; }
 .ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctx-key { margin-left: var(--s4); color: var(--muted); font: 400 var(--t-sm)/1 var(--font); }
+.ctx-key { margin-left: var(--s4); color: var(--muted); font: 400 var(--t-sm)/1.3 var(--font); }
 .ctx-item.danger .ctx-key { color: inherit; opacity: .7; }
 .ctx-item[aria-disabled="true"] .ctx-key { color: inherit; }
 @media (hover: none) { .ctx-key { display: none; } .ctx-item { min-height: 2.75rem; } }

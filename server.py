@@ -42,6 +42,7 @@ API (all JSON):
   DELETE /api/chats                    delete every chat;  GET /api/export  download everything
   POST /api/files                      upload (raw body, X-File-Name) -> file info;  GET /api/files/<id>
   GET  /api/img?u=URL&w=N              remote image through the server (checked, cached, resized)
+  GET  /api/profiles/<p>/greeting       {"line"}: a playful one-liner the model writes from the profile's memories (or null)
   GET|POST /api/profiles/<p>/memories  a profile's memories; POST {"text"} adds one
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
   GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
@@ -76,6 +77,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import random
 import re
 import secrets
 import signal
@@ -100,9 +102,9 @@ import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usag
 import admin  # noqa: E402  (admin dashboard routes)
 import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
 import api_keys  # noqa: E402  (per-account model API keys)
+import compaction  # noqa: E402  (long chats: older turns folded into a summary)
 import notify  # noqa: E402  (activity marks and Web Push notifications)
 import hostos  # noqa: E402  (what differs between macOS and Linux)
-import compaction  # noqa: E402  (long chats: older turns folded into a summary)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
@@ -785,15 +787,15 @@ def chat_panel(owner, chat, prof, settings):
     window = context_window()
     usage["context_window"] = window
     defaults = settings.get("defaults") or {}
+    # after a /compact the last real prompt is from before it: estimate instead
+    summary = compaction.latest(chat, path)[0]
+    last_reply = next((m.get("id") for m in reversed(path) if m.get("role") == "assistant"), None)
+    fresh = not (summary and summary["through"] == last_reply)
     breakdown = _context_breakdown(owner, chat, prof, settings, defaults.get("web") is not False, window,
                                    usage["last_prompt"] if fresh else None)
     if not fresh:
         usage["last_prompt"] = breakdown["used"] or 0
     usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
-    # after a /compact the last real prompt is from before it: estimate instead
-    summary = compaction.latest(chat, path)[0]
-    last_reply = next((m.get("id") for m in reversed(path) if m.get("role") == "assistant"), None)
-    fresh = not (summary and summary["through"] == last_reply)
     tool_stats, connector_stats = _tool_activity(owner, path)
     return {
         "chat": (chat or {}).get("id"),
@@ -813,11 +815,11 @@ def chat_panel(owner, chat, prof, settings):
         "skills": _loaded_skills(skills_text),
         "usage": usage,
         "breakdown": breakdown,
-        "tools": tool_stats,
-        "connectors": connector_stats,
         "compact": {"at": summary["at"], "before": summary["before"], "after": summary["after"], "auto": summary["auto"],
                     "chars": len(summary["summary"])} if summary else None,
         "auto_compact_at": compaction.threshold(window, CFG.get("auto_compact", compaction.AUTO_FRACTION)),
+        "tools": tool_stats,
+        "connectors": connector_stats,
     }
 
 
@@ -846,10 +848,10 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     """Turns a stored chat (messages before index `upto`) into the model's message list.
     Takes the chat's context snapshot (chat["ctx"]) if it has none yet, or refresh_ctx asks."""
     msgs = chat["messages"][:upto]
-    # newest images first get a place in the budget
-    image_budget = MAX_HISTORY_IMAGES
     summary, start = compaction.latest(chat, msgs)   # a summary stands in for the messages it covers
     msgs = msgs[start:]
+    # newest images first get a place in the budget
+    image_budget = MAX_HISTORY_IMAGES
     keep_images = set()
     for m in reversed(msgs):
         if m.get("role") != "user":
@@ -926,13 +928,11 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     has_docs = has_docs or bool(knowledge)
     ctx = chat_context(owner, chat, prof, refresh_ctx)
     out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner)})
-    return out, has_docs
-
     if summary:
         compaction.apply(out, summary)
+    return out, has_docs
 
-# The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
-# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
+
 def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
     """Auto-compaction (compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
     would pass the threshold, which older turns to summarize, the model messages to summarize them from,
@@ -950,6 +950,8 @@ def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
             "rebuild": lambda: build_messages(owner, chat, idx, settings, web, prof)[0]}
 
 
+# The chat's message lists: `messages` (the path on screen), then the tails kept with each earlier
+# version of an edited user message (m["alts"][k]["tail"]), at any depth. Kept in store.py, where
 # the search index walks the same branches.
 _branch_lists = store.branch_lists
 iter_messages = store.iter_messages   # every message, including those in hidden branch tails
@@ -1163,6 +1165,45 @@ def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=1
         raise RuntimeError(f"the model server returned {st}")
     record_usage(account, "helper", r)
     return r["choices"][0]["message"].get("content") or ""
+
+
+GREETING_PROMPT = ("You write the one-line subheading under a chat app's greeting. Write ONE short, warm, playful "
+                   "line (at most 14 words) for the user, drawing on something from the notes below that you "
+                   "remember about them. Speak to them directly, like a friend who remembers. Don't quote the notes, "
+                   "don't list facts, don't mention memory or notes, no emoji, no quotation marks, no hashtags. "
+                   "Reply with the line only.")
+_GREETING_CACHE = {}       # (owner, profile) -> (fingerprint, made at, line)
+GREETING_TTL_S = 1800
+
+
+def greeting_line(owner, prof, settings, account=None):
+    """A fun one-liner from a small model call over the profile's memories, or None (no memories, model
+    busy or down, an unusable reply). Kept for half an hour per profile so new chats don't each cost a call."""
+    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    if not mems:
+        return None
+    me = settings.get("profile") or {}
+    first = str(me.get("name") or "").strip().split(" ")[0][:40]
+    notes = "\n".join("- " + m["text"][:300] for m in random.sample(mems, min(len(mems), 6)))
+    key = (owner, prof["id"])
+    fp = hash(tuple(m["id"] for m in mems))
+    hit = _GREETING_CACHE.get(key)
+    if hit and hit[0] == fp and time.time() - hit[1] < GREETING_TTL_S:
+        return hit[2]
+    try:
+        raw = quick_completion([
+            {"role": "system", "content": GREETING_PROMPT},
+            {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
+                                        f"\nToday: {datetime.now():%A}.\nWhat you remember:\n{notes}"}],
+            max_tokens=48, temperature=0.9, timeout=20, account=account)
+    except Exception:
+        return None
+    line = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip().splitlines()
+    line = (line[0] if line else "").strip().strip('"“”\'*#').strip()
+    if not line or len(line) > 140:
+        return None
+    _GREETING_CACHE[key] = (fp, time.time(), line)
+    return line
 
 
 # ---------------------------------------------------------------- jobs
@@ -1462,47 +1503,6 @@ class Job:
                         return True
         return False
 
-    def _read_file(self, args):
-        fid = str(args.get("file_id") or "")
-        text = STORE.file_text(self.account, fid)
-        if text is None:
-            return "Error: no document with that id in this chat.", {"ok": False, "error": "no such document"}
-        try:
-            start = max(0, int(args.get("start") or 0))
-        except (TypeError, ValueError):
-            start = 0
-        part = text[start:start + FILE_PART_CHARS]
-        end = start + len(part)
-        more = f" More: call read_file with start={end}." if end < len(text) else " This is the end."
-        info = STORE.get_file(self.account, fid) or {}
-        return (f"{info.get('name', 'document')}: characters {start}–{end} of {len(text)}.{more}\n\n{part}",
-                {"ok": True, "summary": f"{info.get('name', 'document')} {start:,}–{end:,}"})
-
-    def store_result(self, final_ev):
-        """Writes the reply into the stored chat, so it is there whichever device looks next."""
-        if not self.chat_id or not self.msg_id:
-            return None
-        fields = fold_events(self.events + [final_ev])
-        fields["jobId"] = self.id
-        def apply(doc):
-            # found on screen or in a branch the user switched away from while it was being written
-            m = find_message(doc.get("messages"), self.msg_id, role="assistant")
-            if m is None or m.get("jobId") not in (None, self.id):
-                return False  # gone, or a newer reply has taken this message over
-            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
-                m.pop(k, None)
-            m.update(fields)
-            m.pop("reconnecting", None)
-            m.pop("thinkingLive", None)
-            return True
-        try:
-            doc = STORE.update_chat(self.account, self.chat_id, apply)
-            return doc["rev"] if doc else None
-        except ValueError as e:
-            sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
-            return "too_large"
-        except Exception as e:
-            sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
     def _compact(self, req, toolset, messages, plan):
         """Writes the summary compact_plan or a /compact asked for and stores it on the chat. Returns the
         messages to reply to: rebuilt around the summary, or as they were if it failed. None for /compact."""
@@ -1548,6 +1548,47 @@ class Job:
         self._emit_content("Compacted. From here on, replies start from a summary of the conversation above.", True)
         return None
 
+    def _read_file(self, args):
+        fid = str(args.get("file_id") or "")
+        text = STORE.file_text(self.account, fid)
+        if text is None:
+            return "Error: no document with that id in this chat.", {"ok": False, "error": "no such document"}
+        try:
+            start = max(0, int(args.get("start") or 0))
+        except (TypeError, ValueError):
+            start = 0
+        part = text[start:start + FILE_PART_CHARS]
+        end = start + len(part)
+        more = f" More: call read_file with start={end}." if end < len(text) else " This is the end."
+        info = STORE.get_file(self.account, fid) or {}
+        return (f"{info.get('name', 'document')}: characters {start}–{end} of {len(text)}.{more}\n\n{part}",
+                {"ok": True, "summary": f"{info.get('name', 'document')} {start:,}–{end:,}"})
+
+    def store_result(self, final_ev):
+        """Writes the reply into the stored chat, so it is there whichever device looks next."""
+        if not self.chat_id or not self.msg_id:
+            return None
+        fields = fold_events(self.events + [final_ev])
+        fields["jobId"] = self.id
+        def apply(doc):
+            # found on screen or in a branch the user switched away from while it was being written
+            m = find_message(doc.get("messages"), self.msg_id, role="assistant")
+            if m is None or m.get("jobId") not in (None, self.id):
+                return False  # gone, or a newer reply has taken this message over
+            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
+                m.pop(k, None)
+            m.update(fields)
+            m.pop("reconnecting", None)
+            m.pop("thinkingLive", None)
+            return True
+        try:
+            doc = STORE.update_chat(self.account, self.chat_id, apply)
+            return doc["rev"] if doc else None
+        except ValueError as e:
+            sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
+            return "too_large"
+        except Exception as e:
+            sys.stderr.write(f"job {self.id}: could not store result: {e}\n")
             return None
 
     def _emit_content(self, piece, first):
@@ -1967,6 +2008,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_key(email)
         if path == "/api/settings":
             return self._json(200, ensure_settings(owner))
+        m = re.match(r"^/api/profiles/([\w-]+)/greeting$", path)
+        if m:
+            settings = ensure_settings(owner)
+            prof = next((p for p in profiles.all_of(settings) if p["id"] == m.group(1)), None)
+            if not prof:
+                return self._json(404, {"error": "No such profile."})
+            return self._json(200, {"line": greeting_line(owner, prof, settings, self.account)})
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
@@ -2389,6 +2437,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})
+        if focus is not None:   # "/compact": summarize everything before it, no reply
+            source = build_messages(owner, chat, idx - 1, settings, web, prof)[0]
+            compact = {"through": msg_id, "focus": focus, "auto": False, "source": source if len(source) > 1 else None}
+        else:
+            compact = compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs)
         user_texts = [m.get("text") for m in msgs[:idx] if m.get("role") == "user" and isinstance(m.get("text"), str)]
         try:
             STORE.put_chat(owner, chat, req.get("rev"))
@@ -2437,11 +2490,6 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 with job.cond:
                     if len(job.events) <= i and not job.done:
-        if focus is not None:   # "/compact": summarize everything before it, no reply
-            source = build_messages(owner, chat, idx - 1, settings, web, prof)[0]
-            compact = {"through": msg_id, "focus": focus, "auto": False, "source": source if len(source) > 1 else None}
-        else:
-            compact = compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs)
                         job.cond.wait(PING_S)
                     new = job.events[i:]
                     done = job.done

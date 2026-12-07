@@ -3,26 +3,18 @@
    chart sitting on a dark --stage tile. */
 
 /* ------------------------------------------------------------ chart series
-   Cobalt plus neutrals only: orange, green and red stay state colours (attention, ok, error).
-   1 and 2 are the same everywhere (a source keeps one colour on the hero and on a light tile);
-   3–5 are the surface's own ink, mid and pale neutrals. */
+   The shared hue wheel (frith.css --wheel-*): blue, violet, magenta, amber, teal. Coral is skipped
+   so no series reads as the error red. Lightness is set so each holds about 3:1 on a light tile and on
+   the dark hero, so the same tokens serve both. Series keep one colour everywhere. */
 :root {
-  /* one cobalt that holds 3:1 on a light tile and on the dark hero */
-  --series-1: color-mix(in srgb, var(--accent) 65%, var(--accent-on-ground));
-  --series-2: color-mix(in srgb, var(--series-1) 65%, var(--on-accent));
-  --series-3: var(--ink);
-  --series-4: var(--muted);
-  --series-5: var(--faint);
+  --series-1: oklch(calc(var(--wheel-l) + 0 * var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 0));
+  --series-2: oklch(calc(var(--wheel-l) + 1 * var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 45));
+  --series-3: oklch(calc(var(--wheel-l) + 0 * var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 90));
+  --series-4: oklch(calc(var(--wheel-l) + 0 * var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 180));
+  --series-5: oklch(calc(var(--wheel-l) + 1 * var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 315));
   --series-error: var(--danger);
 }
-.tile.stage {
-  --series-1: color-mix(in srgb, var(--accent) 65%, var(--accent-on-ground));
-  --series-2: color-mix(in srgb, var(--series-1) 65%, var(--on-accent));
-  --series-3: var(--on-stage);
-  --series-4: var(--on-stage-muted);
-  --series-5: color-mix(in srgb, var(--on-stage) 30%, var(--stage));
-  --series-error: var(--syn-del);
-}
+.tile.stage { --series-error: var(--syn-del); }
 
 /* Local roles, so the same chart / table / list code reads on a light tile and on the stage. */
 .tile {
@@ -402,11 +394,6 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 
 /* tooltip: a floating island */
 .tooltip {
-  --series-1: color-mix(in srgb, var(--accent) 65%, var(--accent-on-ground));
-  --series-2: color-mix(in srgb, var(--series-1) 65%, var(--on-accent));
-  --series-3: var(--on-island);
-  --series-4: var(--on-island-muted);
-  --series-5: color-mix(in srgb, var(--on-island) 35%, var(--island));
   --series-error: var(--syn-del);
   --c-one: var(--on-island);
   --accent-bar: var(--series-1);

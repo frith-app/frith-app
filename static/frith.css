@@ -41,6 +41,8 @@
 
 /* ------------------------------------------------------------------ tokens */
 :root {
+  /* categorical hue wheel: 8 hues in 45deg steps from blue; odd steps are lighter. Index 1..8 = blue, violet, magenta, coral, amber, lime, green, teal */
+  --wheel-l: .58; --wheel-lift: .04; --wheel-c: .15; --wheel-h: 255;
   /* ground: the black field every tile sits on. Black in both themes. */
   --ground: #0A0A0B;
   --on-ground: #F2F2F0;
@@ -173,6 +175,7 @@
 }
 
 :root[data-theme="dark"] {
+  --wheel-l: .70; --wheel-lift: .08;
   --ground: #000000; --on-ground: #F2F2F0; --on-ground-muted: #8E8E95;
   --tile: #161617; --tile-2: #0F0F10; --raised: #232325; --sunk: #0B0B0C; --thumb: #3A3A3E;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23909097' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
@@ -192,6 +195,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --wheel-l: .70; --wheel-lift: .08;
     --ground: #000000; --on-ground: #F2F2F0; --on-ground-muted: #8E8E95;
     --tile: #161617; --tile-2: #0F0F10; --raised: #232325; --sunk: #0B0B0C; --thumb: #3A3A3E;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23909097' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
@@ -431,6 +435,16 @@ input, textarea { caret-color: var(--accent); }
   flex: none; width: 1rem; height: 1rem;
   fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
 }
+.pill-opt[hidden] { display: none; }
+.pill-menu-search {
+  display: block; width: calc(100% - .75rem); margin: .125rem .375rem .375rem; padding: .45rem .75rem;
+  border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink);
+  font: 400 var(--t-sm)/1.2 var(--font);
+}
+.pill-menu-search::placeholder { color: var(--muted); }
+.pill-menu-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pill-menu-note { padding: .5rem .625rem .25rem; color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
+.pill-menu-note[hidden] { display: none; }
 .pill-sep { height: 1px; margin: .3rem .375rem; background: var(--line); }
 @media (pointer: coarse) {
   .pill-opt { min-height: 2.625rem; padding: .55rem .75rem; }

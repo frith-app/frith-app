@@ -1,6 +1,6 @@
 /* Session panel content (panel-chat.js "Context", panel-code.js "Environment"). The shell and the
-   shared .sp-* pieces live in sidepanel.css; this file adds only .pc-* extras and the two small
-   hooks the Code view uses (the new-session Local | Worktree control, the diff highlight).
+   shared .sp-* pieces live in sidepanel.css; this file adds only .pc-* extras and the small
+   hook the Code view uses (the diff highlight).
    Tokens only: both themes come from frith.css. */
 
 /* ---------------------------------------------------------------- text roles */
@@ -65,9 +65,6 @@ button.pc-file-row:focus-visible { outline: 2px solid var(--accent); outline-off
 .pc-staged { flex: none; width: .375rem; height: .375rem; border-radius: 50%; background: var(--faint); align-self: center; }
 
 /* ---------------------------------------------------------------- Code view hooks */
-/* Local | Worktree in the composer's pill row: a snug segmented control at the pills' height */
-.tools .pc-env { align-self: center; padding: 2px; }
-.pc-env button { min-height: 1.75rem; padding: .25rem .65rem; }
 /* the diff a clicked file in the panel scrolled to */
 .code-diff.pc-flash { box-shadow: 0 0 0 2px var(--accent); transition: box-shadow var(--dur-3) var(--ease); }
 @media (prefers-reduced-motion: reduce) { .code-diff.pc-flash { transition: none; } }
@@ -122,6 +119,11 @@ body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #
 }
 
 /* ---------------------------------------------------------------- context window diagram */
+/* the shared hue wheel (frith.css --wheel-*): hue steps of 45deg, odd steps lighter, a second lap paler */
+:root { --pc-w-a: 1; }
+:root[data-theme="dark"] { --pc-w-a: .9; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --pc-w-a: .9; } }
+.pc-step { --c: oklch(calc(var(--wheel-l) + var(--odd, 0) * var(--wheel-lift) + var(--lap, 0) * .08) calc(var(--wheel-c) - var(--lap, 0) * .05) calc(var(--wheel-h) + var(--i, 0) * 45) / var(--pc-w-a)); }
 .pc-grid {
   display: grid; grid-template-columns: repeat(var(--pc-cols, 20), minmax(0, 1fr)); gap: 2px;
   margin: 0 0 var(--s3);

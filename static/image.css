@@ -123,6 +123,8 @@
 
 /* the negative prompt: a secondary field tucked under the prompt */
 .setup-sec.sec-neg { border-top: 0; }
+/* the model is the first item in the list: no hairline above it */
+.ctl-body > :first-child { border-top: 0; }
 .sec-neg .sec-row { min-height: 2.75rem; }
 .sec-neg .row-lbl { font-size: var(--t-sm); font-weight: 500; color: var(--ink-2); letter-spacing: var(--track-body); }
 .sec-neg .sum { text-align: left; padding-left: var(--s2); }

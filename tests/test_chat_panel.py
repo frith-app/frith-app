@@ -21,7 +21,8 @@ import telemetry as _telemetry  # noqa: E402
 
 EMAIL, OTHER = "me@x", "you@x"
 SKILL = "---\nname: Haiku Helper\ndescription: Write haiku.\n---\nCount syllables 5-7-5."
-KEYS = {"chat", "profile", "settings", "memories", "knowledge", "skills", "usage", "breakdown", "tools", "connectors"}
+KEYS = {"chat", "profile", "settings", "memories", "knowledge", "skills", "usage", "breakdown", "tools", "connectors",
+        "compact", "auto_compact_at"}
 
 
 class ChatPanel(unittest.TestCase):

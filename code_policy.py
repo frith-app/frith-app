@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 
+import code_subagents
 import hostos
 
 # Inside a project, writes here can run code later (git hooks), grant a coding agent new
@@ -53,6 +54,7 @@ class Intent:
              these, never a plugin tool that calls itself an edit
     guarded  set by the bridge, not the adapter: it writes into a guarded folder or file
     title    a human line for display          tool     the agent's raw tool name, for display
+    subagent the subagent type a launch asks for (code_subagents: "scout" ...; "general-purpose" when it names none)
     """
     kind: str = "other"
     paths: list = dataclasses.field(default_factory=list)
@@ -64,6 +66,7 @@ class Intent:
     guarded: bool = False
     title: str = ""
     tool: str = None
+    subagent: str = None
 
     def as_dict(self):
         return dataclasses.asdict(self)
@@ -106,6 +109,16 @@ def inside(path, project):
     rel = os.path.relpath(real, root)
     if rel == ".":
         return False
+    wt = code_subagents.worktree_of(path, project)
+    if wt:
+        # a subagent's own worktree (.qwen/worktrees/<name>): its files are guarded from its root, not the project's
+        rel_wt = os.path.relpath(real, wt)
+        if rel_wt == ".":
+            return False
+        raw = path.split("/")
+        at = max((i for i in range(len(raw) - 2) if raw[i].casefold() == ".qwen" and raw[i + 1] == "worktrees"), default=None)
+        tail = raw[at + 3:] if at is not None else []
+        return not any(p.casefold() in _GUARDED for p in rel_wt.split(os.sep) + tail)
     raw_rel = []
     for prefix in {project.rstrip("/") + "/", root.rstrip("/") + "/"}:
         if path.startswith(prefix):
@@ -376,6 +389,9 @@ def decide(intent, project, mode):
     """True when the bridge approves a request (an Intent) by itself in this permission mode."""
     if not isinstance(intent, Intent):
         return False
+    if intent.subagent:
+        # starting a subagent is safe when it is one of Frith's roles: its own requests come back here
+        return mode == "full" or code_subagents.managed_launch(intent.subagent, project)
     if mode not in ("auto", "full"):
         return auto_allow(intent, project)
     kind = intent.kind

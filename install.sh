@@ -151,7 +151,7 @@ else
     command -v curl >/dev/null 2>&1 || fail "curl is required to download Frith."
     command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Frith."
     TMP_DIR="$(mktemp -d)"
-    TAR_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz"
+    TAR_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
     note "Fetching $TAR_URL"
     curl -fsSL "$TAR_URL" -o "$TMP_DIR/frith.tar.gz" || fail "Could not download Frith from GitHub."
     tar -xzf "$TMP_DIR/frith.tar.gz" -C "$TMP_DIR"

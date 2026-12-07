@@ -45,10 +45,11 @@ def _ask_text(req):
 
 
 class Session:
-    def __init__(self, sid, project, agent="qwen", cap=CAP):
+    def __init__(self, sid, project, agent="qwen", cap=CAP, cwd=None):
         self.id = sid
         self.epoch = secrets.token_hex(6)   # a new copy of the session starts a new numbering
-        self.project = project
+        self.project = project        # the project the session is filed under (and who may see it)
+        self.cwd = cwd                # where the agent works when that isn't the project (a worktree)
         self.agent = agent            # the adapter's name
         self.cap = cap
         self.frames = []
@@ -64,6 +65,14 @@ class Session:
         self.prefs = dict(DEFAULT_PREFS)
         self.applied = {}             # what the agent was last told (effort, model)
         self.attachments = {}         # attachmentId -> reference from the agent
+        self.usage = {"prompt": 0, "cached": 0, "completion": 0, "calls": 0}   # tokens the agent reported
+        self.usage_seen = False
+        self.context = None           # {"used", "size"}: the model's context as the agent last reported it
+
+    @property
+    def root(self):
+        """The folder the agent works in, and the one its approvals are judged against."""
+        return self.cwd or self.project
 
     # -- buffer
     def add(self, env):
@@ -163,10 +172,12 @@ class Hub:
     agent_of: session id -> the agent recorded for it (None: the default)."""
 
     def __init__(self, agents, on_install=None, prefs=None, models=None, on_activity=None, ceiling=None,
-                 agent_of=None):
+                 agent_of=None, cwd_of=None, prepare_cwd=None):
         self.agents = dict(agents) if isinstance(agents, dict) else {agents.name: agents}
         self.default = next(iter(self.agents))
         self.agent_of = agent_of
+        self.cwd_of = cwd_of             # session id -> the worktree folder it runs in (None: its project)
+        self.prepare_cwd = prepare_cwd   # (adapter, folder): tells the agent about a worktree before it is used
         self.on_install = on_install
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
         self.ceiling = ceiling           # session id -> highest permission mode its owner may use (None: no cap)
@@ -192,13 +203,20 @@ class Hub:
     def _cap(self, sid):
         return self.ceiling(sid) if self.ceiling else None
 
-    def open_new(self, project, prefs=None, ceiling=None, agent=None, owner=None):
+    def open_new(self, project, prefs=None, ceiling=None, agent=None, owner=None, cwd=None):
         """A new session; ceiling is its creator's highest permission mode (it has no owner on record yet),
-        owner its creator's account (agents that run per user need it)."""
+        owner its creator's account (agents that run per user need it). cwd: the folder the agent works in
+        when that isn't the project (a worktree); the session stays filed under project."""
         a = self.adapter(agent)
-        sid, cwd = a.open(project, prefs, owner=owner) if owner is not None else a.open(project, prefs)
+        if cwd:
+            if self.prepare_cwd:
+                self.prepare_cwd(a, cwd)
+            sid, _ = a.open(project, prefs, owner=owner, cwd=cwd) if owner is not None else a.open(project, prefs, cwd=cwd)
+            got = project
+        else:
+            sid, got = a.open(project, prefs, owner=owner) if owner is not None else a.open(project, prefs)
         self.prefs.put(sid, clean_prefs(prefs, ceiling=ceiling))
-        return self._start(a, sid, cwd, ceiling=ceiling)
+        return self._start(a, sid, got, ceiling=ceiling, cwd=cwd)
 
     def open(self, sid, project):
         """The bridge's Session for sid, loading it in its agent if it isn't live."""
@@ -213,11 +231,17 @@ class Hub:
 
     def _load(self, sid, project):
         a = self.adapter_for(sid)
+        cwd = self.cwd_of(sid) if self.cwd_of else None
+        if cwd:
+            if self.prepare_cwd:
+                self.prepare_cwd(a, cwd)
+            history, _ = a.load(sid, cwd)
+            return self._start(a, sid, project, history, cwd=cwd)
         history, cwd = a.load(sid, project)
         return self._start(a, sid, cwd, history)
 
-    def _start(self, a, sid, project, history=(), ceiling=None):
-        s = Session(sid, project, a.name)
+    def _start(self, a, sid, project, history=(), ceiling=None, cwd=None):
+        s = Session(sid, project, a.name, cwd=cwd)
         # a mode saved before its owner's cap was lowered doesn't outlive the cap
         s.prefs = clean_prefs(self.prefs.get(sid), ceiling=ceiling or self._cap(sid))
         with self.lock:
@@ -281,7 +305,7 @@ class Hub:
         with s.cond:
             waiting = list(s.pending.items())
         for rid, req in waiting:
-            if not code_policy.decide(req.get("intent"), s.project, prefs["mode"]):
+            if not code_policy.decide(req.get("intent"), s.root, prefs["mode"]):
                 continue
             with s.cond:
                 if s.pending.pop(rid, None) is None:
@@ -328,6 +352,38 @@ class Hub:
             self._report(s, "running")
         return r or {}
 
+    # -- rewind and fork
+    def _can(self, sid, what):
+        a = self.adapter_for(sid)
+        if not a.capabilities.get(what):
+            raise RuntimeError(f"{getattr(a, 'label', 'This agent')} can't {what} a session.")
+        return a
+
+    def _idle(self, sid):
+        s = self.get(sid)
+        if s and (s.busy or s.pending):
+            raise RuntimeError("Wait for the reply to finish, or stop it, then try again.")
+
+    def rewind_points(self, sid):
+        """Where a session can be wound back to: [{"pid", "files", "insertions", "deletions"}], oldest first."""
+        return self._can(sid, "rewind").rewind_points(sid)
+
+    def rewind(self, sid, pid, files=True):
+        """Drops the user message pid and everything after it, and (files) puts back what the work after it
+        changed. The page then gets a reset and the history that is left, from the agent's own stream."""
+        a = self._can(sid, "rewind")
+        self._idle(sid)
+        return a.rewind(sid, pid, bool(files))
+
+    def fork(self, sid, project, at):
+        """A new session holding the conversation up to the turn named at (a turn_end frame's "branch"), with
+        the same settings. Returns its id; the caller records who owns it, then opens it."""
+        a = self._can(sid, "fork")
+        s = self.get(sid)
+        new = a.fork(sid, project, at)
+        self.prefs.put(new, dict((s.prefs if s else self.prefs.get(sid)) or DEFAULT_PREFS))
+        return new
+
     def delete(self, sid, project):
         """Ends the session if it is live, then deletes its history in its project. A session
         that was never saved (no message yet) has nothing to delete and counts as deleted."""
@@ -338,10 +394,16 @@ class Hub:
             s.closed = True
             with s.cond:
                 s.cond.notify_all()
-        return a.delete(sid, project)
+        cwd = (s.cwd if s else None) or (self.cwd_of(sid) if self.cwd_of else None)
+        return a.delete(sid, cwd or project)
 
     def cancel(self, sid):
         return self.adapter_for(sid).cancel(sid)
+
+    def cancel_agent(self, sid, tool_id):
+        """Stops one subagent (the tool call that started it), if its agent can."""
+        stop = getattr(self.adapter_for(sid), "cancel_agent", None)
+        return bool(stop and stop(sid, tool_id))
 
     def answer(self, sid, rid, allow, who):
         s = self.get(sid)
@@ -418,22 +480,38 @@ class Hub:
             events.close()
 
     def _permission_frame(self, s, f, intent):
-        intent.guarded = code_policy.guarded_write(intent, s.project)
+        intent.guarded = code_policy.guarded_write(intent, s.root)
         return dict(f, intent=intent.as_dict())
+
+    @staticmethod
+    def _take_usage(s, f):
+        def n(k):
+            v = f.get(k)
+            return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+        with s.cond:
+            if f.get("type") == "usage":
+                for k in ("prompt", "cached", "completion", "calls"):
+                    s.usage[k] += n(k)
+                s.usage_seen = True
+            elif n("size") > 0:
+                s.context = {"used": n("used"), "size": n("size")}
 
     def _take(self, s, f):
         """One Frith frame from the session's agent: approvals, state and activity, then stored."""
         t = f.get("type")
+        if t in ("usage", "context"):
+            self._take_usage(s, f)      # numbers for the session panel: not a frame, never stored or shown
+            return
         if t == "permission":
             rid = f.get("rid")
             intent = f.get("intent") if isinstance(f.get("intent"), code_policy.Intent) else code_policy.Intent()
             mode = s.prefs.get("mode")
             if f.get("settled"):          # history: answered already, so shown, never voted on
                 s.add(self._permission_frame(s, f, intent))
-                if code_policy.decide(intent, s.project, mode):
+                if code_policy.decide(intent, s.root, mode):
                     s.add({"type": "auto_approved", "rid": rid})
                 return
-            if rid and code_policy.decide(intent, s.project, mode) and self._vote(s, rid, True):
+            if rid and code_policy.decide(intent, s.root, mode) and self._vote(s, rid, True):
                 s.add(self._permission_frame(s, f, intent))
                 s.add({"type": "auto_approved", "rid": rid, "mode": mode})
                 if intent.install:        # full access installs still go in the install log
@@ -452,6 +530,13 @@ class Hub:
             s.busy = True     # requests only come in a turn (and a session picked up mid-turn didn't see it start)
             s.add(frame)
             self._report(s, "waiting", {"text": _ask_text(s.pending[rid])})
+            return
+        if t == "rewound":
+            # the session was wound back: pages redraw from the history that follows
+            with s.cond:
+                s.frames = []
+                s.pending.clear()
+            s.add({"type": "reset"})
             return
         if t == "resolved":
             with s.cond:

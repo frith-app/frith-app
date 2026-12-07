@@ -60,6 +60,9 @@
 .code-session-mode.signal::before {
   content: ""; width: .375rem; height: .375rem; border-radius: 50%; background: var(--signal);
 }
+/* the mode, worktree, agent, sandbox and unfiltered chips live in the session panel (flags go in the pill under it),
+   on a phone too: there the panel is the card the round info button opens */
+.code-session-side { display: none !important; }
 /* the column starts closer under the header than under the tile's edge */
 .code-session:not([hidden]) + .column { padding-top: var(--s5); }
 
@@ -377,6 +380,33 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 /* the shared .pill / .menu-pill look; the repo pill keeps its icon, the others show theirs on phones (chat.css) */
 .code-where-pill { max-width: min(60%, 16rem); }
 .code-where-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
+.code-branch-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
+
+/* The pill row on a desktop-width screen is one line. The two pills that carry names (repository, branch) give
+   way first: their text is cut with an ellipsis, the whole name is in the tooltip and the menu. The rest keep
+   their size; a narrow composer then drops the words "Thinking" and the caret, before anything wraps. */
+@media (min-width: 861px) {
+  #view-code .composer .box { container: code-composer / inline-size; }
+  #view-code .tools { flex-wrap: nowrap; }
+  #view-code .tools > * { flex: none; }
+  #view-code .tools .pill { padding: 0 .7rem; }
+  #view-code .tools > .code-where-pill { flex: 0 3 auto; min-width: 6rem; max-width: 15rem; }
+  #view-code .tools > .code-branch-pill { flex: 0 1 auto; min-width: 4.75rem; max-width: 12rem; }
+  #view-code .tools .pill > svg { flex: none; }
+}
+@container code-composer (max-width: 44rem) {
+  #view-code .tools .code-effort-pill .lbl { display: none; }
+}
+@container code-composer (max-width: 36rem) {
+  #view-code .tools .menu-chev { display: none; }
+}
+
+/* the repository menu's "Work in" control: Local | Worktree, with a line saying what the choice means */
+.pill-env-wrap { display: flex; flex-direction: column; gap: .375rem; padding: .25rem .625rem .5rem; border-bottom: 1px solid var(--line); margin-bottom: .375rem; }
+.pill-env-label { color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); }
+.pill-env { display: flex; align-self: stretch; }
+.pill-env button { flex: 1; min-height: 1.75rem; padding: .25rem .65rem; text-align: center; }
+.pill-env-hint { color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
 .code-agent-pill { max-width: min(50%, 14rem); }
 /* Full access speaks in the signal colour */
 #view-code .code-mode-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
@@ -445,6 +475,17 @@ button.code-session-prot { border: 0; cursor: pointer; font-family: var(--font);
   .code-share-person { min-height: 2.5rem; }
   .code-share .btn { min-height: 2.5rem; }
 }
+
+/* ======================================================================== message tools: edit, rewind */
+#view-code .msg.user .edit-box { margin-left: auto; }
+.edit-opt { display: flex; align-items: center; gap: .5rem; margin: var(--s2) 0 0; padding-left: .5rem; color: var(--ink-2); font: 400 var(--t-sm)/1.3 var(--font); cursor: pointer; }
+.edit-opt input { margin: 0; accent-color: var(--accent, currentColor); }
+.dlg-radios { display: grid; gap: var(--s1); margin: 0 calc(-1 * var(--s2)); }
+.dlg-radio { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) var(--s3); border-radius: var(--r-md, 12px); cursor: pointer; }
+.dlg-radio:hover, .dlg-radio:has(input:focus-visible) { background: var(--fill-1); }
+.dlg-radio input { flex: none; margin: .2rem 0 0; accent-color: var(--accent, currentColor); }
+.dlg-radio-text { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.dlg-radio-text .dlg-item-meta { white-space: normal; }
 
 /* ======================================================================== motion */
 @media (prefers-reduced-motion: reduce) {

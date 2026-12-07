@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model-name proxy in front of llama-server, for coding agents (api.feng.works).
+"""Model-name proxy in front of llama-server, for coding agents (e.g. api.example.com).
 
 Coding agents let you pick a model by name but can't add llama-server's per-request
 "lora" field. This proxy maps model names to LoRA settings, for example

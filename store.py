@@ -66,6 +66,18 @@ def iter_messages(messages):
                 yield m
 
 
+ARCHIVE_SNIPPET_CHARS = 280
+
+
+def _plain(text):
+    """Markdown to one line of plain words (code fences dropped, link text kept)."""
+    t = re.sub(r"```.*?(```|$)", " ", str(text or ""), flags=re.S)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"^[#>\-*+\s]+", "", t, flags=re.M)
+    t = re.sub(r"[*_`~|]+", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def index_entries(doc):
     """What of a chat is searchable: [(msg id, role, at, body, path)]. The user's words and the finished
     replies (on screen, earlier versions of a message, and in hidden branch tails), plus the chat's gist.
@@ -149,6 +161,12 @@ def owner_key(email):
     return (email or "local").strip().lower()
 
 
+def _archived_at(doc):
+    """When (ms) a chat doc was archived: a positive number, else 0."""
+    at = doc.get("archived")
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else 0.0
+
+
 class Store:
     def __init__(self, root):
         self.root = root
@@ -183,6 +201,11 @@ class Store:
                 session_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT, created REAL NOT NULL,
                 agent TEXT NOT NULL DEFAULT 'qwen');
             CREATE INDEX IF NOT EXISTS code_sessions_owner ON code_sessions(owner);
+            -- what a person did to a Code session in the sidebar (the agent keeps its own title and
+            -- history): pinned, renamed (title), archived (when, ms; 0 = not)
+            CREATE TABLE IF NOT EXISTS code_meta (
+                session_id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, title TEXT,
+                archived REAL NOT NULL DEFAULT 0);
             -- Who may use a Code project (a folder in projects.json): its owner, and shared: a JSON
             -- list of account emails, or ["*"] for everyone ("group:<name>" entries are reserved for
             -- groups later). A project with no row is from before owners: everyone may use it.
@@ -207,6 +230,16 @@ class Store:
         self.fts = self._make_fts()
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
             self.db.execute("ALTER TABLE chats ADD COLUMN profile TEXT")
+        # archived: when (ms) the chat was put away, 0 while it is in the sidebar
+        if "archived" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
+            self.db.execute("ALTER TABLE chats ADD COLUMN archived REAL NOT NULL DEFAULT 0")
+            for owner, cid, raw in self.db.execute("SELECT owner, id, doc FROM chats").fetchall():
+                try:
+                    at = json.loads(raw).get("archived")
+                except ValueError:
+                    continue
+                if isinstance(at, (int, float)) and at > 0:
+                    self.db.execute("UPDATE chats SET archived=? WHERE owner=? AND id=?", (at, owner, cid))
         # Code sessions from before other agents: all Qwen Code's
         if "agent" not in [r[1] for r in self.db.execute("PRAGMA table_info(code_sessions)")]:
             self.db.execute("ALTER TABLE code_sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'qwen'")
@@ -310,10 +343,29 @@ class Store:
         with self.lock:
             # replied: it has a finished reply somewhere (from the search index), so it can be saved as a skill
             rows = self.db.execute("SELECT id, title, created, updated, pinned, rev, profile, EXISTS(SELECT 1 FROM "
-                                   "chat_msgs m WHERE m.owner=chats.owner AND m.chat_id=chats.id AND m.role='assistant') "
+                                   "chat_msgs m WHERE m.owner=chats.owner AND m.chat_id=chats.id AND m.role='assistant'), archived "
                                    "FROM chats WHERE owner=? ORDER BY updated DESC", (owner,)).fetchall()
         return [{"id": r[0], "title": r[1], "created": r[2], "updated": r[3], "pinned": bool(r[4]), "rev": r[5],
-                 "profile": r[6], "replied": bool(r[7])} for r in rows]
+                 "profile": r[6], "replied": bool(r[7]), "archived": r[8] or 0} for r in rows]
+
+    def archive_digest(self, owner):
+        """{chat id: {"turns": messages the person sent, "snippet": a plain-text taste of it}} for the
+        archived chats, for the Archive page's cards. The snippet is the first reply (else the first
+        message), with markdown marks taken out."""
+        with self.lock:
+            rows = self.db.execute("SELECT doc FROM chats WHERE owner=? AND archived>0", (owner,)).fetchall()
+        out = {}
+        for (raw,) in rows:
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                continue
+            msgs = [m for m in (doc.get("messages") or []) if isinstance(m, dict)]
+            users = [m for m in msgs if m.get("role") == "user"]
+            first = next((m.get("content") for m in msgs if m.get("role") == "assistant" and isinstance(m.get("content"), str)
+                          and m["content"].strip()), None) or next((m.get("text") for m in users if isinstance(m.get("text"), str)), "")
+            out[doc.get("id")] = {"turns": len(users), "snippet": _plain(first)[:ARCHIVE_SNIPPET_CHARS]}
+        return out
 
     def get_chat(self, owner, chat_id):
         with self.lock:
@@ -330,11 +382,12 @@ class Store:
         if len(raw) > MAX_CHAT_BYTES:
             raise ValueError("this chat is too large to save")
         self.db.execute(
-            "INSERT INTO chats(owner, id, doc, title, created, updated, pinned, rev, profile) VALUES(?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO chats(owner, id, doc, title, created, updated, pinned, rev, profile, archived) VALUES(?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, title=excluded.title, "
-            "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev, profile=excluded.profile",
+            "updated=excluded.updated, pinned=excluded.pinned, rev=excluded.rev, profile=excluded.profile, "
+            "archived=excluded.archived",
             (owner, doc["id"], raw, doc.get("title"), doc.get("created"), doc.get("updated"),
-             1 if doc.get("pinned") else 0, rev, chat_profile(doc)))
+             1 if doc.get("pinned") else 0, rev, chat_profile(doc), _archived_at(doc)))
         self.index_chat(owner, doc)
         return doc
 
@@ -782,6 +835,43 @@ class Store:
     def forget_code_session(self, sid):
         with self.lock:
             self.db.execute("DELETE FROM code_sessions WHERE session_id=?", (sid,))
+            self.db.execute("DELETE FROM code_meta WHERE session_id=?", (sid,))
+
+    def code_meta(self, sids):
+        """{session id: {"pinned", "title", "archived"}} for those of sids a person has pinned, renamed or archived."""
+        sids = [s for s in dict.fromkeys(sids) if isinstance(s, str)]
+        out = {}
+        with self.lock:
+            for i in range(0, len(sids), 500):
+                part = sids[i:i + 500]
+                for sid, pinned, title, archived in self.db.execute(
+                        "SELECT session_id, pinned, title, archived FROM code_meta WHERE session_id IN (%s)"
+                        % ",".join("?" * len(part)), part).fetchall():
+                    out[sid] = {"pinned": bool(pinned), "title": title, "archived": archived or 0}
+        return out
+
+    def set_code_meta(self, sid, pinned=None, title=None, archived=None):
+        """Changes what is recorded for a Code session; None leaves a field as it is, title "" clears the rename."""
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO code_meta(session_id) VALUES(?)", (sid,))
+            if pinned is not None:
+                self.db.execute("UPDATE code_meta SET pinned=? WHERE session_id=?", (1 if pinned else 0, sid))
+            if title is not None:
+                self.db.execute("UPDATE code_meta SET title=? WHERE session_id=?", (title.strip()[:120] or None, sid))
+            if archived is not None:
+                self.db.execute("UPDATE code_meta SET archived=? WHERE session_id=?", (float(archived or 0), sid))
+            self.db.execute("DELETE FROM code_meta WHERE session_id=? AND pinned=0 AND title IS NULL AND archived=0", (sid,))
+        return self.code_meta([sid]).get(sid, {"pinned": False, "title": None, "archived": 0})
+
+    def set_auto_code_title(self, sid, title):
+        """Names a Code session unless a person already has (a rename wins). True if it was set."""
+        title = (title or "").strip()[:120]
+        if not title:
+            return False
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO code_meta(session_id) VALUES(?)", (sid,))
+            cur = self.db.execute("UPDATE code_meta SET title=? WHERE session_id=? AND title IS NULL", (title, sid))
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------ files
     def _owner_dir(self, owner):

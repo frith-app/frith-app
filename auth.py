@@ -611,7 +611,7 @@ class AuthStore:
         code = {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
         api_u = self.cfg.get("api_users")
         can_api = api_u == "*" or (isinstance(api_u, list) and e in {a.strip().lower() for a in api_u if isinstance(a, str)})
-        return (e in admins, e in code, bool(can_api))
+        return (e in admins, "*" in code or e in code, bool(can_api))
 
     def create_user(self, email, *, name="", password=None, is_admin=False, can_code=False, can_api=False):
         e = normalize_email(email)
@@ -734,7 +734,8 @@ class AuthStore:
             return False
         if u and u["can_code"]:
             return True
-        return e in {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
+        users = {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
+        return "*" in users or e in users
 
     def role_can_api(self, email):
         e = normalize_email(email)

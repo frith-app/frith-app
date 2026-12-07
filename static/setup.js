@@ -989,7 +989,7 @@
     const host = $("#pools"), key = S.machine + ":" + pools.map((p) => p.id).join(",");
     if (host.dataset.key === key) return;
     host.dataset.key = key;
-    host.innerHTML = pools.map((p) => `<div class="pool" data-pool="${p.id}">
+    host.innerHTML = pools.map((p) => `<div class="pool" data-pool="${esc(p.id)}">
       <div class="pool-head"><span class="pool-name">${esc(p.label)}</span><span class="pool-val num"></span></div>
       <div class="track" role="img">${SEG_KINDS.map((k) => `<span class="seg ${k}" data-seg="${k}"></span>`).join("")}<span class="over"></span><span class="cap"></span></div>
       <div class="pool-notes"></div></div>`).join("");
@@ -1068,7 +1068,7 @@
     }
     $("#dlBig").textContent = big;
     $("#dlBig").classList.toggle("approx", !exact());
-    $("#dlRows").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd class="num">${v}</dd>`).join("");
+    $("#dlRows").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="num">${esc(v)}</dd>`).join("");
   }
 
   // ------------------------------------------------------------------ navigation and validation
@@ -1407,9 +1407,18 @@
           }
         }
       } catch (_) {}
+      // The setup service didn't answer: say so instead of falling into the mock preview
+      const pane = $("#pane");
+      if (pane) {
+        pane.innerHTML = `<div class="pane-col setup-unreachable"><h2 class="title">Can't reach the setup service</h2>
+          <p>Frith's setup wizard runs on this computer. Start it with <code>frith setup</code> (or reopen Frith Desktop), then try again.</p>
+          <button type="button" class="btn-ground" id="setupRetry">Try again</button></div>`;
+        $("#setupRetry").addEventListener("click", () => location.reload());
+      }
+      return;
     }
 
-    // Prototype preview mode
+    // Prototype preview mode (?prototype=1, or opened as a file)
     const protoBar = $("#protoBar");
     if (protoBar) protoBar.hidden = false;
     const pick = $("#machinePick");

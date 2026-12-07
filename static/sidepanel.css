@@ -1,0 +1,308 @@
+/* Frith side panel: the show/hide buttons in the strip and the right-hand panel (sidepanel.js).
+   Wide screens (min-width 861px): the panel is a tile beside the work area, ONE column for every mode.
+   Phones (max-width 860px): the strip buttons stay away; a round info button (#panelInfo) at the top
+   right of the response window opens the same panel as a bottom CARD over its own scrim. Tokens come
+   from frith.css.
+
+   One persistent panel: its open state is a single saved preference (localStorage frith.panel). Switching
+   Chat / Code / Image Create does not move the column; the panes cross-fade (.sp-leaving fades out in place,
+   .sp-in rises 6px and fades in; the title does the same with .sp-title-ghost / .sp-in). It only exists when
+   there is something to show: an existing chat, an open Code session, or Image Create (where it is forced
+   open and #panelToggle is aria-disabled). Otherwise #panelToggle is aria-hidden (visibility:hidden, keeps
+   its place), #panelInfo is display:none and the track closes without changing the preference.
+
+   The frame (this file): .sidepanel > .sp-head (title, refresh, close) + .sp-body (scrolls) + .sp-foot.
+   Each registered provider (chat, code, image) gets its own .sp-pane inside .sp-body and fills it. State
+   lives on <html>: data-sidebar="shown|hidden" (the drawer), data-panel="open|closed" (the panel track;
+   "open" also means the phone card is up), data-panel-avail="1|0" (there is a panel to show now).
+   Also read: body[data-mode], body[data-img-section] (image.js: create | gallery | loras).
+   Widths: every width comes from var(--drawer) / var(--panel), custom properties on .shell (resize.js may
+   override them inline); nothing here hard-codes a column width.
+
+   Other places this shell reaches into: #drawerImage (inside .drawer, Image mode, every section, wide
+   screens: image.js moves the Queue tile into it; the drawer keeps its place and height in Image mode).
+   Gallery and LoRAs keep the drawer (and its Queue) but have no panel: its track closes and .main takes
+   the freed width. The Create / Gallery / LoRAs switch is not part of the shell: it is .img-bar in the
+   centre column under the strip (image.css).
+
+   The phone card: #panelInfo (2.25rem round, --raised with a hairline, absolute at top: --s2, right: --s3 of
+   .main, shown in Chat and Code when there is an existing chat / session) + #panelScrim (.scrim look). The
+   card is .sidepanel made position:fixed, inset one --s3 from the sides and the bottom (plus safe areas),
+   max 78dvh, --tile, --r-tile, --shadow-pop, sliding up and fading in. Never saved. While open the panel has
+   role="dialog" aria-modal="true" and the strip, drawer and work area are inert.
+   CSS var for other surfaces: --info-reserve (3rem, defined on :root at max-width 860px only; unset or 0px
+   elsewhere): room to leave at the right edge of anything that runs under #panelInfo, e.g.
+   padding-right: max(var(--pad), var(--info-reserve, 0px)). The Code session header (.code-session-in) is
+   handled here.
+
+   Building blocks for what goes inside a pane (sections are spaced and divided by hairlines, never
+   nested cards):
+     .sp-section        a group; hairline above every one but the first
+       .sp-h            its heading; <h3 class="sp-h">Files <span class="sp-count">4</span></h3>
+         .sp-count      quiet number at the end of the heading (tabular)
+     .sp-rows / .sp-row label left, value right: <div class="sp-rows"><div class="sp-row"><span>Branch</span><span>main</span></div></div>
+     .sp-list / .sp-item  a list of title + meta lines that truncate: <ul class="sp-list"><li class="sp-item"><span>Title</span><span>meta</span></li></ul>
+                        use <a>, <button> or tabindex on .sp-item to make it a hoverable row; .sp-item.active marks the selected one
+     .sp-bar            a meter: <div class="sp-bar"><i style="width:42%"></i></div>; .sp-bar.warn turns the fill signal orange
+     .sp-chips / .sp-chip  small static labels; .sp-chip.accent | .ok | .warn | .danger
+     .sp-empty          muted placeholder sentence
+     .sp-more           quiet text button ("Show 6 more")
+     .sp-num / .sp-mono tabular figures (Inter) / file paths, commands (mono, no ligatures)
+*/
+
+/* ------------------------------------------------------------ the buttons */
+.sp-toggle, .sidepanel, .panel-info { display: none; }
+.sp-toggle { position: relative; }
+.sp-toggle .sp-fill { fill: currentColor; fill-opacity: 0; transition: fill-opacity var(--dur-2) var(--ease); }
+.sp-toggle[aria-pressed="true"] { color: var(--on-ground); }
+.sp-toggle[aria-pressed="true"] .sp-fill { fill-opacity: .4; }
+.sp-toggle:focus-visible { outline-color: var(--accent-on-ground); }
+
+/* Nothing to show (new chat, no Code session, Settings, Image Gallery/LoRAs): the panel button keeps its place in
+   the strip, so nothing shifts, but goes away. Image Create's panel button is aria-disabled: lit, no hover. */
+.sp-toggle[aria-hidden="true"] { visibility: hidden; }
+.sp-toggle[aria-disabled="true"] { cursor: default; }
+.sp-toggle[aria-disabled="true"]:hover { background: none; }
+.sp-toggle[aria-disabled="true"]:active { transform: none; }
+body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidden; }
+
+/* the panel's frame: head, scrolling body, foot (a tile on wide screens, a card on phones) */
+.sp-head {
+  flex: none; display: flex; align-items: center; gap: 2px;
+  min-height: 3rem; padding: var(--s2) var(--s2) var(--s2) var(--s5);
+  border-bottom: 1px solid var(--line);
+}
+.sp-title {
+  position: relative; flex: 1; min-width: 0; margin: 0;
+  font-family: var(--font); font-size: var(--t-base); font-weight: 600; line-height: 1.3; letter-spacing: var(--track-body);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sp-title-text { display: block; overflow: hidden; text-overflow: ellipsis; }
+.sp-title-ghost { position: absolute; inset: 0; pointer-events: none; animation: sp-pane-out var(--dur-2) var(--ease) both; }
+.sp-title-text.sp-in { animation: sp-pane-in var(--dur-2) var(--ease) both; }
+.sp-head-btn { width: 2rem; height: 2rem; }
+.sp-head-btn[hidden] { display: none; }
+.sp-head-btn svg { width: 1.125rem; height: 1.125rem; }
+
+.sp-body {
+  position: relative; flex: 1; min-height: 0; padding: var(--s1) var(--s5) var(--s6);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.sp-pane { min-width: 0; }
+.sp-pane[hidden] { display: none; }
+/* a mode switch with the panel open: the old pane fades out where it was, the new one rises into place */
+.sp-pane.sp-in { animation: sp-pane-in var(--dur-2) var(--ease) both; }
+.sp-pane.sp-leaving {
+  position: absolute; inset: calc(var(--s1) - var(--sp-y, 0px)) var(--s5) 0; overflow: hidden;
+  pointer-events: none; animation: sp-pane-out var(--dur-2) var(--ease) both;
+}
+@keyframes sp-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes sp-pane-out { from { opacity: 1; } to { opacity: 0; } }
+.sp-foot { flex: none; padding: var(--s3) var(--s5); border-top: 1px solid var(--line); font-size: var(--t-xs); color: var(--muted); }
+.sp-foot:empty { display: none; }
+
+/* ------------------------------------------------------------ desktop shell */
+@media (min-width: 861px) {
+  /* Three columns: the drawer, the work area, the panel. The gutter sits inside the side tracks (the
+     drawer's right margin, the panel's left margin) so a closed side collapses to nothing and the work
+     area keeps the window's own gutter; that also lets the track widths animate. */
+  .shell {
+    --panel: clamp(16rem, 22vw, 20rem);
+    --sb-track: calc(var(--drawer) + var(--gap));
+    --pn-track: 0px;
+    grid-template-columns: var(--sb-track) minmax(0, 1fr) var(--pn-track);
+    grid-template-areas: "bar bar bar" "drawer main panel";
+    column-gap: 0;
+  }
+  html[data-sidebar="hidden"] .shell { --sb-track: 0px; }
+  /* where the sidebar button starts, measured from the work area's left edge: 0 with the sidebar shown (brand =
+     drawer, then the button's own gutter margin) and hidden (brand = 0), so the button sits flush with the
+     centre tile. The Image section switch under the strip (image.css .img-bar) indents by this to line up with it. */
+  .shell { --sbtn-inset: 0px; }
+  html[data-panel="open"] .shell { --pn-track: calc(var(--panel) + var(--gap)); }
+  html[data-sp-anim] .shell { transition: grid-template-columns var(--dur-3) var(--ease); }
+
+  /* the drawer keeps its width and slides out of its (shrinking) track; hidden once it has gone */
+  .drawer { width: var(--drawer); justify-self: end; margin-right: var(--gap); }
+  html[data-sidebar="hidden"] .drawer { visibility: hidden; transition: visibility 0s linear var(--dur-3); }
+
+  /* the strip: [brand over the drawer] [sidebar button] [modes] ... [status] [new chat] [panel button].
+     The brand column collapses with the drawer; in the macOS app the traffic-light clearance
+     (desktop.css) keeps it from going narrower than the lights. */
+  .brand { overflow: hidden; white-space: nowrap; }
+  html[data-sp-anim] .brand { transition: width var(--dur-3) var(--ease), padding-left var(--dur-3) var(--ease); }
+  html[data-sidebar="hidden"] .brand { width: 0; padding-left: 0; overflow: visible; }
+  /* with the sidebar hidden the lockup moves to the middle of the strip (the brand box stays as the spacer) */
+  .topbar { position: relative; }
+  .brand-lockup { transition: opacity var(--dur-2) var(--ease); }
+  html[data-sidebar="hidden"] .brand-lockup {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none;
+  }
+
+  .sp-toggle { display: inline-grid; }
+  #sidebarToggle { margin-left: var(--gap); }
+  html[data-sidebar="hidden"] #sidebarToggle { margin-left: 0; }
+  html[data-sp-anim] #sidebarToggle { transition: margin-left var(--dur-3) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
+  #panelToggle { margin-left: var(--s1); }
+  /* No panel to toggle: give up its slot so the status indicator rides to the strip's right edge */
+  #panelToggle[aria-hidden="true"] { display: none; }
+  /* With the drawer away, "New chat" is the plus in the strip (it is hidden while the drawer has one) */
+  html[data-sidebar="hidden"] #newChatTop { display: inline-grid; }
+  /* ...and it is the primary action there: an accent pill, with a label */
+  html[data-sidebar="hidden"] #newChatTop {
+    display: inline-flex; align-items: center; gap: .4rem; width: auto; height: 2rem; padding: 0 .85rem 0 .65rem;
+    border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent);
+    font: 500 var(--t-base)/1 var(--font);
+  }
+  html[data-sidebar="hidden"] #newChatTop:hover { background: color-mix(in srgb, var(--accent) 86%, #000); color: var(--on-accent); }
+  html[data-sidebar="hidden"] #newChatTop svg { width: 1rem; height: 1rem; }
+  html[data-sidebar="hidden"] #newChatTop .new-top-label { display: inline; }
+
+  /* ---------------------------------------------------------------- panel tile */
+  .sidepanel {
+    display: flex; flex-direction: column; grid-area: panel; min-width: 0; min-height: 0;
+    width: var(--panel); justify-self: start; margin-left: var(--gap);
+    border-radius: var(--r-tile); background: var(--tile); color: var(--ink);
+    overflow: hidden;
+    visibility: hidden; transition: visibility 0s linear var(--dur-3);
+  }
+  html[data-panel="open"] .sidepanel { visibility: visible; transition-delay: 0s; }
+}
+
+/* ------------------------------------------------------------ flags pill under the panel */
+/* One pill under the panel (the card on a phone) for the open Code session's flags; panel-code.js fills it.
+   The same gap above, below and at the ends, so the chips' round ends sit concentric with the pill's. */
+.sp-flags {
+  --flags-h: 2.75rem; --flag-chip-h: 1.5rem;
+  --flags-inset: calc((var(--flags-h) - var(--flag-chip-h)) / 2);
+  display: none; height: var(--flags-h); align-items: center; gap: var(--s2); padding: 0 var(--flags-inset);
+  border-radius: var(--r-pill); background: var(--tile);
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; scrollbar-width: none;
+}
+.sp-flags::-webkit-scrollbar { display: none; }
+.sp-flags .sp-chip { flex: none; height: var(--flag-chip-h); min-height: 0; }
+/* shown while the Code panel is open and the session has a flag; the panel makes room for it */
+html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { display: flex; }
+@media (min-width: 861px) {
+  .sp-flags { grid-area: panel; align-self: end; justify-self: start; z-index: 1; width: var(--panel); margin-left: var(--gap); }
+  html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel { margin-bottom: calc(2.75rem + var(--gap)); }
+}
+
+/* ------------------------------------------------------------ phone: the panel as a card */
+@media (max-width: 860px) {
+  :root { --info-reserve: 3.75rem; }
+
+  /* the round info button, top right of the response window, only with an existing chat / session; the
+     title bars of Chat and Code keep clear of it with --info-reserve */
+  html[data-panel-avail="1"] .panel-info { display: inline-grid; }
+  .panel-info {
+    position: absolute; top: var(--s2); right: var(--s3); z-index: 11;
+    background: var(--raised); color: var(--ink-2); box-shadow: var(--shadow-raise);
+  }
+  .panel-info:hover, .panel-info[aria-expanded="true"] { background: var(--raised); color: var(--ink); }
+  .panel-info:active { transform: scale(.94); }
+  .panel-info svg { width: 1.25rem; height: 1.25rem; }
+  body[data-mode="code"] .code-session-in { padding-right: max(var(--pad, 1.25rem), var(--info-reserve)); }
+
+  .sp-scrim { z-index: 41; }
+  .sidepanel {
+    display: flex; flex-direction: column;
+    position: fixed; z-index: 42; inset: auto;
+    left: calc(var(--s3) + env(safe-area-inset-left)); right: calc(var(--s3) + env(safe-area-inset-right));
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom));
+    width: auto; max-width: 34rem; margin-inline: auto; max-height: 78dvh;
+    border-radius: var(--r-tile); background: var(--tile); color: var(--ink); box-shadow: var(--shadow-pop);
+    overflow: hidden;
+    visibility: hidden; opacity: 0; transform: translateY(1.25rem);
+    transition: opacity var(--dur-2) var(--ease), transform var(--dur-3) var(--ease), visibility 0s linear var(--dur-3);
+  }
+  html[data-panel="open"] .sidepanel { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+  .sidepanel:focus { outline: none; }
+  /* the flags pill sits under the card, same width, same gutter from the screen edge */
+  .sp-flags {
+    position: fixed; z-index: 42;
+    left: calc(var(--s3) + env(safe-area-inset-left)); right: calc(var(--s3) + env(safe-area-inset-right));
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom));
+    max-width: 34rem; margin-inline: auto;
+    box-shadow: var(--shadow-pop);
+    animation: sp-pane-in var(--dur-3) var(--ease) both;
+  }
+  html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel {
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom) + 2.75rem + var(--s2)); max-height: calc(78dvh - 2.75rem - var(--s2));
+  }
+  .sp-head { min-height: 3.25rem; }
+  .sp-head-btn { width: 2.5rem; height: 2.5rem; }
+  .sp-body { flex: 0 1 auto; padding-bottom: var(--s6); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell, .brand, #sidebarToggle, .sidepanel, .drawer, .sp-toggle .sp-fill, .sp-bar > i { transition: none !important; }
+  .sidepanel { transform: none; }
+  .sp-pane, .sp-title-text, .sp-title-ghost { animation: none !important; }
+}
+
+/* ----------------------------------------------------------- pane building blocks */
+.sp-section { padding: var(--s4) 0; border-top: 1px solid var(--line); }
+.sp-section:first-child { padding-top: var(--s3); border-top: 0; }
+.sp-section:last-child { padding-bottom: 0; }
+.sp-h {
+  display: flex; align-items: baseline; gap: var(--s2); margin: 0 0 var(--s2);
+  font-family: var(--font); font-size: var(--t-sm); font-weight: 600; line-height: 1.3; letter-spacing: var(--track-body);
+  color: var(--ink);
+}
+.sp-count {
+  margin-left: auto; color: var(--muted);
+  font-family: var(--font); font-size: var(--t-xs); font-weight: 500; font-variant-numeric: tabular-nums;
+}
+
+.sp-rows { display: flex; flex-direction: column; gap: var(--s2); margin: 0; padding: 0; }
+.sp-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); min-width: 0; font-size: var(--t-sm); line-height: 1.4; }
+.sp-row :is(dt, dd) { margin: 0; }
+.sp-row > :first-child { flex: none; max-width: 55%; color: var(--muted); font-size: var(--t-xs); }
+.sp-row > :last-child {
+  min-width: 0; margin-left: auto; text-align: right; overflow-wrap: anywhere;
+  font-family: var(--font); font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.sp-row > :only-child { color: var(--ink); text-align: left; max-width: none; font-size: var(--t-sm); }
+
+.sp-list { display: flex; flex-direction: column; gap: 1px; margin: 0 calc(-1 * var(--s2)); padding: 0; list-style: none; }
+.sp-item {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; width: auto;
+  padding: var(--s2); border: 0; border-radius: var(--r-ctl); background: none;
+  color: var(--ink); font: inherit; font-size: var(--t-sm); line-height: 1.35; text-align: left; text-decoration: none;
+}
+.sp-item > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-item > :first-child { font-weight: 500; }
+.sp-item > :nth-child(n+2) { color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+:is(a, button, [tabindex]).sp-item { cursor: pointer; transition: background var(--dur-1) var(--ease); }
+:is(a, button, [tabindex]).sp-item:hover { background: var(--fill-1); }
+:is(a, button, [tabindex]).sp-item:focus-visible { outline-offset: -2px; border-radius: var(--r-ctl); }
+.sp-item.active { background: var(--raised); box-shadow: var(--shadow-raise); }
+
+.sp-bar { height: .375rem; border-radius: var(--r-pill); background: var(--fill-2); overflow: hidden; }
+.sp-bar > i {
+  display: block; height: 100%; max-width: 100%; border-radius: inherit; background: var(--accent);
+  transition: width var(--dur-3) var(--ease), background var(--dur-2) var(--ease);
+}
+.sp-bar.warn > i { background: var(--signal); }
+
+.sp-chips { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.sp-chip {
+  display: inline-flex; align-items: center; gap: .25rem; max-width: 100%;
+  min-height: 1.5rem; padding: 0 .55rem; border-radius: var(--r-pill);
+  background: var(--fill-1); color: var(--ink-2);
+  font: 500 var(--t-xs)/1 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sp-chip.accent { background: var(--accent-soft); color: var(--accent-text); }
+.sp-chip.ok { background: var(--ok-soft); color: var(--ok); }
+.sp-chip.warn { background: var(--signal-soft); color: var(--signal-text); }
+.sp-chip.danger { background: var(--danger-soft); color: var(--danger); }
+
+.sp-empty { margin: 0; padding: var(--s4) 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
+.sp-more {
+  align-self: flex-start; padding: var(--s1) 0; border: 0; background: none; color: var(--muted);
+  font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer; transition: color var(--dur-1) var(--ease);
+}
+.sp-more:hover { color: var(--ink); }
+.sp-more:focus-visible { border-radius: var(--r-sm); }
+.sp-num { font-family: var(--font); font-variant-numeric: tabular-nums; }
+.sp-mono { font-family: var(--mono); font-size: var(--t-xs); font-variant-ligatures: none; overflow-wrap: anywhere; }

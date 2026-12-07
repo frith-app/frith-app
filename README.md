@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-1D4AF2?style=flat-square&labelColor=0A0A0B"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-1D4AF2?style=flat-square&labelColor=0A0A0B">
-  <a href="https://github.com/frith-app/frith-app/releases"><img alt="Release" src="https://img.shields.io/github/v/release/frith-app/frith-app?include_prereleases&style=flat-square&labelColor=0A0A0B&color=1D4AF2"></a>
+  <a href="https://github.com/shiel-app/shiel-app/releases"><img alt="Release" src="https://img.shields.io/github/v/release/shiel-app/shiel-app?include_prereleases&style=flat-square&labelColor=0A0A0B&color=1D4AF2"></a>
   <img alt="Platforms: macOS (Apple Silicon), Windows and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-1D4AF2?style=flat-square&labelColor=0A0A0B">
   <img alt="No build step" src="https://img.shields.io/badge/build%20step-none-1D4AF2?style=flat-square&labelColor=0A0A0B">
 </p>
@@ -55,11 +55,11 @@ HTML, CSS and JavaScript in `static/`.
 ## Quick start
 
 > **Shiel is in public beta** (current version: see [`VERSION`](VERSION) and the [changelog](CHANGELOG.md)).
-> Expect rough edges, back up your data before upgrading, and please [report issues](https://github.com/frith-app/frith-app/issues).
+> Expect rough edges, back up your data before upgrading, and please [report issues](https://github.com/shiel-app/shiel-app/issues).
 
 ### Option A: Shiel Desktop (easiest, no terminal)
 
-Download **Shiel Desktop** from the [Releases page](https://github.com/frith-app/frith-app/releases): the `.dmg`
+Download **Shiel Desktop** from the [Releases page](https://github.com/shiel-app/shiel-app/releases): the `.dmg`
 for macOS (Apple Silicon), the `-setup.exe` for Windows, or the `.deb` for Debian/Ubuntu. The beta builds are
 not notarized or code-signed yet: on macOS, open Shiel once, then allow it under **System Settings → Privacy &
 Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Shiel.app`); on Windows, choose
@@ -75,18 +75,18 @@ and gallery readable offline.
 No `sudo`, no Homebrew and no manual Python setup. The installer creates a private Python environment and opens
 Shiel's **Setup Wizard** in your browser, with a **One-click Express Setup** button. The commands below install
 the latest code on `main`; to install a specific release, use the `install.sh` / `install.ps1` attached to it on
-the [Releases page](https://github.com/frith-app/frith-app/releases) (or set `SHIEL_REPO_BRANCH=v<version>`).
+the [Releases page](https://github.com/shiel-app/shiel-app/releases) (or set `SHIEL_REPO_BRANCH=v<version>`).
 
 **macOS and Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.ps1 | iex
 ```
 
 **Prefer double-clicking?** Download the repository ZIP, unzip it, and double-click **`Install Shiel.command`**
@@ -164,7 +164,7 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/frith-app/frith-app.git ~/.local/share/shiel-app
+   git clone https://github.com/shiel-app/shiel-app.git ~/.local/share/shiel-app
    ```
 
    ```bash
@@ -867,7 +867,7 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 Shiel has three sign-in modes: built-in accounts (`"auth_mode": "builtin"`, with optional GitHub/Discord
 sign-in), Cloudflare Access, or none. With none, the server only answers direct requests to `localhost` from
 this computer, and whoever uses it there is the admin. If you find a vulnerability, please report it privately
-through [GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
+through [GitHub's security advisories](https://github.com/shiel-app/shiel-app/security/advisories/new)
 rather than in a public issue.
 
 ## License

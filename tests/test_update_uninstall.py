@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def rel(tag, pre=None, draft=False, assets=()):
     return {"tag_name": tag, "draft": draft, "prerelease": ("-" in tag) if pre is None else pre,
-            "html_url": f"https://github.com/frith-app/frith-app/releases/tag/{tag}",
+            "html_url": f"https://github.com/shiel-app/shiel-app/releases/tag/{tag}",
             "assets": [{"name": n, "browser_download_url": f"https://dl/{tag}/{n}"} for n in assets]}
 
 
@@ -83,7 +83,7 @@ class ReleaseSelection(unittest.TestCase):
         self.assertEqual(updater.installer_url(rel("v0.3.0", assets=["install.ps1"]), windows=True),
                          "https://dl/v0.3.0/install.ps1")
         self.assertEqual(updater.installer_url(rel("v0.3.0")),
-                         "https://raw.githubusercontent.com/frith-app/frith-app/v0.3.0/install.sh")
+                         "https://raw.githubusercontent.com/shiel-app/shiel-app/v0.3.0/install.sh")
 
 
 class UpdateCheckEndpoint(unittest.TestCase):
@@ -99,8 +99,8 @@ class UpdateCheckEndpoint(unittest.TestCase):
 
         r = updater.check_cached("0.1.0-beta.2", now=1000.0, fetch=fetch)
         self.assertEqual(r, {"current": "0.1.0-beta.2", "latest": "0.2.0-rc.1", "update_available": True,
-                             "url": "https://github.com/frith-app/frith-app/releases/tag/v0.2.0-rc.1"})
-        self.assertEqual(calls, [("https://api.github.com/repos/frith-app/frith-app/releases?per_page=20", 5)])
+                             "url": "https://github.com/shiel-app/shiel-app/releases/tag/v0.2.0-rc.1"})
+        self.assertEqual(calls, [("https://api.github.com/repos/shiel-app/shiel-app/releases?per_page=20", 5)])
         updater.check_cached("0.1.0-beta.2", now=1000.0 + 3599, fetch=fetch)
         self.assertEqual(len(calls), 1)
         updater.check_cached("0.1.0-beta.2", now=1000.0 + 3601, fetch=fetch)

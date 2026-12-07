@@ -1,6 +1,6 @@
 """Finding Shiel releases on GitHub and comparing versions (`shiel update`, Settings → Data).
 
-Releases are GitHub releases on frith-app/frith-app tagged v<VERSION>; tags with a -alpha/-beta/-rc
+Releases are GitHub releases on shiel-app/shiel-app tagged v<VERSION>; tags with a -alpha/-beta/-rc
 suffix are pre-releases. Nothing here runs on its own: GitHub is contacted only when the user runs
 `shiel update` or presses "Check for updates" in Settings.
 
@@ -14,8 +14,8 @@ import time
 import urllib.error
 import urllib.request
 
-REPO_OWNER = os.environ.get("SHIEL_REPO_OWNER") or "frith-app"
-REPO_NAME = os.environ.get("SHIEL_REPO_NAME") or "frith-app"
+REPO_OWNER = os.environ.get("SHIEL_REPO_OWNER") or "shiel-app"
+REPO_NAME = os.environ.get("SHIEL_REPO_NAME") or "shiel-app"
 API = "https://api.github.com"
 USER_AGENT = "Shiel-Updater/1.0"
 

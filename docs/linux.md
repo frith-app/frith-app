@@ -116,7 +116,10 @@ Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and 
 **Reaching a headless box.** Keep `"listen": "127.0.0.1"` in `webui.json` and connect over an SSH tunnel
 (`ssh -L 8090:127.0.0.1:8090 your-host`), Tailscale, Cloudflare Access, or Frith's built-in auth. Frith
 refuses to bind a non-loopback address without authentication (every visitor would be an admin with Code mode
-and local stdio MCP access) unless you explicitly set `"allow_open_admin": true` in `webui.json`.
+and local stdio MCP access) unless you explicitly set `"allow_open_admin": true` in `webui.json`. For the
+same reason, a server with no sign-in only answers requests addressed to `localhost`/`127.0.0.1` that carry no
+proxy headers: an SSH tunnel works as is, while Tailscale Serve, a reverse proxy or a tunnel needs built-in
+auth or Cloudflare Access (or extra names in `"allowed_hosts"`).
 
 ## 4. Services (systemd)
 

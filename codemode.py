@@ -114,7 +114,10 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
 
 def setup_subagents():
     """Writes the subagent roles and parallelism budget for the shared Qwen Code daemon (code_subagents.py);
-    it reads them when it starts. Never stops the web UI starting."""
+    it reads them when it starts. Never stops the web UI starting. On a computer with no Qwen Code (no
+    `qwen` and no config folder yet) it writes nothing, so a standalone install is never touched."""
+    if not os.path.isdir(code_home()) and not _tool("qwen"):
+        return None
     try:
         return code_subagents.install(code_home(), _cfg, _cfg.get("upstream"), sorted(set(code_models(_cfg).values())))
     except (OSError, ValueError):

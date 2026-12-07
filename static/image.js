@@ -225,6 +225,12 @@
       started = false;
       panelNote.dataset.failed = "1"; panelNote.hidden = true;   // the stage area says what went wrong
       createEl.innerHTML = "";
+      if (/no image model is installed/i.test(e.message || "")) {
+        createEl.append(h("div", { class: "img-empty" }, h("h2", { class: "title", text: "No image model yet" }),
+          h("p", { text: "Image mode needs an image model on this computer. Run frith setup (or open setup from Frith Desktop) and choose one, then come back." }),
+          h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Check again")));
+        return;
+      }
       createEl.append(h("div", { class: "img-empty img-failed" }, h("h2", { class: "title", text: "Image mode couldn't load" }), h("p", { text: e.message }),
         h("button", { type: "button", class: "btn-ground", onclick: () => start() }, "Try again")));
       return;

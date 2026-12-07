@@ -180,6 +180,7 @@
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount(c.auth_mode);
+      if (c.version) ver.textContent = "Frith " + c.version;
       if (c.auth_mode === "builtin") loadAuthAccount(authBox);
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
@@ -225,6 +226,7 @@
       finally { del.disabled = false; }
     });
     const acct = el("p", "field-hint account-line");
+    const ver = el("p", "field-hint app-version", "");
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");
@@ -234,6 +236,7 @@
     adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
     const adminRow = el("div", "btn-row admin-row"); adminRow.append(adminLink); adminRow.hidden = true;
     data.append(adminRow);
+    data.append(ver);
     main.append(image, data);
 
     const nav = sectionNav([["Account", you], ["Profiles", profiles], ["Code", codeSec], ["Replies", replies],
@@ -1046,7 +1049,7 @@
     const sbNote = sb ? el("p", "field-hint code-set-sandbox",
       (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
              : "Not sandboxed. ") + sb.detail +
-      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See docs/linux.md §7 or code_sandbox.py.") : null;
+      " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Frith docs.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
       ...(sbNote ? [sbNote] : []),

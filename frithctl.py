@@ -94,7 +94,7 @@ def cmd_start(paths, stack):
 
     # Fallback: start detached processes directly
     py = setup_apply._python_bin(paths["app_dir"])
-    os.makedirs(paths["logs_dir"], exist_ok=True)
+    os.makedirs(paths["logs_dir"], mode=0o700, exist_ok=True)   # the server log carries the one-time setup token
     env = {**os.environ, "FRITH_CONFIG_DIR": paths["config_dir"]}
     pids = {}
     if stack and stack.get("backend") == "managed" and stack.get("model_path"):
@@ -204,8 +204,17 @@ def cmd_logs(paths):
     return 1
 
 
+def _version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "VERSION"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="frith", description="Manage and launch Frith")
+    ap.add_argument("--version", action="version", version=f"frith {_version()}")
     ap.add_argument("command", nargs="?", default="open",
                     choices=["open", "start", "stop", "restart", "status", "setup", "doctor", "logs"],
                     help="Action to run (default: open)")

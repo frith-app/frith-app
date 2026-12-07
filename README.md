@@ -349,6 +349,24 @@ Open any section to see what it covers.
 
 </details>
 
+## Obsidian vaults
+
+Open **Settings → Obsidian Vault** to create a private vault on the Shiel host or link a vault already there.
+For a private vault, copy the folder path shown in Settings and open it as a vault in Obsidian. Shiel creates
+one directory per account under `~/Shiel Vaults/` on the host, outside the app's installation folder.
+Back up that directory with your other vaults.
+
+When connecting an existing vault, enter the folders Shiel can read, or enter `.` to allow the whole vault.
+You can also designate a Markdown file in those folders as instructions. Shiel searches notes by keyword
+and asks before creating a knowledge note. Its new notes and saved memories live under `Shiel/Profiles/` in
+the vault, with a folder for each profile. Existing Shiel memories are copied into the vault when it is
+connected. Edits made in Obsidian are available on the next read or chat turn.
+
+For a server with sign-in enabled, the host operator can authorize an existing vault by setting
+`"obsidian_vault_paths": {"user@example.com": "/absolute/path/to/vault"}` in `webui.json` and restarting Shiel.
+The path must be available to the Shiel service. A server using a separate copy of the vault can rely on its
+existing bidirectional sync to move changes between devices.
+
 ## Architecture
 
 ```

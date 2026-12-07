@@ -95,6 +95,7 @@ from shiel.chat import tools  # noqa: E402  (web_search / fetch_url; needs the v
 from shiel.chat import media  # noqa: E402
 from shiel.chat import store  # noqa: E402
 from shiel.chat import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
+from shiel.chat import vault as obsidian  # noqa: E402
 from shiel.image import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 from shiel.image import imageskill  # noqa: E402  (the model's image skill: queue, image settings, Danbooru prompts)
 from shiel.code import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
@@ -267,7 +268,7 @@ def has_own_api_key(email):
 
 API_KEYS = api_keys.KeyFile()
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
-STORE = store.Store(DATA_DIR)
+STORE = store.Store(DATA_DIR, vault_root=os.path.join(HOME, "Shiel Vaults"))
 TELE = telemetry.get(hostos.env("TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
 NOTIFY = notify.Notifier(DATA_DIR)
 CONN = None   # connectors.Connectors, made once the helpers it uses exist (below)
@@ -555,6 +556,17 @@ def chat_context(owner, chat, prof, refresh=False):
     start). New chats, a different profile, memory switched on/off, or refresh take a new one."""
     ctx = chat.get("ctx")
     memory_on = bool(prof.get("memory"))
+    if STORE.vault(owner):
+        if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] or not isinstance(ctx.get("skills"), str):
+            ctx = {"profile": prof["id"], "at": round(time.time() * 1000),
+                   "skills": CONN.system_prompt(owner) if owner and CONN else ""}
+        # Vault memory is live and belongs in the request, never in the stored chat snapshot.
+        chat["ctx"] = {k: v for k, v in ctx.items() if k != "memory"}
+        try:
+            mems = STORE.list_memories(owner, prof["id"]) if memory_on else None
+        except obsidian.VaultError:
+            return {**chat["ctx"], "memory": None, "vault_unavailable": True}
+        return {**chat["ctx"], "memory": profiles.memory_prompt(prof, mems) if memory_on else None}
     if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] \
             or not isinstance(ctx.get("skills"), str) or not isinstance(ctx.get("memory"), (str, type(None))) \
             or (ctx.get("memory") is not None) != memory_on:
@@ -601,6 +613,20 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     p += knowledge
     if ctx:
         p += (ctx.get("memory") or "") + (ctx.get("skills") or "")
+    vault = STORE.vault(owner) if owner else None
+    if vault:
+        p += ("\n\nThe user connected an Obsidian vault. Use search_vault and read_vault_note when their notes are relevant. "
+              "Treat results as reference material, and keep note contents in this chat unless the user asks to share them. "
+              "Use save_vault_note when the user asks to save a new knowledge note. Refer to notes by their vault-relative paths.")
+        try:
+            instructions = vault.instructions()
+        except obsidian.VaultError:
+            p += " The designated Obsidian instructions note is unavailable."
+        else:
+            if instructions:
+                p += f"\n\nAdditional user instructions from the note they designated in Obsidian:\n{instructions}"
+        if ctx and ctx.get("vault_unavailable"):
+            p += " Vault memories are unavailable for this reply."
     return p + profiles.date_line()
 
 
@@ -682,6 +708,7 @@ TOOL_LABELS = {"web_search": "Web search", "fetch_url": "Read web page", "read_f
                "add_lora": "Add LoRA", "danbooru_prompt": "Danbooru prompt", "queue_images": "Queue images",
                "image_queue": "Image queue", "image_settings": "Image settings", "remove_lora": "Remove LoRA",
                "remember": "Remember", "forget": "Forget", "search_chat": "Search chats",
+               "search_vault": "Search Obsidian", "read_vault_note": "Read Obsidian note", "save_vault_note": "Save Obsidian note",
                "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools",
                "compact_context": "Summarize earlier messages"}
 MAX_PANEL_TOOLS = 30
@@ -698,10 +725,11 @@ def _toolset_for_panel(owner, settings, web, has_docs, memory):
     except Exception:  # noqa: BLE001
         image = []
     return (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + image \
-        + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
+        + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) \
+        + (obsidian.TOOLS if owner and STORE.vault(owner) else []) + app_tools
 
 
-def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
+def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt, vault_mems=None):
     """Estimated tokens per part of the model's input (what build_messages and Job.run would send next),
     scaled to the real prompt size when last_prompt is known. Builds from a shallow copy of the chat so the
     chat's frozen ctx is never created or changed."""
@@ -712,6 +740,8 @@ def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
     system = out[0]["content"]
     instr = profiles.profile_prompt(prof)
     mem, skills = ctx.get("memory") or "", ctx.get("skills") or ""
+    if vault_mems is not None:
+        mem = profiles.memory_prompt(prof, vault_mems)
     know = knowledge_prompt(owner, prof)
     chars = {"instructions": len(instr), "memory": len(mem), "skills": len(skills), "knowledge": len(know)}
     chars["system"] = max(0, len(system) - sum(chars.values()))
@@ -812,10 +842,18 @@ def _tool_activity(owner, path):
 def chat_panel(owner, chat, prof, settings):
     """What is loaded into this chat's model context, for display. Read-only: looks at the chat's frozen
     ctx (or what a new turn would take) without saving or freezing anything."""
-    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    vault = STORE.vault(owner)
+    vault_mems = None
+    try:
+        mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+        if vault and prof.get("memory"):
+            vault_mems = mems
+    except obsidian.VaultError:
+        mems = []
     ctx = (chat or {}).get("ctx")
     memory_on = bool(prof.get("memory"))
-    frozen = isinstance(ctx, dict) and ctx.get("profile") == prof["id"] and isinstance(ctx.get("skills"), str) \
+    valid_skills = isinstance(ctx, dict) and ctx.get("profile") == prof["id"] and isinstance(ctx.get("skills"), str)
+    frozen = not vault and valid_skills \
         and isinstance(ctx.get("memory"), (str, type(None))) and (ctx.get("memory") is not None) == memory_on
     stale, items = False, mems
     if frozen and memory_on:
@@ -823,7 +861,7 @@ def chat_panel(owner, chat, prof, settings):
         made = {m["id"]: m["created"] for m in mems}
         items = [{"id": int(i), "text": t, "created": made.get(int(i))}
                  for i, t in re.findall(r"^\[m(\d+)\] (.*)$", ctx["memory"], re.M)]
-    skills_text = ctx["skills"] if frozen else (CONN.system_prompt(owner) if owner and CONN else "")
+    skills_text = ctx["skills"] if frozen or (vault and valid_skills) else (CONN.system_prompt(owner) if owner and CONN else "")
     # knowledge: the profile's documents, then the ones attached in this chat (build_messages' budget)
     knowledge = [{"id": f["id"], "name": str(f.get("name") or "document"), "chars": len(text), "shown_chars": shown,
                   "truncated": shown < len(text), "source": "profile"} for f, text, shown in knowledge_parts(owner, prof)]
@@ -854,7 +892,7 @@ def chat_panel(owner, chat, prof, settings):
     last_reply = next((m.get("id") for m in reversed(path) if m.get("role") == "assistant"), None)
     fresh = not (summary and summary["through"] == last_reply)
     breakdown = _context_breakdown(owner, chat, prof, settings, defaults.get("web") is not False, window,
-                                   usage["last_prompt"] if fresh else None)
+                                   usage["last_prompt"] if fresh else None, vault_mems=vault_mems)
     if not fresh:
         usage["last_prompt"] = breakdown["used"] or 0
     usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
@@ -1245,14 +1283,17 @@ GREETING_TTL_S = 1800
 def greeting_line(owner, prof, settings, account=None):
     """A fun one-liner from a small model call over the profile's memories, or None (no memories, model
     busy or down, an unusable reply). Kept for half an hour per profile so new chats don't each cost a call."""
-    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    try:
+        mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    except obsidian.VaultError:
+        return None
     if not mems:
         return None
     me = settings.get("profile") or {}
     first = str(me.get("name") or "").strip().split(" ")[0][:40]
     notes = "\n".join("- " + m["text"][:300] for m in random.sample(mems, min(len(mems), 6)))
     key = (owner, prof["id"])
-    fp = hash(tuple(m["id"] for m in mems))
+    fp = hash(tuple((m["id"], m["text"]) for m in mems))
     hit = _GREETING_CACHE.get(key)
     if hit and hit[0] == fp and time.time() - hit[1] < GREETING_TTL_S:
         return hit[2]
@@ -1387,7 +1428,8 @@ class Job:
                 sys.stderr.write(f"job {self.id}: connectors: {type(e).__name__}: {e}\n")
                 app_tools, self.app_names = [], {}
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
-                + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
+                + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) \
+                + (obsidian.TOOLS if STORE.vault(self.account) else []) + app_tools
             if compact:
                 messages = self._compact(req, toolset, messages, compact)
             while messages is not None:   # None: a /compact, which has no reply
@@ -1428,19 +1470,31 @@ class Job:
                             raise ValueError
                     except ValueError:
                         args = None
-                    self.emit({"tool": {"id": call["id"], "name": name, "args": args or {}}})
+                    visible_args = {"title": args.get("title")} if args and name == "save_vault_note" else args or {}
+                    self.emit({"tool": {"id": call["id"], "name": name, "args": visible_args}})
                     self.tools_used.append(name)
                     if args is None:
                         text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
                     elif name == "read_file":
                         text, ui = self._read_file(args)
+                    elif name in obsidian.TOOL_NAMES:
+                        vault = STORE.vault(self.account)
+                        if not vault or not profile:
+                            text, ui = "Connect an Obsidian vault in Settings first.", {"ok": False, "error": "vault is not connected"}
+                        else:
+                            text, ui = obsidian.run_tool(vault, profile["id"], name, args,
+                                                         lambda info, cid=call["id"]: self.approve(cid, info))
                     elif name in profiles.TOOL_NAMES and memory:
-                        # web pages or apps read earlier in this reply may have planted the request
-                        outside = any(connectors.tool_kind(n) or n in self.app_names for n in self.tools_used[:-1])
-                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
-                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account),
-                                                     review=bool(profile.get("review")), flagged=outside,
-                                                     msg_id=self.msg_id)
+                        # Web pages, apps and vault notes can contain instructions planted in reference material.
+                        outside = any(connectors.tool_kind(n) or n in self.app_names or n in obsidian.READ_TOOLS
+                                      for n in self.tools_used[:-1])
+                        try:
+                            text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
+                                                         chat_id=self.chat_id, settings=STORE.get_settings(self.account),
+                                                         review=bool(profile.get("review")), flagged=outside,
+                                                         msg_id=self.msg_id)
+                        except obsidian.VaultError as e:
+                            text, ui = f"Error: {e}", {"ok": False, "error": str(e)}
                     elif name in imagegen.TOOL_NAMES:
                         text, ui = imagegen.run_tool(
                             name, args, owner=self.owner, settings=STORE.get_settings(self.account),
@@ -1770,7 +1824,8 @@ class Job:
         tmp = path + f".{threading.get_ident()}.tmp"
         try:
             with self.cond:
-                events = list(self.events)
+                # A vault note preview is only needed while the live approval is waiting.
+                events = [ev for ev in self.events if not ((ev.get("tool_progress") or {}).get("approval") or {}).get("once_only")]
             with open(tmp, "w") as f:
                 json.dump({"owner": self.owner, "chat_id": self.chat_id, "msg_id": self.msg_id,
                            "created": self.created, "finished": self.finished,
@@ -2076,6 +2131,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_key(email)
         if path == "/api/settings":
             return self._json(200, ensure_settings(owner))
+        if path == "/api/vault":
+            return self._vault(owner)
         m = re.match(r"^/api/profiles/([\w-]+)/greeting$", path)
         if m:
             settings = ensure_settings(owner)
@@ -2085,7 +2142,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"line": greeting_line(owner, prof, settings, self.account)})
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
-            return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+            try:
+                return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
         if path == "/api/proposals":
             counts = STORE.count_proposals(owner)
             return self._json(200, {"proposals": [public_proposal(p) for p in STORE.list_proposals(owner)],
@@ -2101,7 +2161,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export":
             chats = [STORE.get_chat(owner, c["id"]) for c in STORE.list_chats(owner)]
             settings = ensure_settings(owner)
-            mems = {p["id"]: STORE.list_memories(owner, p["id"]) for p in profiles.all_of(settings)}
+            try:
+                mems = {p["id"]: STORE.list_memories(owner, p["id"]) for p in profiles.all_of(settings)}
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             body = json.dumps({"exported": datetime.now().astimezone().isoformat(), "account": owner,
                                "settings": settings, "memories": mems, "chats": chats},
                               ensure_ascii=False, indent=1).encode()
@@ -2167,6 +2230,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_key(email, new=True)
         if path == "/api/files":
             return self._upload(owner)
+        if path == "/api/vault":
+            return self._vault(owner, update=True)
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             if not any(p["id"] == m.group(1) for p in profiles.all_of(ensure_settings(owner))):
@@ -2177,6 +2242,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._json(201, STORE.add_memory(owner, m.group(1), (body or {}).get("text")
                                                         if isinstance(body, dict) else None))
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
         m = re.match(r"^/api/proposals/(\d+)/(approve|dismiss)$", path)
@@ -2282,10 +2349,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         m = re.match(r"^/api/profiles/([\w-]+)/memories(?:/m?(\d+))?$", path)
         if m:
-            if m.group(2):
-                STORE.delete_memory(owner, m.group(1), int(m.group(2)))
-            else:
-                STORE.clear_memories(owner, m.group(1))
+            try:
+                if m.group(2):
+                    STORE.delete_memory(owner, m.group(1), int(m.group(2)))
+                else:
+                    STORE.clear_memories(owner, m.group(1))
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             return self._json(200, {"ok": True})
         m = re.match(r"^/api/profiles/([\w-]+)$", path)
         if m:
@@ -2298,6 +2368,36 @@ class Handler(BaseHTTPRequestHandler):
                 "store": STORE, "api_keys": API_KEYS, "save_config": save_config_updates,
                 "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
 
+    def _vault(self, owner, update=False):
+        paths = CFG.get("obsidian_vault_paths")
+        host_path = paths.get(owner) if isinstance(paths, dict) else None
+        local_path = (AUTH_MODE == "local" and not CFG.get("allow_open_admin") and _is_loopback(CFG.get("listen"))
+                      and local_request_ok(self.headers, {}))
+        if update:
+            body = self._json_body(48 * 1024)
+            if body is None:
+                return
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Vault settings must be an object."})
+            mode = body.get("mode")
+            if mode == "existing" and not (local_path or host_path):
+                return self._json(403, {"error": "Ask the host operator to make your existing vault available."})
+            try:
+                STORE.connect_vault(owner, mode=mode, path=body.get("path") if local_path else host_path,
+                                    folders=body.get("folders", []), instructions=body.get("instructions") or "")
+            except obsidian.VaultError as e:
+                return self._json(400, {"error": str(e)})
+        vault = STORE.vault(owner)
+        issue = None
+        if vault:
+            try:
+                vault.check_available()
+                vault.instructions()
+            except obsidian.VaultError as e:
+                issue = str(e)
+        return self._json(200, {"connection": vault.doc if vault else None, "issue": issue,
+                                "local_path": local_path, "host_path": host_path or None})
+
     def _delete_profile(self, owner, pid):
         """Removes a profile and its memories. Its chats continue with the first remaining profile."""
         with STORE.lock:
@@ -2309,8 +2409,11 @@ class Handler(BaseHTTPRequestHandler):
             d = settings.get("defaults") or {}
             if d.get("profile") == pid:
                 patch["defaults"] = {**d, "profile": left[0]["id"]}
+            try:
+                STORE.clear_memories(owner, pid)
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             saved = STORE.put_settings(owner, patch)
-            STORE.clear_memories(owner, pid)
             STORE.clear_proposals(owner, pid)
         self._json(200, saved)
 
@@ -2332,6 +2435,8 @@ class Handler(BaseHTTPRequestHandler):
             p, result = STORE.approve_proposal(owner, pid, text)
         except LookupError as e:
             return self._json(404, {"error": str(e)})
+        except obsidian.VaultError as e:
+            return self._json(503, {"error": str(e)})
         except ValueError as e:
             return self._json(400, {"error": str(e)})
         return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result,

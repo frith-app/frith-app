@@ -135,6 +135,7 @@
 #view-settings .app-version .link:disabled { opacity: .6; cursor: default; }
 #view-settings .app-version .update-state { margin-left: .35rem; }
 #view-settings .agent-fields { display: flex; flex-direction: column; gap: var(--s5); }
+#view-settings .vault-form:not([hidden]) { display: grid; gap: var(--s5); }
 #view-settings .copy-row + .copy-row { margin-top: var(--s1); }
 
 /* an input with its button (memories, Civitai key, Code folders and repos) */

@@ -95,8 +95,8 @@
     box.append(head, text);
     if (p.flagged) {
       box.append(el("p", "learn-caution", forget
-        ? "This came up while Shiel was reading web pages or apps, not from you. Only forget it if you meant to."
-        : "This came up while Shiel was reading web pages or apps, not from you. Only keep it if it's really about you."));
+        ? "This came up while Shiel was reading reference material. Only forget it if you meant to."
+        : "This came up while Shiel was reading reference material. Only keep it if it's really about you."));
     }
     const origin = p.payload?.origin;
     if (origin?.label) {   // brought in from another app (importer.py): not something said here

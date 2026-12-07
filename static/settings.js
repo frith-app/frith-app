@@ -238,17 +238,19 @@
     ver.append(verText, " ", checkUpd, " ", updState);
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
+    const vault = vaultSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");
     main.append(importSec);
     const data = section("Data", el("p", "field-hint", "Chats, settings, and attachments are stored on this server under your account."), row, acct);
     data.append(authBox);
     data.append(ver);
-    main.append(image, data);
+    main.append(image, vault, data);
 
     const nav = sectionNav([
       ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
       ["Shiel", "Replies", replies, "How long Shiel thinks, and web search"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
       ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
+      ["Data", "Obsidian Vault", vault, "Connect a vault or create a private one on the Shiel host"],
       ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],
     page, (label) => { pageName = label; delete page.dataset.sub; retitle(); });
     // admins get a link out to the dashboard at the end of the menu
@@ -272,6 +274,71 @@
     paintAccount();
 
     statusEl = status;
+  }
+
+  function vaultSection() {
+    const status = el("p", "field-hint", "Loading vault settings…");
+    status.setAttribute("role", "status");
+    const form = el("form", "vault-form");
+    form.hidden = true;
+    const mode = el("select");
+    const create = el("option", null, "Create a private vault"); create.value = "managed";
+    const connect = el("option", null, "Connect an existing vault"); connect.value = "existing";
+    mode.append(create, connect);
+    const path = el("input"); path.type = "text"; path.maxLength = 4096;
+    const folders = el("textarea"); folders.rows = 3; folders.maxLength = 32000;
+    const instructions = el("input"); instructions.type = "text"; instructions.maxLength = 1024;
+    const modeField = field("Vault setup", "Shiel copies your existing memories to the vault you choose.", mode);
+    const pathField = field("Vault folder on the Shiel host", "Use this folder when opening the vault in Obsidian.", path);
+    const folderField = field("Read folders", "Enter one vault-relative folder per line. Use a single dot for the whole vault. Leave blank to read the active profile’s saved notes only.", folders);
+    const noteField = field("Instructions note", "Optional Markdown path inside a read folder, such as Instructions.md. Applies to every profile.", instructions);
+    const row = el("div", "btn-row");
+    const save = el("button", "btn-primary"); save.type = "submit";
+    row.append(save);
+    form.append(modeField, pathField, folderField, noteField, row);
+    const sec = section("Obsidian Vault", status, form);
+    let state;
+
+    function paintMode() {
+      const existing = mode.value === "existing";
+      pathField.hidden = !existing && !state.connection;
+      folderField.hidden = !existing;
+      noteField.hidden = !existing && !state.connection;
+      save.textContent = state.connection ? "Save vault settings" : existing ? "Connect vault" : "Create private vault";
+    }
+
+    function show(result) {
+      state = result;
+      const c = result.connection;
+      connect.disabled = !(result.local_path || result.host_path || c?.mode === "existing");
+      mode.value = c?.mode || "managed";
+      modeField.hidden = !!c;
+      path.value = c?.path || result.host_path || "";
+      path.readOnly = !!c || !result.local_path;
+      folders.value = (c?.folders || []).join("\n");
+      instructions.value = c?.instructions || "";
+      status.textContent = result.issue || (c ? "Vault connected. Shiel saves new notes and memories in the Shiel folder."
+        : connect.disabled ? "Create a private vault, or ask the host operator to make an existing vault available."
+          : "Create a private vault or connect a vault already on the Shiel host.");
+      form.hidden = false;
+      paintMode();
+    }
+
+    mode.onchange = paintMode;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const result = await window.Api.req("POST", "/api/vault", {
+          mode: mode.value, path: path.value.trim(), folders: folders.value.split("\n").map((line) => line.trim()).filter(Boolean),
+          instructions: instructions.value.trim(),
+        });
+        show(result);
+      } catch (e) { status.textContent = e.message || "Couldn't save the vault settings."; }
+      finally { save.disabled = false; }
+    };
+    window.Api.req("GET", "/api/vault").then(show, (e) => { status.textContent = e.message || "Couldn't load the vault settings."; });
+    return sec;
   }
 
   // ---------------------------------------------------------------- built-in auth controls (Settings -> Account)

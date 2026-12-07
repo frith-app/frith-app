@@ -351,7 +351,7 @@
 /* ---------------------------------------------------------------- slash menu */
 /* a popover over the composer, grouped by kind; keyboard and pointer share one active row */
 .slash-menu {
-  position: absolute; z-index: 50; left: 0; bottom: calc(100% + 2rem + 2 * var(--gap));
+  position: absolute; z-index: 50; left: 0; bottom: calc(100% + 1.625rem + 2 * var(--gap));
   width: min(26rem, 100%); max-height: min(20rem, 44vh);
   overflow-y: auto; overscroll-behavior: contain;
   padding: .25rem;

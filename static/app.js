@@ -6,7 +6,7 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
-    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"),
+    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
     form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
     profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
@@ -80,9 +80,8 @@
     const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
     const was = root.dataset.resolvedTheme;
     root.dataset.resolvedTheme = dark ? "dark" : "light";
-    // Inter by default; serif only when picked in Settings since the redesign ("serif-reading": the old
-    // "serif" value was the implicit default, so it stays Inter)
-    root.dataset.font = d.font === "serif-reading" ? "serif" : "sans";
+    // replies are always Inter
+    root.dataset.font = "sans";
     root.dataset.size = ["xs", "s", "m", "l"].includes(d.size) ? d.size : "m";
     // technical details (reply speed) stay hidden unless turned on in Settings; off for new accounts
     root.dataset.details = d.techDetails === true ? "on" : "off";
@@ -128,7 +127,7 @@
     if (!fromRoute) {
       if (m === "image" && !location.hash.startsWith("#image")) nav("image");
       if (m === "code" && !location.hash.startsWith("#code")) { const sid = window.CodeView?.state().sid; nav(sid ? "code=" + sid : "code"); }
-      if (m === "chat" && /^#(image|code|settings|archive)/.test(location.hash)) nav(current ? "c=" + current.id : "");
+      if (m === "chat" && /^#(image|code|settings|archive|connectors)/.test(location.hash)) nav(current ? "c=" + current.id : "");
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
@@ -151,7 +150,10 @@
   // Floating listbox popovers anchored to composer/control pills (replaces native <select>).
   // Mounted on document.body so horizontally scrolling mobile tool rows never clip them.
   let openPillMenu = null;
-  function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {} } = {}) {
+  // Besides plain options a menu may carry: `top` (a function returning a node shown under the heading, e.g. a
+  // segmented control; its buttons carry data-pm-focus to join the arrow-key ring), `note` (a string or function: a
+  // line of help under the list), `search` (show a filter box when there are more options than this).
+  function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {}, top = null, note = null, search = 0 } = {}) {
     let opts = options;
     let cur = value;
     let disabled = false;
@@ -200,11 +202,12 @@
     }
     function onScroll(e) { if (pop && !pop.contains(e.target)) close(); }
     function onEnv() { close(); }
-    function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"])')] : []; }
+    function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"]):not([hidden]), [data-pm-focus]')] : []; }
     function onKey(e) {
       if (!pop) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close({ restoreFocus: true }); return; }
       if (e.key === "Tab") { close(); return; }
+      if (e.target?.classList?.contains("pill-menu-search") && !["ArrowDown", "ArrowUp"].includes(e.key)) return;
       const list = focusables();
       if (!list.length) return;
       const i = list.indexOf(document.activeElement);
@@ -223,6 +226,14 @@
       if (heading) {
         pop.setAttribute("aria-label", heading);
         pop.append(el("div", "pill-menu-head", heading));
+      }
+      let find = null;
+      if (typeof top === "function") { const t = top({ close }); if (t) pop.append(t); }
+      if (search && opts.filter((o) => !o.separator && !o.action).length > search) {
+        find = el("input", "pill-menu-search");
+        find.type = "search"; find.placeholder = "Search"; find.autocomplete = "off"; find.spellcheck = false;
+        find.setAttribute("aria-label", "Search " + (heading || "options").toLowerCase());
+        pop.append(find);
       }
       for (const item of opts) {
         if (item.separator) {
@@ -253,8 +264,20 @@
           if (!item.action) { cur = item.value; syncLabel(); }
           onSelect(item.value, item);
         });
+        b.dataset.q = (item.label + " " + (item.desc || "")).toLowerCase();
         pop.append(b);
       }
+      const empty = el("div", "pill-menu-note", "No matches");
+      empty.hidden = true;
+      pop.append(empty);
+      if (find) find.addEventListener("input", () => {
+        const q = find.value.trim().toLowerCase();
+        let n = 0;
+        for (const b of pop.querySelectorAll(".pill-opt")) { const hit = !q || b.dataset.q.includes(q); b.hidden = !hit; if (hit) n++; }
+        empty.hidden = n > 0;
+      });
+      const help = typeof note === "function" ? note() : note;
+      if (help) pop.append(el("div", "pill-menu-note", help));
       document.body.append(pop);
       btn.setAttribute("aria-expanded", "true");
       openPillMenu = api;
@@ -263,7 +286,8 @@
       addEventListener("keydown", onKey, true);
       addEventListener("resize", onEnv);
       addEventListener("scroll", onScroll, true);
-      if (fromKey) {
+      if (find) find.focus({ preventScroll: true });
+      else if (fromKey) {
         const active = pop.querySelector('.pill-opt[aria-selected="true"]:not([aria-disabled="true"])') || focusables()[0];
         active?.focus({ preventScroll: true });
       }
@@ -314,17 +338,18 @@
     if (on) { closeDrawer(); window.Archive?.show(); } else window.Archive?.hide();
   }
 
+  // the Connectors page (connectors.js): the same kind of page as Archive
+  function showConnectors(on) {
+    if (on) document.body.dataset.page = "connectors";
+    else if (document.body.dataset.page === "connectors") document.body.dataset.page = "";
+    $("#view-connectors").hidden = !on;
+    if (on) { closeDrawer(); window.Connectors?.show(); } else window.Connectors?.hide();
+  }
+
   function route() {
     const h = location.hash;
-    if (h === "#connectors") {   // a link to the Connectors window: open it over the chat that was open
-      history.replaceState(null, "", current?.id ? "#c=" + current.id : location.pathname + location.search);
-      const openCx = () => window.Connectors?.open();
-      if (window.Connectors) setTimeout(openCx);
-      else addEventListener("DOMContentLoaded", openCx, { once: true });
-      if (document.body.dataset.page === "settings") showSettings(false);
-      if (!mode) setMode("chat", { fromRoute: true });
-      return;
-    }
+    if (h === "#connectors") { showSettings(false); showArchive(false); showConnectors(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showConnectors(false);
     if (h === "#archive") { showSettings(false); showArchive(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
     showArchive(false);
     if (h === "#settings") { showSettings(true); return; }
@@ -546,13 +571,11 @@
       : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
-      const open = !row.classList.contains("tools-open");
-      closeRowTools();
-      row.classList.toggle("tools-open", open);
-      more.setAttribute("aria-expanded", String(open));
+      const r = more.getBoundingClientRect();
+      chatMenu([c.id], { x: r.right - 200, y: r.bottom + 4 });
     });
     more.className = "chat-more";
-    more.setAttribute("aria-expanded", "false");
+    more.setAttribute("aria-haspopup", "menu");
     tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), arc, del, more);
     row.append(a, tools);
     const m = window.Activity?.mark("chat:" + c.id);
@@ -679,7 +702,7 @@
         fn(chat);
         if (attempt === 0) { upsertMeta(chat); renderList(); }
         const r = await window.Api.putChat(chat);
-        if (r.ok) { upsertMeta(chat); renderList(); if (chat === current) document.title = chat.title || "Frith"; return; }
+        if (r.ok) { upsertMeta(chat); renderList(); return; }
         chat = adopt(r.conflict);
         if (chat === current) { renderThread(); followAll(chat); updateBusy(); }
       }
@@ -740,7 +763,6 @@
         if (named?.title && current.autoTitle && named.title !== current.title) {
           current.title = named.title; delete current.autoTitle;
         }
-        if (named && current.title && document.title !== current.title) document.title = current.title;
         renderList(); saveCache();
       } catch (e) { if (e.signedOut) noteSignedOut(); }
       finally { refreshing = null; }
@@ -760,7 +782,7 @@
       if (location.hash !== "#c=" + id) return;
       current = d;
       followMode(d);
-      document.title = d.title || "Frith";
+      document.title = "Frith";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
       applyJump();
@@ -813,8 +835,10 @@
 
   function switchMode(id) {
     if (id === modeId()) return;
+    greetingSeed = Math.random(); greetingSeed2 = Math.random();   // a new profile, a new greeting
     setDefault({ profile: id });
     if (current?.messages?.length && chatProfile(current).id !== id) newChat();
+    else if (!current?.messages?.length) updateGreeting();
   }
 
   function paintModes() {
@@ -847,7 +871,7 @@
 
   function newChat({ keepHash = false } = {}) {
     current = null;
-    greetingSeed = Math.random();
+    greetingSeed = Math.random(); greetingSeed2 = Math.random();
     document.title = "Frith";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
@@ -884,7 +908,7 @@
     for (let k = i; k < msgs.length; k++) els.messages.append(safeRender(msgs[k], k));
   }
 
-  let greetingSeed = Math.random();
+  let greetingSeed = Math.random(), greetingSeed2 = Math.random();
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
@@ -900,6 +924,46 @@
       : [(n) => (n ? `What are you working on, ${n}?` : "What are you working on?")];
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
+    els.greetingSub.textContent = subline(name, h);
+    loadGreetingMemories();
+  }
+
+  // A line the model writes from the profile's memories (server: greeting_line). It is asked for once per
+  // profile and new chat; until it arrives, and when there is none, the day-and-time line stands.
+  const greetLines = new Map();     // profile id -> { seed, line }
+  function loadGreetingMemories() {
+    const prof = profileById(modeId());
+    if (!prof.memory || !window.Api?.greetingLine) return;
+    const got = greetLines.get(prof.id);
+    if (got && got.seed === greetingSeed2) return;
+    greetLines.set(prof.id, { seed: greetingSeed2, line: got?.line || "" });
+    window.Api.greetingLine(prof.id).then((line) => {
+      greetLines.set(prof.id, { seed: greetingSeed2, line });
+      if (line && !current?.messages?.length && modeId() === prof.id) paintGreetingSub();
+    }).catch(() => {});
+  }
+  function paintGreetingSub() {
+    const name = (S().profile?.name || "").trim().split(/\s+/)[0];
+    els.greetingSub.textContent = subline(name, new Date().getHours());
+  }
+
+  // The quiet line under the greeting: tied to the day and hour, and to the name when there is one.
+  function subline(name, h) {
+    const d = new Date(), day = d.getDay();
+    const dayName = d.toLocaleDateString(undefined, { weekday: "long" });
+    const n = name ? `, ${name}` : "";
+    const pool = [`Happy ${dayName}${n}. Ask anything, or pick up where you left off.`];
+    if (day === 1) pool.push(`A fresh week${n}. What's first on the list?`);
+    else if (day === 5) pool.push(`Almost the weekend${n}. Let's wrap up what matters.`);
+    else if (day === 0 || day === 6) pool.push(`A calm ${dayName}${n}. Take your time with it.`);
+    else pool.push(`Midweek${n}. What can I take off your plate?`);
+    if (h >= 5 && h < 12) pool.push(`Early start${n}? Let's make it count.`);
+    else if (h >= 18 || h < 5) pool.push(h >= 23 || h < 5 ? `Burning the midnight oil${n}? I'm here.` : `Winding down${n}? One more thing to sort out?`);
+    const prof = profileById(modeId());
+    if (profilesList().length > 1) pool.push(`${prof.name} mode${n}. What do you need?`);
+    const made = greetLines.get(prof.id)?.line;
+    if (made) return made;
+    return pool[Math.floor(greetingSeed * 1000) % pool.length];
   }
 
   function renderMessage(m, i) {
@@ -1138,6 +1202,7 @@
     imgtool: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "image tool")}`,
     connector: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "connector tool")}`,
     other: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "tool")}`,
+    compact: (rs, a) => `${a ? "Summarizing" : "Summarized"} earlier messages`,
   };
   function stepCat(st) {
     if (st.name === "web_search") return "search";
@@ -1145,6 +1210,7 @@
     if (st.name === "read_file") return "doc";
     if (st.name === "remember" || st.name === "forget") return "memory";
     if (st.name === "search_chat") return "chats";
+    if (st.name === "compact_context") return "compact";
     if (IMAGE_LABELS[st.name]) return "imgtool";
     if (window.Connectors?.isStep(st.name)) return "connector";
     return "other";
@@ -1188,6 +1254,10 @@
         label.textContent = st.running ? (reading ? "Reading an earlier chat…" : "Looking through earlier chats…")
           : st.ok === false ? (reading ? "Couldn't open that earlier chat" : "Couldn't look through earlier chats")
           : reading ? "Read an earlier chat" : "Looked through earlier chats";
+      } else if (st.name === "compact_context") {   // older turns folded into a summary (server compaction.py)
+        ico = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6"/></svg>';
+        label.textContent = st.running ? "Summarizing earlier messages…"
+          : st.ok === false ? "Couldn't summarize earlier messages" : "Summarized earlier messages";
       } else if (IMAGE_LABELS[st.name]) {
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
@@ -1202,7 +1272,6 @@
       sum.append(label);
       const quiet = ["read_file", "remember", "forget"].includes(st.name);
       if (st.ok === false) {
-    compact: (rs, a) => `${a ? "Summarizing" : "Summarized"} earlier messages`,
         // the reason gets its own line and wraps; a summary next to the label would push it off screen
         sum.append(el("span", "step-error", st.error || "Failed."));
       } else {
@@ -1210,7 +1279,6 @@
         if (meta.textContent) sum.append(meta);
       }
       d.append(sum);
-    if (st.name === "compact_context") return "compact";
       const extra = window.Connectors?.isStep(st.name) ? window.Connectors.stepBody(st, m) : null;
       if (extra) { d.append(extra); if (st.approval) { d.open = true; d._auto = true; } }   // opened for the question only
       if (st.name === "search_chat" && st.chats?.length) {
@@ -1225,6 +1293,10 @@
           ul.append(li);
         }
         d.append(ul);
+      } else if (st.name === "compact_context" && st.text) {
+        const t = el("div", "step-text");   // what the model now remembers of the turns above
+        t.innerHTML = window.renderMarkdown(st.text);
+        d.append(t);
       } else if (st.sources?.length) {
         const ul = el("ul", "sources");
         for (const src of st.sources) {
@@ -1254,10 +1326,6 @@
     }
     const out = [];
     if (photos.length) out.push(window.Media.gallery(photos));
-      } else if (st.name === "compact_context") {   // older turns folded into a summary (server compaction.py)
-        ico = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6"/></svg>';
-        label.textContent = st.running ? "Summarizing earlier messages…"
-          : st.ok === false ? "Couldn't summarize earlier messages" : "Summarized earlier messages";
     if (videos.length) out.push(window.Media.videoRow(videos));
     return out;
   }
@@ -1293,10 +1361,6 @@
     stick = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
   }, { passive: true });
   function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
-      } else if (st.name === "compact_context" && st.text) {
-        const t = el("div", "step-text");   // what the model now remembers of the turns above
-        t.innerHTML = window.renderMarkdown(st.text);
-        d.append(t);
 
   // ================================================================ sending
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
@@ -1328,7 +1392,6 @@
       docs.set(current.id, current);
       upsertMeta(current);
       history.replaceState(null, "", "#c=" + current.id);
-      document.title = title;
     }
     for (const a of pending) if (a.preview) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();

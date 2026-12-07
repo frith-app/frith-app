@@ -1,0 +1,12 @@
+/* The app's own tooltips (tooltip.js) */
+.tooltip {
+  position: fixed; z-index: 400; max-width: min(20rem, calc(100vw - 16px)); padding: .3125rem .5rem;
+  border-radius: var(--r-ctl); background: var(--ink); color: var(--bg);
+  font: 500 var(--t-xs)/1.3 var(--font); pointer-events: none; overflow-wrap: anywhere;
+  box-shadow: var(--shadow-pop);
+  animation: tip-in var(--dur-1) var(--ease);
+}
+.tooltip.instant { animation: none; }
+@keyframes tip-in { from { opacity: 0; } }
+@media (hover: none) { .tooltip { display: none; } }
+@media (prefers-reduced-motion: reduce) { .tooltip { animation: none; } }

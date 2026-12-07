@@ -144,15 +144,17 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
   html[data-sidebar="hidden"] #sidebarToggle { margin-left: 0; }
   html[data-sp-anim] #sidebarToggle { transition: margin-left var(--dur-3) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
   #panelToggle { margin-left: var(--s1); }
+  /* No panel to toggle: give up its slot so the status indicator rides to the strip's right edge */
+  #panelToggle[aria-hidden="true"] { display: none; }
   /* With the drawer away, "New chat" is the plus in the strip (it is hidden while the drawer has one) */
   html[data-sidebar="hidden"] #newChatTop { display: inline-grid; }
-  /* ...and it is the primary action there: the drawer's inverse pill, with a label */
+  /* ...and it is the primary action there: an accent pill, with a label */
   html[data-sidebar="hidden"] #newChatTop {
     display: inline-flex; align-items: center; gap: .4rem; width: auto; height: 2rem; padding: 0 .85rem 0 .65rem;
-    border-radius: var(--r-pill); background: var(--inv); color: var(--on-inv);
+    border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent);
     font: 500 var(--t-base)/1 var(--font);
   }
-  html[data-sidebar="hidden"] #newChatTop:hover { background: color-mix(in srgb, var(--inv) 84%, var(--tile-2)); color: var(--on-inv); }
+  html[data-sidebar="hidden"] #newChatTop:hover { background: color-mix(in srgb, var(--accent) 86%, #000); color: var(--on-accent); }
   html[data-sidebar="hidden"] #newChatTop svg { width: 1rem; height: 1rem; }
   html[data-sidebar="hidden"] #newChatTop .new-top-label { display: inline; }
 

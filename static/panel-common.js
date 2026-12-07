@@ -118,7 +118,7 @@
   }
 
   // ---------------------------------------------------------------- context window diagram
-  const CELLS = 100, COLS = 20, NCOLORS = 8;
+  const CELLS = 100, COLS = 20;
   // how many of the 100 cells each category gets (a non-empty one always gets at least one)
   function allocate(tokens, denom, fillAll) {
     const cells = tokens.map((t) => {
@@ -150,6 +150,8 @@
     const usedPct = size0 ? (used / size0) * 100 : null;
 
     const wrap = el("div", "pc-ctx");
+    // categories walk round the hue wheel in fixed, well-separated steps (see .pc-step); lightness alternates so neighbours differ twice over
+    const step = (node, ci) => { node.classList.add("pc-step"); node.style.setProperty("--i", String(ci % 8)); node.style.setProperty("--odd", String(ci % 2)); node.style.setProperty("--lap", String(Math.floor(ci / 8) % 2)); };
 
     // the grid: one cell = 1% of the window. Decorative: the legend below carries every number.
     const grid = el("div", "pc-grid");
@@ -159,7 +161,7 @@
       const pct = (c.tokens / denom) * 100;
       const title = `${c.label || c.key}: ${full(c.tokens)} tokens (${fmtPct(pct)})`;
       for (let k = 0; k < cells[ci]; k++) {
-        const i = el("i"); i.style.setProperty("--c", `var(--pc-c${(ci % NCOLORS) + 1})`); i.title = title;
+        const i = el("i"); step(i, ci); i.title = title;
         i._cat = ci; nodes.push(i);
       }
     });
@@ -181,7 +183,7 @@
     const li = (cls, sw, label, tokens, pct, title) => {
       const r = el("li", cls);
       const s = el("i", "pc-sw"); s.setAttribute("aria-hidden", "true");
-      if (sw) s.style.setProperty("--c", sw); else s.classList.add("pc-free");
+      if (sw != null) step(s, sw); else s.classList.add("pc-free");
       const n = el("span", "pc-num", fmtN(tokens));
       const p = el("span", "pc-num pc-pct", fmtPct(pct));
       r.title = title;
@@ -190,7 +192,7 @@
     };
     cats.forEach((c, ci) => {
       const pct = (c.tokens / denom) * 100;
-      const r = li("", `var(--pc-c${(ci % NCOLORS) + 1})`, c.label || c.key, c.tokens, pct,
+      const r = li("", ci, c.label || c.key, c.tokens, pct,
         `${c.label || c.key}: ${full(c.tokens)} tokens, ${fmtPct(pct)} of the window${approx ? " (estimated)" : ""}`);
       r.dataset.key = c.key || String(ci);
       legend.append(r);

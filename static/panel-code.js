@@ -61,7 +61,6 @@
     }
 
     const rows = el("div", "sp-rows");
-    if (e.host) rows.append(row("Host", e.host));
     if (e.repo) rows.append(row("Repository", e.repo));
     if (e.is_git !== false && e.branch) {
       const v = el("span", "pc-value-line");

@@ -103,7 +103,7 @@
   };
   // the mode whose panel can exist right now: it needs a subject (see the header), and never in Settings
   const availableMode = () => {
-    if (body.dataset.page === "settings" || body.dataset.page === "archive") return null;
+    if (body.dataset.page === "settings" || body.dataset.page === "archive" || body.dataset.page === "connectors") return null;
     const m = panelMode();
     if (m === "chat") return subject.chat ? m : null;
     if (m === "code") return subject.code ? m : null;

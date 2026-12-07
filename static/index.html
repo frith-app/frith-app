@@ -32,6 +32,7 @@
 <link rel="stylesheet" href="panel.css">
 <link rel="stylesheet" href="resize.css">
 <link rel="stylesheet" href="ctxmenu.css">
+<link rel="stylesheet" href="tooltip.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
@@ -133,6 +134,7 @@
           <img class="empty-mark brand-light" src="frith-mark-light.svg" alt="" width="216" height="216">
           <img class="empty-mark brand-dark" src="frith-mark-dark.svg" alt="" width="216" height="216">
           <h1 id="greeting">What are you working on?</h1>
+          <p id="greetingSub"></p>
         </div>
       </section>
 
@@ -175,6 +177,8 @@
     <section class="view" data-view="settings" id="view-settings" hidden></section>
     <!-- the Archive page: archive.js builds it; it replaces the work area and the right-hand panel (the sidebar stays) -->
     <section class="view" data-view="archive" id="view-archive" hidden></section>
+    <!-- the Connectors page: connectors.js builds it, the same way -->
+    <section class="view" data-view="connectors" id="view-connectors" hidden></section>
 
     <section class="view" data-view="code" id="view-code" hidden></section>
 
@@ -211,6 +215,7 @@
 <script src="api.js"></script>
 <script src="dialog.js"></script>
 <script src="ctxmenu.js"></script>
+<script src="tooltip.js"></script>
 <script src="steps.js"></script>
 <script src="learning.js"></script>
 <script src="notify.js"></script>

@@ -11,6 +11,10 @@ Commands:
   frith setup     Open the interactive Setup Wizard to change models or add features
   frith doctor    Print detected hardware, installed tools, and config paths
   frith logs      Show recent Frith server logs
+  frith update    Update to the newest release (--check only looks; --beta includes pre-releases;
+                  --version vX.Y.Z picks one)
+  frith uninstall Remove Frith from this computer (--dry-run lists what would go; --keep-config keeps
+                  settings, accounts and keys; --yes skips the question)
 
 Standard library only.
 """
@@ -21,6 +25,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +39,8 @@ import hostos  # noqa: E402
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_server  # noqa: E402
+import uninstaller  # noqa: E402
+import updater  # noqa: E402
 
 
 def _load_stack(paths):
@@ -237,17 +244,165 @@ def _version():
         return "unknown"
 
 
+def _installed_version(app_dir):
+    try:
+        with open(os.path.join(app_dir, "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+def _download(url, dest, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": updater.USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def cmd_update(paths, stack, args, fetch=updater.fetch_json, download=_download, run=subprocess.run):
+    """Look up releases on GitHub and, unless --check, install the chosen one over this install."""
+    app_dir = paths["app_dir"]
+    current = _installed_version(app_dir)
+    try:
+        releases = updater.fetch_releases(fetch=fetch)
+        if args.version:
+            rel = updater.select_release(releases, current, version=args.version)
+            if rel is None:   # older than the 20 newest: ask for that tag directly
+                try:
+                    one = fetch(f"{updater.API}/repos/{updater.REPO_OWNER}/{updater.REPO_NAME}/releases/tags/"
+                                f"{updater.tag_for(args.version)}")
+                    rel = updater.select_release([one], current, version=args.version)
+                except urllib.error.HTTPError:
+                    rel = None
+        else:
+            rel = updater.select_release(releases, current, beta=args.beta)
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 2
+    except (OSError, urllib.error.URLError) as e:
+        print(f"Couldn't reach GitHub to look for updates: {getattr(e, 'reason', None) or e}")
+        return 1
+    if rel is None:
+        print(f"No release {args.version} found." if args.version else "No releases found.")
+        return 1
+    target = updater.version_of(rel)
+    newer = updater.compare(target, current) > 0
+    print(f"Installed: Frith {current}")
+    print(f"{'Requested' if args.version else 'Latest'}:    Frith {target}"
+          + (" (pre-release)" if updater.is_prerelease(target) else "") + (f"  {rel.get('html_url')}" if rel.get("html_url") else ""))
+    if args.check:
+        print("An update is available. Run `frith update` to install it." if newer else "Frith is up to date.")
+        return 0
+    if not args.version and not newer:
+        print("Frith is up to date.")
+        return 0
+    if args.version and updater.compare(target, current) == 0:
+        print(f"Frith {current} is already installed; reinstalling it.")
+    elif not newer:
+        print(f"Going back to an older release ({current} -> {target}).")
+
+    windows = sys.platform == "win32"
+    url = updater.installer_url(rel, windows=windows)
+    tmp = tempfile.mkdtemp(prefix="frith-update-")
+    try:
+        script = os.path.join(tmp, "install.ps1" if windows else "install.sh")
+        print(f"Downloading the installer for {rel['tag_name']}…")
+        try:
+            download(url, script)
+        except (OSError, urllib.error.URLError) as e:
+            print(f"Couldn't download {url}: {getattr(e, 'reason', None) or e}")
+            return 1
+        was_set_up = bool(stack) or os.path.isfile(os.path.join(paths["config_dir"], "webui.json"))
+        print("Stopping Frith…")
+        cmd_stop(paths, stack)
+        env = {**os.environ, "FRITH_REPO_BRANCH": rel["tag_name"], "FRITH_APP_DIR": app_dir}
+        # bootstrap-only: update the code, venv and `frith` command without reopening the Setup Wizard
+        rc = run(setup_apply.bootstrap_command(script, app_dir), env=env, check=False).returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    new = _installed_version(app_dir)
+    if rc != 0:
+        print(f"The installer failed (exit {rc}); Frith is still {new}.")
+    if was_set_up:
+        print("Starting Frith…")
+        py = setup_apply._python_bin(app_dir)
+        ctl = os.path.join(app_dir, "frithctl.py")
+        start = [py, "-I", ctl, "start"] + (["--config-dir", paths["config_dir"]] if args.config_dir else [])
+        if not os.path.isfile(ctl) or run(start, check=False).returncode != 0:
+            cmd_start(paths, stack)
+    if rc != 0:
+        return rc
+    if new == current and updater.compare(target, current) != 0:
+        print(f"Frith is still {current}: the installer didn't change this folder (see its output above).")
+        return 1
+    print(f"Frith {current} -> {new}")
+    return 0
+
+
+def cmd_uninstall(paths, stack, args, run=subprocess.run, ask=input, out=print):
+    items, refused, kept = uninstaller.plan(paths, keep_config=args.keep_config, run=run)
+    uninstaller.describe(items, refused, kept, out=out)
+    if args.dry_run:
+        out("Dry run: nothing was removed.")
+        return 0
+    if not items:
+        return 0 if not refused else 1
+    if not args.yes:
+        try:
+            answer = ask("Remove all of this? This can't be undone. [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            out("Nothing was removed.")
+            return 1
+    out("Stopping Frith…")
+    cmd_stop(paths, stack)
+    failures = uninstaller.remove(items, paths, run=run, out=out)
+    if failures:
+        out(f"Finished with {failures} problem(s); see above.")
+        return 1
+    out("Frith has been removed." + (f" Your settings are still in {paths['config_dir']}." if args.keep_config else ""))
+    return 0
+
+
+def _sub_main(argv):
+    """`frith update …` / `frith uninstall …` have their own flags (update's --version names a release)."""
+    cmd, rest = argv[0], argv[1:]
+    ap = argparse.ArgumentParser(prog=f"frith {cmd}")
+    ap.add_argument("--config-dir", default=None, help="Override config directory")
+    if cmd == "update":
+        ap.description = "Update Frith to the newest release on GitHub."
+        ap.add_argument("--version", default=None, help="Install this release, e.g. v0.1.0 or v0.1.0-beta.3")
+        ap.add_argument("--beta", action="store_true", help="Include pre-releases")
+        ap.add_argument("--check", action="store_true", help="Only say whether an update is available")
+    else:
+        ap.description = "Remove Frith from this computer."
+        ap.add_argument("--keep-config", action="store_true", help="Keep settings, accounts, API keys and chats")
+        ap.add_argument("--yes", "-y", action="store_true", help="Don't ask for confirmation")
+        ap.add_argument("--dry-run", action="store_true", help="Only list what would be removed")
+    args = ap.parse_args(rest)
+    paths = setup_apply.default_paths(config_dir=args.config_dir)
+    stack = _load_stack(paths)
+    return sys.exit((cmd_update if cmd == "update" else cmd_uninstall)(paths, stack, args))
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in ("update", "uninstall"):
+        return _sub_main(argv)
     ap = argparse.ArgumentParser(prog="frith", description="Manage and launch Frith")
     ap.add_argument("--version", action="version", version=f"frith {_version()}")
     ap.add_argument("command", nargs="?", default="open",
-                    choices=["open", "start", "stop", "restart", "status", "setup", "doctor", "logs"],
+                    choices=["open", "start", "stop", "restart", "status", "setup", "doctor", "logs",
+                             "update", "uninstall"],
                     help="Action to run (default: open)")
     ap.add_argument("--listen", default="127.0.0.1", help="Bind address for `frith setup`")
     ap.add_argument("--port", type=int, default=8099, help="Port for `frith setup`")
     ap.add_argument("--no-open", action="store_true", help="Don't auto-open the browser for `frith setup`")
     ap.add_argument("--config-dir", default=None, help="Override config directory")
     args = ap.parse_args(argv)
+
+    if args.command in ("update", "uninstall"):   # `frith --config-dir X update`
+        return _sub_main([args.command] + (["--config-dir", args.config_dir] if args.config_dir else []))
 
     paths = setup_apply.default_paths(config_dir=args.config_dir)
     stack = _load_stack(paths)

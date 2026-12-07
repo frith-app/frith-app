@@ -7,3 +7,5 @@ __pycache__/
 venv
 .superpowers/
 MAINTENANCE.md
+.frith-ref
+.frith-files

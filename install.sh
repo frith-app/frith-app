@@ -10,6 +10,9 @@
 #   --listen <addr>    Bind address for the Setup Wizard (e.g. 0.0.0.0 on a headless server)
 #   --port <num>       Port for the Setup Wizard (default 8099)
 #   --app-dir <path>   Install directory (default ~/.local/share/frith-app)
+#
+# Re-running it updates an existing install to FRITH_REPO_BRANCH (a branch or a tag); venv, models,
+# bin, data and jobs are kept. `frith update` does this for the newest release.
 set -euo pipefail
 
 REPO_OWNER="${FRITH_REPO_OWNER:-frith-app}"
@@ -31,7 +34,7 @@ while [[ $# -gt 0 ]]; do
     --port)           PORT="${2:?missing value for --port}"; shift 2 ;;
     --app-dir)        APP_DIR="${2:?missing value for --app-dir}"; shift 2 ;;
     -h|--help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -130,10 +133,77 @@ if [[ "$WAITED_FOR_OTHER" == "1" && "$BOOTSTRAP_ONLY" == "1" && "$PREV_STATUS" =
   exit 0
 fi
 
+# Top-level entries of $APP_DIR that hold what Frith made at run time, never replaced by an update:
+# the Python environment, downloaded models and llama.cpp binaries, chat data and jobs.
+is_runtime_entry() {
+  case "$1" in
+    ""|.|..|*/*|venv|.venv|models|bin|data|jobs|logs|node_modules|.frith-ref|.frith-files) return 0 ;;
+  esac
+  return 1
+}
+
+# Bring a git checkout to $REPO_BRANCH (a branch or a tag). Installer-made clones are shallow and,
+# once pinned to a tag, detached, so `git pull` can't move them: fetch the ref and check it out.
+# A checkout with local changes, or a full clone on some other branch, is left as it is.
+update_git_checkout() {
+  local cur shallow
+  if [[ -n "$(git -C "$APP_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    note "$APP_DIR has local changes; leaving it as it is."
+    return 1
+  fi
+  shallow="$(git -C "$APP_DIR" rev-parse --is-shallow-repository 2>/dev/null || echo false)"
+  if [[ "$shallow" == "true" ]]; then
+    git -C "$APP_DIR" fetch --depth 1 origin "$REPO_BRANCH" || { note "Could not fetch $REPO_BRANCH; continuing with local copy."; return 1; }
+  else
+    git -C "$APP_DIR" fetch origin "$REPO_BRANCH" || { note "Could not fetch $REPO_BRANCH; continuing with local copy."; return 1; }
+  fi
+  cur="$(git -C "$APP_DIR" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  if [[ "$cur" == "$REPO_BRANCH" && "$shallow" != "true" ]]; then
+    git -C "$APP_DIR" merge --ff-only FETCH_HEAD || { note "Could not fast-forward $cur; continuing with local copy."; return 1; }
+  elif [[ "$cur" == "$REPO_BRANCH" ]]; then
+    git -C "$APP_DIR" reset -q --hard FETCH_HEAD || return 1
+  elif [[ -z "$cur" || "$shallow" == "true" ]]; then
+    git -C "$APP_DIR" checkout -q --detach FETCH_HEAD || { note "Could not check out $REPO_BRANCH; continuing with local copy."; return 1; }
+  else
+    note "$APP_DIR is on branch $cur; not switching it to $REPO_BRANCH."
+    return 1
+  fi
+}
+
+# Download $REPO_BRANCH as an archive and put its code into $APP_DIR. On an existing install the
+# code from the old archive (listed in .frith-files) and the new one is replaced; runtime folders
+# and anything else Frith didn't ship stay.
+install_archive() {
+  local tar_url extracted name
+  command -v curl >/dev/null 2>&1 || fail "curl is required to download Frith."
+  command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Frith."
+  TMP_DIR="$(mktemp -d)"
+  tar_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
+  note "Fetching $tar_url"
+  curl -fsSL "$tar_url" -o "$TMP_DIR/frith.tar.gz" || fail "Could not download Frith ($REPO_BRANCH) from GitHub."
+  mkdir "$TMP_DIR/src"
+  tar -xzf "$TMP_DIR/frith.tar.gz" -C "$TMP_DIR/src"
+  extracted="$(find "$TMP_DIR/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  [[ -n "$extracted" && -f "$extracted/server.py" ]] || fail "Downloaded archive did not contain Frith."
+  mkdir -p "$APP_DIR"
+  if [[ -f "$APP_DIR/server.py" ]]; then
+    {
+      ls -A "$extracted"
+      if [[ -f "$APP_DIR/.frith-files" ]]; then cat "$APP_DIR/.frith-files"; fi
+    } | sort -u | while IFS= read -r name; do
+      is_runtime_entry "$name" && continue
+      rm -rf "${APP_DIR:?}/$name"
+    done
+  fi
+  cp -R "$extracted"/. "$APP_DIR"/
+  ls -A "$extracted" > "$APP_DIR/.frith-files"
+  rm -rf "$TMP_DIR"
+  TMP_DIR=""
+}
+
 if [[ "$USE_SCRIPT_DIR" == "1" ]]; then
   say "Using Frith folder at $APP_DIR"
 else
-  say "Downloading Frith into $APP_DIR"
   # Avoid triggering macOS's Xcode Command Line Tools dialog on bare `git` stubs
   HAS_REAL_GIT=0
   if command -v git >/dev/null 2>&1; then
@@ -142,26 +212,28 @@ else
     fi
   fi
 
+  CODE_UPDATED=1
   if [[ -d "$APP_DIR/.git" && "$HAS_REAL_GIT" == "1" ]]; then
-    note "Updating existing Frith install..."
-    git -C "$APP_DIR" pull --ff-only || note "Could not fast-forward; continuing with local copy."
+    say "Updating Frith in $APP_DIR to $REPO_BRANCH"
+    update_git_checkout || CODE_UPDATED=0
   elif [[ "$HAS_REAL_GIT" == "1" && ! -d "$APP_DIR" ]]; then
+    say "Downloading Frith into $APP_DIR"
     git clone --depth 1 --branch "$REPO_BRANCH" "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" "$APP_DIR"
-  elif [[ ! -f "$APP_DIR/server.py" ]]; then
-    command -v curl >/dev/null 2>&1 || fail "curl is required to download Frith."
-    command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Frith."
-    TMP_DIR="$(mktemp -d)"
-    TAR_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
-    note "Fetching $TAR_URL"
-    curl -fsSL "$TAR_URL" -o "$TMP_DIR/frith.tar.gz" || fail "Could not download Frith from GitHub."
-    tar -xzf "$TMP_DIR/frith.tar.gz" -C "$TMP_DIR"
-    EXTRACTED="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    [[ -n "$EXTRACTED" && -f "$EXTRACTED/server.py" ]] || fail "Downloaded archive did not contain Frith."
-    mkdir -p "$APP_DIR"
-    cp -R "$EXTRACTED"/. "$APP_DIR"/
-    rm -rf "$TMP_DIR"
-    TMP_DIR=""
+  elif [[ -d "$APP_DIR/.git" ]]; then
+    note "$APP_DIR is a git checkout but git isn't available; leaving it as it is."
+    CODE_UPDATED=0
+  else
+    if [[ -f "$APP_DIR/server.py" ]]; then
+      say "Updating Frith in $APP_DIR to $REPO_BRANCH"
+    else
+      say "Downloading Frith into $APP_DIR"
+    fi
+    install_archive
   fi
+  if [[ "$CODE_UPDATED" == "1" ]]; then
+    printf '%s\n' "$REPO_BRANCH" > "$APP_DIR/.frith-ref"   # the branch or tag this install came from
+  fi
+  note "Frith $(cat "$APP_DIR/VERSION" 2>/dev/null || echo '(unknown version)') in $APP_DIR"
 fi
 
 # 2. Ensure uv (standalone Python manager, no sudo) or Python 3.11+

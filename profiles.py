@@ -59,10 +59,12 @@ def normalize(raw):
     return out
 
 
-def migrate(settings):
+def migrate(settings, unfiltered=True):
     """Settings patch that gives an account its first profiles, or None if it has them.
     Both start from the account's existing "about you" and instructions; the old Unfiltered
-    default picks which one new chats use."""
+    default picks which one new chats use. `unfiltered` (a bool, or a function returning one, called
+    only for a new account) says whether the model server has the adapter: a new account without it
+    gets only Normal. An account from before profiles keeps its Unfiltered either way."""
     try:
         if normalize(settings.get("profiles")):
             return None
@@ -72,10 +74,12 @@ def migrate(settings):
     base = {"about": (settings.get("profile") or {}).get("about") or "",
             "instructions": settings.get("instructions") or "", "notes": "", "files": [], "memory": True,
             "review": bool(fresh)}   # a new account asks before remembering; one from before keeps its ways
-    profiles = normalize([dict(base, id="normal", name="Normal", lora=0),
-                          dict(base, id="unfiltered", name="Unfiltered", lora=1)])
+    raw = [dict(base, id="normal", name="Normal", lora=0)]
+    if not fresh or (unfiltered() if callable(unfiltered) else unfiltered):
+        raw.append(dict(base, id="unfiltered", name="Unfiltered", lora=1))
+    profiles = normalize(raw)
     defaults = dict(settings.get("defaults") or {})
-    defaults["profile"] = "unfiltered" if defaults.get("lora") else "normal"
+    defaults["profile"] = "unfiltered" if defaults.get("lora") and len(profiles) > 1 else "normal"
     return {"profiles": profiles, "defaults": defaults}
 
 

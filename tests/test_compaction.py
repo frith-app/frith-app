@@ -85,6 +85,7 @@ class Server(unittest.TestCase):
             mock.patch.object(server.http.client, "HTTPConnection", FakeConn),
             mock.patch.object(server.threading, "Thread", self.capture),
             mock.patch.object(server, "context_window", lambda: 4000),
+            mock.patch.object(server, "lora_loaded", lambda: False),   # FakeConn scripts only chat replies
             mock.patch.dict(server.JOBS, clear=True),
         ]
         for p in patches:

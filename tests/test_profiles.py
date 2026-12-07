@@ -30,6 +30,25 @@ class Migration(unittest.TestCase):
         self.assertEqual(patch["defaults"]["profile"], "unfiltered")
         self.assertEqual(patch["defaults"]["effort"], "low")  # other defaults kept
 
+    def test_new_account_without_adapter_gets_only_normal(self):
+        patch = profiles.migrate({"_updated": 0}, unfiltered=False)
+        self.assertEqual([p["id"] for p in patch["profiles"]], ["normal"])
+        self.assertEqual(patch["defaults"]["profile"], "normal")
+        patch = profiles.migrate({}, unfiltered=lambda: True)   # the check runs for a new account
+        self.assertEqual([p["id"] for p in patch["profiles"]], ["normal", "unfiltered"])
+
+    def test_older_account_keeps_unfiltered_and_skips_the_check(self):
+        def never():
+            raise AssertionError("checked the adapter for an account from before profiles")
+        s = {"_updated": 123, "instructions": "Be brief.", "defaults": {"lora": True}}
+        patch = profiles.migrate(s, unfiltered=never)
+        self.assertEqual([p["id"] for p in patch["profiles"]], ["normal", "unfiltered"])
+        self.assertEqual(patch["defaults"]["profile"], "unfiltered")
+
+    def test_existing_profiles_untouched_without_adapter(self):
+        s = profiles.migrate({})
+        self.assertIsNone(profiles.migrate(s, unfiltered=lambda: self.fail("checked")))
+
     def test_already_migrated_needs_nothing(self):
         s = profiles.migrate({})
         self.assertIsNone(profiles.migrate(s))

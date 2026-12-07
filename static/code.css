@@ -424,9 +424,17 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 }
 .code-agent-pill { max-width: min(50%, 14rem); }
 /* Full access speaks in the signal colour */
-#view-code .code-mode-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
+#view-code .code-mode-pill.spicy {
+  background: color-mix(in srgb, var(--signal) 11%, color-mix(in srgb, var(--raised) 68%, transparent));
+  color: var(--signal-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 26%, transparent);
+}
 #view-code .code-mode-pill.spicy .ico, #view-code .code-mode-pill.spicy .menu-chev { color: var(--signal-text); }
-#view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); color: var(--signal-text); }
+#view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--signal) 18%, color-mix(in srgb, var(--raised) 76%, transparent));
+  color: var(--signal-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 34%, transparent);
+}
 
 /* ======================================================================== phones */
 @media (max-width: 860px) {
@@ -454,6 +462,8 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
   .code-where-pill > svg:first-child,
   .code-branch-pill > svg:first-child,
   .code-agent-pill > svg:first-child { width: 1rem; height: 1rem; }
+  #view-code .code-mode-pill.spicy { background: var(--signal-soft); box-shadow: none; }
+  #view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); box-shadow: none; }
 }
 @media (hover: none) {
   .code-repo-add { width: 2.5rem; height: 2.5rem; }

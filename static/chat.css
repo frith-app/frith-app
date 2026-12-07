@@ -705,17 +705,16 @@
   position: relative; z-index: 2; flex: none;
   padding: 0 calc(var(--pad, 2rem) - 1rem) var(--s3);
 }
-/* slim pill-shaped bar above the text entry field (same width as .box) */
+/* singular frosted option pills above the text entry field (aligned to .box width) */
 .composer-bar {
   max-width: calc(var(--col) + 2rem); margin: 0 auto var(--gap);
-  border-radius: var(--r-pill); background: var(--fill-2);
 }
 .composer-bar:not(:has(> .tools > :not([hidden]))) { display: none; }
 .composer-bar .tools {
   --fade-l: 0rem; --fade-r: 2.5rem;
-  display: flex; align-items: center; gap: 3px; min-width: 0;
+  display: flex; align-items: center; gap: var(--gap); min-width: 0;
   flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
-  padding: 3px; border-radius: var(--r-pill);
+  padding: 3px 2px; margin: -3px -2px;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
           mask-image: linear-gradient(90deg, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
 }
@@ -724,13 +723,38 @@
 .composer-bar .tools.at-end { --fade-r: 0rem; }
 .composer-bar .tools > * { flex: none; }
 .composer-bar .pill {
-  min-height: 1.625rem; padding: 0 .55rem; gap: .275rem;
-  background: transparent; font-size: var(--t-xs);
+  min-height: 1.625rem; padding: 0 .6rem; gap: .3rem;
+  background: color-mix(in srgb, var(--raised) 62%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+          backdrop-filter: blur(12px) saturate(1.2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: var(--t-xs);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
-.composer-bar .pill:hover { background: var(--fill-2); color: var(--ink); }
-.composer-bar .menu-pill[aria-expanded="true"] { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-raise); }
-.composer-bar .pill.locked:hover { background: transparent; color: var(--ink-2); }
-.composer-bar .pill[aria-pressed="true"], .composer-bar .pill.on { background: var(--accent-soft); color: var(--accent-text); }
+.composer-bar .pill:hover {
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.composer-bar .menu-pill[aria-expanded="true"] {
+  background: var(--raised); color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.composer-bar .pill.locked:hover {
+  background: color-mix(in srgb, var(--raised) 62%, transparent);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.composer-bar .pill[aria-pressed="true"],
+.composer-bar .pill.on {
+  background: color-mix(in srgb, var(--accent) 11%, color-mix(in srgb, var(--raised) 68%, transparent));
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.composer-bar .pill[aria-pressed="true"]:hover,
+.composer-bar .pill.on:hover {
+  background: color-mix(in srgb, var(--accent) 16%, color-mix(in srgb, var(--raised) 76%, transparent));
+}
 .composer-bar .pill:focus-visible,
 .composer-bar .pill:focus-within { outline-offset: 1px; }
 .composer-bar .pill > svg,
@@ -997,10 +1021,18 @@
   .composer-bar .tools.at-end { --fade-r: 0rem; }
   .composer-bar .tools::-webkit-scrollbar { display: none; }
   .composer-bar .tools > * { flex: none; }
-  .composer-bar .pill { min-height: 2.5rem; padding: 0 .7rem; gap: .35rem; background: var(--fill-1); font-size: var(--t-sm); }
-  .composer-bar .pill:hover { background: var(--fill-2); color: var(--ink); }
+  .composer-bar .pill {
+    min-height: 2.5rem; padding: 0 .7rem; gap: .35rem;
+    background: var(--fill-1); box-shadow: none; font-size: var(--t-sm);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  .composer-bar .pill:hover { background: var(--fill-2); color: var(--ink); box-shadow: none; }
   .composer-bar .menu-pill[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); box-shadow: none; }
-  .composer-bar .pill.locked:hover { background: var(--fill-1); color: var(--ink-2); }
+  .composer-bar .pill.locked:hover { background: var(--fill-1); color: var(--ink-2); box-shadow: none; }
+  .composer-bar .pill[aria-pressed="true"],
+  .composer-bar .pill.on { background: var(--accent-soft); color: var(--accent-text); box-shadow: none; }
+  .composer-bar .pill[aria-pressed="true"]:hover,
+  .composer-bar .pill.on:hover { background: var(--accent-soft); }
   .composer .menu-pill .menu-chev { display: none; }     /* no room for carets; the pill still opens its menu */
   .composer-bar .pill .lbl { display: none; }
   .composer-bar .pill .ico { display: block; width: 1rem; height: 1rem; }

@@ -34,7 +34,10 @@ cd desktop
 npm run build
 ```
 
-This produces a native macOS `.app` / `.dmg` (or Linux `.AppImage` / `.deb`) under `desktop/src-tauri/target/release/bundle/`.
+This produces the bundles for the platform you build on under `desktop/src-tauri/target/release/bundle/`:
+a macOS `.app` / `.dmg` (`npm run build:macos`), a Linux `.deb` (and `.AppImage` with `npm run build:linux`), or a
+Windows `-setup.exe` / `.msi`. The published releases ship the Apple Silicon `.dmg`, the Windows `-setup.exe` and
+`.msi`, and the Linux `.deb` (see `.github/workflows/release.yml`).
 
 ## Rust Unit Tests
 

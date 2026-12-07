@@ -104,7 +104,8 @@
     <article class="tile panel c6"><header class="panel-head"><h2>By source</h2></header><div id="bySource" data-skel="bars:3"></div></article>
     <article class="tile panel c6"><header class="panel-head"><h2>By model name</h2></header><div id="byModel" data-skel="bars:1"></div></article>
     <p class="ground-note c12">Chat counts replies in the web app (each tool round is one model call). Code is Qwen Code on this server,
-      and API is the public model API—both measured at the API proxy, so they have no account.
+      and API is the public model API—both measured at the API proxy: calls with an account's own key count
+      for that account, and calls with the shared key show as "Shared API key".
       Helpers are chat titles and the image skill's prompt writer.
       <a id="exportUsage" href="#">Download as CSV</a></p>
   </section>

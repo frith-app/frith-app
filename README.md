@@ -69,7 +69,7 @@ HTML, CSS and JavaScript in `static/`.
   iPad they need the app added to the Home Screen (iOS 16.4+); Android and desktop browsers work in a tab.
 
 ### Connectors: apps, skills, and plugins
-- A Connectors dialog (the Connectors button in the sidebar footer, `/connectors`, or Settings) to add and remove
+- A Connectors page (the Connectors button in the sidebar footer, `/connectors`, or Settings) to add and remove
   remote MCP servers, skills, and Claude plugins. Each account picks its own; nobody else sees them.
 - Directories: a list of popular remote MCP servers, search of the official
   [MCP Registry](https://registry.modelcontextprotocol.io), skills from [skills.sh](https://skills.sh) and
@@ -79,8 +79,9 @@ HTML, CSS and JavaScript in `static/`.
   Tokens stay on the server.
 - Type `/` in the message box for a menu of your skills, plugin commands, apps and their prompts.
 - Read-only tools run on their own. Others ask first in the reply (Allow once, Always allow, Deny), and you
-  can set each tool to Auto, Ask or Off. Past 30 tools, the model looks tools up instead of getting all of them.
-- Servers that run on the host (stdio, such as `npx` packages) and private-network addresses are admin-only.
+  can set each tool to Ask, Always allow or Never. Past 30 tools, the model looks tools up instead of getting all of them.
+- Servers that run on the host (stdio, such as `npx` packages) and private-network addresses are limited to
+  admins and the accounts listed in `connectors_stdio_users` (host servers) or `connectors_local_users` (private addresses).
 
 ### Image *(optional)*
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools,
@@ -104,6 +105,8 @@ HTML, CSS and JavaScript in `static/`.
 - A web front end for [Qwen Code](https://github.com/QwenLM/qwen-code)'s daemon (`qwen serve`).
 - File edits inside the project folder are approved automatically. Commands, installs and anything
   outside the folder wait for you to tap Allow, even with no browser open.
+- Agents that run one process per session are sandboxed: a Seatbelt profile (`sandbox-exec`) on macOS and
+  bubblewrap on Linux, when installed (`code_sandbox.py`).
 
 ### Model API for coding agents *(optional)*
 - `api_proxy.py` exposes the model under names such as `qwen4-35b-a3b` and `qwen4-35b-a3b-unfiltered`.
@@ -232,8 +235,9 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 
 </details>
 
-> Without Cloudflare Access, anyone who can reach the port has full access, including the admin dashboard
-> and Code mode. Keep `listen` on `127.0.0.1` unless `require_access` is on.
+> With no sign-in (`auth_mode` "local"), Frith only answers this computer: requests must be addressed to
+> `localhost`/`127.0.0.1` and carry no proxy headers, and it refuses to listen on another address. To reach it
+> from other devices, turn on built-in sign-in (`"auth_mode": "builtin"`) or Cloudflare Access.
 
 ## Configuration
 
@@ -573,8 +577,9 @@ Issues and pull requests are welcome. A few things keep changes easy to review:
 
 ## Security
 
-Frith is meant to sit behind Cloudflare Access, which also supplies its accounts. Without it, anyone who
-can reach the port is the admin. If you find a vulnerability, please report it privately through
+Frith has three sign-in modes: built-in accounts (`"auth_mode": "builtin"`, with optional GitHub/Discord
+sign-in), Cloudflare Access, or none. With none, the server only answers direct requests to `localhost` from
+this computer, and whoever uses it there is the admin. If you find a vulnerability, please report it privately through
 [GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
 rather than in a public issue.
 

@@ -895,7 +895,7 @@
         finally { go.disabled = false; }
       };
       const sec = customSection("Local server (stdio)", null, f);
-      sec.querySelector(".cx-sec-head").append(warnBlock("Admins only: runs as a local process on the host with server permissions. Only add servers you trust."));
+      sec.querySelector(".cx-sec-head").append(warnBlock("Runs as a local process on the host with server permissions. Only add servers you trust."));
       out.push(sec);
     }
     body.replaceChildren(...out);

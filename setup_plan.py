@@ -808,16 +808,16 @@ def build_plan(probe, choices, catalog):
 
     access = c.get("access", "local")
     if access == "tailscale":
-        ts_dns = probe.get("tailscaleDns") or f"{probe.get('host', 'frith')}.tailnet.ts.net"
+        ts_dns = (probe.get("tailscaleDns") or "").rstrip(".")   # never invent a tailnet name
         actions.append({
             "id": "ts",
             "kind": "tailscale_serve",
             "what": "Turn on tailscale serve",
-            "detail": f"HTTPS at https://{ts_dns}",
+            "detail": f"HTTPS at https://{ts_dns}" if ts_dns else "HTTPS at this computer's Tailscale address",
             "gb": 0.0,
             "params": {"port": 8090},
         })
-        access_url = f"https://{ts_dns}"
+        access_url = f"https://{ts_dns}" if ts_dns else "http://127.0.0.1:8090"
     elif access == "cloudflare":
         actions.append({
             "id": "cf",

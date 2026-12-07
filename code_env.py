@@ -245,6 +245,62 @@ def check_branch(project, name):
     return None
 
 
+def list_branches(project, limit=300):
+    """{"current": name or None, "branches": [{"name", "remote"}]} for the repo at project: its local branches
+    (newest commit first), then branches that exist only on origin. A remote-only branch is listed by its short
+    name (origin/fix -> fix) and flagged, so the same name reads the same everywhere."""
+    out = {"current": _out(project, "symbolic-ref", "--short", "-q", "HEAD"), "branches": []}
+    seen = set()
+    for ns, remote in (("refs/heads", False), ("refs/remotes/origin", True)):
+        rc, raw, _ = git(project, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", ns)
+        if rc != 0:
+            continue
+        for name in raw.decode("utf-8", "replace").splitlines():
+            if remote:
+                if not name.startswith("origin/"):      # origin/HEAD, which git shortens to "origin"
+                    continue
+                name = name[len("origin/"):]
+            if name in seen or name == "HEAD" or not _BRANCH.fullmatch(name):
+                continue
+            seen.add(name)
+            out["branches"].append({"name": name, "remote": remote})
+    cur = out["current"]
+    if cur and cur in seen:       # the checked-out branch leads the list
+        out["branches"].sort(key=lambda b: b["name"] != cur)
+    del out["branches"][limit:]
+    return out
+
+
+def _resolve_branch(project, name):
+    """(ref, remote) for an existing branch of project: refs/heads/name, else origin's. EnvError when there is none."""
+    if not isinstance(name, str) or not _BRANCH.fullmatch(name) or ".." in name:
+        raise EnvError("That isn't a branch name Git accepts.")
+    for ref, remote in ((f"refs/heads/{name}", False), (f"refs/remotes/origin/{name}", True)):
+        if git(project, "rev-parse", "--verify", "-q", ref + "^{commit}")[0] == 0:
+            return ref, remote
+    raise EnvError(f"There's no branch called {name} in this repository.")
+
+
+def switch_branch(project, name):
+    """Checks out branch name in the project's own folder, for a Local session that picked another branch.
+    Only when nothing there would be lost: a folder with uncommitted changes is refused. Does nothing when
+    name is already checked out. Raises EnvError (plain words)."""
+    ref, remote = _resolve_branch(project, name)
+    if _out(project, "symbolic-ref", "--short", "-q", "HEAD") == name:
+        return
+    rc, out, _ = git(project, "status", "--porcelain", "--untracked-files=no")
+    if rc != 0:
+        raise EnvError("Couldn't read this repository's status, so it wasn't switched to another branch.")
+    if out.strip():
+        raise EnvError(f"This folder has uncommitted changes, so Frith can't switch it to {name}. Commit or stash "
+                       "them first, or start the session in a Worktree.")
+    args = ("switch", "--track", "-c", name, f"origin/{name}") if remote else ("switch", name)
+    rc, _, err = git(project, *args, timeout=CREATE_TIMEOUT)
+    if rc != 0:
+        last = (err.splitlines() or ["git couldn't switch branches."])[-1]
+        raise EnvError(f"Git couldn't switch to {name}: {last[:200]}")
+
+
 def _slug(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:40] or "project"
 
@@ -259,8 +315,9 @@ def confined(path, root):
     return os.path.dirname(real) == real_root and real == os.path.normpath(path) and os.path.isdir(real)
 
 
-def create_worktree(project, root, branch=None):
-    """Makes a new branch and a worktree for it, from the project's current commit.
+def create_worktree(project, root, branch=None, base=None):
+    """Makes a new branch and a worktree for it, from the commit of branch base (default: the project's current
+    commit).
     Returns {"path", "branch", "base_branch", "head"}; raises EnvError (plain words) when it can't."""
     if not is_git(project):
         raise EnvError("Worktrees need a Git project. This folder isn't a Git repository, so start the session "
@@ -276,12 +333,15 @@ def create_worktree(project, root, branch=None):
     why = check_branch(project, name)
     if why:
         raise EnvError(why)
-    base = _out(project, "symbolic-ref", "--short", "-q", "HEAD")
+    if base:
+        start, _ = _resolve_branch(project, base)
+    else:
+        start, base = "HEAD", _out(project, "symbolic-ref", "--short", "-q", "HEAD")
     os.makedirs(root, mode=0o700, exist_ok=True)
     dest = os.path.join(os.path.realpath(root), f"{_slug(os.path.basename(project.rstrip('/')))}-{short}")
     if os.path.lexists(dest):
         raise EnvError("Couldn't make a folder for the worktree. Try again.")
-    rc, _, err = git(project, "worktree", "add", "-b", name, "--", dest, "HEAD", timeout=CREATE_TIMEOUT)
+    rc, _, err = git(project, "worktree", "add", "-b", name, "--", dest, start, timeout=CREATE_TIMEOUT)
     if rc != 0 or not os.path.isdir(dest):
         if os.path.isdir(dest) and confined(dest, root):
             shutil.rmtree(dest, ignore_errors=True)       # git cleans up after itself; this is only a leftover

@@ -154,7 +154,7 @@
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
-    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel", enterkeyhint: "send", "aria-label": "Message" });
+    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, or type / for skills and apps", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
@@ -246,6 +246,12 @@
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
     els.form.addEventListener("submit", (e) => { e.preventDefault(); st.sending ? null : st.busy ? stop() : send(); });
+    window.Connectors?.attachSlash?.(els.input, els.form, {
+      idPrefix: "code-slash",
+      newDesc: "Start a new session",
+      onNew: () => newSession(),
+      disabled: () => !!(st.sid && st.final),
+    });
   }
   // the pill row's fade (app.js keeps it in step while it scrolls): set it again whenever a pill changes width
   function paintRowEnd() {
@@ -262,7 +268,7 @@
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
   const st = { prefs: savedPrefs(), base: {}, branches: {}, files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
                epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
-               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
+               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, compacting: false, openSteps: new Set(), openOut: new Set(), sending: false,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
@@ -967,7 +973,7 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, editing: null });
+    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
     st.sessAgent = item?.agent || null;
@@ -1061,10 +1067,21 @@
       }
       case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; st.suggestion = null; return;
       case "notice": closeUser(); st.items.push({ type: "note", text: f.text || "" }); return;
+      case "compacted":
+        if (f.sid && st.compacting) {
+          st.compacting = false;
+          const nextSid = f.sid;
+          refreshList().catch(() => {});
+          history.replaceState(null, "", "#code=" + nextSid);
+          open(nextSid);
+          toast("Compacted into a new session.");
+        }
+        return;
       case "suggestion": st.suggestion = f.text || null; paintSuggest(); return;
       case "busy": case "turn_start": st.busy = true; st.suggestion = null; paintSuggest(); return;
       case "turn_end":
         st.busy = false;
+        st.compacting = false;
         paintSuggest();
         clearTimeout(refreshList.t); refreshList.t = setTimeout(refreshList, 1500);
         for (const t of st.tools.values()) {
@@ -1173,10 +1190,17 @@
           const m = h("div", { class: "msg user" });
           if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
           if (editing) { m.append(editBox(it)); return m; }
-          if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
+          const raw = it.text.replace(/^\s*<conversation_summary>[\s\S]*?<\/conversation_summary>\s*/, "").replace(/\n\n<!-- shiel:slash -->[\s\S]*$/, "").trim();
+          if (raw) {
+            const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(raw);
+            const bubble = h("div", { class: "bubble" });
+            if (slash) bubble.append(h("span", { class: "slash-tok", text: slash[0] }), raw.slice(slash[0].length));
+            else bubble.textContent = raw;
+            m.append(bubble);
+          }
           // the same tools as a Chat message: copy and edit, and here also Rewind
           const a = h("div", { class: "actions user-actions" });
-          if (it.text.trim()) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(it.text.trim(), b), "Copy"));
+          if (raw) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(raw, b), "Copy"));
           if (canRewind) {
             a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it), "Edit"));
             a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it), "Rewind"));
@@ -1638,7 +1662,7 @@
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
     els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
-    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel";
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
   }
   // until the model names the session: the first line, cut short at a word
   function shortTitle(t) {
@@ -1651,6 +1675,9 @@
     const text = els.input.value.trim();
     st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
     if ((!text && !st.files.length) || st.sending) return;
+    const isCompact = /^\s*\/(?:compact|compress)(?:\s|$)/i.test(text);
+    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return; }
+    st.compacting = isCompact;
     st.sending = true; paintSend();
     try {
       if (!st.sid) {
@@ -1672,7 +1699,7 @@
       st.busy = true; st.alive = true; emitCode("state");
       els.input.value = ""; autosize();
       if (!st.es) connect();
-    } catch (e) { st.busy = false; emitCode("state"); toast(e.message, { error: true }); }
+    } catch (e) { st.busy = false; st.compacting = false; emitCode("state"); toast(e.message, { error: true }); }
     finally { st.sending = false; render(); }
   }
   async function stop() {
@@ -1710,6 +1737,17 @@
   }
   window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession(),
     state: () => ({ sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false }),
+    prefill(text) {
+      if (!els.input || (st.sid && st.final)) return false;
+      if (!els.input.value.trim()) {
+        els.input.value = text;
+        autosize();
+        els.input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      els.input.focus();
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+      return true;
+    },
     hasFile: (path) => !!diffFor(path),
     // opens the step that changed this file and scrolls to its diff
     revealFile(path) {

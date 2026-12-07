@@ -54,6 +54,7 @@ import threading
 import time
 import weakref
 
+from shiel.chat import compaction
 from shiel.code import code_agents
 from shiel.code import code_policy
 from shiel.code import code_sandbox
@@ -553,6 +554,7 @@ class _Sess:
         self.relay = None          # code_sandbox.HostRelay (bwrap, network "model")
         self.plan = None           # code_sandbox.Plan of the running process (None: not sandboxed)
         self.call_usage = False    # this turn already reported its tokens call by call
+        self.compact_buf = None    # list of chunks captured while compacting, else None
 
 
 def _meta_usage(u):
@@ -567,7 +569,7 @@ def _iso(t):
 class AcpAdapter:
     """An ACP agent from its definition: one process per session (see the module docstring)."""
 
-    def __init__(self, defn, state_dir, credentials=None, pool=None, sandbox=None):
+    def __init__(self, defn, state_dir, credentials=None, pool=None, sandbox=None, connectors_fn=None):
         self.defn = defn
         self.name = defn["id"]
         self.label = str(defn.get("label") or self.name)
@@ -582,6 +584,7 @@ class AcpAdapter:
         self.state_dir = os.path.join(state_dir, self.name)
         self.journal = Journal(os.path.join(self.state_dir, "journal"))
         self.credentials = credentials      # owner -> {"base_url", "api_key", "model"}
+        self.connectors_fn = connectors_fn  # owner -> {"mcp_servers": {...}, "skills": [...]}
         self.pool = pool or Pool()
         # code_sandbox.Box: every launch runs inside it (None: a Box with the defaults and no
         # knowledge of Shiel's folders - tests and callers that don't configure one)
@@ -660,6 +663,71 @@ class AcpAdapter:
         os.makedirs(d, mode=0o700, exist_ok=True)
         return d
 
+    def _sync_skills(self, owner, home):
+        """Copies enabled Connectors skills into <home>/skills so ACP agents (e.g. qwen-acp) discover them."""
+        if not self.connectors_fn:
+            return
+        conn = self.connectors_fn(owner) or {}
+        skills = [sk for sk in (conn.get("skills") or []) if isinstance(sk, dict) and sk.get("kind") != "command"
+                  and os.path.isdir(str(sk.get("dir") or ""))]
+        root_s = os.path.join(home, "skills")
+        if os.path.isdir(root_s):
+            for entry in os.listdir(root_s):
+                p = os.path.join(root_s, entry)
+                if os.path.isdir(p) and os.path.exists(os.path.join(p, ".shiel-managed")):
+                    shutil.rmtree(p, ignore_errors=True)
+        if not skills:
+            return
+        os.makedirs(root_s, mode=0o700, exist_ok=True)
+        for sk in skills:
+            src = str(sk["dir"])
+            kid = re.sub(r"[^a-z0-9_-]+", "-", str(sk.get("id") or sk.get("name") or "skill").lower()).strip("-") or "skill"
+            dst = os.path.join(root_s, kid)
+            if os.path.exists(dst):
+                continue
+            os.makedirs(dst, mode=0o700, exist_ok=True)
+            for root_d, dirs, fnames in os.walk(src):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                rel_d = os.path.relpath(root_d, src)
+                dst_d = dst if rel_d == "." else os.path.join(dst, rel_d)
+                os.makedirs(dst_d, mode=0o700, exist_ok=True)
+                for fn in fnames:
+                    if not fn.startswith("."):
+                        shutil.copy2(os.path.join(root_d, fn), os.path.join(dst_d, fn))
+            with open(os.path.join(dst, ".shiel-managed"), "w", encoding="utf-8") as f:
+                f.write("1")
+
+    def _mcp_servers(self, owner):
+        """ACP mcpServers list for session/new and session/load, respecting agent capabilities."""
+        if not self.connectors_fn:
+            return []
+        conn = self.connectors_fn(owner) or {}
+        servers = conn.get("mcp_servers") or {}
+        if not isinstance(servers, dict) or not servers:
+            return []
+        caps = (self.agent_caps or {}).get("mcpCapabilities") if isinstance(self.agent_caps, dict) else {}
+        caps = caps if isinstance(caps, dict) else {}
+        out = []
+        for sid, spec in servers.items():
+            if not isinstance(spec, dict):
+                continue
+            t = spec.get("transport") or spec.get("type")
+            if t == "stdio" and spec.get("command"):
+                out.append({
+                    "name": sid,
+                    "command": spec["command"],
+                    "args": list(spec.get("args") or []),
+                    "env": [{"name": str(k), "value": str(v)} for k, v in (spec.get("env") or {}).items()],
+                })
+            elif t in ("http", "sse") and spec.get("url") and caps.get(t):
+                out.append({
+                    "type": t,
+                    "name": sid,
+                    "url": spec["url"],
+                    "headers": [{"name": str(k), "value": str(v)} for k, v in (spec.get("headers") or {}).items()],
+                })
+        return out
+
     def _launch(self, s, owner, project):
         """Starts the session's process and initializes it. Raises AgentDown, AgentBusy or RuntimeError."""
         cmd = resolve_command(self.defn)
@@ -673,6 +741,7 @@ class AcpAdapter:
         self.pool.reserve(key, owner)
         try:
             home = self.home(owner)
+            self._sync_skills(owner, home)
             # the model's URL as seen from inside the sandbox (bwrap moves a port below 1024)
             inside_url = self.sandbox.model_url_inside(str(creds.get("base_url") or ""))
             api_origin = inside_url[:-3] if inside_url.endswith("/v1") else inside_url
@@ -777,7 +846,7 @@ class AcpAdapter:
             self.sessions[sid] = s
         try:
             rpc = self._launch(s, owner, cwd or project)
-            r = rpc.request("session/new", {"cwd": cwd or project, "mcpServers": []}, timeout=120)
+            r = rpc.request("session/new", {"cwd": cwd or project, "mcpServers": self._mcp_servers(owner)}, timeout=120)
             if not isinstance(r.get("sessionId"), str) or not r["sessionId"]:
                 raise RuntimeError(f"{self.label} didn't start a session.")
             s.agent_sid = s.meta["agent_sid"] = r["sessionId"]
@@ -836,7 +905,7 @@ class AcpAdapter:
         rpc = self._launch(s, owner, project)
         ac = self.agent_caps or {}
         sc = ac.get("sessionCapabilities") if isinstance(ac.get("sessionCapabilities"), dict) else {}
-        params = {"sessionId": s.agent_sid, "cwd": project, "mcpServers": []}
+        params = {"sessionId": s.agent_sid, "cwd": project, "mcpServers": self._mcp_servers(owner)}
         try:
             if "resume" in sc:
                 r = rpc.request("session/resume", params, timeout=120)
@@ -866,24 +935,111 @@ class AcpAdapter:
             if not (s.rpc and s.rpc.alive):
                 self._restart(s)
             out = []
+            disp_texts = []
             for b in blocks:
                 ref = s.files.pop(b.get("attachmentId"), None) if isinstance(b, dict) and b.get("attachmentId") else None
                 if ref:
                     out.append({"type": "image", "mimeType": ref["mimeType"], "data": ref["data"]})
                     self._emit(s, {"type": "user_chunk", "text": "", "file": {"name": ref["name"], "image": True}})
                 elif isinstance(b, dict) and b.get("type") == "text":
-                    out.append({"type": "text", "text": str(b.get("text") or "")})
-                    self._emit(s, {"type": "user_chunk", "text": str(b.get("text") or "")})
-            text = next((b["text"] for b in out if b["type"] == "text" and b["text"].strip()), "")
+                    txt = str(b.get("text") or "")
+                    disp = str(b.get("display_text") if b.get("display_text") is not None else txt)
+                    out.append({"type": "text", "text": txt})
+                    disp_texts.append(disp)
+                    self._emit(s, {"type": "user_chunk", "text": disp})
+            summary = s.meta.pop("compact_summary", None)
+            if summary:
+                preface = compaction.PREFACE.format(summary=summary)
+                first_txt = next((b for b in out if b.get("type") == "text"), None)
+                if first_txt:
+                    first_txt["text"] = preface + "\n\n" + first_txt["text"]
+                else:
+                    out.insert(0, {"type": "text", "text": preface})
+            text = next((t for t in disp_texts if t.strip()), "")
             if text and not s.meta.get("title"):
                 s.meta["title"] = text.strip().splitlines()[0][:80]
             s.meta["updated"] = time.time()
-            self.journal.update(sid, title=s.meta.get("title", ""), updated=s.meta["updated"])
+            self.journal.update(sid, title=s.meta.get("title", ""), updated=s.meta["updated"],
+                                **({"compact_summary": None} if summary else {}))
             s.prompting, s.last = True, time.time()
             rpc = s.rpc
         rpc.call("session/prompt", {"sessionId": s.agent_sid, "prompt": out},
                  lambda r, e: self._turn_done(s, rpc, r, e))
         return {}
+
+    def compact(self, sid, focus="", display_text=None):
+        """Summarizes the current ACP session and rotates to a fresh agent_sid seeded with the summary."""
+        s = self._live(sid)
+        if s.ended:
+            raise RuntimeError("This session has ended. Start a new session to keep going.")
+        has_history = any(f.get("type") in ("message_chunk", "tool") for f in self.journal.frames(sid))
+        if not has_history:
+            if display_text:
+                self._emit(s, {"type": "user_chunk", "text": display_text})
+            self._emit(s, {"type": "notice", "text": "Nothing to compact yet."})
+            self._emit(s, {"type": "turn_end", "reason": "complete"})
+            return {"empty": True}
+        with s.start_lock:
+            if s.prompting:
+                raise RuntimeError("Shiel is still working on the last message. Wait for it, or press Stop.")
+            if not (s.rpc and s.rpc.alive):
+                self._restart(s)
+            if display_text:
+                self._emit(s, {"type": "user_chunk", "text": display_text})
+            self._emit(s, {"type": "turn_start"})
+            s.compact_buf = []
+            s.prompting, s.last = True, time.time()
+            rpc = s.rpc
+        rpc.call("session/prompt", {"sessionId": s.agent_sid, "prompt": [{"type": "text", "text": compaction.code_prompt(focus)}]},
+                 lambda r, e: self._compact_done(s, rpc, r, e))
+        return {}
+
+    def _compact_done(self, s, rpc, result, error):
+        threading.Thread(target=self._finish_compact, args=(s, rpc, result, error),
+                         daemon=True, name=f"acp-compact-{s.sid[:8]}").start()
+
+    def _finish_compact(self, s, rpc, result, error):
+        raw = "".join(s.compact_buf or [])
+        s.compact_buf = None
+        s.prompting, s.last = False, time.time()
+        s.tools.clear()
+        s.call_usage = False
+        stop = (result or {}).get("stopReason") if error is None else None
+        if error is not None or stop == "cancelled":
+            reason = "cancelled" if stop == "cancelled" else "error"
+            msg = "Compaction cancelled." if reason == "cancelled" else (
+                str(error) if not isinstance(error, AgentDown) else f"{self.label} stopped unexpectedly.")
+            self._emit(s, {"type": "notice", "text": msg})
+            self._emit(s, {"type": "turn_end", "reason": reason, **({"error": msg} if reason == "error" else {})})
+            self.journal.flush(s.sid)
+            return
+        summary = compaction.extract(raw)
+        if not summary:
+            self._emit(s, {"type": "notice", "text": "Couldn't compact earlier conversation; continuing with full history."})
+            self._emit(s, {"type": "turn_end", "reason": "complete"})
+            self.journal.flush(s.sid)
+            return
+        owner = s.meta.get("owner") or "local"
+        project = s.meta.get("cwd") or s.meta.get("project")
+        try:
+            r = rpc.request("session/new", {"cwd": project, "mcpServers": self._mcp_servers(owner)}, timeout=120)
+            new_sid = r.get("sessionId")
+            if not isinstance(new_sid, str) or not new_sid:
+                raise RuntimeError(f"{self.label} didn't start a new session.")
+            s.agent_sid = s.meta["agent_sid"] = new_sid
+            self._hold_mode(s, rpc, r.get("modes"))
+            if s.model:
+                try:
+                    rpc.request("session/set_model", {"sessionId": new_sid, "modelId": s.model}, timeout=15)
+                except (AgentDown, RuntimeError):
+                    pass
+            s.meta["compact_summary"] = summary
+            self.journal.update(s.sid, agent_sid=new_sid, compact_summary=summary)
+            self._emit(s, {"type": "notice", "text": f"{self.label} compacted earlier conversation context."})
+        except (AgentDown, RuntimeError) as e:
+            self._emit(s, {"type": "notice", "text": f"Couldn't finish compacting ({e}); continuing with full history."})
+        self._emit(s, {"type": "turn_end", "reason": "complete"})
+        self.journal.flush(s.sid)
 
     def _turn_done(self, s, rpc, result, error):
         s.prompting, s.last = False, time.time()
@@ -1007,7 +1163,10 @@ class AcpAdapter:
         s.last = time.time()
         text = str(c.get("text") or "") if c.get("type") == "text" else ""
         if su == "agent_message_chunk":
-            self._emit(s, {"type": "message_chunk", "text": text})
+            if s.compact_buf is not None:
+                s.compact_buf.append(text)
+            else:
+                self._emit(s, {"type": "message_chunk", "text": text})
             used = code_agents.usage_frame(_meta_usage(u))     # Qwen Code reports each model call's tokens here
             if used:
                 s.call_usage = True
@@ -1017,7 +1176,8 @@ class AcpAdapter:
             if f:
                 self._emit(s, f, journal=False)
         elif su == "agent_thought_chunk":
-            self._emit(s, {"type": "thought_chunk", "text": text})
+            if s.compact_buf is None:
+                self._emit(s, {"type": "thought_chunk", "text": text})
         elif su in ("tool_call", "tool_call_update"):
             tid = u.get("toolCallId")
             if not isinstance(tid, str):

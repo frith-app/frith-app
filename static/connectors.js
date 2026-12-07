@@ -125,7 +125,7 @@
     if (!shown) return;
     shown = false; detailId = null;
     dlg?.classList.remove("in-detail");
-    slash.close();
+    for (const s of slashMenus) s.close();
   }
 
   function setTab(id) {
@@ -910,13 +910,14 @@
   }
 
   // ------------------------------------------------------------ slash menu
-  const slash = (() => {
-    const input = document.getElementById("input");
-    const form = document.getElementById("composer");
+  const slashMenus = new Set();
+  function attachSlash(input, form, opts = {}) {
     const box = form?.querySelector(".box");
-    if (!input || !box) return { close() {} };
+    if (!input || !box) return { close() {}, update() {} };
+    const idPrefix = opts.idPrefix || "slash";
+    const menuId = `${idPrefix}Menu`;
     const menu = el("div", "slash-menu pop"); menu.setAttribute("role", "listbox"); menu.setAttribute("aria-label", "Skills and apps");
-    menu.id = "slashMenu"; menu.hidden = true;
+    menu.id = menuId; menu.hidden = true;
     box.prepend(menu);
     let items = [], active = 0, shown = false, q = "";
 
@@ -924,7 +925,8 @@
       { name: "connectors", desc: "Add or remove apps, skills, and plugins", kind: "Built-in", icon: ICON.plug, run: () => open() },
       { name: "skills", desc: "Browse skills", kind: "Built-in", icon: ICON.book, run: () => open("skills") },
       { name: "plugins", desc: "Browse plugins", kind: "Built-in", icon: ICON.box, run: () => open("plugins") },
-      { name: "new", desc: "Start a new chat", kind: "Built-in", icon: ICON.new, run: () => document.getElementById("newChatSide")?.click() },
+      { name: "new", desc: opts.newDesc || "Start a new chat", kind: "Built-in", icon: ICON.new,
+        run: () => (opts.onNew ? opts.onNew() : document.getElementById("newChatSide")?.click()) },
       { name: "compact", desc: "Summarize the conversation so far to free up context", kind: "Built-in", icon: ICON.book, hint: "[what to keep]" },
     ];
     const GROUP = { Skill: "Skills", Command: "Commands", App: "Apps", Prompt: "Prompts", "Built-in": "Built-in" };
@@ -940,6 +942,7 @@
       return out.concat(BUILTIN);
     }
     function query() {
+      if (opts.disabled?.()) return null;
       const caret = input.selectionStart ?? input.value.length;
       const m = /^\/([\w.:-]*)$/.exec(input.value.slice(0, caret));
       return m ? m[1].toLowerCase() : null;
@@ -982,7 +985,7 @@
             g.append(lab); groups.push(g);
           }
           const o = el("div", "slash-item" + (i === active ? " active" : ""));
-          o.id = `slash-${i}`; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(i === active));
+          o.id = `${idPrefix}-${i}`; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(i === active));
           const ic = it.icon_p ? avatar(it.icon_p, it.title || it.name, "slash-ico") : el("span", "slash-ico glyph");
           if (!it.icon_p) ic.innerHTML = it.icon || ICON.tool;
           const tx = el("span", "slash-text");
@@ -994,19 +997,19 @@
           g.append(o);
         });
         menu.replaceChildren(...groups);
-        input.setAttribute("aria-activedescendant", `slash-${active}`);
+        input.setAttribute("aria-activedescendant", `${idPrefix}-${active}`);
       }
       menu.hidden = false; shown = true;
-      input.setAttribute("aria-controls", "slashMenu");
-      document.getElementById(`slash-${active}`)?.scrollIntoView({ block: "nearest" });
+      input.setAttribute("aria-controls", menuId);
+      document.getElementById(`${idPrefix}-${active}`)?.scrollIntoView({ block: "nearest" });
     }
     function setActive(i) {
-      document.getElementById(`slash-${active}`)?.classList.remove("active");
-      document.getElementById(`slash-${active}`)?.setAttribute("aria-selected", "false");
+      document.getElementById(`${idPrefix}-${active}`)?.classList.remove("active");
+      document.getElementById(`${idPrefix}-${active}`)?.setAttribute("aria-selected", "false");
       active = i;
-      const o = document.getElementById(`slash-${active}`);
+      const o = document.getElementById(`${idPrefix}-${active}`);
       o?.classList.add("active"); o?.setAttribute("aria-selected", "true");
-      input.setAttribute("aria-activedescendant", `slash-${active}`);
+      input.setAttribute("aria-activedescendant", `${idPrefix}-${active}`);
       o?.scrollIntoView({ block: "nearest" });
     }
     function close() {
@@ -1029,7 +1032,7 @@
         input.setSelectionRange(at, at);
       }
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      if (!it.run || !shown) input.focus();
+      if (!it.run) input.focus();
     }
     input.addEventListener("input", () => { if (!loaded && input.value.startsWith("/")) load().then(update); update(); });
     input.addEventListener("click", update);
@@ -1048,9 +1051,12 @@
         e.preventDefault(); e.stopPropagation(); choose(active);
       }
     }, true);
+    const api = { close, update };
+    slashMenus.add(api);
     listeners.add(() => { if (shown) update(); });
-    return { close, update };
-  })();
+    return api;
+  }
+  attachSlash(document.getElementById("input"), document.getElementById("composer"));
 
   // ------------------------------------------------------------ steps in replies
   const isStep = (name) => /^mcp__/.test(name) || ["use_skill", "read_skill_file", "find_tools", "call_tool", "save_vault_note"].includes(name);
@@ -1297,5 +1303,5 @@
   if (location.hash === "#connectors") show();    // loaded straight onto the page: the router ran before this file did
   addEventListener("focus", () => { if (shown) load(); });
 
-  window.Connectors = { open, close, show, hide, load, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
+  window.Connectors = { open, close, show, hide, load, attachSlash, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
 })();

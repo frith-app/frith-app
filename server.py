@@ -3144,7 +3144,8 @@ def main():
     tools.configure(CFG)
     _wire_imagegen_broker()
     codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token,
-                       connectors_fn=CONN.code_exports if CONN else None)
+                       connectors_fn=CONN.code_exports if CONN else None,
+                       slash_fn=CONN.resolve_code_slash if CONN else None)
     codemode.titler = make_code_title
     imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {

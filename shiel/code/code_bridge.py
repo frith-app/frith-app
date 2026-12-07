@@ -11,6 +11,7 @@ import difflib
 import secrets
 import threading
 
+from shiel.chat import compaction
 from shiel.code import code_agents
 from shiel.code import code_policy
 
@@ -69,6 +70,7 @@ class Session:
         self.usage_seen = False
         self.context = None           # {"used", "size"}: the model's context as the agent last reported it
         self.suggestion = None        # predicted next user prompt (when the agent emits one)
+        self.compact_capture = None   # {"chunks": [...], "on_new": fn} while summarizing for compaction
 
     @property
     def root(self):
@@ -176,6 +178,20 @@ class MemoryPrefs:
         self.d[sid] = dict(prefs)
 
 
+class MemorySummaries:
+    def __init__(self):
+        self.d = {}
+
+    def get(self, sid):
+        return self.d.get(sid)
+
+    def put(self, sid, summary):
+        if summary is None:
+            self.d.pop(sid, None)
+        else:
+            self.d[sid] = str(summary)
+
+
 class Hub:
     """Live Code sessions of every agent: frames, approvals, settings and activity reports.
 
@@ -183,7 +199,7 @@ class Hub:
     agent_of: session id -> the agent recorded for it (None: the default)."""
 
     def __init__(self, agents, on_install=None, prefs=None, models=None, on_activity=None, ceiling=None,
-                 agent_of=None, cwd_of=None, prepare_cwd=None):
+                 agent_of=None, cwd_of=None, prepare_cwd=None, summaries=None):
         self.agents = dict(agents) if isinstance(agents, dict) else {agents.name: agents}
         self.default = next(iter(self.agents))
         self.agent_of = agent_of
@@ -193,6 +209,7 @@ class Hub:
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
         self.ceiling = ceiling           # session id -> highest permission mode its owner may use (None: no cap)
         self.prefs = prefs or MemoryPrefs()
+        self.summaries = summaries or MemorySummaries()
         self.models = dict({"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"}, **(models or {}))
         self.sessions = {}
         self.lock = threading.Lock()
@@ -360,11 +377,27 @@ class Hub:
         return dict(ref, name=name)
 
     # -- actions
-    def prompt(self, sid, text, attachments=()):
+    def prompt(self, sid, text, attachments=(), display_text=None):
         s = self.get(sid)
         if s:
             self._apply(s)
-        blocks = [{"type": "text", "text": text}] if text else []
+        a = self.adapter_for(sid)
+        pending_summary = self.summaries.get(sid)
+        if pending_summary:
+            self.summaries.put(sid, None)
+            preface = compaction.PREFACE.format(summary=pending_summary)
+            if text:
+                if display_text is None:
+                    display_text = text
+                text = preface + "\n\n" + text
+            else:
+                text = preface
+        blocks = []
+        if text:
+            blk = {"type": "text", "text": text}
+            if display_text is not None and display_text != text and a.name != "qwen":
+                blk["display_text"] = display_text
+            blocks.append(blk)
         for aid in attachments or ():
             ref = s.attachments.get(aid) if s else None
             if not ref:
@@ -372,12 +405,63 @@ class Hub:
             blocks.append(ref)
         if not blocks:
             raise RuntimeError("Write a message first.")
-        r = self.adapter_for(sid).prompt(sid, blocks)
+        r = a.prompt(sid, blocks)
         if s:
             s.busy = True
             s.add({"type": "busy", "busy": True})
             self._report(s, "running")
         return r or {}
+
+    def compact(self, sid, focus="", display_text="/compact", on_new=None):
+        """Compacts a Code session: uses the adapter's native compact() if it has one, else summarizes
+        and opens a fresh continuation session seeded with the summary."""
+        s = self.get(sid)
+        if s and (s.busy or s.pending):
+            raise RuntimeError("Wait for the reply to finish, or stop it, then try again.")
+        a = self.adapter_for(sid)
+        if callable(getattr(a, "compact", None)):
+            if s:
+                self._apply(s)
+            r = a.compact(sid, focus, display_text=display_text) or {}
+            if s and not r.get("empty"):
+                s.busy = True
+                s.add({"type": "busy", "busy": True})
+                self._report(s, "running")
+            return r
+        has_history = any(f.get("type") in ("message_chunk", "tool") for f in s.frames) if s else True
+        if not has_history:
+            if display_text:
+                s.add({"type": "user_chunk", "text": display_text})
+            s.add({"type": "notice", "text": "Nothing to compact yet."})
+            s.add({"type": "turn_end", "reason": "complete"})
+            return {"empty": True}
+        if s:
+            self._apply(s)
+            if display_text:
+                s.add({"type": "user_chunk", "text": display_text})
+            s.compact_capture = {"chunks": [], "on_new": on_new}
+        r = a.prompt(sid, [{"type": "text", "text": compaction.code_prompt(focus)}])
+        if s:
+            s.busy = True
+            s.add({"type": "busy", "busy": True})
+            self._report(s, "running")
+        return r or {}
+
+    def _finish_compact_handoff(self, s, summary, turn_end, on_new):
+        try:
+            new_s = on_new(s, summary) if on_new else self.open_new(s.project, s.prefs, cwd=s.cwd)
+            self.summaries.put(new_s.id, summary)
+            new_s.add({"type": "notice", "text": "Continued from compacted session."})
+            s.busy = False
+            s.add({"type": "notice", "text": "Compacted earlier conversation into a new session."})
+            s.add({"type": "compacted", "sid": new_s.id})
+            s.add(turn_end)
+            self._report(s, "done", {"text": "Compacted into a new session."})
+        except Exception as e:  # noqa: BLE001
+            s.busy = False
+            s.add({"type": "notice", "text": f"Couldn't start compacted session: {e}"})
+            s.add(turn_end)
+            self._report(s, "error", {"text": str(e)})
 
     # -- rewind and fork
     def _can(self, sid, what):
@@ -540,6 +624,34 @@ class Hub:
         if t in ("usage", "context"):
             self._take_usage(s, f)      # numbers for the session panel: not a frame, never stored or shown
             return
+        if s.compact_capture is not None and not s.seeding:
+            if t in ("user_chunk", "thought_chunk"):
+                return
+            if t == "message_chunk":
+                s.compact_capture["chunks"].append(f.get("text") or "")
+                return
+            if t == "turn_end":
+                cap = s.compact_capture
+                s.compact_capture = None
+                reason = f.get("reason")
+                if reason in ("cancelled", "error"):
+                    s.busy = False
+                    msg = "Compaction cancelled." if reason == "cancelled" else (f.get("error") or "Couldn't compact earlier conversation.")
+                    s.add({"type": "notice", "text": msg})
+                    s.add(f)
+                    self._report(s, "error" if reason == "error" else None, {"text": msg} if reason == "error" else None)
+                    return
+                summary = compaction.extract("".join(cap["chunks"]))
+                if not summary:
+                    s.busy = False
+                    s.add({"type": "notice", "text": "Couldn't compact earlier conversation; continuing with full history."})
+                    s.add(f)
+                    self._report(s, "done", {"text": "Couldn't compact earlier conversation."})
+                    return
+                threading.Thread(target=self._finish_compact_handoff,
+                                 args=(s, summary, f, cap["on_new"]),
+                                 daemon=True, name=f"code-compact-{s.id[:8]}").start()
+                return
         if t == "suggestion":
             s.suggestion = f.get("text") or None
             s.add(f)

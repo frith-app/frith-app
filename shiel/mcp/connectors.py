@@ -1259,12 +1259,21 @@ class Connectors:
                     "headers": dict(spec.get("headers") or {}),
                 }
         plugin_dirs = []
+        skills = []
         for sk in self._skills(owner):
             if sk.get("enabled") and sk.get("id"):
                 d = self._skill_dir(owner, sk["id"])
                 if os.path.isdir(d):
                     plugin_dirs.append(d)
-        return {"mcp_servers": mcp_servers, "plugin_dirs": plugin_dirs}
+                    skills.append({
+                        "id": sk["id"],
+                        "name": sk.get("name") or sk["id"],
+                        "description": sk.get("description") or "",
+                        "kind": sk.get("kind") or "skill",
+                        "dir": d,
+                        "files": list(sk.get("files") or []),
+                    })
+        return {"mcp_servers": mcp_servers, "plugin_dirs": plugin_dirs, "skills": skills}
 
     def system_prompt(self, owner):
         """Stays the same from turn to turn until the account changes its connectors (prompt cache)."""
@@ -1428,7 +1437,11 @@ class Connectors:
         return f"{doc['name']}/{rel}:\n\n{part}{more}", {"ok": True, "summary": f"{doc['name']}/{rel}"}
 
     # ------------------------------------------------------------ slash commands
-    def resolve_slash(self, owner, email, text):
+    def resolve_code_slash(self, owner, email, text):
+        """Code mode expansion for a message starting with /name, or None."""
+        return self.resolve_slash(owner, email, text, for_code=True)
+
+    def resolve_slash(self, owner, email, text, for_code=False):
         """The expansion for a message that starts with /name, or None."""
         m = re.match(r"^/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$", (text or "").strip())
         if not m:
@@ -1449,8 +1462,27 @@ class Connectors:
                         "The user ran the command above. Do what it says"
                         + (" with what they wrote after it." if rest else ".")}
             files = s.get("files") or []
+            body_text = body.strip()[:SKILL_PROMPT_CHARS]
+            if for_code:
+                extra, left = [], max(0, SKILL_PROMPT_CHARS - len(body_text))
+                skipped = []
+                for rel in files[:30]:
+                    _, ft = self.skill_text(owner, s["id"], rel)
+                    if ft is None:
+                        continue
+                    block = f'<skill_file path="{rel}">\n{ft.strip()}\n</skill_file>'
+                    if len(block) <= left:
+                        extra.append(block)
+                        left -= len(block) + 1
+                    else:
+                        skipped.append(rel)
+                tail = ("\n" + "\n".join(extra) if extra else "") + (
+                    f"\nOther bundled files (omitted for size): {', '.join(skipped)}." if skipped else "")
+                return {"kind": "skill", "name": s["name"], "content":
+                        f'<skill name="{s["name"]}">\n{body_text}\n</skill>\n'
+                        f"The user invoked the {s['name']} skill: follow its instructions for this request.{tail}"}
             return {"kind": "skill", "name": s["name"], "content":
-                    f'<skill name="{s["name"]}">\n{body.strip()[:SKILL_PROMPT_CHARS]}\n</skill>\n'
+                    f'<skill name="{s["name"]}">\n{body_text}\n</skill>\n'
                     f"The user invoked the {s['name']} skill: follow its instructions for this request."
                     + (f" Its other files ({', '.join(files[:30])}) open with read_skill_file." if files else "")}
         server_tok, _, prompt_tok = token.partition(":")
@@ -1458,8 +1490,9 @@ class Connectors:
             if s["id"] != server_tok or not s.get("enabled"):
                 continue
             if not prompt_tok:
+                hint = "use its tools." if for_code else f"use its tools (mcp__{s['id']}__…)."
                 return {"kind": "server", "name": s["id"], "content":
-                        f"[The user picked the {s['title']} app for this message: use its tools (mcp__{s['id']}__…).]"}
+                        f"[The user picked the {s['title']} app for this message: {hint}]"}
             p = next((x for x in s.get("prompts") or [] if x["name"].lower() == prompt_tok), None)
             if not p:
                 return None

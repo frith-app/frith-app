@@ -30,6 +30,7 @@ IMAGE_TOKENS = 700
 FILE_TOKENS = 2000                 # a stored message's attachment, before it is read
 
 COMMAND = re.compile(r"^\s*/compact(?:\s+([\s\S]*))?$", re.I)
+CODE_COMMAND = re.compile(r"^\s*/(?:compact|compress)(?:\s+([\s\S]*))?$", re.I)
 SUMMARY_TAG = re.compile(r"<summary>([\s\S]*?)(?:</summary>|$)", re.I)
 THINK_TAG = re.compile(r"<(analysis|think)>[\s\S]*?</\1>", re.I)
 
@@ -54,14 +55,29 @@ PREFACE = ("<conversation_summary>\nThe earlier part of this conversation was su
            "Treat this summary as what was said before; the user can't see it.\n\n{summary}\n</conversation_summary>")
 
 
+CODE_HINT = ("\n\nDo not call any tools or edit any files — just write the summary now. "
+             "Include exact file paths, symbol names, edits made, commands and test results, "
+             "errors encountered, and remaining tasks.")
+
+
 def command(text):
     """The focus of a "/compact [focus]" message ("" when none), or None for any other message."""
     m = COMMAND.match(text or "") if isinstance(text, str) else None
     return None if m is None else (m.group(1) or "").strip()[:2000]
 
 
+def code_command(text):
+    """The focus of a Code mode "/compact [focus]" or "/compress [focus]" message, or None."""
+    m = CODE_COMMAND.match(text or "") if isinstance(text, str) else None
+    return None if m is None else (m.group(1) or "").strip()[:2000]
+
+
 def prompt(focus=""):
     return PROMPT + (f"\n\nThe user asked this summary to keep in particular: {focus}" if focus else "")
+
+
+def code_prompt(focus=""):
+    return prompt(focus) + CODE_HINT
 
 
 def extract(text):

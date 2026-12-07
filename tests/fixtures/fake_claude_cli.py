@@ -121,6 +121,13 @@ def main():
                 waiting_perm[rid] = {"tool_use_id": tid}
                 emit({"type": "control_request", "request_id": rid,
                       "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tid, "input": inp}})
+            elif text.startswith("/compact"):
+                emit({"type": "system", "subtype": "compact_boundary", "session_id": session_id})
+                emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
+                      "session_id": session_id, "num_turns": 1, "total_cost_usd": 0.001,
+                      "uuid": f"asst-{turn_n}",
+                      "usage": {"input_tokens": 20, "output_tokens": 5},
+                      "modelUsage": {"test-model": {"inputTokens": 20, "outputTokens": 5, "contextWindow": 200000}}})
             elif "subagent" in text:
                 tid = f"tu_sa_{turn_n}"
                 emit({"type": "assistant", "uuid": f"asst-{turn_n}", "session_id": session_id, "parent_tool_use_id": None,

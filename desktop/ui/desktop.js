@@ -65,6 +65,11 @@
   const topbar = document.querySelector(".topbar");
   const newBtn = document.getElementById("newChatTop");
   if (topbar) {
+    // WKWebView (macOS) and WebKitGTK (Linux) ignore CSS -webkit-app-region: drag.
+    // Tauri's built-in drag listener handles `data-tauri-drag-region="deep"` (dragging on the bar
+    // and non-interactive children like .brand / .model while skipping buttons, links, and .modes).
+    topbar.setAttribute("data-tauri-drag-region", "deep");
+    topbar.querySelector(".modes")?.setAttribute("data-tauri-drag-region", "false");
     if (newBtn) topbar.insertBefore(pill, newBtn);
     else topbar.append(pill);
   }

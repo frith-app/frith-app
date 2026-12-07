@@ -25,7 +25,8 @@ const COOKIE_NAME: &str = "shiel_desktop";
 
 const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
     style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; \
-    connect-src 'self'; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; \
+    connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; \
+    frame-src https://www.youtube-nocookie.com https://player.vimeo.com; \
     frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -1716,5 +1717,46 @@ mod tests {
         assert_eq!(state.current_config().server_url, format!("http://127.0.0.1:{shiel_port}"));
 
         shiel_task.abort();
+    }
+
+    #[tokio::test]
+    async fn desktop_assets_and_csp_enable_tauri_drag_region() {
+        let data = tempdir().unwrap();
+        let static_dir = tempdir().unwrap();
+        std::fs::write(static_dir.path().join("index.html"), "<html><body></body></html>").unwrap();
+
+        let state = AppState::new(data.path().to_path_buf(), static_dir.path().to_path_buf()).unwrap();
+        let app = build_router(state.clone());
+        let cookie = format!("{COOKIE_NAME}={}", state.auth_token);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let csp = res.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost"), "{csp}");
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/_desktop/desktop.js")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let js = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(js.contains("data-tauri-drag-region"));
     }
 }

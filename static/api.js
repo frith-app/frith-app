@@ -58,7 +58,15 @@
   const DEFAULT_SETTINGS = {
     profile: { name: "", about: "" },
     instructions: "",
-    defaults: { effort: "high", web: true, lora: false, profile: "normal" },
+    defaults: {
+      effort: "high",
+      web: true,
+      lora: false,
+      profile: "normal",
+      midSession: "queue",
+      pauseQueueOnStop: true,
+      upArrowEditsQueue: true,
+    },
     profiles: [],
     display: { theme: "system", font: "serif", size: "m", enterSends: true },
   };

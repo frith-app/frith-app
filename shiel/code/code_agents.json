@@ -36,6 +36,7 @@
                     "command_keys": ["command"], "url_keys": ["url"], "description_keys": ["description"],
                     "path_keys": ["file_path", "path"]},
       "guarded": [".qwen"],
+      "tasks_method": "qwen/status/session/tasks",
       "notes": "Verified with Qwen Code 0.29.4: --acp, session/new, session/resume and session/load, one-time allow/reject options. Its default approval mode doesn't ask before reads, so permissions.ask lists every built-in tool; the home (QWEN_HOME) is Shiel's own folder per account."
     },
     {

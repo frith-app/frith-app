@@ -142,13 +142,15 @@
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
         h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headEnv, els.headMode, els.headUnf)),
       els.headProtWhy);
-    els.emptyWhere = h("span", { class: "dim" });
+    els.emptyTitle = h("h1", {}, "What are you working on?");
     els.emptyText = h("p");
     els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
       h("img", { class: "empty-mark brand-light", src: "shiel-mark-light.svg", alt: "", width: "216", height: "216" }),
       h("img", { class: "empty-mark brand-dark", src: "shiel-mark-dark.svg", alt: "", width: "216", height: "216" }),
-      h("h1", {}, "Code", els.emptyWhere), els.emptyText, els.emptyAgent);
+      els.emptyTitle, els.emptyText, els.emptyAgent);
+    paintGreeting();
+    window.addEventListener("shiel:greeting", (e) => paintGreeting(e.detail));
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
@@ -407,6 +409,15 @@
     st.groupBy = v; localStorage.setItem("code.groupBy", v);
     paintGroup(); paintSessions();
   }
+  function paintGreeting(detail) {
+    if (!els.emptyTitle) return;
+    const g = detail || window.appShell?.greeting?.() || { title: "What are you working on?", sub: "" };
+    els.emptyTitle.textContent = g.title || "What are you working on?";
+    els.emptyText.textContent = st.up && !st.projects.length
+      ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
+      : (g.sub || "");
+    els.emptyText.hidden = !els.emptyText.textContent;
+  }
   function paintWhere() {
     const opts = st.projects.length
       ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), shortLabel: shortRepo(p), desc: tidyPath(p.path), title: p.path }))
@@ -421,10 +432,7 @@
     const p = projectOf(st.project);
     paintBranch();
     if (!st.sid && p?.git === true && !st.branches[p.path]) loadBranches(p.path);
-    els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
-    els.emptyText.textContent = st.up && !st.projects.length
-      ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
-      : "Shiel works in a local project folder or a GitHub repo cloned into a temporary container. Choose a permission mode below (Manual, Auto, or Full access).";
+    paintGreeting();
     paintHead();
   }
   function paintHead() {

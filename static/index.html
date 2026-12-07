@@ -138,6 +138,8 @@
         </div>
       </section>
 
+      <section class="chat-queue" id="chatQueue" aria-label="Queued messages" hidden></section>
+
       <form class="composer" id="composer" autocomplete="off">
         <div class="composer-bar">
           <div class="tools">
@@ -169,10 +171,15 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
           </label>
           <textarea id="input" rows="1" placeholder="Ask Shiel, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
-          <button type="submit" class="send" id="send" aria-label="Send" data-tooltip="Send" disabled>
-            <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-            <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
-          </button>
+          <div class="box-actions">
+            <button type="button" class="icon-btn stop-inline" id="stopReply" aria-label="Stop" data-tooltip="Stop" hidden>
+              <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </button>
+            <button type="submit" class="send" id="send" aria-label="Send" data-tooltip="Send" disabled>
+              <svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+              <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </button>
+          </div>
         </div>
       </form>
       <div class="drop-hint" id="dropHint" hidden><p>Drop to attach</p></div>

@@ -657,7 +657,9 @@ def _activity(s, state, detail):
         if cur and cur.get("state") in ("running", "waiting"):
             _notifier.update(owner, key, None)
         return
-    title = _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
+    # as the sidebar names it: a rename or the generated title over the agent's (the prompt's first line)
+    named = (_store.code_meta([s.id]).get(s.id) or {}).get("title") if _store else None
+    title = named or _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
     text = (detail or {}).get("text") or ""
     if state == "waiting":
         text = f"Approval needed. {text}".strip()
@@ -1065,8 +1067,8 @@ def _auto_title(sid, text, owner):
     def run():
         try:
             title = titler(text, owner)
-            if title:
-                _store.set_auto_code_title(sid, title)
+            if title and _store.set_auto_code_title(sid, title) and _notifier:
+                _notifier.retitle(_owner_of(sid), f"code:{sid}", title)
         except Exception:  # noqa: BLE001  (the session keeps the agent's own title)
             pass
     threading.Thread(target=run, daemon=True, name="code-title").start()
@@ -1218,7 +1220,8 @@ def _environment(h, sid, project, admin, owner):
                          "session": {"agent": s.agent, "label": getattr(a, "label", None), "model": model,
                                      "alive": bool(s.alive), "busy": bool(s.busy)},
                          "context": context, "usage": usage,
-                         "breakdown": breakdown, "tools": tools, "connectors": connectors})
+                         "breakdown": breakdown, "tools": tools, "connectors": connectors,
+                         "tasks": hub().tasks(sid)})
 
 
 def _attach(h, sid, admin=True, owner=None):

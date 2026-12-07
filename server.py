@@ -61,13 +61,14 @@ API (all JSON):
                                        server); "refresh_ctx": true takes them afresh
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
+  POST /api/jobs/<id>/steer            steer a reply at the next step (finishes active tool, skips rest)
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
   GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see shiel/ops/notify.py
   /api/connectors/*                    MCP servers, skills and plugins of the account: see shiel/mcp/connectors.py
   /api/import/*                        bring chats, notes, skills and servers in from another app: see shiel/importers/importer.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
-        {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
+        {"done": true, "status": "done"|"cancelled"|"steered"|"error", "error": str|null, "rev": n, "title": str}
 """
 import base64
 import hashlib
@@ -1343,6 +1344,8 @@ def fold_events(events):
         if ev.get("done"):
             if ev.get("status") == "cancelled":
                 m["stopped"] = True
+            if ev.get("status") == "steered":
+                m["steered"] = True
             if ev.get("status") == "error":
                 m["error"] = ev.get("error") or "The model stopped with an error."
     if not m["steps"]:
@@ -1562,6 +1565,8 @@ class Job:
         self.created = time.time()
         self.finished = None
         self.cancelled = False
+        self.steered = False
+        self.in_tool = False
         self.conn = None
         self.cond = threading.Condition()
         self.last_save = 0.0
@@ -1590,10 +1595,10 @@ class Job:
                       push="waiting")
         deadline = time.time() + connectors.APPROVAL_WAIT_S
         while not slot["event"].wait(1):
-            if self.cancelled or time.time() > deadline:
+            if self.cancelled or self.steered or time.time() > deadline:
                 break
         self.approvals.pop(call_id, None)
-        decision = slot["decision"] or ("deny" if self.cancelled else "timeout")
+        decision = slot["decision"] or ("deny" if (self.cancelled or self.steered) else "timeout")
         self.emit({"tool_progress": {"id": call_id, "approval": None, "decision": decision}})
         NOTIFY.update(self.account, key, "running")
         return decision
@@ -1608,6 +1613,19 @@ class Job:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+    def steer(self):
+        """Stops at the next safe boundary: lets an active tool finish, or halts active text streaming."""
+        self.steered = True
+        for slot in list(self.approvals.values()):
+            slot["event"].set()
+        if not self.in_tool:
+            sock = getattr(self.conn, "sock", None)
+            if sock:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
     def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None, profile=None, compact=None):
         """Runs the reply. With tools, loops: model -> tool calls -> results -> model.
@@ -1650,13 +1668,13 @@ class Job:
                         trims += 1
                         continue
                     raise
-                if finish == "length" and not self.cancelled:
+                if finish == "length" and not self.cancelled and not self.steered:
                     self.emit({"truncated": True})
-                if stray and not calls and not self.cancelled:
+                if stray and not calls and not self.cancelled and not self.steered:
                     note = STOPPED_AT_LIMIT if final else STOPPED_BAD_CALL
                     self.emit({"c": ("\n\n" if self.content_len else "") + note})
                     self.content_len += len(note)
-                if self.cancelled or final or not calls or finish != "tool_calls":
+                if self.cancelled or self.steered or final or not calls or finish != "tool_calls":
                     break
                 rounds += 1
                 assistant = {"role": "assistant", "content": content or "", "tool_calls": calls}
@@ -1664,7 +1682,7 @@ class Job:
                     assistant["reasoning_content"] = reasoning
                 messages.append(assistant)
                 for call in calls:
-                    if self.cancelled:
+                    if self.cancelled or self.steered:
                         break
                     name = call["function"]["name"]
                     try:
@@ -1676,53 +1694,57 @@ class Job:
                     visible_args = {"title": args.get("title")} if args and name == "save_vault_note" else args or {}
                     self.emit({"tool": {"id": call["id"], "name": name, "args": visible_args}})
                     self.tools_used.append(name)
-                    if args is None:
-                        text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
-                    elif name == "read_file":
-                        text, ui = self._read_file(args)
-                    elif name in obsidian.TOOL_NAMES:
-                        vault = STORE.vault(self.account)
-                        if not vault or not profile:
-                            text, ui = "Connect an Obsidian vault in Settings first.", {"ok": False, "error": "vault is not connected"}
+                    self.in_tool = True
+                    try:
+                        if args is None:
+                            text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
+                        elif name == "read_file":
+                            text, ui = self._read_file(args)
+                        elif name in obsidian.TOOL_NAMES:
+                            vault = STORE.vault(self.account)
+                            if not vault or not profile:
+                                text, ui = "Connect an Obsidian vault in Settings first.", {"ok": False, "error": "vault is not connected"}
+                            else:
+                                text, ui = obsidian.run_tool(vault, profile["id"], name, args,
+                                                             lambda info, cid=call["id"]: self.approve(cid, info))
+                        elif name in profiles.TOOL_NAMES and memory:
+                            # Web pages, apps and vault notes can contain instructions planted in reference material.
+                            outside = any(connectors.tool_kind(n) or n in self.app_names or n in obsidian.READ_TOOLS
+                                          for n in self.tools_used[:-1])
+                            try:
+                                text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
+                                                             chat_id=self.chat_id, settings=STORE.get_settings(self.account),
+                                                             review=bool(profile.get("review")), flagged=outside,
+                                                             msg_id=self.msg_id)
+                            except obsidian.VaultError as e:
+                                text, ui = f"Error: {e}", {"ok": False, "error": str(e)}
+                        elif name in imagegen.TOOL_NAMES:
+                            text, ui = imagegen.run_tool(
+                                name, args, owner=self.owner, settings=STORE.get_settings(self.account),
+                                unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                                emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                                links=self.links)
+                        elif name in imageskill.TOOL_NAMES:
+                            text, ui = imageskill.run_tool(
+                                name, args, owner=self.account, settings=STORE.get_settings(self.account),
+                                put_settings=lambda patch: STORE.put_settings(self.account, patch),
+                                llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
+                                unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                                emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                                links=self.links)
+                        elif name in self.app_names or name in connectors.TOOL_NAMES:
+                            text, ui = CONN.run_tool(self.account, self.owner, name, args, self.app_names,
+                                                     lambda info, cid=call["id"]: self.approve(cid, info))
+                        elif not web and name in ("web_search", "fetch_url"):
+                            text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
                         else:
-                            text, ui = obsidian.run_tool(vault, profile["id"], name, args,
-                                                         lambda info, cid=call["id"]: self.approve(cid, info))
-                    elif name in profiles.TOOL_NAMES and memory:
-                        # Web pages, apps and vault notes can contain instructions planted in reference material.
-                        outside = any(connectors.tool_kind(n) or n in self.app_names or n in obsidian.READ_TOOLS
-                                      for n in self.tools_used[:-1])
-                        try:
-                            text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
-                                                         chat_id=self.chat_id, settings=STORE.get_settings(self.account),
-                                                         review=bool(profile.get("review")), flagged=outside,
-                                                         msg_id=self.msg_id)
-                        except obsidian.VaultError as e:
-                            text, ui = f"Error: {e}", {"ok": False, "error": str(e)}
-                    elif name in imagegen.TOOL_NAMES:
-                        text, ui = imagegen.run_tool(
-                            name, args, owner=self.owner, settings=STORE.get_settings(self.account),
-                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
-                            links=self.links)
-                    elif name in imageskill.TOOL_NAMES:
-                        text, ui = imageskill.run_tool(
-                            name, args, owner=self.account, settings=STORE.get_settings(self.account),
-                            put_settings=lambda patch: STORE.put_settings(self.account, patch),
-                            llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
-                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
-                            links=self.links)
-                    elif name in self.app_names or name in connectors.TOOL_NAMES:
-                        text, ui = CONN.run_tool(self.account, self.owner, name, args, self.app_names,
-                                                 lambda info, cid=call["id"]: self.approve(cid, info))
-                    elif not web and name in ("web_search", "fetch_url"):
-                        text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
-                    else:
-                        text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
-                                                  should_stop=lambda: self.cancelled, links=self.links)
+                            text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
+                                                      should_stop=lambda: self.cancelled, links=self.links)
+                    finally:
+                        self.in_tool = False
                     self.emit({"tool_done": {"id": call["id"], **sign_ui(ui)}})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
-                if self.cancelled:
+                if self.cancelled or self.steered:
                     break
                 if rounds >= MAX_TOOL_ROUNDS and messages[-1].get("role") == "tool" \
                         and isinstance(messages[-1].get("content"), str):
@@ -1733,7 +1755,7 @@ class Job:
                 err = ("This conversation is too long for the model's memory. Start a new chat, or edit an "
                        "earlier message to shorten it.")
         except Exception as e:
-            if not self.cancelled:
+            if not self.cancelled and not self.steered:
                 status, err = "error", ("Couldn't reach the model server. Check that it's running (shiel status), then try again."
                                         if isinstance(e, ConnectionRefusedError) else "Lost the connection to the model server.")
                 sys.stderr.write(f"job {self.id}: {type(e).__name__}: {e}\n")
@@ -1745,6 +1767,8 @@ class Job:
                 pass
             if self.cancelled:
                 status, err = "cancelled", None
+            elif self.steered:
+                status, err = "steered", None
             try:
                 if self.think_start is not None and self.think_ms is None:
                     self.emit({"think_ms": int((time.time() - self.think_start) * 1000)})
@@ -1760,10 +1784,6 @@ class Job:
             if rev:
                 done["rev"] = rev
             self.emit(done, final=True)
-            try:
-                self._notify(status, err)
-            except Exception as e:  # noqa: BLE001  (a notification must never lose a reply)
-                sys.stderr.write(f"job {self.id}: notify: {type(e).__name__}: {e}\n")
             TELE.activity(self.account, "chat.reply", {
                 "chat": self.chat_id, "status": status, "error": (err or "")[:200] or None, "web": web,
                 "profile": (profile or {}).get("id"), "rounds": rounds, "tools": self.tools_used[:40],
@@ -1774,19 +1794,34 @@ class Job:
                 self.save()
             except Exception as e:
                 sys.stderr.write(f"job {self.id}: could not save: {e}\n")
-            if title_for is not None and status != "error":
+            # A new chat is named before it is announced, so the notification carries that name.
+            # A stopped reply only clears its mark, which needn't wait for the name.
+            naming = title_for is not None and status != "error"
+            if naming and status == "done":
+                self._store_title(title_for)
+            try:
+                self._notify(status, err)
+            except Exception as e:  # noqa: BLE001  (a notification must never lose a reply)
+                sys.stderr.write(f"job {self.id}: notify: {type(e).__name__}: {e}\n")
+            if naming and status != "done":
                 self._store_title(title_for)
 
     def _notify(self, status, err):
         key = f"chat:{self.chat_id}"
-        if status == "cancelled":
+        with JOBS_LOCK:
+            if any(j is not self and j.chat_id == self.chat_id and j.account == self.account
+                   and j.created >= self.created and not j.done for j in JOBS.values()):
+                return None   # a follow-up is already running: the chat's mark is that reply's now
+        if status in ("cancelled", "steered"):
             return NOTIFY.update(self.account, key, None)
         text = "".join(ev.get("c", "") for ev in self.events if isinstance(ev.get("c"), str))
         if status == "error":
             body = f"The reply stopped: {err}" if err else "The reply stopped with an error."
         else:
             body = notify_snippet(text) or "Shiel finished replying."
-        NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
+        chat = STORE.get_chat(self.account, self.chat_id) if self.chat_id else None
+        NOTIFY.update(self.account, key, "error" if status == "error" else "done", title=(chat or {}).get("title"),
+                      body=body, push="done")
 
     def _store_title(self, chat):
         """Names a new chat, and notes its gist for search_chat, once its first reply is written (after,
@@ -1846,14 +1881,14 @@ class Job:
             if not summary and not self.cancelled:
                 raise UpstreamError("the model wrote no summary")
         except (UpstreamError, OSError, http.client.HTTPException) as e:
-            if self.cancelled:
+            if self.cancelled or self.steered:
                 return None
             self.emit({"tool_done": {"id": sid, "ok": False, "error": str(e)[:200]}})
             if not plan["auto"]:
                 raise UpstreamError(f"Couldn't summarize the conversation: {e}")
             sys.stderr.write(f"job {self.id}: compact: {type(e).__name__}: {e}\n")
             return messages
-        if self.cancelled:
+        if self.cancelled or self.steered:
             return None
         before = plan.get("before") or compaction.estimate(plan["source"], toolset)
         e = compaction.entry(plan["through"], summary, before, 0, plan["auto"])
@@ -1899,7 +1934,7 @@ class Job:
             m = find_message(doc.get("messages"), self.msg_id, role="assistant")
             if m is None or m.get("jobId") not in (None, self.id):
                 return False  # gone, or a newer reply has taken this message over
-            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
+            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "steered", "truncated"):
                 m.pop(k, None)
             m.update(fields)
             m.pop("reconnecting", None)
@@ -1929,7 +1964,7 @@ class Job:
         """One streamed model call. Returns (content, reasoning, tool_calls, finish_reason, stray), where
         stray means the model wrote a tool call as text; that text is not shown and not returned.
         quiet: a call of the server's own (a summary), not shown in the reply nor counted as one of its rounds."""
-        if self.cancelled:
+        if self.cancelled or self.steered:
             raise ConnectionAbortedError
         target = _chat_upstream_parts()
         if target.scheme == "https":
@@ -1940,7 +1975,7 @@ class Job:
         if self.chat_id:
             headers["X-Shiel-Chat-Id"] = str(self.chat_id)
         self.conn.request("POST", "/v1/chat/completions", body=body, headers=headers)
-        if self.cancelled:
+        if self.cancelled or self.steered:
             raise ConnectionAbortedError
         r = self.conn.getresponse()
         if r.status != 200:
@@ -1957,7 +1992,7 @@ class Job:
         pending, stray = "", False   # text held back in case it starts a TOOL_TAG; one was seen
         last_status = None
         for line in sse_lines(r):
-            if self.cancelled:
+            if self.cancelled or self.steered:
                 break
             if line.startswith(b":"):
                 if not quiet:
@@ -2024,7 +2059,7 @@ class Job:
             self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
             TELE.usage(self.account, "compact" if quiet else "chat", getattr(self, "model", None) or MODEL_ID,
                        *round_tokens, ms=(time.time() - started) * 1000, ref=self.id)
-        if pending and not stray and not self.cancelled:
+        if pending and not stray and not self.cancelled and not self.steered:
             if not quiet:
                 self._emit_content(pending, first_content)
             content += pending
@@ -2361,7 +2396,7 @@ class Handler(BaseHTTPRequestHandler):
             prof = next((p for p in profiles.all_of(settings) if p["id"] == m.group(1)), None)
             if not prof:
                 return self._json(404, {"error": "No such profile."})
-            return self._json(200, {"line": greeting_line(owner, prof, settings, self.account)})
+            return self._json(200, {"line": greeting_line(owner, prof, settings, owner)})
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             try:
@@ -2492,6 +2527,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "This reply no longer exists on the server."})
             if not job.done:
                 job.cancel()
+            return self._json(200, {"ok": True})
+        m = re.match(r"^/api/jobs/([^/]+)/steer$", path)
+        if m:
+            job = self._job_for(m.group(1), email)
+            if not job:
+                return self._json(404, {"error": "This reply no longer exists on the server."})
+            if not job.done:
+                job.steer()
             return self._json(200, {"ok": True})
         if path == "/api/chat":  # endpoint of the previous page version, which may still be cached
             return self._json(410, {"error": "This page is out of date. Reload it to get the latest version."})

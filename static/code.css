@@ -67,10 +67,13 @@
 .code-session:not([hidden]) + .column { padding-top: var(--s5); }
 
 /* ======================================================================== empty and loading */
-.code-empty h1 .dim { color: var(--muted); }
-.code-empty h1 .dim:empty { display: none; }
 /* which coding agent a new session runs on, in a line, when there is a choice */
-.code-agent-note { margin-top: var(--s2); color: var(--muted); font-size: var(--t-sm); }
+.code-empty > p.code-agent-note {
+  margin-top: var(--s5);
+  color: color-mix(in srgb, var(--ink) 50%, var(--ink-2));
+  font-size: var(--t-sm);
+  letter-spacing: var(--track-body);
+}
 
 /* prompt suggestion chip above the composer */
 .code-suggest { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
@@ -94,7 +97,7 @@
 @keyframes code-sk { from { opacity: .5; } to { opacity: 1; } }
 
 /* "Starting…", "Thinking…": the doorway in the icon column, the words being worked on */
-.code-live { display: flex; align-items: center; gap: .5rem; min-height: 1.875rem; margin: 0 0 var(--s2); }
+.code-live { display: flex; align-items: center; gap: .5rem; min-height: var(--step-h); margin: 0 0 var(--s2); }
 .code-live .door { margin: 0 .1875rem; }
 .code-live:has(.live) ~ .body.pending:empty::after { display: none; }   /* one doorway at a time */
 
@@ -123,6 +126,11 @@
 .step.waiting summary:hover .step-label { color: var(--signal-text); }
 /* a failed step without a reason under it keeps its label on the row */
 #view-code .step.failed summary:not(:has(.step-error)) { flex-wrap: nowrap; }
+
+/* one turn arrives as several messages (words, a thought, a run of steps): space them as one reply, like Chat's */
+#view-code .msg.assistant + .msg.assistant { margin-top: var(--s3); }
+#view-code .msg.assistant:has(> .steps, > .code-live) + .msg.assistant:has(> .steps, > .code-live) { margin-top: 0; }
+#view-code .msg.assistant > .steps { margin-bottom: 0; }
 
 /* what a step did, under its row, past the icon */
 .code-detail {

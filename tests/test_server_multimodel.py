@@ -325,6 +325,13 @@ class HandlerMultiModelEndpointsTests(unittest.TestCase):
             c.close()
             return r.status, data
 
+    def test_greeting_endpoint_answers(self):
+        # The handler has no .account (reply jobs do): this crashed, and the tunnel showed a 502.
+        with mock.patch.object(server, "greeting_line", return_value="Hi there") as line:
+            st, doc = self.req("GET", "/api/profiles/normal/greeting")
+        self.assertEqual((st, doc), (200, {"line": "Hi there"}))
+        self.assertEqual(line.call_args.args[3], "user@x")
+
     def test_models_and_config_return_multimodel_metadata(self):
         st, models_doc = self.req("GET", "/api/models", email="user@x")
         self.assertEqual(st, 200)

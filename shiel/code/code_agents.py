@@ -121,12 +121,14 @@ def usage_frame(u):
 
 
 def anthropic_usage_frame(u, cost_usd=None, calls=1):
-    """A usage frame from Anthropic/Claude Code stream-json token usage."""
+    """A usage frame from Anthropic/Claude Code stream-json token usage. Anthropic counts the cached tokens apart;
+    Shiel's "prompt" includes them, as Qwen Code's does."""
     u = _dict(u)
     if not any(k in u for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")):
         return None
-    prompt = _count(u.get("input_tokens")) + _count(u.get("cache_creation_input_tokens"))
-    out = {"type": "usage", "prompt": prompt, "cached": _count(u.get("cache_read_input_tokens")),
+    cached = _count(u.get("cache_read_input_tokens"))
+    prompt = _count(u.get("input_tokens")) + _count(u.get("cache_creation_input_tokens")) + cached
+    out = {"type": "usage", "prompt": prompt, "cached": cached,
            "completion": _count(u.get("output_tokens")), "calls": calls}
     if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0:
         out["cost_usd"] = float(cost_usd)
@@ -397,6 +399,27 @@ def claude_tool(tc, tid):
     return f
 
 
+_TASK_KINDS = {"shell": "shell", "local_bash": "shell", "agent": "agent", "local_agent": "agent",
+               "monitor": "monitor", "workflow": "workflow", "local_workflow": "workflow"}
+
+
+def task_entry(tid, kind, label, command=None, seconds=0):
+    """One process still running for a session, as the side panel lists it."""
+    command = command[:500] if isinstance(command, str) and command else None
+    return {"id": str(tid), "kind": _TASK_KINDS.get(kind, "other"), "label": str(label or command or "Task")[:200],
+            "command": command, "seconds": max(0, int(seconds))}
+
+
+def qwen_tasks(reply):
+    """The running tasks in Qwen Code's task status ({"tasks": [{"kind", "id", "status", "runtimeMs", ...}]})."""
+    out = []
+    for t in _dict(reply).get("tasks") or []:
+        if isinstance(t, dict) and t.get("id") and t.get("status") == "running":
+            out.append(task_entry(t["id"], t.get("kind"), t.get("label") or t.get("description"), t.get("command"),
+                                  _count(t.get("runtimeMs")) / 1000))
+    return out
+
+
 def _content(items):
     out = []
     for c in items:
@@ -479,6 +502,7 @@ class _Live:
         self.client_id = client_id
         self.last_id = 0          # daemon event id, for Last-Event-ID
         self.options = {}         # requestId -> the request's permission options
+        self.asked = None         # prompt id of a user message still being answered
 
 
 class QwenAdapter:
@@ -609,6 +633,11 @@ class QwenAdapter:
                 return st in (200, 202, 204)
         return False
 
+    def tasks(self, sid):
+        """Background commands, monitors and subagents still running (empty on a daemon without the route)."""
+        st, r = self.http.call("GET", f"/session/{sid}/tasks", timeout=5, headers=self._hdr(sid))
+        return qwen_tasks(r) if st == 200 else []
+
     def set_model(self, sid, model):
         st, r = self.http.call("POST", f"/session/{sid}/model", {"modelId": model}, headers=self._hdr(sid))
         if st != 200:
@@ -703,6 +732,8 @@ class QwenAdapter:
                 f = {"type": "user_chunk", "text": text}
                 if isinstance(env.get("promptId"), str):
                     f["pid"] = env["promptId"]
+                    if "########" not in env["promptId"]:     # the daemon's own turns are named that way
+                        live.asked = env["promptId"]
                 if c.get("type") and c.get("type") != "text":
                     f["file"] = _user_file(c)
                 return [f]
@@ -733,6 +764,12 @@ class QwenAdapter:
         if t in ("session_died", "session_closed"):
             return [{"type": "session_end"}]
         if t in _TURN_END:
+            # A turn the daemon started itself (a background task finished) is cancelled by a new message,
+            # and says so after that message: it must not end the reply to it.
+            if not d.get("backgroundTurn"):
+                live.asked = None
+            elif live.asked:
+                return []
             f = {"type": "turn_end", "reason": _TURN_END[t]}
             if isinstance(env.get("promptId"), str):
                 f["pid"] = env["promptId"]

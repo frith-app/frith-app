@@ -718,5 +718,29 @@ class QwenFrames(unittest.TestCase):
                                {"type": "user_chunk", "text": "", "file": {"name": "p.png", "image": True}}])
 
 
+    def test_a_background_turn_cancelled_by_a_new_prompt_does_not_end_it(self):
+        """A finished background task starts a turn of the daemon's own; sending a message cancels it, and its
+        turn_complete arrives after the message's. It ended the reply: no working indicator, Stop or Rewind guard."""
+        bg = "s1########notification-1"
+
+        def said(pid, text, n):
+            return {"type": "session_update", "id": n, "promptId": pid,
+                    "data": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}}}
+
+        def done(pid, reason, n, background=False):
+            data = {"stopReason": reason, "promptId": pid}
+            if background:
+                data["backgroundTurn"] = {"turnId": pid}
+            return {"type": "turn_complete", "id": n, "promptId": pid, "data": data}
+
+        def ends(*envs):
+            return [f["stop_reason"] for f in self.conv(*envs) if f["type"] == "turn_end"]
+
+        self.assertEqual(ends(said("p1", "go", 1), done(bg, "cancelled", 2, True), done("p1", "end_turn", 3)), ["end_turn"])
+        # With no message waiting, its end still counts (it may have marked the session busy by asking for approval).
+        self.assertEqual(ends(said("p1", "go", 1), done("p1", "end_turn", 2), done(bg, "end_turn", 3, True)),
+                         ["end_turn", "end_turn"])
+
+
 if __name__ == "__main__":
     unittest.main()

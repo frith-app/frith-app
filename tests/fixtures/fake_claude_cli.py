@@ -42,7 +42,7 @@ def main():
             rid = msg["request_id"]
             req = msg.get("request") or {}
             sub = req.get("subtype")
-            log({"control": sub, "req": req})
+            log({"control": sub, "req": req, "claude_tmp": os.environ.get("CLAUDE_CODE_TMPDIR"), "tmp": os.environ.get("TMPDIR")})
             if sub == "initialize":
                 emit({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"commands": []}}})
                 emit({"type": "system", "subtype": "init", "session_id": session_id, "tools": ["Bash", "Edit", "Write", "Read", "Agent"]})
@@ -99,6 +99,19 @@ def main():
                 waiting_perm[rid] = {"tool_use_id": tid}
                 emit({"type": "control_request", "request_id": rid,
                       "request": {"subtype": "can_use_tool", "tool_name": "Write", "tool_use_id": tid, "input": inp}})
+            elif "runbg" in text:
+                tid = f"tu_bg_{turn_n}"
+                inp = {"command": "sleep 60", "description": "Wait a minute", "run_in_background": True}
+                emit({"type": "assistant", "uuid": f"asst-{turn_n}", "session_id": session_id, "parent_tool_use_id": None,
+                      "message": {"id": f"m_{turn_n}", "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": inp}]}})
+                emit({"type": "system", "subtype": "background_tasks_changed",
+                      "tasks": [{"task_id": "b1", "task_type": "local_bash", "description": "Wait a minute"}]})
+                emit({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": tid,
+                      "task_type": "local_bash", "description": "Wait a minute", "is_backgrounded": True})
+                emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "session_id": session_id})
+            elif "donebg" in text:
+                emit({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+                emit({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "session_id": session_id})
             elif "bash" in text:
                 tid = f"tu_{turn_n}"
                 inp = {"command": "npm install foo", "description": "Install foo"}

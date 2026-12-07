@@ -7,7 +7,7 @@
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
-    form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
+    form: $("#composer"), input: $("#input"), send: $("#send"), stopReply: $("#stopReply"), queue: $("#chatQueue"), effortBtn: $("#effortBtn"),
     profilePill: $("#profilePill"), modelPill: $("#modelPill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
@@ -22,6 +22,10 @@
   const docs = new Map();        // id -> full chat
   let current = null;            // open chat (may not be on the server yet)
   let pending = [];              // attachments in the composer
+  const QUEUE_KEY = "shiel.chatQueues.v1";
+  const queues = new Map();      // chatId -> [{id, text, files}]
+  const queuePaused = new Set(); // chatIds whose queue is paused after stop/error
+  const pendingSteers = new Map(); // chatId -> {id, text, files} waiting for active step boundary
   const followers = new Map();   // assistant message -> follower state
   const openSteps = new Set();   // step ids the user expanded
   let loraAvailable = false;
@@ -56,6 +60,10 @@
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
     skill: '<svg viewBox="0 0 24 24"><path d="M5 4.5h9.5l4.5 4.5v10.5H5z"/><path d="M14.5 4.5V9H19M8.5 13l2 2 4-4.5"/></svg>',
+    sendNow: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+    steer: '<svg viewBox="0 0 24 24"><path d="M9 10l6-6 6 6"/><path d="M4 20h7a4 4 0 004-4V4"/></svg>',
+    up: '<svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>',
+    down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
   };
 
   // ---------------------------------------------------------------- profiles & models
@@ -332,7 +340,8 @@
                       useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
                       chatTitle: (id) => list.find((c) => c.id === id)?.title,
-                      chatState: () => chatState() };
+                      chatState: () => chatState(),
+                      greeting: () => currentGreeting() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -747,8 +756,10 @@
       catch (e) { toast(e.message, { error: true }); break; }
       list = list.filter((x) => x.id !== id);
       docs.delete(id);
+      queues.delete(id); queuePaused.delete(id); pendingSteers.delete(id);
       if (current?.id === id) newChat();
     }
+    saveQueues();
     saveCache(); renderList();
   }
 
@@ -934,6 +945,13 @@
   }
 
   let greetingSeed = Math.random(), greetingSeed2 = Math.random();
+  const currentGreeting = () => ({
+    title: els.greeting.textContent || "",
+    sub: els.greetingSub.textContent || "",
+  });
+  function emitGreeting() {
+    window.dispatchEvent(new CustomEvent("shiel:greeting", { detail: currentGreeting() }));
+  }
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
@@ -950,6 +968,7 @@
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
     els.greetingSub.textContent = subline(name, h);
+    emitGreeting();
     loadGreetingMemories();
   }
 
@@ -964,12 +983,13 @@
     greetLines.set(prof.id, { seed: greetingSeed2, line: got?.line || "" });
     window.Api.greetingLine(prof.id).then((line) => {
       greetLines.set(prof.id, { seed: greetingSeed2, line });
-      if (line && !current?.messages?.length && modeId() === prof.id) paintGreetingSub();
+      if (line && modeId() === prof.id) paintGreetingSub();
     }).catch(() => {});
   }
   function paintGreetingSub() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     els.greetingSub.textContent = subline(name, new Date().getHours());
+    emitGreeting();
   }
 
   // The quiet line under the greeting: tied to the day and hour, and to the name when there is one.
@@ -1157,6 +1177,7 @@
     }
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
+    if (m.steered) a.append(el("span", "stat", "Steered"));
     // the speed is a technical detail: shown only with Settings > Appearance > Show technical details
     // (CSS hides it otherwise); last, so hiding it never moves the others
     if (m.tps) {
@@ -1395,9 +1416,236 @@
   }, { passive: true });
   function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
 
-  // ================================================================ sending
+  // ================================================================ sending & queue
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
   const chatBusy = (chat) => { const m = lastMsg(chat); return !!(m && m.role === "assistant" && m.streaming); };
+  const midSessionMode = () => {
+    const v = S().defaults?.midSession;
+    return v === "steer" || v === "interrupt" ? v : "queue";
+  };
+  const hasDraft = () => !!(els.input.value.trim() || pending.some((a) => a.state === "ready"));
+  const queueOf = (chat) => (chat?.id && queues.get(chat.id)) || [];
+  function ensureQueue(chat) {
+    let q = queues.get(chat.id);
+    if (!q) { q = []; queues.set(chat.id, q); }
+    return q;
+  }
+  function loadQueues() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || "{}");
+      if (!raw || typeof raw !== "object") return;
+      for (const [cid, arr] of Object.entries(raw)) {
+        if (Array.isArray(arr) && arr.length) {
+          queues.set(cid, arr.filter((x) => x && (typeof x.text === "string" || Array.isArray(x.files))));
+        }
+      }
+    } catch {}
+  }
+  function saveQueues() {
+    try {
+      const out = {};
+      for (const [cid, arr] of queues.entries()) if (arr.length) out[cid] = arr;
+      if (Object.keys(out).length) localStorage.setItem(QUEUE_KEY, JSON.stringify(out));
+      else localStorage.removeItem(QUEUE_KEY);
+    } catch {}
+  }
+  function formatFilesSummary(files) {
+    if (!files?.length) return "";
+    if (files.length === 1) return files[0].name || "1 attachment";
+    return `${files.length} attachments`;
+  }
+
+  function renderQueue() {
+    if (!els.queue) return;
+    const chat = current;
+    const cid = chat?.id;
+    const q = cid ? queueOf(chat) : [];
+    const steerItem = cid ? pendingSteers.get(cid) : null;
+    if (!q.length && !steerItem) {
+      els.queue.hidden = true;
+      els.queue.classList.remove("is-paused", "is-steering");
+      els.queue.replaceChildren();
+      return;
+    }
+    const paused = !!cid && queuePaused.has(cid) && !steerItem;
+    const busy = chatBusy(chat);
+    els.queue.hidden = false;
+    els.queue.classList.toggle("is-paused", paused);
+    els.queue.classList.toggle("is-steering", !!steerItem);
+
+    const head = el("div", "cq-head");
+    const status = el("div", "cq-status");
+    const dot = el("span", "cq-dot"); dot.setAttribute("aria-hidden", "true");
+    const statusText = steerItem
+      ? "Steering after current step…"
+      : paused
+        ? (q.length === 1 ? "Paused · 1 message" : `Paused · ${q.length} messages`)
+        : (q.length === 1 ? "Up next" : `Queued · ${q.length}`);
+    status.append(dot, el("span", null, statusText));
+    const headActs = el("div", "cq-head-acts");
+    if (paused && !busy && q.length) {
+      const resume = el("button", "btn-quiet small cq-head-btn", "Resume");
+      resume.type = "button";
+      resume.onclick = () => resumeQueue(chat);
+      headActs.append(resume);
+    }
+    if (!steerItem && (q.length > 1 || paused)) {
+      const clear = el("button", "btn-quiet small cq-head-btn", "Clear");
+      clear.type = "button";
+      clear.onclick = () => clearQueue(chat);
+      headActs.append(clear);
+    }
+    head.append(status, headActs);
+
+    const listEl = el("div", "cq-list");
+    listEl.setAttribute("role", "list");
+
+    if (steerItem) {
+      const row = el("div", "cq-item");
+      row.setAttribute("role", "listitem");
+      row.append(el("span", "cq-num", "→"));
+      const tx = el("div", "cq-text");
+      const preview = (steerItem.text || "").replace(/\s+/g, " ").trim() || formatFilesSummary(steerItem.files);
+      tx.append(el("div", "cq-preview", preview));
+      if ((steerItem.text || "").trim() && steerItem.files?.length) tx.append(el("div", "cq-meta", formatFilesSummary(steerItem.files)));
+      row.append(tx);
+      listEl.append(row);
+    }
+
+    q.forEach((item, idx) => {
+      const row = el("div", "cq-item");
+      row.setAttribute("role", "listitem");
+      row.dataset.qid = item.id;
+      row.append(el("span", "cq-num", String(idx + 1)));
+
+      const tx = el("div", "cq-text");
+      const cleanText = (item.text || "").replace(/\s+/g, " ").trim();
+      tx.append(el("div", "cq-preview", cleanText || formatFilesSummary(item.files) || "Message"));
+      if (cleanText && item.files?.length) tx.append(el("div", "cq-meta", formatFilesSummary(item.files)));
+
+      const tools = el("div", "cq-tools");
+      if (busy) {
+        const sb = btn(icon.steer, "Steer active reply with this message", () => steerQueuedItem(chat, item.id), "Steer");
+        sb.classList.add("cq-btn");
+        tools.append(sb);
+      }
+      const nowBtn = btn(icon.sendNow, busy ? "Interrupt and send now" : "Send now", () => sendQueuedNow(chat, item.id), "Send now");
+      nowBtn.classList.add("cq-btn");
+      const editBtn = btn(icon.edit, "Edit queued message", () => editQueuedItem(chat, item.id), "Edit");
+      editBtn.classList.add("cq-btn");
+      tools.append(nowBtn, editBtn);
+
+      if (q.length > 1) {
+        const upBtn = btn(icon.up, "Move message up", () => moveQueuedItem(chat, item.id, -1), "Move up");
+        upBtn.classList.add("cq-btn"); upBtn.disabled = idx === 0;
+        const dnBtn = btn(icon.down, "Move message down", () => moveQueuedItem(chat, item.id, 1), "Move down");
+        dnBtn.classList.add("cq-btn"); dnBtn.disabled = idx === q.length - 1;
+        tools.append(upBtn, dnBtn);
+      }
+
+      const rmBtn = btn(icon.trash, "Remove queued message", () => removeQueuedItem(chat, item.id), "Remove");
+      rmBtn.classList.add("cq-btn", "danger");
+      tools.append(rmBtn);
+
+      const more = btn(MORE_ICON, "Queued message actions", () => {
+        const r = more.getBoundingClientRect();
+        openQueueMenu(chat, item, idx, q.length, { x: r.right - 200, y: r.bottom + 4 });
+      }, "Actions");
+      more.classList.add("cq-btn", "cq-more");
+      more.setAttribute("aria-haspopup", "menu");
+      tools.append(more);
+
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openQueueMenu(chat, item, idx, q.length, { x: e.clientX, y: e.clientY });
+      });
+
+      row.append(tx, tools);
+      listEl.append(row);
+    });
+
+    els.queue.replaceChildren(head, listEl);
+  }
+
+  function openQueueMenu(chat, item, idx, total, at) {
+    const busy = chatBusy(chat);
+    window.ContextMenu.show(at, [
+      busy ? { label: "Steer reply", icon: icon.steer, run: () => steerQueuedItem(chat, item.id) } : null,
+      { label: busy ? "Interrupt & send now" : "Send now", icon: icon.sendNow, run: () => sendQueuedNow(chat, item.id) },
+      { label: "Edit", icon: icon.edit, run: () => editQueuedItem(chat, item.id) },
+      total > 1 ? { label: "Move up", icon: icon.up, disabled: idx === 0, run: () => moveQueuedItem(chat, item.id, -1) } : null,
+      total > 1 ? { label: "Move down", icon: icon.down, disabled: idx === total - 1, run: () => moveQueuedItem(chat, item.id, 1) } : null,
+      { separator: true },
+      { label: "Remove", icon: icon.trash, danger: true, run: () => removeQueuedItem(chat, item.id) },
+    ], { label: "Queued message" });
+  }
+
+  function popQueuedItem(chat, qid) {
+    const q = queues.get(chat?.id);
+    if (!q) return null;
+    const i = q.findIndex((x) => x.id === qid);
+    if (i < 0) return null;
+    const [item] = q.splice(i, 1);
+    if (!q.length) { queues.delete(chat.id); queuePaused.delete(chat.id); }
+    saveQueues();
+    if (current === chat) renderQueue();
+    return item;
+  }
+
+  function removeQueuedItem(chat, qid) { popQueuedItem(chat, qid); }
+
+  function moveQueuedItem(chat, qid, delta) {
+    const q = queues.get(chat?.id);
+    if (!q) return;
+    const i = q.findIndex((x) => x.id === qid);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= q.length) return;
+    [q[i], q[j]] = [q[j], q[i]];
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  function clearQueue(chat) {
+    if (!chat?.id) return;
+    queues.delete(chat.id);
+    queuePaused.delete(chat.id);
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  async function resumeQueue(chat) {
+    if (!chat?.id || chatBusy(chat)) return;
+    queuePaused.delete(chat.id);
+    const q = queues.get(chat.id);
+    if (!q?.length) { renderQueue(); return; }
+    const next = q.shift();
+    if (!q.length) queues.delete(chat.id);
+    saveQueues();
+    if (current === chat) renderQueue();
+    await dispatchMessage(chat, next, { silentConflict: true });
+  }
+
+  async function editQueuedItem(chat, qid) {
+    if ((els.input.value.trim() || pending.length) && !await Dialog.confirm("Replace your current draft with this queued message?", { ok: "Replace" })) return;
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    restoreDraft(item);
+  }
+
+  async function sendQueuedNow(chat, qid) {
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    queuePaused.delete(chat.id);
+    if (chatBusy(chat)) await interruptWithItem(chat, item);
+    else await dispatchMessage(chat, item, { silentConflict: true });
+  }
+
+  async function steerQueuedItem(chat, qid) {
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    queuePaused.delete(chat.id);
+    await steerWithItem(chat, item);
+  }
 
   function params(chat) {
     const d = S().defaults || {};
@@ -1410,33 +1658,116 @@
     return p;
   }
 
-  async function submit() {
-    if (chatBusy(current)) { stop(lastMsg(current)); return; }
-    if (pending.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return; }
+  function takeComposerDraft() {
+    if (pending.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return null; }
     const text = els.input.value.trim();
     const ready = pending.filter((a) => a.state === "ready");
-    if (!text && !ready.length) return;
+    if (!text && !ready.length) return null;
     const files = ready.map((a) => (a.kind === "video"
       ? { id: a.frames[0].id, kind: "video", name: a.name, duration: a.duration, frames: a.frames }
       : window.Api.fileRef(a.file)));
-    if (!current) {
-      const now = Date.now();
-      const title = (text || ready[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
-      current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
-                  profile: profileById(S().defaults?.profile).id };
-      const chosenModel = chosenModelId(null);
-      if (chosenModel && multiModel) current.model = chosenModel;
-      docs.set(current.id, current);
-      upsertMeta(current);
-      history.replaceState(null, "", "#c=" + current.id);
-    }
-    for (const a of pending) if (a.preview) URL.revokeObjectURL(a.preview);
+    for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();
-    els.input.value = ""; autosize();
-    await reply(current, (chat) => {
-      chat.messages.push({ id: uid(), role: "user", text, files });
-      return newAssistant(chat);
+    els.input.value = ""; autosize(); updateSend();
+    return { id: uid(), text, files };
+  }
+
+  function restoreDraft(item) {
+    for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
+    pending = (item.files || []).map((f) => {
+      if (f.kind === "video") return { key: uid(), kind: "video", name: f.name, duration: f.duration, state: "ready", frames: f.frames, preview: f.frames?.[0] ? window.Api.fileUrl(f.frames[0].id) : "" };
+      if (f.kind === "image") return { key: uid(), kind: "image", name: f.name, state: "ready", file: f, preview: window.Api.fileUrl(f.id) };
+      return { key: uid(), kind: "document", name: f.name, state: "ready", file: f };
     });
+    els.input.value = item.text || "";
+    renderAttachments(); autosize(); updateSend();
+    els.input.focus({ preventScroll: true });
+    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  }
+
+  function ensureChatForDraft(item) {
+    if (current) return current;
+    const now = Date.now();
+    const title = (item.text || item.files?.[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
+    current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
+                profile: profileById(S().defaults?.profile).id };
+    const chosenModel = chosenModelId(null);
+    if (chosenModel && multiModel) current.model = chosenModel;
+    docs.set(current.id, current);
+    upsertMeta(current);
+    history.replaceState(null, "", "#c=" + current.id);
+    return current;
+  }
+
+  async function dispatchMessage(chat, item, { silentConflict = false } = {}) {
+    await reply(chat, (c) => {
+      c.messages.push({ id: uid(), role: "user", text: item.text || "", files: item.files || [] });
+      return newAssistant(c);
+    }, { silentConflict });
+  }
+
+  function enqueueItem(chat, item) {
+    ensureQueue(chat).push(item);
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  async function interruptWithItem(chat, item) {
+    const m = lastMsg(chat);
+    if (m && m.role === "assistant" && m.streaming) {
+      if (!m.jobId && m._startPromise) {
+        m.cancelRequested = true;
+        try { await m._startPromise; } catch {}
+      } else {
+        await stop(m, { keepQueue: true });
+      }
+    }
+    await dispatchMessage(chat, item, { silentConflict: true });
+  }
+
+  async function steerWithItem(chat, item) {
+    const m = lastMsg(chat);
+    if (!m || m.role !== "assistant" || !m.streaming) {
+      await dispatchMessage(chat, item, { silentConflict: true });
+      return;
+    }
+    if (pendingSteers.has(chat.id)) {
+      ensureQueue(chat).unshift(item);
+      saveQueues();
+      if (current === chat) renderQueue();
+      return;
+    }
+    pendingSteers.set(chat.id, item);
+    if (current === chat) renderQueue();
+    if (!m.jobId) {
+      m.steerRequested = true;
+      return;
+    }
+    try {
+      await fetch(`/api/jobs/${m.jobId}/steer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });
+    } catch {}
+  }
+
+  async function submit({ mode: overrideMode = null } = {}) {
+    if (!hasDraft()) {
+      if (chatBusy(current) && !overrideMode) stop(lastMsg(current));
+      return;
+    }
+    const item = takeComposerDraft();
+    if (!item) return;
+    if (!chatBusy(current)) {
+      const chat = ensureChatForDraft(item);
+      if (overrideMode === "queue" && queuePaused.has(chat.id) && queueOf(chat).length) {
+        enqueueItem(chat, item);
+        return;
+      }
+      await dispatchMessage(chat, item);
+      return;
+    }
+    const action = overrideMode || midSessionMode();
+    if (action === "interrupt") await interruptWithItem(current, item);
+    else if (action === "steer") await steerWithItem(current, item);
+    else enqueueItem(current, item);
   }
 
   function newAssistant(chat) {
@@ -1447,37 +1778,54 @@
 
   // prepare(chat) adds the messages for this turn and returns the assistant placeholder.
   // If another device changed the chat meanwhile, prepare runs again on the newer copy.
-  async function reply(chat, prepare) {
+  async function reply(chat, prepare, { silentConflict = false } = {}) {
     let m = prepare(chat);
     chat.updated = Date.now();
     upsertMeta(chat);
-    renderThread(); renderList(); scrollToBottom(true); updateBusy();
+    if (current === chat) { renderThread(); scrollToBottom(true); updateBusy(); }
+    renderList();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
+        const startP = window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
+        m._startPromise = startP;
+        const r = await startP;
+        delete m._startPromise;
         if (r.conflict) {
           adopt(r.conflict);
-          toast("This chat changed on another device; your message was added to the latest version.");
+          if (!silentConflict) toast("This chat changed on another device; your message was added to the latest version.");
           m = prepare(chat);
-          renderThread();
+          if (current === chat) renderThread();
           continue;
         }
         m.jobId = r.id;
         refreshNext.delete(chat.id);
         if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
-        if (m.cancelRequested) { delete m.cancelRequested; stop(m); }
+        if (m.cancelRequested) {
+          delete m.cancelRequested;
+          await stop(m, { keepQueue: true });
+          return;
+        }
+        if (m.steerRequested) {
+          delete m.steerRequested;
+          fetch(`/api/jobs/${m.jobId}/steer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" }).catch(() => {});
+        }
         follow(chat, m);
         return;
       } catch (err) {
+        delete m._startPromise;
         m.streaming = false; m.error = err.message;
         if (err.signedOut) noteSignedOut();
-        paintMsg(chat, m, true); updateBusy(); refreshConfig();
+        if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+        paintMsg(chat, m, true);
+        if (current === chat) updateBusy();
+        refreshConfig();
         return;
       }
     }
     m.streaming = false; m.error = "This chat keeps changing on another device. Try again.";
-    paintMsg(chat, m, true); updateBusy();
+    paintMsg(chat, m, true);
+    if (current === chat) updateBusy();
   }
 
   function regenerate() {
@@ -1489,11 +1837,11 @@
       if (m?.role === "assistant") {
         if (m.content || m.steps?.length) {
           const snap = { n: m.n || 1 };
-          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
+          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "steered", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
           m.alts = [...(m.alts || []), snap];
           m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
         }
-        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
+        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "steered", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
         Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 });
         return m;
       }
@@ -1505,7 +1853,7 @@
   function switchVersion(m, n, label) {
     const i = (m.alts || []).findIndex((x) => x.n === n);
     if (i < 0 || m.streaming) return;
-    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"];
+    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "steered", "error", "jobId", "truncated", "model"];
     const cur = { n: m.n || 1 };
     for (const k of keys) if (m[k] !== undefined) cur[k] = m[k];
     const next = m.alts[i];
@@ -1658,6 +2006,7 @@
       delete m.swapStatus;
       m.streaming = false; m.thinkingLive = false;
       if (ev.status === "cancelled") m.stopped = true;
+      if (ev.status === "steered") m.steered = true;
       if (ev.status === "error") m.error = ev.error || "The model stopped with an error.";
       if (ev.rev) chat.rev = ev.rev;
     }
@@ -1737,6 +2086,35 @@
     if (m.error) refreshConfig();
     // the server names new chats right after the first reply
     if (chat.autoTitle && !m.error) setTimeout(() => refreshList(), 4000);
+    if (!f.stopped) {
+      if (m.stopped) {
+        if (pendingSteers.has(chat.id)) {
+          const s = pendingSteers.get(chat.id);
+          pendingSteers.delete(chat.id);
+          ensureQueue(chat).unshift(s);
+          saveQueues();
+        }
+        if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+        if (current === chat) renderQueue();
+      } else if (pendingSteers.has(chat.id)) {
+        const steerItem = pendingSteers.get(chat.id);
+        pendingSteers.delete(chat.id);
+        if (current === chat) renderQueue();
+        dispatchMessage(chat, steerItem, { silentConflict: true });
+      } else if (queueOf(chat).length) {
+        if (m.error && S().defaults?.pauseQueueOnStop !== false) {
+          queuePaused.add(chat.id);
+          if (current === chat) renderQueue();
+        } else if (!queuePaused.has(chat.id)) {
+          const q = queues.get(chat.id);
+          const next = q.shift();
+          if (!q.length) queues.delete(chat.id);
+          saveQueues();
+          if (current === chat) renderQueue();
+          dispatchMessage(chat, next, { silentConflict: true });
+        }
+      }
+    }
   }
 
   // edit buttons appear only when nothing is being written
@@ -1750,9 +2128,28 @@
     });
   }
 
-  async function stop(m) {
+  async function stop(m, { keepQueue = false } = {}) {
+    if (!m) return;
+    const chat = current?.messages.includes(m) ? current : null;
+    if (!keepQueue && chat) {
+      if (pendingSteers.has(chat.id)) {
+        const s = pendingSteers.get(chat.id);
+        pendingSteers.delete(chat.id);
+        ensureQueue(chat).unshift(s);
+        saveQueues();
+      }
+      if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+      renderQueue();
+    }
     if (!m.jobId) { m.cancelRequested = true; return; }  // sent once the reply has an id
     const f = followers.get(m);
+    if (keepQueue) {
+      if (f) { f.stopped = true; f.fetchCtl?.abort(); f.wake?.(); }
+      m.streaming = false; m.stopped = true;
+      if (chat) paintMsg(chat, m, true);
+      try { await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" }); } catch {}
+      return;
+    }
     try {
       const r = await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });
       if (r.ok) return;  // the follower receives the "cancelled" event and finishes
@@ -1892,16 +2289,31 @@
   function updateBusy() {
     emitChatState();
     paintTitle();
-    const b = chatBusy(current);
-    els.send.classList.toggle("busy", b);
-    els.send.setAttribute("aria-label", b ? "Stop" : "Send");
-    window.Tooltip?.set(els.send, b ? "Stop" : "Send");
     updateSend();
+    renderQueue();
     paintStatus();
   }
   function updateSend() {
+    const b = chatBusy(current);
+    const draft = hasDraft();
     const uploading = pending.some((a) => a.state === "uploading");
-    els.send.disabled = !chatBusy(current) && (uploading || (!els.input.value.trim() && !pending.some((a) => a.state === "ready")));
+    const action = midSessionMode();
+    const showSplit = b && draft;
+    if (els.stopReply) els.stopReply.hidden = !showSplit;
+    els.send.classList.toggle("busy", b && !draft);
+    if (b && !draft) {
+      els.send.setAttribute("aria-label", "Stop");
+      window.Tooltip?.set(els.send, "Stop");
+    } else if (showSplit) {
+      const tip = action === "interrupt" ? "Interrupt" : action === "steer" ? "Steer" : "Queue";
+      const aria = action === "interrupt" ? "Interrupt and send" : action === "steer" ? "Steer reply" : "Queue message";
+      els.send.setAttribute("aria-label", aria);
+      window.Tooltip?.set(els.send, tip);
+    } else {
+      els.send.setAttribute("aria-label", "Send");
+      window.Tooltip?.set(els.send, "Send");
+    }
+    els.send.disabled = b ? (draft && uploading) : (uploading || !draft);
   }
 
   // ================================================================ composer
@@ -1913,8 +2325,26 @@
   }
   els.input.addEventListener("input", () => { autosize(); updateSend(); });
   els.input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse && S().display?.enterSends !== false) { e.preventDefault(); submit(); }
+    if (e.isComposing) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Enter") {
+      if (!e.shiftKey && !e.altKey && !mod && !coarse && S().display?.enterSends !== false) {
+        e.preventDefault(); submit();
+      } else if (mod && !e.shiftKey && !e.altKey) {
+        e.preventDefault(); submit({ mode: chatBusy(current) ? "interrupt" : null });
+      } else if (e.altKey && !e.shiftKey && !mod) {
+        e.preventDefault(); submit({ mode: "queue" });
+      } else if (e.altKey && e.shiftKey && !mod) {
+        e.preventDefault(); submit({ mode: chatBusy(current) ? "steer" : null });
+      }
+    } else if (e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !mod && S().defaults?.upArrowEditsQueue !== false) {
+      if (!els.input.value && !pending.length && els.input.selectionStart === 0 && els.input.selectionEnd === 0) {
+        const q = current ? queueOf(current) : [];
+        if (q.length) { e.preventDefault(); editQueuedItem(current, q[q.length - 1].id); }
+      }
+    }
   });
+  if (els.stopReply) els.stopReply.addEventListener("click", () => { if (chatBusy(current)) stop(lastMsg(current)); });
   els.form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
@@ -2225,7 +2655,15 @@
   $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") nav(""); newChat(); };
   els.search.addEventListener("input", renderList);
   addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDrawer();
+    if (e.key === "Escape") {
+      const hadDrawer = els.drawer.classList.contains("open");
+      closeDrawer();
+      if (!e.defaultPrevented && !hadDrawer && mode === "chat" && chatBusy(current)
+          && !document.querySelector("dialog[open], .ctx-menu, .pop, .edit-box")) {
+        e.preventDefault();
+        stop(lastMsg(current));
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); nav(""); newChat(); }
   });
 
@@ -2240,6 +2678,7 @@
   };
 
   async function start() {
+    loadQueues();
     applyDisplay();
     paintControls();
     // instant first paint from the local copy
@@ -2249,9 +2688,10 @@
     renderList();
     route();
     if (!current) renderThread();
+    else updateGreeting();
     updateBusy(); autosize();
 
-    window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); if (!current?.messages?.length) updateGreeting(); });
+    window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); updateGreeting(); updateSend(); });
     window.Activity?.on(() => { if (!els.chatList.querySelector(".rename")) renderList(); });   // not mid-rename
     refreshConfig();
     setInterval(refreshConfig, 60000);

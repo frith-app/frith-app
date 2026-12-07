@@ -76,6 +76,12 @@ class NormalizationAndPolicyTests(unittest.TestCase):
                 f.write("---\n---\n")
             self.assertTrue(code_subagents.shadowed("scout", proj))
 
+    def test_prompt_tokens_include_the_cached_part(self):
+        """As for Qwen Code and chat: the side panel draws the new part as prompt minus cached."""
+        f = code_agents.anthropic_usage_frame({"input_tokens": 100, "cache_creation_input_tokens": 20,
+                                               "cache_read_input_tokens": 900, "output_tokens": 7})
+        self.assertEqual((f["prompt"], f["cached"], f["completion"]), (1020, 900, 7))
+
     def test_loaded_parts_reads_claude_md(self):
         with tempfile.TemporaryDirectory() as td:
             home = os.path.join(td, "home")
@@ -206,6 +212,30 @@ class ClaudeAdapterTests(unittest.TestCase):
 
         rw = self.hub.rewind(s.id, pts[0]["pid"], files=True)
         self.assertEqual(rw["files"], ["a.py"])
+
+    def test_temp_files_stay_in_the_session_folder(self):
+        """Claude Code ignores TMPDIR and writes to /tmp/claude-<uid>, which the sandbox refuses, so no session
+        could start on a Mac. CLAUDE_CODE_TMPDIR keeps it inside the session's own temp folder."""
+        self.hub.open_new(self.P, owner="u1")
+        start = self.logs()[0]
+        self.assertTrue(start["tmp"].startswith(self.state), start)
+        self.assertEqual(start["claude_tmp"], start["tmp"])
+
+    def test_background_tasks_are_listed_while_they_run(self):
+        s = self.hub.open_new(self.P, owner="u1")
+        self.assertEqual(self.hub.tasks(s.id), [])
+        self.turn(s, "runbg")
+        [t] = self.hub.tasks(s.id)
+        self.assertEqual((t["id"], t["kind"], t["label"], t["command"]), ("b1", "shell", "Wait a minute", "sleep 60"))
+        self.assertGreaterEqual(t["seconds"], 0)
+        self.turn(s, "donebg", 2)
+        self.assertEqual(self.hub.tasks(s.id), [])
+
+    def test_background_tasks_end_with_the_process(self):
+        s = self.hub.open_new(self.P, owner="u1")
+        self.turn(s, "runbg")
+        self.adapter._sess(s.id).proc.stop("idle")
+        self.assertEqual(self.hub.tasks(s.id), [])
 
     def test_codemode_registers_claude(self):
         st = store_mod.Store(os.path.join(self.root, "db"))

@@ -147,13 +147,13 @@
   let CTX = [16, 32, 64, 128, 256, 512];
   let IMAGE_MODELS = [
     { id: "wai", name: "WAI-Illustrious v17", base: "SDXL", desc: "Anime and illustration. Prompted with Danbooru tags.",
-      variants: { mac: { engine: "drawthings", label: "Draw Things, fp16", dl: 6.8, peak: 2.5 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 8.5 },
-        rocm: { engine: "comfy", label: "ComfyUI, fp16", dl: 6.9, peak: 8.5 }, cpu: { engine: "comfy", label: "ComfyUI on the processor", dl: 6.9, peak: 9, slow: true } } },
+      variants: { mac: { engine: "drawthings", label: "Draw Things, fp16", dl: 6.8, peak: 2.5 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 7.3, peak: 8.5 },
+        rocm: { engine: "comfy", label: "ComfyUI, fp16", dl: 7.3, peak: 8.5 }, cpu: { engine: "comfy", label: "ComfyUI on the processor", dl: 7.3, peak: 9, slow: true } } },
     { id: "flux2", name: "FLUX.2 klein 9B", base: "FLUX.2", gated: true, page: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
       license: "FLUX Non-Commercial License", terms: "It doesn't allow commercial use.",
       desc: "Photos, illustration and lettering. Prompted in plain sentences.",
-      variants: { mac: { engine: "drawthings", label: "Draw Things, 6-bit", dl: 15.8, peak: 10 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 },
-        rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 12.1, peak: 12.5 } }, none: "Too slow without a GPU." },
+      variants: { mac: { engine: "drawthings", label: "Draw Things, 6-bit", dl: 15.8, peak: 10 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 18.4, peak: 12.5, hf_repo: "black-forest-labs/FLUX.2-klein-9b-fp8" },
+        rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 18.4, peak: 12.5, hf_repo: "black-forest-labs/FLUX.2-klein-9b-fp8" } }, none: "Too slow without a GPU." },
     { id: "krea2", name: "Krea 2 Turbo", base: "Krea 2", gated: true, page: "https://huggingface.co/krea/Krea-2-Turbo",
       license: "Krea 2 Community License", terms: "It makes whoever runs it responsible for filtering content.",
       desc: "Photoreal people and scenes. Prompted in plain sentences.",
@@ -463,7 +463,8 @@
       if (v.engine === "drawthings" && v.dt_manual) {
         a.push({ id: "img-" + im.id, what: `Note ${im.name} for Draw Things`, detail: "Import once in the Draw Things app (epsilon prediction) or use ComfyUI" });
       } else {
-        a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, via draw-things-cli models ensure` : v.label, gb: v.engine === "drawthings" ? v.dl : 0 });
+        if (v.engine === "comfy" && S.comfy === "url") a.push({ id: "img-" + im.id, what: `Put ${im.name} on your ComfyUI computer`, detail: v.label });
+        else a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, via draw-things-cli models ensure` : `${v.label}, into ~/ComfyUI-Shared/models`, gb: v.dl });
       }
     }
     if (S.code) a.push({ id: "code", what: "Install Qwen Code", detail: "Into ~/.local/share/qwen-code, pointed at your model", gb: 0.25 });
@@ -743,7 +744,7 @@
         </fieldset>`;
       const gated = selectedImages().filter(needsHf);
       const hf = gated.length ? `<section class="group"><h3 class="group-title">Hugging Face</h3>
-        <p class="group-hint">${gated.map((im) => esc(im.name)).join(" and ")} ${gated.length > 1 ? "are" : "is"} gated: Hugging Face only lets you download ${gated.length > 1 ? "them" : "it"} after you accept the license on its page, signed in.</p>
+        <p class="group-hint">${gated.map((im) => ext(variant(im).hf_repo ? "https://huggingface.co/" + variant(im).hf_repo : im.page, esc(im.name))).join(" and ")} ${gated.length > 1 ? "are" : "is"} gated: Hugging Face only lets you download ${gated.length > 1 ? "them" : "it"} after you accept the license on ${gated.length > 1 ? "their pages" : "its page"}, signed in.</p>
         ${field("hfToken", "Hugging Face token", { type: "password", value: S.hfToken, ph: "hf_…", hint: "Used only for these downloads. Stored on this computer." })}
         ${howto("hf")}</section>` : "";
       return head("Images", "Make pictures from a description, on this computer.") + ask + `

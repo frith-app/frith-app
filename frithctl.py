@@ -50,8 +50,25 @@ def _ping(url, timeout=1.5):
     try:
         with opener.open(url, timeout=timeout) as r:
             return r.status < 500
+    except urllib.error.HTTPError:
+        return True   # it answered (401/403 when sign-in is on): the server is running
     except (OSError, urllib.error.URLError):
         return False
+
+
+def _app_url(paths):
+    """The web app's local address, from webui.json's listen/port (default 127.0.0.1:8090)."""
+    try:
+        with open(os.path.join(paths["config_dir"], "webui.json")) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    host = str(cfg.get("listen") or "127.0.0.1")
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{int(cfg.get('port') or 8090)}"
 
 
 def _service_names(stack):
@@ -110,6 +127,12 @@ def cmd_start(paths, stack):
         if sys.platform != "win32":
             kw["start_new_session"] = True
         pids["app"] = subprocess.Popen([py, "-I", os.path.join(paths["app_dir"], "server.py")], **kw).pid
+    if stack and stack.get("api"):   # the model API proxy, when the wizard turned it on
+        with open(os.path.join(paths["logs_dir"], "apiproxy.log"), "ab") as lf:
+            kw = {"cwd": paths["app_dir"], "stdout": lf, "stderr": lf, "env": env}
+            if sys.platform != "win32":
+                kw["start_new_session"] = True
+            pids["apiproxy"] = subprocess.Popen([py, "-I", os.path.join(paths["app_dir"], "api_proxy.py")], **kw).pid
     setup_apply._write_json(os.path.join(paths["config_dir"], "pids.json"), pids)
     print("Started Frith in the background.")
     return 0
@@ -142,9 +165,10 @@ def cmd_stop(paths, stack):
 
 
 def cmd_status(paths, stack):
-    url = (stack or {}).get("access_url") or "http://127.0.0.1:8090"
+    local = _app_url(paths)
+    url = (stack or {}).get("access_url") or local
     upstream = (stack or {}).get("upstream") or "http://127.0.0.1:8080"
-    app_ok = _ping("http://127.0.0.1:8090/api/config")
+    app_ok = _ping(local + "/api/config")
     llm_ok = _ping(upstream.rstrip("/") + "/health") or _ping(upstream.rstrip("/") + "/v1/models")
     print(f"Frith web app : {'running' if app_ok else 'stopped'} ({url})")
     print(f"Model server  : {'running' if llm_ok else 'stopped'} ({upstream})")
@@ -157,13 +181,14 @@ def cmd_status(paths, stack):
 def cmd_open(paths, stack):
     if not stack and not os.path.isfile(os.path.join(paths["config_dir"], "webui.json")):
         return cmd_setup(paths)
-    if not _ping("http://127.0.0.1:8090/api/config"):
+    local = _app_url(paths)
+    if not _ping(local + "/api/config"):
         cmd_start(paths, stack)
         for _ in range(15):
-            if _ping("http://127.0.0.1:8090/api/config"):
+            if _ping(local + "/api/config"):
                 break
             time.sleep(0.5)
-    url = (stack or {}).get("access_url") or "http://127.0.0.1:8090"
+    url = (stack or {}).get("access_url") or local
     print(f"Opening {url}")
     webbrowser.open(url)
     return 0

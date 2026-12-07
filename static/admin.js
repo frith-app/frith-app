@@ -69,7 +69,7 @@
   const msText = (v) => (v < 1 ? "<1 ms" : v < 10000 ? `${full(v)} ms` : `${(v / 1000).toFixed(1)} s`);
   const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const dateTime = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const who = (o) => o || "API key (no account)";
+  const who = (o) => o || "Shared API key";
   function empty(target, text) { target.replaceChildren(el(target.tagName === "UL" || target.tagName === "OL" ? "li" : "p", "empty", text)); }
 
   async function get(path, params = {}) {

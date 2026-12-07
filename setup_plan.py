@@ -260,6 +260,16 @@ def fit_context(probe, choices, catalog):
     return dict(c, ctx=ctx, parallel=par)
 
 
+def lora_adapter(model):
+    """The model's Unfiltered adapter, or None. A catalog chat model may carry
+    "lora_adapter": {"repo": "<hf repo>", "file": "<path in repo>", "sha256": "<hex, optional>", "gb": 0.35}
+    alongside "lora": true. No public adapter exists yet, so no catalog entry has one and setup offers none."""
+    a = model.get("lora_adapter") if model.get("lora") else None
+    if isinstance(a, dict) and str(a.get("repo") or "").strip() and str(a.get("file") or "").strip():
+        return a
+    return None
+
+
 def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
     quants = catalog.get("quants") or []
     q_info = next((x for x in quants if x["q"] == quant), quants[3] if len(quants) > 3 else {"bpw": 4.85})
@@ -275,8 +285,8 @@ def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
     w = file_gb
     if vision and model.get("vision"):
         w += 0.9
-    if lora and model.get("lora"):
-        w += 0.35
+    if lora and lora_adapter(model):
+        w += float(lora_adapter(model).get("gb") or 0.35)
     ctx_gb = kv_cache_gb(model, ctx, parallel)
     return {"w": round(w, 2), "file": round(file_gb, 2), "ctx": round(ctx_gb, 2)}
 
@@ -661,7 +671,8 @@ def build_plan(probe, choices, catalog):
         ctx = int(c.get("ctx", 64))
         parallel = int(c.get("parallel", 2))
         vision = bool(c.get("vision", True)) and bool(model.get("vision"))
-        lora = bool(c.get("lora", False)) and bool(model.get("lora"))
+        adapter = lora_adapter(model)
+        lora = bool(c.get("lora", False)) and adapter is not None
         local = match_local_gguf(probe, model, quant) if c.get("useLocal", True) else None
         parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=local)
         llama_info = probe.get("llama") or {"build": probe.get("llamaTarget", "cpu"), "mb": 35}
@@ -728,8 +739,9 @@ def build_plan(probe, choices, catalog):
                 "kind": "lora_download",
                 "what": "Download the Unfiltered adapter",
                 "detail": "Loaded switched off; profiles turn it on per chat",
-                "gb": 0.35,
-                "params": {"model_id": model["id"], "repo": model["repo"]},
+                "gb": float(adapter.get("gb") or 0.35),
+                "params": {"model_id": model["id"], "repo": adapter["repo"], "file": adapter["file"],
+                           "sha256": adapter.get("sha256") or "", "hf_token": c.get("hfToken", "")},
             })
         actions.append({
             "id": "key",

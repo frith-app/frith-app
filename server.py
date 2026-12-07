@@ -430,10 +430,20 @@ def sse_lines(resp):
         yield buf.strip()
 
 
+def lora_loaded():
+    """Whether the model server has a LoRA adapter loaded (what /api/config reports as lora_available)."""
+    try:
+        st, adapters = upstream_json("/lora-adapters", timeout=3)
+        return st == 200 and bool(adapters)
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
 def ensure_settings(owner):
-    """The account's settings, given its first profiles if it has none yet."""
+    """The account's settings, given its first profiles if it has none yet (a new account gets an
+    Unfiltered profile only while the model server has the adapter)."""
     settings = STORE.get_settings(owner)
-    patch = profiles.migrate(settings)
+    patch = profiles.migrate(settings, unfiltered=lora_loaded)
     return STORE.put_settings(owner, patch) if patch else settings
 
 
@@ -2543,6 +2553,7 @@ if __name__ == "__main__":
     if err:
         sys.exit(err)
     recover_jobs()
+    tools.configure(CFG)
     codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token)
     codemode.titler = make_code_title
     imagegen.ON_CHANGE = image_activity

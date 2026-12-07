@@ -1393,7 +1393,8 @@
           if (data.live && data.probe) {
             LIVE = true;
             MACHINES.live = data.probe;
-            if (data.catalog?.chat_models) CHAT_MODELS = data.catalog.chat_models;
+            // the Unfiltered switch needs a downloadable adapter (catalog "lora_adapter"; setup_plan.lora_adapter)
+            if (data.catalog?.chat_models) CHAT_MODELS = data.catalog.chat_models.map((m) => ({ ...m, lora: !!(m.lora && m.lora_adapter?.repo && m.lora_adapter?.file) }));
             if (data.catalog?.quants) QUANTS = data.catalog.quants;
             if (data.catalog?.context_sizes) CTX = data.catalog.context_sizes;
             if (data.catalog?.image_models) IMAGE_MODELS = data.catalog.image_models;

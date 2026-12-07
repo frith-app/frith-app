@@ -35,12 +35,12 @@
   window.nav = nav;
 })();
 
-// This browser's saved state used "qwen." keys before the app was named Frith: move them over once.
+// This browser's saved state used "qwen." keys before the app was named Shiel: move them over once.
 (() => {
   try {
     for (const k of Object.keys(localStorage)) {
       if (!k.startsWith("qwen.")) continue;
-      const to = "frith." + k.slice(5);
+      const to = "shiel." + k.slice(5);
       if (localStorage.getItem(to) == null) localStorage.setItem(to, localStorage.getItem(k));
       localStorage.removeItem(k);
     }
@@ -52,8 +52,8 @@
 (() => {
   "use strict";
 
-  const CACHE = "frith.cache.v2";
-  const OLD_SETTINGS = "frith.settings.v1";
+  const CACHE = "shiel.cache.v2";
+  const OLD_SETTINGS = "shiel.settings.v1";
 
   const DEFAULT_SETTINGS = {
     profile: { name: "", about: "" },
@@ -76,7 +76,7 @@
     try { r = await fetch(path, init); }
     catch { throw Object.assign(new Error("Couldn't reach the server. Check your connection and try again."), { offline: true }); }
     if (r.type === "opaqueredirect" || r.status === 401 || (r.status === 403 && !(r.headers.get("Content-Type") || "").includes("json"))) {
-      dispatchEvent(new Event("frith:signedout"));
+      dispatchEvent(new Event("shiel:signedout"));
       throw Object.assign(new Error("You've been signed out."), { signedOut: true, status: 401 });
     }
     let data = null;
@@ -238,7 +238,7 @@
   };
 
   // ------------------------------------------------------------ one-time import of browser-only chats
-  const OLD_CHATS = "frith.chats.v1";
+  const OLD_CHATS = "shiel.chats.v1";
   async function importLocalChats(onProgress) {
     let old;
     try { old = JSON.parse(localStorage.getItem(OLD_CHATS)); } catch { return 0; }

@@ -31,14 +31,14 @@ fn resolve_static_dir(app: &AppHandle) -> PathBuf {
     PathBuf::from("static")
 }
 
-/// Not connected to any Frith server yet (first run): the Welcome screen's main action is
+/// Not connected to any Shiel server yet (first run): the Welcome screen's main action is
 /// "Set up this computer". Start the stdlib-only wizard server in the background now so that click
 /// lands on a ready wizard. Cheap and idle-safe: one Python process listening on loopback, no
 /// downloads (the runtime bootstrap only starts on the user's click), and nothing when the app is
-/// already configured. Opt out with FRITH_DESKTOP_NO_PREWARM=1.
+/// already configured. Opt out with SHIEL_DESKTOP_NO_PREWARM=1.
 pub fn should_prewarm_setup(cfg: &crate::config::DesktopConfig) -> bool {
     cfg.server_url.trim().is_empty()
-        && std::env::var("FRITH_DESKTOP_NO_PREWARM")
+        && std::env::var("SHIEL_DESKTOP_NO_PREWARM")
             .map(|v| v.trim().is_empty() || v == "0")
             .unwrap_or(true)
 }
@@ -94,7 +94,7 @@ pub fn open_auth_window(state: Arc<AppState>, server_url: &str) -> Result<(), St
     }
 
     let auth_win = WebviewWindowBuilder::new(&app, "auth", WebviewUrl::External(parsed.clone()))
-        .title("Sign in to Frith")
+        .title("Sign in to Shiel")
         .inner_size(520.0, 680.0)
         .center()
         .resizable(true)
@@ -146,7 +146,7 @@ pub fn open_auth_window(state: Arc<AppState>, server_url: &str) -> Result<(), St
                 state.trigger_sync();
                 let _ = win.close();
                 if let Some(main_win) = app_clone.get_webview_window("main") {
-                    let _ = main_win.eval("window.FrithDesktop?.onSignedIn?.()");
+                    let _ = main_win.eval("window.ShielDesktop?.onSignedIn?.()");
                     let _ = main_win.set_focus();
                 }
                 break;
@@ -159,19 +159,19 @@ pub fn open_auth_window(state: Arc<AppState>, server_url: &str) -> Result<(), St
 }
 
 fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Open Frith", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Open Shiel", true, None::<&str>)?;
     let new_chat = MenuItem::with_id(app, "new_chat", "New Chat", true, Some("CmdOrCtrl+N"))?;
     let search = MenuItem::with_id(app, "search", "Search History", true, Some("CmdOrCtrl+K"))?;
     let sync_now = MenuItem::with_id(app, "sync", "Sync Now", true, None::<&str>)?;
     let setup_wizard = MenuItem::with_id(app, "setup", "Setup Wizard…", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Frith", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Shiel", true, Some("CmdOrCtrl+Q"))?;
 
     let menu = Menu::with_items(app, &[&show, &new_chat, &search, &sync_now, &setup_wizard, &sep, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id("frith-tray")
+    let mut builder = TrayIconBuilder::with_id("shiel-tray")
         .menu(&menu)
-        .tooltip("Frith — Private AI Workspace")
+        .tooltip("Shiel — Private AI Workspace")
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => focus_main_window(app),
@@ -184,7 +184,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "search" => {
                 focus_main_window(app);
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.eval("window.FrithDesktop?.openSearch?.()");
+                    let _ = win.eval("window.ShielDesktop?.openSearch?.()");
                 }
             }
             "sync" => {
@@ -193,7 +193,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "setup" => {
                 focus_main_window(app);
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.eval("window.FrithDesktop?.openSetup?.()");
+                    let _ = win.eval("window.ShielDesktop?.openSetup?.()");
                 }
             }
             "quit" => {
@@ -242,7 +242,7 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("Frith"));
+                .unwrap_or_else(|_| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("Shiel"));
             let static_dir = resolve_static_dir(app.handle());
             let resource_dir = app.path().resource_dir().ok();
 
@@ -301,7 +301,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Frith Desktop");
+        .expect("error while running Shiel Desktop");
 }
 
 #[cfg(test)]
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn prewarm_only_when_unconfigured() {
-        if std::env::var("FRITH_DESKTOP_NO_PREWARM").map(|v| !v.trim().is_empty() && v != "0").unwrap_or(false) {
+        if std::env::var("SHIEL_DESKTOP_NO_PREWARM").map(|v| !v.trim().is_empty() && v != "0").unwrap_or(false) {
             return;
         }
         let mut cfg = crate::config::DesktopConfig::default();

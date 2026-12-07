@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Frith one-click bootstrap installer for macOS and Linux.
+# Shiel one-click bootstrap installer for macOS and Linux.
 #
 # Usage (one-line install, no sudo, no Homebrew, no Xcode required):
 #   curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh | bash
 #
 # Flags:
-#   --bootstrap-only   Install uv/Python/repo/venv and the `frith` command, then exit (used by Frith Desktop)
+#   --bootstrap-only   Install uv/Python/repo/venv and the `shiel` command, then exit (used by Shiel Desktop)
 #   --no-open          Start the Setup Wizard without auto-opening a browser
 #   --listen <addr>    Bind address for the Setup Wizard (e.g. 0.0.0.0 on a headless server)
 #   --port <num>       Port for the Setup Wizard (default 8099)
-#   --app-dir <path>   Install directory (default ~/.local/share/frith-app)
+#   --app-dir <path>   Install directory (default ~/.local/share/shiel-app)
 #
-# Re-running it updates an existing install to FRITH_REPO_BRANCH (a branch or a tag); venv, models,
-# bin, data and jobs are kept. `frith update` does this for the newest release.
+# Re-running it updates an existing install to SHIEL_REPO_BRANCH (a branch or a tag); venv, models,
+# bin, data and jobs are kept. `shiel update` does this for the newest release.
 set -euo pipefail
 
-REPO_OWNER="${FRITH_REPO_OWNER:-frith-app}"
-REPO_NAME="${FRITH_REPO_NAME:-frith-app}"
-REPO_BRANCH="${FRITH_REPO_BRANCH:-main}"
-APP_DIR="${FRITH_APP_DIR:-$HOME/.local/share/frith-app}"
+REPO_OWNER="${SHIEL_REPO_OWNER:-frith-app}"
+REPO_NAME="${SHIEL_REPO_NAME:-frith-app}"
+REPO_BRANCH="${SHIEL_REPO_BRANCH:-main}"
+APP_DIR="${SHIEL_APP_DIR:-$HOME/.local/share/shiel-app}"
 LOCAL_BIN="$HOME/.local/bin"
 
 BOOTSTRAP_ONLY=0
@@ -51,7 +51,7 @@ fail() { printf '\n\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 export PATH="$LOCAL_BIN:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 mkdir -p "$LOCAL_BIN"
 
-# 1. Detect if we're already running from inside a local checkout of Frith
+# 1. Detect if we're already running from inside a local checkout of Shiel
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,8 +63,8 @@ if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/server.py" && -f "$SCRIPT_DIR/setup_se
 fi
 APP_DIR="${APP_DIR%/}"
 
-# 1a. Serialize concurrent bootstraps of the same install dir. Frith Desktop starts one in the
-#     background while the Setup Wizard is already open; the wizard's "Prepare Frith runtime" step
+# 1a. Serialize concurrent bootstraps of the same install dir. Shiel Desktop starts one in the
+#     background while the Setup Wizard is already open; the wizard's "Prepare Shiel runtime" step
 #     may start another. macOS has no `flock`, so take an atomic `mkdir` lock that records our PID.
 #     A lock whose PID is gone (or that never got a PID within 15 s) is stale and is removed.
 #     setup_apply.py reads the same files (keep the naming in sync with bootstrap_lock_paths()):
@@ -116,7 +116,7 @@ while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     continue
   fi
   if [[ "$WAITED_FOR_OTHER" == "0" ]]; then
-    say "Waiting for another Frith setup step that is preparing $APP_DIR"
+    say "Waiting for another Shiel setup step that is preparing $APP_DIR"
     WAITED_FOR_OTHER=1
   fi
   sleep 0.5
@@ -129,15 +129,15 @@ printf 'running %s\n' "$$" > "$STATUS_FILE"
 if [[ "$WAITED_FOR_OTHER" == "1" && "$BOOTSTRAP_ONLY" == "1" && "$PREV_STATUS" == "ok" && -x "$APP_DIR/venv/bin/python" ]]; then
   echo "ok" > "$STATUS_FILE"
   release_bootstrap_lock
-  note "Frith runtime was already prepared at $APP_DIR"
+  note "Shiel runtime was already prepared at $APP_DIR"
   exit 0
 fi
 
-# Top-level entries of $APP_DIR that hold what Frith made at run time, never replaced by an update:
+# Top-level entries of $APP_DIR that hold what Shiel made at run time, never replaced by an update:
 # the Python environment, downloaded models and llama.cpp binaries, chat data and jobs.
 is_runtime_entry() {
   case "$1" in
-    ""|.|..|*/*|venv|.venv|models|bin|data|jobs|logs|node_modules|.frith-ref|.frith-files) return 0 ;;
+    ""|.|..|*/*|venv|.venv|models|bin|data|jobs|logs|node_modules|.shiel-ref|.shiel-files) return 0 ;;
   esac
   return 1
 }
@@ -171,38 +171,38 @@ update_git_checkout() {
 }
 
 # Download $REPO_BRANCH as an archive and put its code into $APP_DIR. On an existing install the
-# code from the old archive (listed in .frith-files) and the new one is replaced; runtime folders
-# and anything else Frith didn't ship stay.
+# code from the old archive (listed in .shiel-files) and the new one is replaced; runtime folders
+# and anything else Shiel didn't ship stay.
 install_archive() {
   local tar_url extracted name
-  command -v curl >/dev/null 2>&1 || fail "curl is required to download Frith."
-  command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Frith."
+  command -v curl >/dev/null 2>&1 || fail "curl is required to download Shiel."
+  command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Shiel."
   TMP_DIR="$(mktemp -d)"
   tar_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
   note "Fetching $tar_url"
-  curl -fsSL "$tar_url" -o "$TMP_DIR/frith.tar.gz" || fail "Could not download Frith ($REPO_BRANCH) from GitHub."
+  curl -fsSL "$tar_url" -o "$TMP_DIR/shiel.tar.gz" || fail "Could not download Shiel ($REPO_BRANCH) from GitHub."
   mkdir "$TMP_DIR/src"
-  tar -xzf "$TMP_DIR/frith.tar.gz" -C "$TMP_DIR/src"
+  tar -xzf "$TMP_DIR/shiel.tar.gz" -C "$TMP_DIR/src"
   extracted="$(find "$TMP_DIR/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  [[ -n "$extracted" && -f "$extracted/server.py" ]] || fail "Downloaded archive did not contain Frith."
+  [[ -n "$extracted" && -f "$extracted/server.py" ]] || fail "Downloaded archive did not contain Shiel."
   mkdir -p "$APP_DIR"
   if [[ -f "$APP_DIR/server.py" ]]; then
     {
       ls -A "$extracted"
-      if [[ -f "$APP_DIR/.frith-files" ]]; then cat "$APP_DIR/.frith-files"; fi
+      if [[ -f "$APP_DIR/.shiel-files" ]]; then cat "$APP_DIR/.shiel-files"; fi
     } | sort -u | while IFS= read -r name; do
       is_runtime_entry "$name" && continue
       rm -rf "${APP_DIR:?}/$name"
     done
   fi
   cp -R "$extracted"/. "$APP_DIR"/
-  ls -A "$extracted" > "$APP_DIR/.frith-files"
+  ls -A "$extracted" > "$APP_DIR/.shiel-files"
   rm -rf "$TMP_DIR"
   TMP_DIR=""
 }
 
 if [[ "$USE_SCRIPT_DIR" == "1" ]]; then
-  say "Using Frith folder at $APP_DIR"
+  say "Using Shiel folder at $APP_DIR"
 else
   # Avoid triggering macOS's Xcode Command Line Tools dialog on bare `git` stubs
   HAS_REAL_GIT=0
@@ -214,26 +214,26 @@ else
 
   CODE_UPDATED=1
   if [[ -d "$APP_DIR/.git" && "$HAS_REAL_GIT" == "1" ]]; then
-    say "Updating Frith in $APP_DIR to $REPO_BRANCH"
+    say "Updating Shiel in $APP_DIR to $REPO_BRANCH"
     update_git_checkout || CODE_UPDATED=0
   elif [[ "$HAS_REAL_GIT" == "1" && ! -d "$APP_DIR" ]]; then
-    say "Downloading Frith into $APP_DIR"
+    say "Downloading Shiel into $APP_DIR"
     git clone --depth 1 --branch "$REPO_BRANCH" "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" "$APP_DIR"
   elif [[ -d "$APP_DIR/.git" ]]; then
     note "$APP_DIR is a git checkout but git isn't available; leaving it as it is."
     CODE_UPDATED=0
   else
     if [[ -f "$APP_DIR/server.py" ]]; then
-      say "Updating Frith in $APP_DIR to $REPO_BRANCH"
+      say "Updating Shiel in $APP_DIR to $REPO_BRANCH"
     else
-      say "Downloading Frith into $APP_DIR"
+      say "Downloading Shiel into $APP_DIR"
     fi
     install_archive
   fi
   if [[ "$CODE_UPDATED" == "1" ]]; then
-    printf '%s\n' "$REPO_BRANCH" > "$APP_DIR/.frith-ref"   # the branch or tag this install came from
+    printf '%s\n' "$REPO_BRANCH" > "$APP_DIR/.shiel-ref"   # the branch or tag this install came from
   fi
-  note "Frith $(cat "$APP_DIR/VERSION" 2>/dev/null || echo '(unknown version)') in $APP_DIR"
+  note "Shiel $(cat "$APP_DIR/VERSION" 2>/dev/null || echo '(unknown version)') in $APP_DIR"
 fi
 
 # 2. Ensure uv (standalone Python manager, no sudo) or Python 3.11+
@@ -257,7 +257,7 @@ fi
 VENV_DIR="$APP_DIR/venv"
 VENV_PY="$VENV_DIR/bin/python"
 
-say "Setting up Frith's private Python environment"
+say "Setting up Shiel's private Python environment"
 if [[ -n "$UV_BIN" ]]; then
   if [[ ! -x "$VENV_PY" ]]; then
     "$UV_BIN" venv --python 3.12 "$VENV_DIR"
@@ -281,18 +281,18 @@ else
   "$VENV_PY" -m pip install -r "$APP_DIR/requirements.txt"
 fi
 
-# 4. Install the friendly `frith` command into ~/.local/bin
-say "Installing the 'frith' command in $LOCAL_BIN/frith"
-cat > "$LOCAL_BIN/frith" <<EOF
+# 4. Install the friendly `shiel` command into ~/.local/bin
+say "Installing the 'shiel' command in $LOCAL_BIN/shiel"
+cat > "$LOCAL_BIN/shiel" <<EOF
 #!/usr/bin/env bash
-exec "$VENV_PY" -I "$APP_DIR/frithctl.py" "\$@"
+exec "$VENV_PY" -I "$APP_DIR/shielctl.py" "\$@"
 EOF
-chmod +x "$LOCAL_BIN/frith"
+chmod +x "$LOCAL_BIN/shiel"
 
 # Ensure ~/.local/bin is in user's shell profile if not already present
 for rc in "$HOME/.zshrc" "$HOME/.bashrc"; do
   if [[ -f "$rc" ]] && ! grep -q '\.local/bin' "$rc" 2>/dev/null; then
-    printf '\n# Frith CLI\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+    printf '\n# Shiel CLI\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
   fi
 done
 
@@ -300,12 +300,12 @@ echo "ok" > "$STATUS_FILE"
 release_bootstrap_lock
 
 if [[ "$BOOTSTRAP_ONLY" == "1" ]]; then
-  note "Frith runtime ready at $APP_DIR"
+  note "Shiel runtime ready at $APP_DIR"
   exit 0
 fi
 
 # 5. Launch the interactive web Setup Wizard
-say "Opening the Frith Setup Wizard"
+say "Opening the Shiel Setup Wizard"
 WIZARD_ARGS=("--listen" "$LISTEN" "--port" "$PORT")
 if [[ "$NO_OPEN" == "0" && "$LISTEN" == "127.0.0.1" ]]; then
   WIZARD_ARGS+=("--open")

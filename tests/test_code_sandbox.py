@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import code_acp  # noqa: E402
 import code_sandbox as cs  # noqa: E402
 
@@ -23,7 +23,7 @@ FAKE = os.path.join(HERE, "fixtures", "fake_acp_agent.py")
 
 def _relay_at(argv):
     """Index of the in-sandbox relay's script in a wrapped bwrap argv (its run, not its --ro-bind)."""
-    return next(i for i, x in enumerate(argv[:-1]) if x == "/run/frith/relay.py" and argv[i + 1] == "relay")
+    return next(i for i, x in enumerate(argv[:-1]) if x == "/run/shiel/relay.py" and argv[i + 1] == "relay")
 
 
 class Settings(unittest.TestCase):
@@ -157,7 +157,7 @@ class Profile(unittest.TestCase):
             p.ports = [model]
             a = cs.wrap(["/bin/agent"], p, have="bwrap", relay_script="/x/code_sandbox.py")
             i = _relay_at(a)
-            self.assertEqual(a[i + 1:i + 5], ["relay", inside, "/run/frith/model.sock", "--"])
+            self.assertEqual(a[i + 1:i + 5], ["relay", inside, "/run/shiel/model.sock", "--"])
             self.assertEqual(a[-1], "/bin/agent")
             self.assertEqual(a[a.index("--cap-drop") + 1], "ALL")      # still no capabilities for anything
             self.assertNotIn("--cap-add", a)
@@ -165,7 +165,7 @@ class Profile(unittest.TestCase):
 
     def test_bwrap_relay_resolves_venv_python_outside_home(self):
         """A venv inside $HOME is hidden by --tmpfs $HOME, so the relay must not exec the venv symlink."""
-        venv_bin = os.path.join(self.home, ".local", "share", "frith-app", "venv", "bin")
+        venv_bin = os.path.join(self.home, ".local", "share", "shiel-app", "venv", "bin")
         os.makedirs(venv_bin)
         venv_py = os.path.join(venv_bin, "python")
         real_py = os.path.realpath(sys.executable)
@@ -276,7 +276,7 @@ class LowModelPort(unittest.TestCase):
             self.assertEqual(b.model_url_inside(url), url)
 
     def test_launch_moves_only_the_sandbox_side(self):
-        """The agent's relay listens on 10080 inside; Frith's host end still connects to the model's real port."""
+        """The agent's relay listens on 10080 inside; Shiel's host end still connects to the model's real port."""
         b = self.box()
         argv, plan, relay = b.launch(["/bin/agent"], self.r, self.r, self.r, os.path.join(self.r, "agents"),
                                      relay_dir=os.path.join(self.r, "relay"))
@@ -396,7 +396,7 @@ class RealEnforcement(unittest.TestCase):
         self.tmp.cleanup()
 
     def sh(self, script, box=None, host_port=None, edit=None):
-        """Runs script in the sandbox. host_port: where Frith's end of the model relay connects instead
+        """Runs script in the sandbox. host_port: where Shiel's end of the model relay connects instead
         of the model URL's port; edit(argv): changes the wrapped argv before it runs."""
         argv, plan, relay = (box or self.box).launch(["/bin/sh", "-c", script], self.proj, self.t, self.agent,
                                                      os.path.join(self.r, "agents"),
@@ -419,11 +419,11 @@ class RealEnforcement(unittest.TestCase):
 
     def test_write_outside_the_project_fails(self):
         target = os.path.join(self.r, "outside.txt")
-        home_target = os.path.expanduser("~/frith-sandbox-test-should-not-exist.txt")
-        root_target = "/frith-sandbox-test-should-not-exist.txt"
+        home_target = os.path.expanduser("~/shiel-sandbox-test-should-not-exist.txt")
+        root_target = "/shiel-sandbox-test-should-not-exist.txt"
         # bwrap puts fresh tmpfs over /tmp and the home folder, so writes there land in a throwaway copy without an
         # error; the read-only root gives the error classify() reads on both backends
-        r = self.sh(f'echo x > "{target}"; echo x > "{home_target}"; echo x > /tmp/frith-sbx-$$; '
+        r = self.sh(f'echo x > "{target}"; echo x > "{home_target}"; echo x > /tmp/shiel-sbx-$$; '
                     f'echo x > "{root_target}"; echo done')
         try:
             self.assertFalse(os.path.exists(target))
@@ -439,9 +439,9 @@ class RealEnforcement(unittest.TestCase):
 
     def test_secrets_data_and_other_projects_are_unreadable(self):
         home = os.path.realpath(os.path.expanduser("~"))
-        frith_data = os.path.join(os.path.dirname(HERE), "data")
+        shiel_data = os.path.join(os.path.dirname(HERE), "data")
         r = self.sh(f'cat "{self.other}/secret.txt"; cat "{self.data}/secret.txt"; ls "{home}/.ssh"; ls "{home}"; '
-                    f'ls "{frith_data}"; echo end')
+                    f'ls "{shiel_data}"; echo end')
         self.assertNotIn("other-secret", r.stdout)
         self.assertNotIn("data-secret", r.stdout)
         self.assertEqual(r.stdout.strip(), "end", r.stdout)
@@ -498,7 +498,7 @@ class RealEnforcement(unittest.TestCase):
     def test_low_model_port_bwrap(self):
         """A model at http://127.0.0.1/v1 (port 80). The relay inside the sandbox has no capabilities, so it
         listens on sandbox_port(80) and the agent is given that URL. Nothing here needs root: port 80 is
-        only bound (as 10080) inside the sandbox's own network namespace, and Frith's end of the relay is
+        only bound (as 10080) inside the sandbox's own network namespace, and Shiel's end of the relay is
         pointed at the fake model's high port, standing in for a model server on 80."""
         if HAVE != "bwrap":
             self.skipTest("the in-sandbox model relay is bwrap (Linux) only")

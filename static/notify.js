@@ -15,8 +15,8 @@
   let v = -1, ctl = null, wake = null, primed = false;
 
   const device = (() => {
-    let id = localStorage.getItem("frith.device");
-    if (!id) { id = Math.random().toString(36).slice(2, 12); localStorage.setItem("frith.device", id); }
+    let id = localStorage.getItem("shiel.device");
+    if (!id) { id = Math.random().toString(36).slice(2, 12); localStorage.setItem("shiel.device", id); }
     return id;
   })();
 
@@ -114,7 +114,7 @@
   // ------------------------------------------------------------ prefs
   // Per device: which events show as a card in the app, and which as a system notification (sent by
   // the server while you're away from the app; its copy goes with the push subscription).
-  const PREFS = "frith.notify.prefs";
+  const PREFS = "shiel.notify.prefs";
   const KINDS = ["waiting", "chat", "code", "image"];
   function allPrefs() {
     let raw = {};
@@ -137,7 +137,7 @@
   const FRESH_MS = 12000;
   const fresh = new Map();      // shutId -> show until (ms)
   let freshTimer = 0;
-  const SHUT = "frith.notices.shut";
+  const SHUT = "shiel.notices.shut";
   const shut = new Set((() => { try { return JSON.parse(sessionStorage.getItem(SHUT)) || []; } catch { return []; } })());
   const shutId = (it) => `${it.key}@${it.at || 0}`;
   const wide = matchMedia("(min-width: 861px)");
@@ -305,7 +305,7 @@
 
   // First launch of the installed app: offer system notifications. Browsers show their permission
   // dialog only from a tap (iOS insists), so this card's button is what opens it.
-  const ASKED = "frith.notify.asked", ASK_KEY = "__ask";
+  const ASKED = "shiel.notify.asked", ASK_KEY = "__ask";
   let askReady = false;
   function askDue() {
     const P = window.Push;
@@ -316,7 +316,7 @@
     card.className = "notice notice-offer";
     card.dataset.key = ASK_KEY;
     const lead = document.createElement("span");
-    lead.className = "notice-mark door";      // Frith's own doorway: the offer comes from the app itself
+    lead.className = "notice-mark door";      // Shiel's own doorway: the offer comes from the app itself
     lead.setAttribute("aria-hidden", "true");
     const text = document.createElement("p");
     text.className = "notice-text";
@@ -325,7 +325,7 @@
     strong.textContent = "Turn on notifications?";
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    sub.textContent = "Get notified when Frith needs approval or finishes a task, even when the app is closed.";
+    sub.textContent = "Get notified when Shiel needs approval or finishes a task, even when the app is closed.";
     text.append(strong, " ", sub);
     const later = document.createElement("button");
     later.type = "button"; later.className = "notice-btn"; later.textContent = "Not now";
@@ -426,7 +426,7 @@
     const os = isIOS ? (/iPad/.test(ua) || !/iPhone|iPod/.test(ua) ? "iPad" : "iPhone") : /Android/.test(ua) ? "Android" :
       /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "this device";
     const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
-    return `${standalone ? "Frith app" : br} on ${os}`;
+    return `${standalone ? "Shiel app" : br} on ${os}`;
   }
   const prefs = () => allPrefs().system;
   const keyBytes = (k) => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));

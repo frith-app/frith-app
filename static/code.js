@@ -3,7 +3,7 @@
 // Manual (edits in the project go ahead), Auto (commands that stay in the project too) or
 // Full access (everything in the project); whatever the mode doesn't cover shows here as a
 // card to Allow or Reject. Also per session: thinking effort and the unfiltered adapter.
-// The page reads only Frith frames (code_agents.py documents them), never an agent's own events.
+// The page reads only Shiel frames (code_agents.py documents them), never an agent's own events.
 (() => {
   "use strict";
   const root = document.getElementById("view-code");
@@ -31,7 +31,7 @@
     let r;
     try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
     if (r.status === 401) {
-      dispatchEvent(new Event("frith:signedout"));
+      dispatchEvent(new Event("shiel:signedout"));
       throw Object.assign(new Error("You've been signed out."), { status: 401, signedOut: true });
     }
     let data = null;
@@ -138,13 +138,13 @@
     els.emptyText = h("p");
     els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
-      h("img", { class: "empty-mark brand-light", src: "frith-mark-light.svg", alt: "", width: "216", height: "216" }),
-      h("img", { class: "empty-mark brand-dark", src: "frith-mark-dark.svg", alt: "", width: "216", height: "216" }),
+      h("img", { class: "empty-mark brand-light", src: "shiel-mark-light.svg", alt: "", width: "216", height: "216" }),
+      h("img", { class: "empty-mark brand-dark", src: "shiel-mark-dark.svg", alt: "", width: "216", height: "216" }),
       h("h1", {}, "Code", els.emptyWhere), els.emptyText, els.emptyAgent);
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
-    els.input = h("textarea", { rows: "1", placeholder: "Ask Frith", enterkeyhint: "send", "aria-label": "Message" });
+    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
@@ -195,7 +195,7 @@
       onSelect: (v) => setPrefs({ mode: v }),
     });
     els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
-      title: "How much Frith thinks before acting" },
+      title: "How much Shiel thinks before acting" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
       heading: "Thinking",
@@ -360,8 +360,8 @@
       h("button", { type: "button", class: "code-retry", text: "Retry", onclick: refreshStatus }));
   }
 
-  // Frith Desktop's script is added after this one: once it has loaded, the menu can offer "Add local folder…"
-  addEventListener("load", () => { if (window.FrithDesktop?.pickFolder && els.whereMenu) paintWhere(); });
+  // Shiel Desktop's script is added after this one: once it has loaded, the menu can offer "Add local folder…"
+  addEventListener("load", () => { if (window.ShielDesktop?.pickFolder && els.whereMenu) paintWhere(); });
   const projectOf = (path) => st.projects.find((p) => p.path === path);
   // the pill has little room: the name without its owner; the menu and the tooltip carry the whole thing
   const shortRepo = (p) => p.self ? p.name : (p.repo || p.name).split("/").pop();
@@ -384,7 +384,7 @@
       : [{ value: "", label: "No repository", disabled: true }];
     if (!st.sid) {
       opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
-      if (window.FrithDesktop?.pickFolder) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
+      if (window.ShielDesktop?.pickFolder) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
     }
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
@@ -396,7 +396,7 @@
     els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
     els.emptyText.textContent = st.up && !st.projects.length
       ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
-      : "Frith works in a local project folder or a GitHub repo cloned into a temporary container. Choose a permission mode below (Manual, Auto, or Full access).";
+      : "Shiel works in a local project folder or a GitHub repo cloned into a temporary container. Choose a permission mode below (Manual, Auto, or Full access).";
     paintHead();
   }
   function paintHead() {
@@ -548,10 +548,10 @@
     } catch (e) { toast(e.message, { error: true }); }
   }
 
-  // Frith Desktop only: choose a folder on this computer for Code mode to work in.
+  // Shiel Desktop only: choose a folder on this computer for Code mode to work in.
   async function addFolder() {
     let pick;
-    try { pick = await window.FrithDesktop.pickFolder(); }
+    try { pick = await window.ShielDesktop.pickFolder(); }
     catch (e) { toast(e.message, { error: true }); return; }
     if (!pick) return;
     const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
@@ -890,7 +890,7 @@
     const key = `${st.sid}|${st.project}|${st.busy}|${st.alive}|${unfiltered}|${protection ? protection.on : "-"}`;
     if (!force && key === lastCodeKey) return;
     lastCodeKey = key;
-    window.dispatchEvent(new CustomEvent("frith:codestate", { detail: { sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false, unfiltered, protection, mode: st.prefs.mode, reason } }));
+    window.dispatchEvent(new CustomEvent("shiel:codestate", { detail: { sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false, unfiltered, protection, mode: st.prefs.mode, reason } }));
   }
   function noteEdit() { if (!editTimer) editTimer = setTimeout(() => { editTimer = 0; emitCode("edit", true); }, 800); }
   const envOf = (x) => { const e = x?.environment; const kind = typeof e === "string" ? e : e?.kind; return kind ? { kind, branch: x.branch || e?.branch || null, path: x.path || e?.path || null } : null; };
@@ -1040,7 +1040,7 @@
   let raf = 0;
   function schedule() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
 
-  // a quiet line that is lit (doorway + sweeping text) while Frith is at it
+  // a quiet line that is lit (doorway + sweeping text) while Shiel is at it
   function liveNote(text, live) {
     return h("p", { class: "note code-live" },
       h("span", { class: "door sm" + (live ? " live" : " off"), "aria-hidden": "true" }),
@@ -1402,7 +1402,7 @@
     if (t.name === "agent") return [`Start a ${t.delegate?.type || "general-purpose"} subagent`, t.description || null];
     return [`Use ${t.title || (t.name || "a tool").replace(/_/g, " ")}`, null];
   }
-  // The one moment Frith waits for you: pinned above the message box until it's answered. Once
+  // The one moment Shiel waits for you: pinned above the message box until it's answered. Once
   // answered it leaves, and the step in the thread says what you chose.
   function paintPending() {
     const waiting = [...st.tools.values()].filter((t) => t.perm?.state === "pending");
@@ -1415,12 +1415,12 @@
     else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
     if (t.name === "agent" && window.Subagents && !window.Subagents.managed(t)) {
-      body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This kind of subagent edits files without asking you each time. Frith's scout, builder and checker ask the way the main agent does." })));
+      body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This kind of subagent edits files without asking you each time. Shiel's scout, builder and checker ask the way the main agent does." })));
     }
     const from = window.Subagents?.who(t, st.tools);
     if (from) body.append(h("p", { class: "code-why", text: `Asked by the ${from} subagent.` }));
     if (t.description && t.name !== "agent") body.append(h("p", { class: "code-why", text: t.description }));
-    if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Frith to install it without --trust." })));
+    if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Shiel to install it without --trust." })));
     const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
     const answer = async (yes) => {
@@ -1567,7 +1567,7 @@
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
     els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
-    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Frith";
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel";
   }
   // until the model names the session: the first line, cut short at a word
   function shortTitle(t) {

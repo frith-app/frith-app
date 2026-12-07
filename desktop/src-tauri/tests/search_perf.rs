@@ -9,16 +9,16 @@
 //! an M-series Mac (2026-12): p50 ~1.7-1.8 ms at opt-level 3, ~1.7 ms with the
 //! shipped profile (opt-level "z", libsqlite3-sys at 3), ~2.5 ms if SQLite is
 //! also built at "z". The assert is a regression guard (p50 < 4 ms). Set
-//! FRITH_PERF_CHATS=<n> to try other mirror sizes.
+//! SHIEL_PERF_CHATS=<n> to try other mirror sizes.
 
 use std::time::{Duration, Instant};
 
-use frith_desktop_lib::db::MirrorDb;
+use shiel_desktop_lib::db::MirrorDb;
 use serde_json::json;
 
-/// Override with FRITH_PERF_CHATS=<n>.
+/// Override with SHIEL_PERF_CHATS=<n>.
 fn chats() -> usize {
-    std::env::var("FRITH_PERF_CHATS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000)
+    std::env::var("SHIEL_PERF_CHATS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000)
 }
 const MSGS_PER_CHAT: usize = 12;
 

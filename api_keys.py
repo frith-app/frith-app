@@ -7,7 +7,7 @@ llama-server's before passing the request on, lets it reach only the model endpo
 (ACCOUNT_ROUTES), and records its token usage under the account. A new key replaces the
 old one at once, and revoking an account's key cuts it off.
 
-Keys live in ~/.config/frith/api-keys.json (FRITH_API_KEYS overrides), readable only by
+Keys live in ~/.config/shiel/api-keys.json (SHIEL_API_KEYS overrides), readable only by
 this Mac user: {"accounts": {"email": {"key": "qk-...", "created": unix time}}}.
 server.py writes it, api_proxy.py rereads it when it changes.
 

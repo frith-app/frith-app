@@ -148,7 +148,7 @@ TOOLS = [
 
 # ---------------------------------------------------------------- Danbooru
 DANBOORU = "https://danbooru.donmai.us"
-UA = "frith-tags/1.0"
+UA = "shiel-tags/1.0"
 CATEGORY = {0: "general", 1: "artist", 3: "copyright", 4: "character", 5: "meta"}
 QUALITY = {"masterpiece", "best_quality", "amazing_quality", "high_quality", "highest_quality", "very_aesthetic",
            "good_quality", "normal_quality", "low_quality", "worst_quality", "bad_quality"}

@@ -70,8 +70,8 @@
 
   // ---------------------------------------------------------------- collapsible sections
   // The heading is a disclosure button ("Memories 12 ›"); the content stays hidden until opened. The
-  // user's choice is remembered in localStorage (frith.panel.open.<key>); the default applies until they choose.
-  const OPEN_PREFIX = "frith.panel.open.";
+  // user's choice is remembered in localStorage (shiel.panel.open.<key>); the default applies until they choose.
+  const OPEN_PREFIX = "shiel.panel.open.";
   const openMem = new Map();      // fallback when localStorage is unavailable
   function readOpen(key, dflt) {
     try {

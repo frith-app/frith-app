@@ -53,14 +53,14 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(30))
-            .user_agent("FrithDesktop/0.1")
+            .user_agent("ShielDesktop/0.1")
             .build()
             .map_err(|e| format!("http client: {e}"))?;
 
         let http_stream = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(6))
-            .user_agent("FrithDesktop/0.1")
+            .user_agent("ShielDesktop/0.1")
             .build()
             .map_err(|e| format!("stream client: {e}"))?;
 

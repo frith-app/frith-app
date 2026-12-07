@@ -30,7 +30,7 @@ def _probe(accel):
     return {
         "name": "Test box", "os": "Ubuntu 24.04", "osKind": "linux", "arch": "x64", "host": "box", "ip": "127.0.0.1",
         "disk": 1000.0, "accel": accel, "llamaTarget": "linux-cpu", "llama": {"build": "x", "mb": 30},
-        "torch": "PyTorch", "svc": "systemd user unit", "svcPath": "~/.config/systemd/user/frith-app.service",
+        "torch": "PyTorch", "svc": "systemd user unit", "svcPath": "~/.config/systemd/user/shiel-app.service",
         "pools": [{"id": "vram", "label": "GPU memory", "gb": 24.0, "sys": 0.8},
                   {"id": "ram", "label": "System RAM", "gb": 64.0, "sys": 6.0}] if accel != "cpu" else
                  [{"id": "ram", "label": "System RAM", "gb": 64.0, "sys": 6.0}],
@@ -246,8 +246,8 @@ class TestStep(unittest.TestCase):
         job._do_comfy_link(0, {"dir": cdir})   # once only
         with open(yaml) as f:
             text = f.read()
-        self.assertTrue(text.startswith("mine:\n  base_path: /data/models\nfrith:\n"))
-        self.assertEqual(text.count("frith:"), 1)
+        self.assertTrue(text.startswith("mine:\n  base_path: /data/models\nshiel:\n"))
+        self.assertEqual(text.count("shiel:"), 1)
         self.assertIn(f"base_path: {self.models}", text)
 
 

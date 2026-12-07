@@ -992,7 +992,7 @@ class Connectors:
                         if d["owner"] == owner and d["src"] == src and not d["done"].is_set()), None)
             if not did:
                 if sum(1 for d in self.drafts.values() if d["owner"] == owner and not d["done"].is_set()) >= DRAFT_RUNNING:
-                    raise ConnectorError("Frith is still writing other skills. Try again when they're done.")
+                    raise ConnectorError("Shiel is still writing other skills. Try again when they're done.")
                 did = secrets.token_urlsafe(12)
                 self.drafts[did] = {"owner": owner, "src": src, "done": threading.Event(), "result": None,
                                     "error": None, "at": time.time()}
@@ -1003,7 +1003,7 @@ class Connectors:
         return self.draft_result(owner, did)
 
     def cancel_draft(self, owner, body):
-        """The page closed "Save as a skill" while Frith was writing: forgets the running draft for that
+        """The page closed "Save as a skill" while Shiel was writing: forgets the running draft for that
         chat (frees the account's slot at once; a POST still waiting on it answers 404). The model call
         itself can't be stopped (one blocking request), so it runs out and its result is dropped.
         Returns how many drafts were cancelled."""
@@ -1029,7 +1029,7 @@ class Connectors:
                            "origin": {src[0]: src[1]}}
         except Exception as e:  # noqa: BLE001  (the page shows it and offers to try again)
             sys.stderr.write(f"connectors: skill draft: {type(e).__name__}: {e}\n")
-            d["error"] = "Frith couldn't write the draft" + (f": {e}." if isinstance(e, ConnectorError) else
+            d["error"] = "Shiel couldn't write the draft" + (f": {e}." if isinstance(e, ConnectorError) else
                                                             " (the model didn't answer in time, or failed).")
         finally:
             d["at"] = time.time()

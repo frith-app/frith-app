@@ -11,7 +11,7 @@ Backends (detected once, at first use)
           can't change the profile.
   Linux   bwrap (bubblewrap) when installed: a fresh mount, PID, IPC and UTS namespace with the home
           folder hidden, and its own network namespace unless the network tier is "all"; "model"
-          reaches Frith's model proxy through a relay (a unix socket bound into the sandbox). The
+          reaches Shiel's model proxy through a relay (a unix socket bound into the sandbox). The
           in-sandbox end runs with every capability dropped, so it can't listen below port 1024: a
           model on a low port (http://127.0.0.1/v1, https on 443) is reached at sandbox_port() inside
           and the agent is given that URL (Box.model_url_inside). Nothing gains a capability.
@@ -19,15 +19,15 @@ Backends (detected once, at first use)
           requires a sandbox (then they don't start).
 
 What the sandbox allows (Plan)
-  write   the session's project, a per-session temp folder, the account's Frith-owned agent folder
+  write   the session's project, a per-session temp folder, the account's Shiel-owned agent folder
           (its config and the agent's HOME), extra writable paths from the admin
   read    everything outside the home folder except the shared temp folders and the user's own
           var/folders; inside it only the project, the agent folder, toolchains the agent needs
           (TOOLCHAINS, and the folders of the agent's own executable and PATH), extra read paths
   never   SENSITIVE folders (keys, cloud credentials, browser profiles, keychains, other agents'
-          configs, Frith's config), Frith's data/ folder, every other Code project, other
+          configs, Shiel's config), Shiel's data/ folder, every other Code project, other
           accounts' agent folders - even when an extra path or the project would include them
-  network "model" (default): only the loopback port(s) of Frith's model proxy; "all": anything;
+  network "model" (default): only the loopback port(s) of Shiel's model proxy; "all": anything;
           "off": nothing, not even the model (only for agents that don't need it)
 
 Admin settings (webui.json, see docs/linux.md §7 and this docstring):
@@ -37,7 +37,7 @@ Admin settings (webui.json, see docs/linux.md §7 and this docstring):
                                             reserved for an egress proxy that isn't built yet)
                    "read": [paths],         extra read-only paths
                    "write": [paths],        extra writable paths
-                   "daemon": false}         deploy/frith-code.sh: run the shared qwen serve in a
+                   "daemon": false}         deploy/shiel-code.sh: run the shared qwen serve in a
                                             Seatbelt profile too (macOS, off by default)
 """
 import dataclasses
@@ -61,7 +61,7 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Never readable or writable inside the sandbox, relative to the home folder.
 SENSITIVE = (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc",
              ".git-credentials", ".npmrc", ".pypirc", ".config/gh", ".config/hub", ".config/git/credentials",
-             ".config/frith", ".config/qwen4", ".config/qwen-code", ".qwen", ".claude", ".claude.json", ".codex", ".gemini",
+             ".config/shiel", ".config/qwen4", ".config/qwen-code", ".qwen", ".claude", ".claude.json", ".codex", ".gemini",
              ".config/opencode", ".local/share/opencode", ".password-store", ".1password",
              "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Mail", "Library/Messages",
              "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
@@ -223,7 +223,7 @@ def user_temp_root():
 class Plan:
     project: str
     tmp: str
-    agent_dir: str                 # the account's Frith-owned agent folder (config + HOME), writable
+    agent_dir: str                 # the account's Shiel-owned agent folder (config + HOME), writable
     home: str                      # the real home folder (hidden)
     write: list = dataclasses.field(default_factory=list)
     read: list = dataclasses.field(default_factory=list)
@@ -236,7 +236,7 @@ class Plan:
 
 def plan(project, tmp, agent_dir, s, *, home=None, exe=None, path_dirs=(), protect=(), others=(), agents_root=None,
          ports=()):
-    """The Plan for one launch. protect: Frith's own folders (data/, config); others: every other
+    """The Plan for one launch. protect: Shiel's own folders (data/, config); others: every other
     Code project; agents_root: the agent's state folder (other accounts' folders are hidden)."""
     home = _real(home or os.path.expanduser("~"))
     project, tmp, agent_dir = _real(project), _real(tmp), _real(agent_dir)
@@ -370,14 +370,14 @@ def bwrap_args(p, relay_script=None):
             root = os.path.dirname(os.path.dirname(py))
             if root != p.home:
                 a += ["--ro-bind-try", root, root]
-        a += ["--ro-bind", relay_script, "/run/frith/relay.py", "--bind", p.relay, "/run/frith/model.sock"]
+        a += ["--ro-bind", relay_script, "/run/shiel/relay.py", "--bind", p.relay, "/run/shiel/model.sock"]
     a += ["--chdir", p.project]
     return a
 
 
 def _relay_python(home):
     """A python executable visible inside bwrap (the relay runs -I, stdlib only).
-    Frith usually runs from a venv inside $HOME, which bwrap hides behind --tmpfs $HOME, so resolve
+    Shiel usually runs from a venv inside $HOME, which bwrap hides behind --tmpfs $HOME, so resolve
     the venv symlink to the real interpreter and fall back to a system python3 if that also lives
     under $HOME."""
     exe = os.path.realpath(sys.executable)
@@ -395,12 +395,12 @@ def relay_prefix(p):
     socket, then the agent."""
     if p.network != "model" or not p.relay or not p.ports:
         return []
-    return [_relay_python(p.home), "-I", "/run/frith/relay.py", "relay", str(sandbox_port(p.ports[0])),
-            "/run/frith/model.sock", "--"]
+    return [_relay_python(p.home), "-I", "/run/shiel/relay.py", "relay", str(sandbox_port(p.ports[0])),
+            "/run/shiel/model.sock", "--"]
 
 
 class HostRelay:
-    """Frith's side of the bwrap "model" relay: a unix socket forwarded to the model's loopback port."""
+    """Shiel's side of the bwrap "model" relay: a unix socket forwarded to the model's loopback port."""
 
     def __init__(self, path, port):
         self.path, self.port = path, port
@@ -503,10 +503,10 @@ def wrap(argv, p, have=None, relay_script=None):
 
 
 class Box:
-    """One adapter's sandbox: the admin settings plus what Frith knows about the machine.
+    """One adapter's sandbox: the admin settings plus what Shiel knows about the machine.
 
-    protect: Frith's own folders no agent may see (data/, config); others(project): every other
-    Code project; model_url: Frith's model proxy (its loopback port is what "model" allows);
+    protect: Shiel's own folders no agent may see (data/, config); others(project): every other
+    Code project; model_url: Shiel's model proxy (its loopback port is what "model" allows);
     have: the backend (tests pass one; None = detect)."""
 
     def __init__(self, cfg_settings, protect=(), others=None, model_url=None, have=False):
@@ -621,8 +621,8 @@ def git_identity(owner):
     """A ~/.gitconfig for the agent's own HOME: commits made by the agent carry the account's email."""
     email = str(owner or "")
     if not re.fullmatch(r"[^@\s\"\\\[\]]+@[^@\s\"\\\[\]]+", email):
-        email = "frith@localhost"
-    name = re.sub(r"[^\w .-]", "", email.split("@")[0]) or "Frith"
+        email = "shiel@localhost"
+    name = re.sub(r"[^\w .-]", "", email.split("@")[0]) or "Shiel"
     return f"[user]\n\tname = {name}\n\temail = {email}\n"
 
 
@@ -633,7 +633,7 @@ def tmp_dir(root, sid):
     return d
 
 
-# ---------------------------------------------------------------- the shared daemon (deploy/frith-code.sh)
+# ---------------------------------------------------------------- the shared daemon (deploy/shiel-code.sh)
 def daemon_argv(projects, qwen_home, port, home=None):
     """Prefix for `qwen serve` when code_sandbox.daemon is on (macOS): writes only to the projects,
     QWEN_HOME and a temp folder; the home folder hidden except those, toolchains and SENSITIVE denied.

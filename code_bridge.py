@@ -1,5 +1,5 @@
 """Bridge between the web UI and a coding agent for Code mode. Agent-agnostic: every agent is
-an adapter (code_agents.py, which documents the interface and the Frith frames it yields).
+an adapter (code_agents.py, which documents the interface and the Shiel frames it yields).
 
 For every open Code session a background thread follows the agent's event stream, so
 approvals are handled even with no browser open:
@@ -14,7 +14,7 @@ import threading
 import code_agents
 import code_policy
 
-EFFORTS = ("none", "low", "medium", "xhigh")   # Frith's thinking levels (adapters map them)
+EFFORTS = ("none", "low", "medium", "xhigh")   # Shiel's thinking levels (adapters map them)
 DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}
 CAP = 5000                 # stored frames per session
 CHUNKS = ("message_chunk", "thought_chunk", "user_chunk")
@@ -497,7 +497,7 @@ class Hub:
                 s.context = {"used": n("used"), "size": n("size")}
 
     def _take(self, s, f):
-        """One Frith frame from the session's agent: approvals, state and activity, then stored."""
+        """One Shiel frame from the session's agent: approvals, state and activity, then stored."""
         t = f.get("type")
         if t in ("usage", "context"):
             self._take_usage(s, f)      # numbers for the session panel: not a frame, never stored or shown

@@ -2,20 +2,20 @@
 // panel tile that panel-chat.js, panel-code.js and (Image mode, Create) image.js fill.
 //
 // ONE PERSISTENT PANEL. On a wide screen (min-width 861px) the panel is a single column beside the work area
-// with ONE saved preference, localStorage frith.panel ("1" | "0"; first run it is taken from the old
-// frith.panel.chat / frith.panel.code keys: "1" if either was "1"). Switching mode while the panel is wanted
+// with ONE saved preference, localStorage shiel.panel ("1" | "0"; first run it is taken from the old
+// shiel.panel.chat / shiel.panel.code keys: "1" if either was "1"). Switching mode while the panel is wanted
 // does not move the column: the track stays open and only the content cross-fades (the outgoing pane stays
 // in the DOM, pointer-events none, until its fade ends; the incoming one fades in with a 6px rise; the
 // header title does the same; prefers-reduced-motion: instant).
 //
 // AVAILABILITY. The panel (and #panelToggle, and on phones the round #panelInfo button) only exists when there
 // is a subject to show:
-//   chat   an existing chat   (window "frith:chatstate" detail.id non-null; window.appShell.chatState() at load)
-//   code   an open session    (window "frith:codestate" detail.sid non-null; window.CodeView.state() at load)
+//   chat   an existing chat   (window "shiel:chatstate" detail.id non-null; window.appShell.chatState() at load)
+//   code   an open session    (window "shiel:codestate" detail.sid non-null; window.CodeView.state() at load)
 //   image  Create section on a wide screen (body[data-mode="image"][data-img-section="create"], >= 861px)
 //   never  Settings, Image Gallery/LoRAs, phone Image mode
 // While unavailable #panelToggle is visibility:hidden + aria-hidden (the strip does not shift), #panelInfo is
-// display:none, and the track closes (animating the width when it was open) WITHOUT touching frith.panel, so
+// display:none, and the track closes (animating the width when it was open) WITHOUT touching shiel.panel, so
 // it reopens by itself with the next existing chat/session. Image Create forces the panel open whatever the
 // preference: #panelToggle stays but is aria-disabled, pressed, titled "Generation controls", and the
 // header's close button goes away; nothing is saved. Leaving Image returns to the saved preference.
@@ -45,7 +45,7 @@
 // "sidepanel:open" / "sidepanel:close", detail { mode }, fired as visibility changes (a mode switch with the
 // panel open fires close then open).
 //
-// Saved in localStorage: frith.sidebar ("hidden" | "shown"), frith.panel ("1" | "0").
+// Saved in localStorage: shiel.sidebar ("hidden" | "shown"), shiel.panel ("1" | "0").
 // State for the CSS is on <html>: data-sidebar="shown|hidden", data-panel="open|closed" (the track; open
 // also while it is the phone card), data-panel-avail="1|0" (there is a panel to show). image.js feeds in
 // body[data-img-section] ("create" | "gallery" | "loras", plus a window "imagesection" event).
@@ -63,7 +63,7 @@
   };
   if (!els.panel || !els.body) return;
 
-  const KEYS = { sidebar: "frith.sidebar", panel: "frith.panel" };
+  const KEYS = { sidebar: "shiel.sidebar", panel: "shiel.panel" };
   const wide = matchMedia("(min-width: 861px)");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -78,7 +78,7 @@
   let prefOpen = (() => {
     const v = read(KEYS.panel);
     if (v === "1" || v === "0") return v === "1";
-    const old = read("frith.panel.chat") === "1" || read("frith.panel.code") === "1";
+    const old = read("shiel.panel.chat") === "1" || read("shiel.panel.code") === "1";
     write(KEYS.panel, old ? "1" : "0");
     return old;
   })();
@@ -404,8 +404,8 @@
   wide.addEventListener("change", sync);
   window.addEventListener("modechange", sync);
   window.addEventListener("imagesection", sync);
-  window.addEventListener("frith:chatstate", (e) => { readChat(e.detail || {}); sync(); });
-  window.addEventListener("frith:codestate", (e) => { readCode(e.detail || {}); sync(); });
+  window.addEventListener("shiel:chatstate", (e) => { readChat(e.detail || {}); sync(); });
+  window.addEventListener("shiel:codestate", (e) => { readCode(e.detail || {}); sync(); });
   // another window changed the saved preference
   window.addEventListener("storage", (e) => {
     if (e.key !== KEYS.panel || (e.newValue !== "1" && e.newValue !== "0")) return;

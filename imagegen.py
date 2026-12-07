@@ -1,4 +1,4 @@
-"""Image mode for Frith: local image models through a ComfyUI engine.
+"""Image mode for Shiel: local image models through a ComfyUI engine.
 
 - Models: WAI-Illustrious (SDXL, Danbooru tags), FLUX.2 [klein] 9B and Krea 2 Turbo (plain-language prompts) are
   built in; any
@@ -19,9 +19,9 @@ and anything the CLI can't load go to the model's own engine: ComfyUI for SDXL, 
 :8190) for FLUX.2 klein and Krea 2. A model with only its Draw Things copy installed is listed without LoRAs.
 After a while with nothing to render, the models are freed so the chat model keeps its memory.
 
-Config (optional): ~/.config/frith/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
+Config (optional): ~/.config/shiel/imagegen.json, keys as in DEFAULT_CFG. "models" there adds model entries or
 overrides fields of the built-in ones (same shape as BUILTIN_MODELS); "default_model" picks new accounts' model.
-Civitai API key (optional, needed for some downloads): ~/.config/frith/civitai-api-key, set in Settings
+Civitai API key (optional, needed for some downloads): ~/.config/shiel/civitai-api-key, set in Settings
 """
 import base64
 import hashlib
@@ -211,7 +211,7 @@ def _load_cfg():
 CFG = _load_cfg()
 SHARED = CFG["shared"]
 LORA_DIR = os.path.join(SHARED, "models", "loras")
-GALLERY = os.path.join(SHARED, "output", "frith")
+GALLERY = os.path.join(SHARED, "output", "shiel")
 if not os.path.isdir(GALLERY) and os.path.isdir(os.path.join(SHARED, "output", "qwen-webui")):
     GALLERY = os.path.join(SHARED, "output", "qwen-webui")   # the folder's name before the rename
 COMFY_TEMP = os.path.join(SHARED, "temp")
@@ -430,7 +430,7 @@ def _custom_loras(update):
     except FileNotFoundError:
         items = []
     items = update(items)
-    tmp = path + ".frith.tmp"
+    tmp = path + ".shiel.tmp"
     with open(tmp, "w") as f:
         json.dump(items, f, indent=2)
     os.replace(tmp, path)
@@ -445,7 +445,7 @@ def convert_lora_dt(name):
     version = DT_LORA_VERSION.get(lora_family(meta.get("base_model")))
     if not version:
         raise ImageError("Draw Things has no LoRA format for this model family here.")
-    title = "frith " + name[:-len(".safetensors")]
+    title = "shiel " + name[:-len(".safetensors")]
     try:
         r = subprocess.run([conv, "-f", os.path.join(LORA_DIR, name), "-n", title, "--version", version,
                             "-o", models_dir], capture_output=True, text=True, timeout=1800, stdin=subprocess.DEVNULL)
@@ -1543,7 +1543,7 @@ class Service:
                 if not t_steps:
                     raise _DTLoadFailed(msg)
                 if "memory" in msg.lower():
-                    raise ImageError("Ran out of memory. Try a smaller size, or wait until Frith is idle.")
+                    raise ImageError("Ran out of memory. Try a smaller size, or wait until Shiel is idle.")
                 raise ImageError(f"Draw Things failed: {msg}")
             with open(out, "rb") as f:
                 png = f.read()
@@ -1596,7 +1596,7 @@ class Service:
                     elif k == "error":
                         msg = ev.get("message") or "the engine failed"
                         if "memory" in msg:
-                            raise ImageError("Ran out of memory. Try a smaller size, or wait until Frith is idle.")
+                            raise ImageError("Ran out of memory. Try a smaller size, or wait until Shiel is idle.")
                         raise ImageError(f"Image engine error: {msg[:300]}")
         except (TimeoutError, OSError) as e:
             if j.cancelled:
@@ -1717,7 +1717,7 @@ def _rejected(e):
 def _engine_error(d):
     msg = d.get("exception_message") or "the engine failed"
     if "out of memory" in msg.lower() or "MPS backend out of memory" in msg:
-        return "Ran out of memory. Try a smaller size, or wait until Frith is idle."
+        return "Ran out of memory. Try a smaller size, or wait until Shiel is idle."
     return f"Image engine error: {msg.strip()[:300]}"
 
 
@@ -1813,7 +1813,7 @@ def delete_image(owner, img_id):
 
 # ---------------------------------------------------------------- Civitai
 CIVITAI = "https://civitai.com/api/v1"
-UA = "frith-image/1.0"
+UA = "shiel-image/1.0"
 LORA_TYPES = {"LORA", "LoCon", "DoRA"}
 
 

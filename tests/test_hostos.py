@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/shiel)
 import hostos
 
 
@@ -30,11 +30,11 @@ class ConfigDir(unittest.TestCase):
         e = mock.patch.dict(os.environ)
         e.start()
         self.addCleanup(e.stop)
-        for k in ("FRITH_CONFIG_DIR", "QWEN4_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        for k in ("SHIEL_CONFIG_DIR", "QWEN4_CONFIG_DIR", "XDG_CONFIG_HOME"):
             os.environ.pop(k, None)
 
     def test_override_wins(self):
-        os.environ.update({"FRITH_CONFIG_DIR": "/srv/f", "QWEN4_CONFIG_DIR": "/srv/q4", "XDG_CONFIG_HOME": "/x"})
+        os.environ.update({"SHIEL_CONFIG_DIR": "/srv/f", "QWEN4_CONFIG_DIR": "/srv/q4", "XDG_CONFIG_HOME": "/x"})
         with on("linux"):
             self.assertEqual(hostos.config_dir(), "/srv/f")
 
@@ -46,25 +46,25 @@ class ConfigDir(unittest.TestCase):
     def test_linux_follows_xdg(self):
         os.environ["XDG_CONFIG_HOME"] = "/x/cfg"
         with on("linux"):
-            self.assertEqual(hostos.config_dir(), "/x/cfg/frith")
+            self.assertEqual(hostos.config_dir(), "/x/cfg/shiel")
 
     def test_linux_ignores_relative_xdg(self):
         os.environ["XDG_CONFIG_HOME"] = "rel"
         with on("linux"):
-            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "frith"))
+            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "shiel"))
 
     def test_mac_keeps_dot_config(self):
         os.environ["XDG_CONFIG_HOME"] = "/x/cfg"
         with on("mac"):
-            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "frith"))
+            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "shiel"))
 
     def test_install_from_before_the_rename_keeps_its_folder(self):
         old = os.path.join(self.home, ".config", "qwen4")
         os.makedirs(old)
         with on("mac"):
             self.assertEqual(hostos.config_dir(), old)
-            os.makedirs(os.path.join(self.home, ".config", "frith"))
-            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "frith"))
+            os.makedirs(os.path.join(self.home, ".config", "shiel"))
+            self.assertEqual(hostos.config_dir(), os.path.join(self.home, ".config", "shiel"))
 
 
 class CacheDir(unittest.TestCase):
@@ -86,18 +86,18 @@ class Services(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, True)
         with on("mac"), self.which("launchctl"), mock.patch.object(hostos, "HOME", home):
             self.assertEqual(hostos.service_manager(), "launchd")
-            self.assertEqual(hostos.default_service("code"), "local.frith.code")
-            self.assertEqual(hostos.default_service("webui"), "local.frith.app")
+            self.assertEqual(hostos.default_service("code"), "local.shiel.code")
+            self.assertEqual(hostos.default_service("webui"), "local.shiel.app")
             agents = os.path.join(home, "Library", "LaunchAgents")
             os.makedirs(agents)
             open(os.path.join(agents, "local.qwen4.code.plist"), "w").close()   # installed before the rename
             self.assertEqual(hostos.default_service("code"), "local.qwen4.code")
-            open(os.path.join(agents, "local.frith.code.plist"), "w").close()
-            self.assertEqual(hostos.default_service("code"), "local.frith.code")
+            open(os.path.join(agents, "local.shiel.code.plist"), "w").close()
+            self.assertEqual(hostos.default_service("code"), "local.shiel.code")
         with on("linux"), self.which("systemctl"), mock.patch.object(hostos, "HOME", home), \
                 mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(home, "xdg")}):
             self.assertEqual(hostos.service_manager(), "systemd")
-            self.assertEqual(hostos.default_service("code"), "frith-code")
+            self.assertEqual(hostos.default_service("code"), "shiel-code")
             units = os.path.join(home, "xdg", "systemd", "user")
             os.makedirs(units)
             open(os.path.join(units, "qwen4-webui.service"), "w").close()
@@ -110,15 +110,15 @@ class Services(unittest.TestCase):
         calls = []
         run = lambda cmd, **kw: calls.append(cmd) or Done()
         with on("linux"), self.which("systemctl"):
-            self.assertTrue(hostos.restart_service("frith-code", run=run))
-            hostos.restart_service("frith-code.service", run=run)
-        self.assertEqual(calls, [["systemctl", "--user", "restart", "frith-code.service"]] * 2)
+            self.assertTrue(hostos.restart_service("shiel-code", run=run))
+            hostos.restart_service("shiel-code.service", run=run)
+        self.assertEqual(calls, [["systemctl", "--user", "restart", "shiel-code.service"]] * 2)
 
     def test_restart_launchd(self):
         calls = []
         with on("mac"), self.which("launchctl"):
-            hostos.restart_service("local.frith.code", run=lambda cmd, **kw: calls.append(cmd) or Done())
-        self.assertEqual(calls, [["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/local.frith.code"]])
+            hostos.restart_service("local.shiel.code", run=lambda cmd, **kw: calls.append(cmd) or Done())
+        self.assertEqual(calls, [["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/local.shiel.code"]])
 
     def test_restart_failures_are_false(self):
         def boom(cmd, **kw):
@@ -247,8 +247,8 @@ class ServerSafety(unittest.TestCase):
         with open(os.path.join(cfg, "webui.json"), "w") as f:
             json.dump({"listen": "0.0.0.0"}, f)
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FRITH_", "QWEN4_"))}
-        env["FRITH_CONFIG_DIR"] = cfg
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SHIEL_", "QWEN4_"))}
+        env["SHIEL_CONFIG_DIR"] = cfg
         r = subprocess.run([sys.executable, os.path.join(repo, "server.py")],
                            env=env, capture_output=True, text=True, timeout=15)
         self.assertNotEqual(r.returncode, 0)

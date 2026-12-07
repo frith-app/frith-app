@@ -24,7 +24,7 @@
   let digest = {};          // archived chats: {id: {turns, snippet}}
   let filter = "all";       // all | chat | code
   let layout = "list";      // list | grid
-  try { if (localStorage.getItem("frith.archiveView") === "grid") layout = "grid"; } catch {}
+  try { if (localStorage.getItem("shiel.archiveView") === "grid") layout = "grid"; } catch {}
   let busy = false, shown = false;
 
   async function api(method, path, body) {
@@ -243,7 +243,7 @@
     seg(filterEl, [["all", "All"], ["chat", "Chats"], ["code", "Code"]], "Show", (v) => { filter = v; paint(); });
     viewEl = el("div", "segmented arch-view");
     seg(viewEl, [["list", "List view", ICON.list], ["grid", "Grid view", ICON.grid]], "Layout", (v) => {
-      layout = v; try { localStorage.setItem("frith.archiveView", v); } catch {}
+      layout = v; try { localStorage.setItem("shiel.archiveView", v); } catch {}
       sel.clear(); paint();
     });
     bar.append(sw, filterEl, viewEl);

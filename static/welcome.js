@@ -4,7 +4,7 @@
 // "welcomed" in the account's settings. window.Welcome.show() opens it again.
 (() => {
   "use strict";
-  const LOCAL = "frith.welcomed";   // per-browser copy (per account), in case saving to the account fails
+  const LOCAL = "shiel.welcomed";   // per-browser copy (per account), in case saving to the account fails
   const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
   const ICONS = {
     unlock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.7-1.5"/>'),
@@ -47,7 +47,7 @@
     });
     list.push({
       icon: "import", title: "Coming from another app?",
-      text: "Import your chats, memories, and skills from Hermes Agent or Open WebUI. Imported memories and skills wait for your review before Frith uses them.",
+      text: "Import your chats, memories, and skills from Hermes Agent or Open WebUI. Imported memories and skills wait for your review before Shiel uses them.",
       actions: [["Import data", () => window.Importer?.open()]],
     });
     if (cfg.code || cfg.api_access) {
@@ -73,16 +73,16 @@
     const close = () => dlg.close();
     const items = features(cfg || {}, settings || {});
     dlg = h("dialog", { class: "welcome", "aria-labelledby": "welcomeTitle", "aria-describedby": "welcomeLead" },
-      ...["light", "dark"].map((t) => h("img", { class: `welcome-mark brand-${t}`, src: `frith-mark-${t}.svg`, alt: "", width: "216", height: "216" })),
-      // two-tone: the greeting quiet, the name in ink ("Welcome to Frith" / "Welcome, Sam")
+      ...["light", "dark"].map((t) => h("img", { class: `welcome-mark brand-${t}`, src: `shiel-mark-${t}.svg`, alt: "", width: "216", height: "216" })),
+      // two-tone: the greeting quiet, the name in ink ("Welcome to Shiel" / "Welcome, Sam")
       h("h2", { id: "welcomeTitle", class: "display" },
-        h("span", { class: "dim" }, name ? "Welcome," : "Welcome to"), " ", name || "Frith"),
-      h("div", { class: "frith-def welcome-def", "aria-label": "Definition of Frith" },
-        h("div", { class: "frith-def-head" },
-          h("span", { class: "frith-def-word" }, "frith"),
-          h("span", { class: "frith-def-phon" }, "/frɪθ/"),
-          h("span", { class: "frith-def-pos" }, "noun · Old English")),
-        h("p", { class: "frith-def-gloss" }, "Peace, protection, sanctuary.")),
+        h("span", { class: "dim" }, name ? "Welcome," : "Welcome to"), " ", name || "Shiel"),
+      h("div", { class: "shiel-def welcome-def", "aria-label": "Definition of Shiel" },
+        h("div", { class: "shiel-def-head" },
+          h("span", { class: "shiel-def-word" }, "shiel"),
+          h("span", { class: "shiel-def-phon" }, "/ʃiːl/"),
+          h("span", { class: "shiel-def-pos" }, "noun · Scots")),
+        h("p", { class: "shiel-def-gloss" }, "Shelter, refuge, protection.")),
       h("p", { class: "welcome-lead", id: "welcomeLead" },
         `Running ${cfg?.model || "your model"} privately on ${cfg?.host === "server" ? "this server" : "this Mac"}. It can search the web and read attachments. Here is what else it can do:`),
       h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,

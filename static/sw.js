@@ -16,7 +16,7 @@ self.addEventListener("push", (e) => {
   // Every push must show a notification: Safari ends the subscription of a site that pushes silently.
   e.waitUntil(Promise.all([
     setBadge(d.badge),
-    self.registration.showNotification(d.title || "Frith", {
+    self.registration.showNotification(d.title || "Shiel", {
       body: d.body || "",
       tag: d.tag || undefined,
       renotify: !!d.tag,

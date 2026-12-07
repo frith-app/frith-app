@@ -1,4 +1,4 @@
-// Suggestions waiting for your OK: notes Frith wants to remember (or forget) when a profile has "Ask me
+// Suggestions waiting for your OK: notes Shiel wants to remember (or forget) when a profile has "Ask me
 // before remembering" on, or when one came up while it was reading web pages or apps. Each shows as a
 // card under the reply that suggested it (Remember / Edit / Not now) and in the profile's Memory
 // settings; a small count on the Settings link says how many are waiting.
@@ -95,8 +95,8 @@
     box.append(head, text);
     if (p.flagged) {
       box.append(el("p", "learn-caution", forget
-        ? "This came up while Frith was reading web pages or apps, not from you. Only forget it if you meant to."
-        : "This came up while Frith was reading web pages or apps, not from you. Only keep it if it's really about you."));
+        ? "This came up while Shiel was reading web pages or apps, not from you. Only forget it if you meant to."
+        : "This came up while Shiel was reading web pages or apps, not from you. Only keep it if it's really about you."));
     }
     const origin = p.payload?.origin;
     if (origin?.label) {   // brought in from another app (importer.py): not something said here
@@ -147,7 +147,7 @@
     function edit() {
       const ta = el("textarea", "learn-edit");
       ta.value = p.text || ""; ta.maxLength = MAX_CHARS; ta.rows = 2;
-      ta.setAttribute("aria-label", "What Frith should remember");
+      ta.setAttribute("aria-label", "What Shiel should remember");
       const left = el("span", "learn-count");
       left.setAttribute("aria-live", "polite");
       const count = () => { const n = MAX_CHARS - ta.value.length; left.textContent = n < 60 ? `${n} characters left` : ""; };
@@ -184,8 +184,8 @@
     const o = pl.origin || {};
     box.append(el("p", "learn-src", `Imported from ${o.label || "another app"}${o.hub?.identifier ? `, which got it from ${o.hub.identifier}` : ""}`));
     box.append(el("p", "learn-caution", command
-      ? "A command's text goes to Frith as your message when you use it. Read it first."
-      : "Frith follows a skill's instructions when it uses it. Read them first, and only add skills you trust."));
+      ? "A command's text goes to Shiel as your message when you use it. Read it first."
+      : "Shiel follows a skill's instructions when it uses it. Read them first, and only add skills you trust."));
     const d = el("details", "learn-more");
     d.append(el("summary", null, command ? "Show the text" : "Show the instructions"));
     const pre = el("pre", "learn-body", (pl.body || "") + (pl.body_chars > (pl.body || "").length ? `\n… and ${(pl.body_chars - pl.body.length).toLocaleString()} more characters` : ""));
@@ -228,15 +228,15 @@
       return line;
     }
     const msg = el("span", null, status === "dismissed" ? (forget ? "Kept." : "Not saved.")
-      : a.usedNow ? "Frith will use it from your next message in this chat."
-      : forget ? "Forgotten. New chats won't see it." : "Saved. Frith will use it in new chats.");
+      : a.usedNow ? "Shiel will use it from your next message in this chat."
+      : forget ? "Forgotten. New chats won't see it." : "Saved. Shiel will use it in new chats.");
     line.append(msg);
     if (status === "approved" && opts.chatId && !a.usedNow && window.appShell?.useMemoryNow) {
       const now = el("button", "btn-quiet small", "Use in this chat now"); now.type = "button";
       now.onclick = () => {
         window.appShell.useMemoryNow(opts.chatId);
         for (const x of answered.values()) if (x.status === "approved" && x.chat === opts.chatId) x.usedNow = true;
-        msg.textContent = "Frith will use it from your next message in this chat.";
+        msg.textContent = "Shiel will use it from your next message in this chat.";
         now.remove();
         line.focus();
       };

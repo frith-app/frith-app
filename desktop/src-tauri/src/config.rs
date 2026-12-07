@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopConfig {
-    /// Configured Frith server origin (e.g. "http://127.0.0.1:8090" or "https://chat.feng.works").
+    /// Configured Shiel server origin (e.g. "http://127.0.0.1:8090" or "https://chat.feng.works").
     #[serde(default)]
     pub server_url: String,
     /// Last known authenticated account email ("local" when Cloudflare Access is off).

@@ -1,4 +1,4 @@
-"""Hardware and installed-software probe for Frith's setup wizard and `frith doctor`.
+"""Hardware and installed-software probe for Shiel's setup wizard and `shiel doctor`.
 
 Standard library only. Works on macOS (Apple Silicon and Intel), Linux (NVIDIA, AMD, CPU),
 and Windows (NVIDIA, Vulkan/AMD, CPU). Every external command has a short timeout and fails
@@ -57,15 +57,15 @@ def _which(name, extra_dirs=None):
     home = os.path.expanduser("~")
     if sys.platform != "win32":
         dirs.extend([
-            os.path.join(home, ".local", "share", "frith-app", "bin"),
+            os.path.join(home, ".local", "share", "shiel-app", "bin"),
             os.path.join(home, ".local", "bin"),
             *hostos.tool_dirs(),
         ])
     else:
         local_app = os.environ.get("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
         dirs.extend([
-            os.path.join(local_app, "Frith", "bin"),
-            os.path.join(local_app, "Frith", "app", "bin"),
+            os.path.join(local_app, "Shiel", "bin"),
+            os.path.join(local_app, "Shiel", "app", "bin"),
         ])
     found = shutil.which(name)
     if found:
@@ -1150,33 +1150,33 @@ def _paths_and_service(os_kind):
     if os_kind == "mac":
         return (
             "launchd agent",
-            "~/Library/LaunchAgents/local.frith.app.plist",
+            "~/Library/LaunchAgents/local.shiel.app.plist",
             [
-                ["Settings", "~/.config/frith"],
-                ["App and data", "~/.local/share/frith-app"],
-                ["Models", "~/.local/share/frith-app/models"],
-                ["Logs", "~/Library/Logs/frith"],
+                ["Settings", "~/.config/shiel"],
+                ["App and data", "~/.local/share/shiel-app"],
+                ["Models", "~/.local/share/shiel-app/models"],
+                ["Logs", "~/Library/Logs/shiel"],
             ],
         )
     if os_kind == "windows":
         return (
             "sign-in task",
-            r"Task Scheduler \ Frith",
+            r"Task Scheduler \ Shiel",
             [
-                ["Settings", r"%APPDATA%\frith"],
-                ["App and data", r"%LOCALAPPDATA%\Frith\app"],
-                ["Models", r"%LOCALAPPDATA%\Frith\models"],
-                ["Logs", r"%LOCALAPPDATA%\Frith\logs"],
+                ["Settings", r"%APPDATA%\shiel"],
+                ["App and data", r"%LOCALAPPDATA%\Shiel\app"],
+                ["Models", r"%LOCALAPPDATA%\Shiel\models"],
+                ["Logs", r"%LOCALAPPDATA%\Shiel\logs"],
             ],
         )
     return (
         "systemd user unit",
-        "~/.config/systemd/user/frith-app.service",
+        "~/.config/systemd/user/shiel-app.service",
         [
-            ["Settings", "~/.config/frith"],
-            ["App and data", "~/.local/share/frith-app"],
-            ["Models", "~/.local/share/frith-app/models"],
-            ["Logs", "journalctl --user -u frith-app"],
+            ["Settings", "~/.config/shiel"],
+            ["App and data", "~/.local/share/shiel-app"],
+            ["Models", "~/.local/share/shiel-app/models"],
+            ["Logs", "journalctl --user -u shiel-app"],
         ],
     )
 

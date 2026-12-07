@@ -16,7 +16,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import connectors  # noqa: E402
 import importer  # noqa: E402
 import store  # noqa: E402
@@ -123,14 +123,14 @@ class WriterTests(Base):
         doc = self.st.get_chat(ME, cid)
         self.assertEqual(doc["title"], "Bread, renamed")
         self.assertEqual(doc["messages"][-1]["text"], "Thanks!")
-        # the person continues it in Frith: a later change in the source leaves their copy alone
+        # the person continues it in Shiel: a later change in the source leaves their copy alone
         doc["messages"].append({"id": "mine", "role": "user", "text": "My own follow-up"})
         self.st.put_chat(ME, doc, doc["rev"])
         b["chats"][0]["title"] = "Bread again"
         rep = self.writer().run(copy.deepcopy(b), write=True)
         self.assertEqual(rep["counts"]["chats"], {"kept": 1})
         self.assertEqual(self.st.get_chat(ME, cid)["messages"][-1]["text"], "My own follow-up")
-        # deleted in Frith: not brought back
+        # deleted in Shiel: not brought back
         self.st.delete_chat(ME, cid)
         b["chats"][0]["title"] = "Bread once more"
         rep = self.writer().run(copy.deepcopy(b), write=True)
@@ -358,7 +358,7 @@ class CoreForLargeSources(Base):
         self.assertEqual(a["alts"][0]["model"], "qwen")
         self.assertEqual(a["steps"][0]["sources"], [{"title": "Ex", "url": "https://ex.org"}])
 
-    def test_text_sidecar_used_when_frith_cant_read_the_file(self):
+    def test_text_sidecar_used_when_shiel_cant_read_the_file(self):
         side = os.path.join(self.dir, "side.txt")
         with open(side, "w") as f:
             f.write("Quarterly numbers: up 4%")

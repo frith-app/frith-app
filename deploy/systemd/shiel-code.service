@@ -1,0 +1,13 @@
+# Qwen Code's daemon (qwen serve) on 127.0.0.1:4170, for Code mode. Optional.
+# Shiel restarts this unit with `systemctl --user restart shiel-code` after projects change.
+# Assumes ~/.config/shiel/api-key and ~/.config/qwen-code/server-token.
+[Unit]
+Description=Qwen Code daemon for Shiel
+
+[Service]
+ExecStart=%h/.local/share/shiel-app/deploy/shiel-code.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

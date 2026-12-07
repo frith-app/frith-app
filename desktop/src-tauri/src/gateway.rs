@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 const DESKTOP_CSS: &str = concat!(include_str!("../../ui/desktop.css"), "\n", include_str!("../../ui/lockdown.css"));
 const DESKTOP_JS: &str = concat!(include_str!("../../ui/desktop.js"), "\n;\n", include_str!("../../ui/lockdown.js"));
 const PREFERRED_PORT: u16 = 18490;
-const COOKIE_NAME: &str = "frith_desktop";
+const COOKIE_NAME: &str = "shiel_desktop";
 
 const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
     style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; \
@@ -396,7 +396,7 @@ fn pick_folder_blocking() -> Result<Option<String>, String> {
             "-e",
             "tell me to activate",
             "-e",
-            "POSIX path of (choose folder with prompt \"Choose a folder for Frith to work in\")",
+            "POSIX path of (choose folder with prompt \"Choose a folder for Shiel to work in\")",
         ])
         .output()
         .map_err(|e| format!("Couldn't open the folder chooser: {e}"))?;
@@ -414,8 +414,8 @@ fn pick_folder_blocking() -> Result<Option<String>, String> {
 fn pick_folder_blocking() -> Result<Option<String>, String> {
     use std::process::Command;
     let attempts: [(&str, &[&str]); 2] = [
-        ("zenity", &["--file-selection", "--directory", "--title=Choose a folder for Frith to work in"]),
-        ("kdialog", &["--getexistingdirectory", ".", "--title", "Choose a folder for Frith to work in"]),
+        ("zenity", &["--file-selection", "--directory", "--title=Choose a folder for Shiel to work in"]),
+        ("kdialog", &["--getexistingdirectory", ".", "--title", "Choose a folder for Shiel to work in"]),
     ];
     for (bin, args) in attempts {
         match Command::new(bin).args(args).output() {
@@ -1186,7 +1186,7 @@ fn offline_fallback(
             let mut cfg = db.get_kv("config").unwrap_or_else(|| {
                 json!({
                     "online": false,
-                    "model_name": rt.model_name.clone().unwrap_or_else(|| "Frith".into()),
+                    "model_name": rt.model_name.clone().unwrap_or_else(|| "Shiel".into()),
                     "user": state.current_config().account_email.unwrap_or_else(|| "local".into()),
                     "code": db.get_kv("code_status").is_some(),
                     "image": db.get_kv("image_config").is_some(),
@@ -1435,7 +1435,7 @@ mod tests {
     async fn end_to_end_sync_then_full_offline_replay_and_outbox() {
         use axum::routing::get as ax_get;
 
-        // Spin up a mock upstream Frith server
+        // Spin up a mock upstream Shiel server
         let upstream_router = Router::new()
             .route(
                 "/api/config",
@@ -1481,19 +1481,19 @@ mod tests {
             )
             .route(
                 "/api/code/status",
-                ax_get(|| async { Json(json!({"up": true, "projects": [{"path": "/repo/frith"}], "agents": [{"id": "qwen"}]})) }),
+                ax_get(|| async { Json(json!({"up": true, "projects": [{"path": "/repo/shiel"}], "agents": [{"id": "qwen"}]})) }),
             )
             .route(
                 "/api/code/sessions",
                 ax_get(|| async {
-                    Json(json!({"sessions": [{"id": "sess_work1", "project": "/repo/frith", "agent": "qwen", "title": "Add gateway", "updatedAt": "2026-12-06T14:00:00Z"}]}))
+                    Json(json!({"sessions": [{"id": "sess_work1", "project": "/repo/shiel", "agent": "qwen", "title": "Add gateway", "updatedAt": "2026-12-06T14:00:00Z"}]}))
                 }),
             )
             .route(
                 "/api/code/sessions/sess_work1/history",
                 ax_get(|| async {
                     Json(json!({
-                        "state": {"id": "sess_work1", "epoch": "ep9", "project": "/repo/frith", "alive": false, "busy": false},
+                        "state": {"id": "sess_work1", "epoch": "ep9", "project": "/repo/shiel", "alive": false, "busy": false},
                         "frames": [
                             {"n": 1, "type": "user_chunk", "text": "Build offline mirror"},
                             {"n": 2, "type": "tool", "id": "t1", "command": "cargo check", "path": "src/gateway.rs"},
@@ -1608,21 +1608,21 @@ mod tests {
     async fn setup_routes_serve_wizard_and_complete_connects_local_server() {
         use axum::routing::get as ax_get;
 
-        let mock_frith = Router::new().route(
+        let mock_shiel = Router::new().route(
             "/api/config",
             ax_get(|| async {
                 Json(json!({"online": true, "user": "local", "model_name": "Qwen4 35B"}))
             }),
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let frith_port = listener.local_addr().unwrap().port();
-        let frith_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, mock_frith).await;
+        let shiel_port = listener.local_addr().unwrap().port();
+        let shiel_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_shiel).await;
         });
 
         let data = tempdir().unwrap();
         let static_dir = tempdir().unwrap();
-        std::fs::write(static_dir.path().join("setup.html"), "<html><body>Frith Setup</body></html>").unwrap();
+        std::fs::write(static_dir.path().join("setup.html"), "<html><body>Shiel Setup</body></html>").unwrap();
 
         let state = AppState::new(data.path().to_path_buf(), static_dir.path().to_path_buf()).unwrap();
         let app = build_router(state.clone());
@@ -1642,7 +1642,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-        assert!(html.contains("Frith Setup"));
+        assert!(html.contains("Shiel Setup"));
 
         // /_desktop/setup/status reports idle before launch
         let res = app
@@ -1704,7 +1704,7 @@ mod tests {
                     .uri("/_desktop/setup/complete")
                     .header(header::COOKIE, &cookie)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({"server_url": format!("http://127.0.0.1:{frith_port}")}).to_string()))
+                    .body(Body::from(json!({"server_url": format!("http://127.0.0.1:{shiel_port}")}).to_string()))
                     .unwrap(),
             )
             .await
@@ -1713,8 +1713,8 @@ mod tests {
         let done: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(done["ok"], true);
         assert_eq!(done["connected"], true);
-        assert_eq!(state.current_config().server_url, format!("http://127.0.0.1:{frith_port}"));
+        assert_eq!(state.current_config().server_url, format!("http://127.0.0.1:{shiel_port}"));
 
-        frith_task.abort();
+        shiel_task.abort();
     }
 }

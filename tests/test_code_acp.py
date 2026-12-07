@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import code_acp  # noqa: E402
 import code_agents  # noqa: E402
 import code_bridge as cb  # noqa: E402
@@ -91,7 +91,7 @@ class Handshake(Base):
                          {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
         new = next(m for m in self.methods() if m["method"] == "session/new")
         self.assertEqual(new["params"], {"cwd": self.P, "mcpServers": []})
-        self.assertRegex(s.id, r"^[0-9a-f]{32}$")             # Frith's own id, not the agent's
+        self.assertRegex(s.id, r"^[0-9a-f]{32}$")             # Shiel's own id, not the agent's
         self.assertEqual(self.agent.journal.meta(s.id)["agent_sid"], "agent-1")
 
     def test_key_in_environment_not_on_disk(self):
@@ -100,7 +100,7 @@ class Handshake(Base):
         with open(os.path.join(home, "settings.json")) as f:
             cfg = json.load(f)
         self.assertEqual(cfg, {"baseUrl": "http://127.0.0.1:9/v1", "key": "", "model": "m1"})
-        self.assertNotIn(os.path.expanduser("~/."), home)          # a Frith-owned home, not ~/.<agent>
+        self.assertNotIn(os.path.expanduser("~/."), home)          # a Shiel-owned home, not ~/.<agent>
         self.assertNotEqual(self.agent.home("u1"), self.agent.home("u2"))
 
     def test_fs_requests_are_refused(self):
@@ -232,7 +232,7 @@ class Resume(Base):
         self.assertTrue(wait_for(lambda: s.pending))
         self.hub.answer(s.id, next(iter(s.pending)), True, "me")
         self.assertTrue(wait_for(lambda: "turn_end" in self.types(s)))
-        self.hub.close_all()                                    # Frith stops
+        self.hub.close_all()                                    # Shiel stops
         again = self.make(FAKE_ACP_RESUME="1")
         hub = cb.Hub({"fake-acp": again})
         try:
@@ -342,10 +342,10 @@ class Definitions(unittest.TestCase):
         self.assertNotIn("Bad Id", defs)
 
     def test_guarded_names_join_the_policy(self):
-        code_policy.guard([".frithtest"])
+        code_policy.guard([".shieltest"])
         with tempfile.TemporaryDirectory() as t:
             P = os.path.realpath(t)
-            self.assertFalse(code_policy.inside(P + "/.FrithTest/x", P))
+            self.assertFalse(code_policy.inside(P + "/.ShielTest/x", P))
 
 
 if __name__ == "__main__":

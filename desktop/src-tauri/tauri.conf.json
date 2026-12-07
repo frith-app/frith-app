@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Frith",
+  "productName": "Shiel",
   "version": "0.1.0-beta.2",
-  "identifier": "works.feng.frith",
+  "identifier": "works.feng.shiel",
   "build": {
     "frontendDist": "../dist-boot",
     "beforeDevCommand": {
@@ -16,7 +16,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Frith",
+        "title": "Shiel",
         "width": 1240,
         "height": 840,
         "minWidth": 760,

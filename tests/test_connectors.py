@@ -9,7 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/shiel)
 import connectors
 import mcp_client
 import mcp_oauth

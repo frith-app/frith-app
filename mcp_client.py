@@ -24,11 +24,11 @@ import hostos
 import tools
 
 PROTOCOL = "2025-06-18"
-CLIENT = {"name": "frith", "title": "Frith", "version": "1.0"}
+CLIENT = {"name": "shiel", "title": "Shiel", "version": "1.0"}
 CONNECT_TIMEOUT = 15
 READ_TIMEOUT = 180          # one tool call may take a while
 MAX_MESSAGE = 8 * 1024 * 1024
-UA = "frith-mcp/1.0"
+UA = "shiel-mcp/1.0"
 
 
 class McpError(Exception):

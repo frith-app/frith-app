@@ -1,4 +1,4 @@
-"""Pure setup planner and memory-fit calculator for Frith.
+"""Pure setup planner and memory-fit calculator for Shiel.
 
 Turns `(probe, choices, catalog)` into:
   - memory pool layout and quant fit ratings (`fit_layout`, `recommend_quant`)
@@ -449,7 +449,7 @@ def express_choices(probe, catalog, use_ollama=False):
       - Ollama (if requested and Ollama already has a model pulled -> instant 0 GB install), or
       - managed llama.cpp + the best chat model & quant that fits comfortably on this computer.
     Images are left off in Express so beginners never hit license-gate or 20+ GB surprise waits;
-    they can always enable Images or Code mode in Customize or later via `frith setup`.
+    they can always enable Images or Code mode in Customize or later via `shiel setup`.
     """
     defaults = probe.get("defaults") or {}
     ollama_tags = probe.get("ollamaTags") or []
@@ -583,7 +583,7 @@ def express_model_choice(probe, choices, catalog):
     out["tooSmallMsg"] = (
         f"This computer doesn't have enough free memory to run a chat model here: even "
         f"{m.get('name') or m['id']} needs about {max(0.1, round(short, 1)):g} GB more than is free after "
-        f"the system's share. In Customize, {alt}, or connect to another Frith server or model server."
+        f"the system's share. In Customize, {alt}, or connect to another Shiel server or model server."
     )
     return out
 
@@ -747,7 +747,7 @@ def build_plan(probe, choices, catalog):
             "id": "key",
             "kind": "api_key",
             "what": "Create a local model key",
-            "detail": "Generated on this computer and kept in ~/.config/frith/api-key",
+            "detail": "Generated on this computer and kept in ~/.config/shiel/api-key",
             "gb": 0.0,
             "params": {"mode": "generate"},
         })
@@ -793,7 +793,7 @@ def build_plan(probe, choices, catalog):
             "id": "key",
             "kind": "api_key",
             "what": "Save model server key",
-            "detail": "Stored in ~/.config/frith/api-key",
+            "detail": "Stored in ~/.config/shiel/api-key",
             "gb": 0.0,
             "params": {"mode": "value", "value": c.get("serverKey", "") or "none"},
         })
@@ -873,7 +873,7 @@ def build_plan(probe, choices, catalog):
                 "id": "comfy",
                 "kind": "comfy_link",
                 "what": "Use your ComfyUI folder",
-                "detail": f"{c.get('comfyDir', '~/ComfyUI')}: Frith shares its models folder",
+                "detail": f"{c.get('comfyDir', '~/ComfyUI')}: Shiel shares its models folder",
                 "gb": 0.0,
                 "params": {"dir": c.get("comfyDir", "~/ComfyUI")},
             })
@@ -978,8 +978,8 @@ def build_plan(probe, choices, catalog):
     actions.append({
         "id": "save",
         "kind": "write_config",
-        "what": "Save your Frith configuration",
-        "detail": "~/.config/frith/webui.json and stack.json",
+        "what": "Save your Shiel configuration",
+        "detail": "~/.config/shiel/webui.json and stack.json",
         "gb": 0.0,
         "params": {
             "choices": c,
@@ -999,7 +999,7 @@ def build_plan(probe, choices, catalog):
             "id": "svc",
             "kind": "install_services",
             "what": f"Set up {probe.get('svc', 'background service')}",
-            "detail": f"{probe.get('svcPath', '')}, so Frith starts with your computer",
+            "detail": f"{probe.get('svcPath', '')}, so Shiel starts with your computer",
             "gb": 0.0,
             "params": {"autostart": True, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
         })
@@ -1007,8 +1007,8 @@ def build_plan(probe, choices, catalog):
         actions.append({
             "id": "svc",
             "kind": "install_services",
-            "what": "Start Frith in the background",
-            "detail": "Run `frith start` or `frith stop` anytime from a terminal",
+            "what": "Start Shiel in the background",
+            "detail": "Run `shiel start` or `shiel stop` anytime from a terminal",
             "gb": 0.0,
             "params": {"autostart": False, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
         })
@@ -1017,7 +1017,7 @@ def build_plan(probe, choices, catalog):
         "id": "start",
         "kind": "health_check",
         "what": "Start everything and verify it answers",
-        "detail": "Checks Frith on http://127.0.0.1:8090",
+        "detail": "Checks Shiel on http://127.0.0.1:8090",
         "gb": 0.0,
         "params": {"webui_url": "http://127.0.0.1:8090", "upstream": upstream, "managed_llama": backend == "managed"},
     })

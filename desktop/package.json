@@ -1,8 +1,8 @@
 {
-  "name": "frith-desktop",
+  "name": "shiel-desktop",
   "version": "0.1.0-beta.2",
   "private": true,
-  "description": "Frith Desktop — lightweight Tauri v2 client with offline chat and work history",
+  "description": "Shiel Desktop — lightweight Tauri v2 client with offline chat and work history",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

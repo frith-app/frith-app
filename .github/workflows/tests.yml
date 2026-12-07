@@ -63,25 +63,25 @@ jobs:
           fi
       - run: python -m unittest discover tests -v
       - name: Shell scripts parse
-        run: bash -n deploy/frith-code.sh install.sh "Install Frith.command"
+        run: bash -n deploy/shiel-code.sh install.sh "Install Shiel.command"
       - name: systemd units are valid
         run: |
-          mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/frith" \
-                   "$HOME/.local/share/frith-app/venv/bin" "$HOME/.local/share/frith-app/deploy" \
+          mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/shiel" \
+                   "$HOME/.local/share/shiel-app/venv/bin" "$HOME/.local/share/shiel-app/deploy" \
                    "$HOME/ComfyUI/venv/bin"
           cp deploy/systemd/*.service "$HOME/.config/systemd/user/"
-          cp deploy/systemd/llama-server.env.example "$HOME/.config/frith/llama-server.env"
-          ln -sf "$(which python)" "$HOME/.local/share/frith-app/venv/bin/python"
+          cp deploy/systemd/llama-server.env.example "$HOME/.config/shiel/llama-server.env"
+          ln -sf "$(which python)" "$HOME/.local/share/shiel-app/venv/bin/python"
           ln -sf "$(which python)" "$HOME/ComfyUI/venv/bin/python"
-          cp deploy/frith-code.sh "$HOME/.local/share/frith-app/deploy/frith-code.sh"
-          chmod +x "$HOME/.local/share/frith-app/deploy/frith-code.sh"
+          cp deploy/shiel-code.sh "$HOME/.local/share/shiel-app/deploy/shiel-code.sh"
+          chmod +x "$HOME/.local/share/shiel-app/deploy/shiel-code.sh"
           systemd-analyze verify --man=no "$HOME/.config/systemd/user"/*.service
       - name: Smoke test server.py
         run: |
           TMP_CFG=$(mktemp -d)
           openssl rand -hex 32 > "$TMP_CFG/api-key"
           chmod 600 "$TMP_CFG/api-key"
-          FRITH_CONFIG_DIR="$TMP_CFG" python server.py &
+          SHIEL_CONFIG_DIR="$TMP_CFG" python server.py &
           PID=$!
           trap 'kill $PID 2>/dev/null || true; rm -rf "$TMP_CFG"' EXIT
           for _ in $(seq 1 30); do

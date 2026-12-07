@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Built-in authentication and SSO (GitHub, Discord) for Frith.
+"""Built-in authentication and SSO (GitHub, Discord) for Shiel.
 
-Supports three auth modes configured in ~/.config/frith/webui.json:
+Supports three auth modes configured in ~/.config/shiel/webui.json:
   "local"      single unauthenticated "local" admin (127.0.0.1 only)
   "cloudflare" Cloudflare Access JWT verification (backup / existing deployments)
   "builtin"    first-party sessions with email+password (scrypt) and GitHub/Discord SSO
@@ -45,14 +45,14 @@ SCRYPT_N = 1 << 15
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_MAXMEM = 64 * 1024 * 1024
-SESSION_COOKIE_HTTPS = "__Host-frith_session"
-SESSION_COOKIE_HTTP = "frith_session"
-OAUTH_STATE_COOKIE = "frith_oauth_state"
+SESSION_COOKIE_HTTPS = "__Host-shiel_session"
+SESSION_COOKIE_HTTP = "shiel_session"
+OAUTH_STATE_COOKIE = "shiel_oauth_state"
 OAUTH_TTL_S = 600
 TOUCH_INTERVAL_S = 60
 SLIDE_INTERVAL_S = 86400
 DEFAULT_SESSION_DAYS = 30
-UA = "Frith-Auth/1.0 (https://github.com/frith-app/frith-app)"
+UA = "Shiel-Auth/1.0 (https://github.com/frith-app/frith-app)"
 
 _SCRYPT_SEM = threading.BoundedSemaphore(4)
 
@@ -1266,7 +1266,7 @@ class AuthController:
             got = str(body.get("setup_token") or "").strip()
             if not got or not hmac.compare_digest(got, expected):
                 self.limiter.record(f"setup:{ip}", 900)
-                h._json(403, {"error": "Invalid setup token. Check server output or ~/.config/frith/setup-token."})
+                h._json(403, {"error": "Invalid setup token. Check server output or ~/.config/shiel/setup-token."})
                 return
         email = normalize_email(body.get("email"))
         if not email:
@@ -1551,7 +1551,7 @@ class AuthController:
             self.store.link_identity(user["id"], pid, prof["subject"], email, prof.get("username"))
             return self._login_user(h, user, pid, redirect_to=pending["next"], extra_cookies=[clear_state])
 
-        return self._sso_error(h, f"No Frith account exists for {email}. Ask an admin to whitelist you or send an invite.")
+        return self._sso_error(h, f"No Shiel account exists for {email}. Ask an admin to whitelist you or send an invite.")
 
     # -- admin API (/api/auth/admin/*)
     def _handle_admin(self, h, method, path, q, user, sess):
@@ -1741,7 +1741,7 @@ def main(argv=None):
             cfg = json.load(f)
     st = AuthStore(data_dir, cfg)
 
-    p = argparse.ArgumentParser(description="Manage Frith built-in accounts.")
+    p = argparse.ArgumentParser(description="Manage Shiel built-in accounts.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     ca = sub.add_parser("create-admin", help="Create an admin account")

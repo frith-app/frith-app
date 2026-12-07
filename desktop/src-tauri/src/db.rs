@@ -1243,7 +1243,7 @@ fn extract_chat_index_entries(doc: &Value) -> Vec<(Option<String>, String, Optio
     out
 }
 
-/// Coalesce streamed Frith Code frames into searchable chunks (user prompts, replies, commands, paths, diffs).
+/// Coalesce streamed Shiel Code frames into searchable chunks (user prompts, replies, commands, paths, diffs).
 fn extract_code_index_entries(frames: &[Value]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut cur_kind: Option<&str> = None;

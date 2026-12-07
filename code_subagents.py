@@ -1,26 +1,26 @@
 """Subagent orchestration for Code mode: the main agent hands bounded pieces of work to subagents that
 run in parallel and report back. The engine is Qwen Code's own (the `agent` tool inside the daemon):
 one process, one model server, shared weights and prompt cache, no extra session per subagent.
-What Frith adds, and why (docs/superpowers/specs/2026-12-06-code-subagents-design.md):
+What Shiel adds, and why (docs/superpowers/specs/2026-12-06-code-subagents-design.md):
 
   roles     scout / builder / checker, written into <QWEN_HOME>/agents/ as `approvalMode: bubble`
-            definitions, so a subagent's requests reach Frith's gate like the main agent's. Without
+            definitions, so a subagent's requests reach Shiel's gate like the main agent's. Without
             this, a built-in subagent in a trusted folder edits with no approval at all.
   budget    how many subagents run at once: the model server's slots (more only queue), never over 3,
             written to the daemon's settings. Foreground by default, so a report returns in the turn.
-  policy    launching a Frith role is approved automatically; any other subagent type asks.
+  policy    launching a Shiel role is approved automatically; any other subagent type asks.
             Writes inside a subagent's own worktree (.qwen/worktrees/<name>/) are judged against it.
 
 Config (webui.json): "code_subagents": {"enabled": true, "max_parallel": 2, "slots": 2}
   max_parallel  overrides the budget (1-6); slots says how many requests the model server runs at once
-  enabled       false removes the roles Frith wrote and leaves the daemon's settings alone
+  enabled       false removes the roles Shiel wrote and leaves the daemon's settings alone
 """
 import json
 import os
 import re
 import urllib.request
 
-MARK = "# frith-managed: edit code_subagents.py, not this file"
+MARK = "# shiel-managed: edit code_subagents.py, not this file"
 MAX_CAP = 3                # slots beyond this only add KV pressure and queueing on one Mac
 DEFAULT_SLOTS = 2
 HARD_MAX = 6
@@ -146,7 +146,7 @@ def _ours(path):
 
 def install(home, cfg, upstream=None, models=None):
     """Writes the roles into <home>/agents/ and the budget into <home>/settings.json (or, when disabled,
-    removes the roles it wrote). A file of the same name that Frith did not write is left alone.
+    removes the roles it wrote). A file of the same name that Shiel did not write is left alone.
     Returns {"roles": [...], "max_parallel": n, "skipped": [...]} (the daemon reads these at its next start)."""
     d = os.path.join(home, "agents")
     done, skipped = [], []
@@ -224,7 +224,7 @@ def shadowed(role, *folders):
 
 
 def managed_launch(subagent, *folders):
-    """True for a launch of a Frith role that no project file replaces."""
+    """True for a launch of a Shiel role that no project file replaces."""
     return subagent in ROLE_NAMES and not shadowed(subagent, *folders)
 
 

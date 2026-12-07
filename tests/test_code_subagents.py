@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/frith)
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import code_agents  # noqa: E402
 import code_policy as cp  # noqa: E402
 import code_subagents as cs  # noqa: E402
@@ -131,7 +131,7 @@ class Policy(unittest.TestCase):
                 f.write("gitdir: /elsewhere\n")
         return d
 
-    def test_launching_a_frith_role_is_approved_in_every_mode(self):
+    def test_launching_a_shiel_role_is_approved_in_every_mode(self):
         for mode in ("manual", "auto", "full"):
             for role in cs.ROLE_NAMES:
                 self.assertTrue(cp.decide(code_agents.normalize_qwen(agent_call(role)), self.proj, mode), (mode, role))

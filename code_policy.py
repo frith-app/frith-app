@@ -1,4 +1,4 @@
-"""Code mode approval rules: which of a coding agent's permission requests Frith answers itself.
+"""Code mode approval rules: which of a coding agent's permission requests Shiel answers itself.
 
 The user's rule: edits inside the project folder go ahead; commands, installs and anything
 outside the folder wait for a tap. Agents' own "auto-edit" modes also approve edits outside the
@@ -390,7 +390,7 @@ def decide(intent, project, mode):
     if not isinstance(intent, Intent):
         return False
     if intent.subagent:
-        # starting a subagent is safe when it is one of Frith's roles: its own requests come back here
+        # starting a subagent is safe when it is one of Shiel's roles: its own requests come back here
         return mode == "full" or code_subagents.managed_launch(intent.subagent, project)
     if mode not in ("auto", "full"):
         return auto_allow(intent, project)

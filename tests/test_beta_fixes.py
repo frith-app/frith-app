@@ -8,7 +8,7 @@ import urllib.error
 from unittest import mock
 
 import hermetic  # noqa: F401
-import frithctl
+import shielctl
 import setup_apply
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,20 +29,20 @@ class Ping(unittest.TestCase):
     def test_http_error_means_running(self):
         err = urllib.error.HTTPError("http://x/api/config", 401, "Unauthorized", {}, None)
         opener = mock.Mock(open=mock.Mock(side_effect=err))
-        with mock.patch.object(frithctl.urllib.request, "build_opener", return_value=opener):
-            self.assertTrue(frithctl._ping("http://x/api/config"))
+        with mock.patch.object(shielctl.urllib.request, "build_opener", return_value=opener):
+            self.assertTrue(shielctl._ping("http://x/api/config"))
 
     def test_refused_means_stopped(self):
         opener = mock.Mock(open=mock.Mock(side_effect=urllib.error.URLError(ConnectionRefusedError())))
-        with mock.patch.object(frithctl.urllib.request, "build_opener", return_value=opener):
-            self.assertFalse(frithctl._ping("http://x/api/config"))
+        with mock.patch.object(shielctl.urllib.request, "build_opener", return_value=opener):
+            self.assertFalse(shielctl._ping("http://x/api/config"))
 
     def test_app_url_uses_configured_port(self):
         with tempfile.TemporaryDirectory() as td:
-            self.assertEqual(frithctl._app_url({"config_dir": td}), "http://127.0.0.1:8090")
+            self.assertEqual(shielctl._app_url({"config_dir": td}), "http://127.0.0.1:8090")
             with open(os.path.join(td, "webui.json"), "w") as f:
                 json.dump({"listen": "0.0.0.0", "port": 9001}, f)
-            self.assertEqual(frithctl._app_url({"config_dir": td}), "http://127.0.0.1:9001")
+            self.assertEqual(shielctl._app_url({"config_dir": td}), "http://127.0.0.1:9001")
 
 
 class WizardConfig(unittest.TestCase):

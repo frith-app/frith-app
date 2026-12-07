@@ -14,7 +14,7 @@ on:
       - "scripts/bench_*"
       - "gguf_header.py"
       - "catalog.json"
-      - "frithctl.py"
+      - "shielctl.py"
   pull_request:
     paths:
       - "desktop/**"
@@ -27,7 +27,7 @@ on:
       - "scripts/bench_*"
       - "gguf_header.py"
       - "catalog.json"
-      - "frithctl.py"
+      - "shielctl.py"
   workflow_dispatch:
   # release.yml calls this to build the bundles it attaches to a GitHub Release
   workflow_call:
@@ -84,7 +84,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # set only when release.yml calls this for a tag: the app then installs that tag's server code
-      FRITH_RELEASE_REF: ${{ inputs.ref }}
+      SHIEL_RELEASE_REF: ${{ inputs.ref }}
     defaults:
       run:
         shell: bash
@@ -156,13 +156,13 @@ jobs:
         # informational on Windows, and on release builds (a noisy runner must not block a release)
         continue-on-error: ${{ runner.os == 'Windows' || inputs.ref != '' }}
         env:
-          FRITH_DESKTOP_NO_PREWARM: "1"
+          SHIEL_DESKTOP_NO_PREWARM: "1"
         run: python scripts/bench_desktop.py --platform ci --json bench-report.json
 
       - name: Upload test build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: frith-desktop-${{ matrix.platform }}
+          name: shiel-desktop-${{ matrix.platform }}
           path: |
             desktop/src-tauri/target/release/bundle/dmg/*.dmg
             desktop/src-tauri/target/release/bundle/macos/*.app

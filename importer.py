@@ -1,4 +1,4 @@
-"""Import from other apps: chats, notes, skills, MCP servers and profiles brought into Frith.
+"""Import from other apps: chats, notes, skills, MCP servers and profiles brought into Shiel.
 
 The pipeline has three parts, so a new source only needs a reader:
 
@@ -15,7 +15,7 @@ scheduled jobs) is never imported or run: readers list it under "not brought ove
 
 Re-running an import is safe: import_map remembers what each source item became, with a hash of
 what it was, so a second run only updates what changed and never duplicates. A chat the person has
-since continued in Frith is left as it is, and one they deleted isn't brought back.
+since continued in Shiel is left as it is, and one they deleted isn't brought back.
 
 READER CONTRACT (one module per source, registered in SOURCES below)
 --------------------------------------------------------------------
@@ -30,7 +30,7 @@ READER CONTRACT (one module per source, registered in SOURCES below)
 root is a scratch folder only this import uses: the unpacked archive, the copied server folder, or a
 single uploaded file under its own name. Open SQLite with open_sqlite() (read-only, a scratch copy,
 untrusted schema off). Never execute anything found in root. limits: {"max_chats", "max_messages"}.
-A reader may write its own scratch files (decoded images, text sidecars) under root/.frith-import/.
+A reader may write its own scratch files (decoded images, text sidecars) under root/.shiel-import/.
 
 Large sources: "chats" may be a lazy collection instead of a list: an object with __len__ (how many
 chats it will yield, for progress) whose __iter__ streams chat dicts afresh each time it is iterated
@@ -48,7 +48,7 @@ BUNDLE (what read() returns; every key optional except "source"; text is str, ti
       "id": str (stable source id), "ids"?: [every source id merged into it, e.g. a session chain],
       "title", "created", "updated", "pinned"?: bool, "archived"?: bool,
       "profile"?: profile id, "user"?: user id, "model"?: str, "branch_of"?: source chat id,
-      "folder"?: str, "tags"?: [str],          # kept with the chat's import record (Frith has neither yet)
+      "folder"?: str, "tags"?: [str],          # kept with the chat's import record (Shiel has neither yet)
       "messages": [Message, ...],
   }],
   "memories": [{"id", "text", "profile"?, "user"?, "file"?: where it came from}],
@@ -63,7 +63,7 @@ BUNDLE (what read() returns; every key optional except "source"; text is str, ti
   "attachments": {key: {"name", "mime"?, "data"?: bytes, "path"?: absolute path inside root,
                         "text_path"?: text the source app extracted from it (a sidecar inside root)}},
                 # key: stable (content-derived like "sha256:<hex>", or the source's file id);
-                # messages list keys. The sidecar is used when Frith can't read the file itself.
+                # messages list keys. The sidecar is used when Shiel can't read the file itself.
   "skipped":  [{"kind", "name", "reason", "count"?: n}],   # seen but not importable, in plain words
   "warnings": [str],
 }
@@ -337,7 +337,7 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False, optio
     try:
         src_st = os.lstat(src)
     except PermissionError:
-        raise ImportProblem("Frith doesn't have permission to read that path on the server.")
+        raise ImportProblem("Shiel doesn't have permission to read that path on the server.")
     except FileNotFoundError:
         raise ImportProblem("Nothing was found at that path on the server.")
     if stat.S_ISLNK(src_st.st_mode):
@@ -372,7 +372,7 @@ def copy_tree(src, dest, wanted=lambda rel: True, prune=lambda rel: False, optio
             if len(pairs) > MAX_MEMBERS:
                 raise ImportProblem(f"That folder holds more than {MAX_MEMBERS} files to read.")
         if walk_perm_err and not pairs and not extra:
-            raise ImportProblem("Frith doesn't have permission to read that folder on the server.")
+            raise ImportProblem("Shiel doesn't have permission to read that folder on the server.")
     else:
         raise ImportProblem("Nothing was found at that path on the server.")
     for path, rel in pairs + extra:
@@ -434,7 +434,7 @@ def _norm(text):
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS import_map (
     owner TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL,
-    hash TEXT, frith_id TEXT, at REAL NOT NULL, PRIMARY KEY (owner, source, kind, source_id));
+    hash TEXT, shiel_id TEXT, at REAL NOT NULL, PRIMARY KEY (owner, source, kind, source_id));
 """
 
 
@@ -448,7 +448,7 @@ def _msg_id(source, cid, mid):
 
 
 class Writer:
-    """Writes a bundle into one Frith account (or, for an admin bulk import, the accounts the source
+    """Writes a bundle into one Shiel account (or, for an admin bulk import, the accounts the source
     users map to). run(write=False) is the preview: the same decisions, nothing written, so its counts
     are what the import will do."""
 
@@ -469,15 +469,15 @@ class Writer:
     # -- the map
     def _mapped(self, owner, source, kind, sid):
         with self.st.lock:
-            r = self.st.db.execute("SELECT hash, frith_id FROM import_map WHERE owner=? AND source=? AND kind=? "
+            r = self.st.db.execute("SELECT hash, shiel_id FROM import_map WHERE owner=? AND source=? AND kind=? "
                                    "AND source_id=?", (owner, source, kind, str(sid))).fetchone()
         return (r[0], r[1]) if r else (None, None)
 
     def _remember(self, owner, source, kind, sid, h, fid):
         with self.st.lock:
-            self.st.db.execute("INSERT INTO import_map(owner, source, kind, source_id, hash, frith_id, at) "
+            self.st.db.execute("INSERT INTO import_map(owner, source, kind, source_id, hash, shiel_id, at) "
                                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner, source, kind, source_id) DO UPDATE SET "
-                               "hash=excluded.hash, frith_id=excluded.frith_id, at=excluded.at",
+                               "hash=excluded.hash, shiel_id=excluded.shiel_id, at=excluded.at",
                                (owner, source, kind, str(sid), h, None if fid is None else str(fid), time.time()))
 
     def _routes(self, bundle):
@@ -491,7 +491,7 @@ class Writer:
         if self.can_map:
             acc = self.accounts if self.accounts is not None else \
                 {str(u["id"]): store_mod.owner_key(u["email"]) for u in users if u.get("email")}
-            self.unrouted = "No Frith account was chosen for this person."
+            self.unrouted = "No Shiel account was chosen for this person."
             return {str(k): v for k, v in acc.items() if v}
         mine = (self.email or "").strip().lower()
         self.unrouted = ("It belongs to someone else in the other app. Only an admin can bring in other "
@@ -511,7 +511,7 @@ class Writer:
         label = str(bundle.get("label") or src)
         self.src, self.label, self.write = src, label, write
         self.bundle = bundle
-        self.unrouted = "No Frith account was chosen for this person."
+        self.unrouted = "No Shiel account was chosen for this person."
         self.route = self._routes(bundle)
         rep = {"source": src, "label": label, "write": write, "counts": {}, "items": {}, "skipped": [],
                "warnings": [], "too_large": [], "profiles": [],
@@ -523,7 +523,7 @@ class Writer:
                   ("commands", bundle.get("commands"), self._command), ("servers", bundle.get("servers"), self._server)]
         total = sum(len(x or []) for _, x, _ in stages)
         done, stage_end = 0, 0
-        self.profile_map = {}     # (owner, source profile id) -> frith profile id
+        self.profile_map = {}     # (owner, source profile id) -> shiel profile id
         self.file_seen = {}       # sha -> file ref (this run)
         self.memory_seen = set()
         more = 0                  # chats past the most one run writes
@@ -604,7 +604,7 @@ class Writer:
         return s
 
     def _profile_for(self, owner, spid):
-        """The Frith profile a source profile's things go to (the account's default when unknown)."""
+        """The Shiel profile a source profile's things go to (the account's default when unknown)."""
         if (owner, spid) in self.profile_map:
             return self.profile_map[(owner, spid)]
         s = self._settings(owner)
@@ -618,7 +618,7 @@ class Writer:
         default = (s.get("defaults") or {}).get("profile") or have[0]["id"]
         if p.get("instructions"):
             self.rep["skipped"].append({"kind": "profile", "name": f"Instructions for {name}",
-                                        "reason": "Frith doesn't take instructions from imported files. Copy what you "
+                                        "reason": "Shiel doesn't take instructions from imported files. Copy what you "
                                                   "want into the profile's instructions in Settings yourself."})
         _, fid = self._mapped(owner, self.src, "profile", spid)
         if fid and any(x["id"] == fid for x in have):
@@ -640,7 +640,7 @@ class Writer:
             self.profile_map[(owner, spid)] = default
             dname = next(x["name"] for x in have if x["id"] == default)
             return self._count("profiles", "skipped", name,
-                               f"Frith keeps at most {profiles_mod.MAX_PROFILES} profiles, so its chats and notes go to {dname}.")
+                               f"Shiel keeps at most {profiles_mod.MAX_PROFILES} profiles, so its chats and notes go to {dname}.")
         taken = {x["id"] for x in have}
         base = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")[:20] or "imported"
         pid, i = base, 2
@@ -695,7 +695,7 @@ class Writer:
                 if not side:
                     self._count("files", "skipped", name, f"Couldn't be read: {e}")
                     return None
-                # Frith can't read this kind of file, but the other app had pulled its text out
+                # Shiel can't read this kind of file, but the other app had pulled its text out
                 kind, mime, stored, text, meta = "document", att.get("mime") or "application/octet-stream", \
                     bytes(data), side, {"note": "Its text was read by the app it came from."}
             if side and not (text or "").strip() and kind == "document":
@@ -844,13 +844,13 @@ class Writer:
         cid = fid or chat_id_for(self.src, sid)
         cur = self.st.get_chat(owner, cid)
         if old_h is not None and cur is None:
-            return self._count("chats", "deleted", title, "You deleted it in Frith, so it wasn't brought back.")
+            return self._count("chats", "deleted", title, "You deleted it in Shiel, so it wasn't brought back.")
         if old_h == h and cur is not None:
             return self._count("chats", "unchanged", title)
         if cur is not None and not (isinstance(cur.get("import"), dict) and cur["import"].get("rev") == cur.get("rev")):
             if self.write:
                 self._remember(owner, self.src, "chat", sid, h, cid)
-            return self._count("chats", "kept", title, "You've continued it in Frith, so your copy was kept as it is.")
+            return self._count("chats", "kept", title, "You've continued it in Shiel, so your copy was kept as it is.")
         status = "updated" if cur is not None else "new"
         messages = self._messages(owner, c.get("messages"), sid)
         if not messages:
@@ -880,7 +880,7 @@ class Writer:
             try:
                 self.st.put_chat(owner, doc, cur["rev"] if cur else 0)
             except store_mod.Conflict:
-                return self._count("chats", "kept", title, "It changed in Frith while importing; your copy was kept.")
+                return self._count("chats", "kept", title, "It changed in Shiel while importing; your copy was kept.")
             self._remember(owner, self.src, "chat", sid, h, cid)
         self._count("chats", status, title)
 
@@ -906,7 +906,7 @@ class Writer:
             key = (owner, prof, _norm(piece).lower())
             label = clip(_norm(piece), 80)
             if key[2] in mems:
-                self._count("notes", "known", label, "Frith already remembers this.")
+                self._count("notes", "known", label, "Shiel already remembers this.")
                 continue
             if key[2] in waiting or key in self.memory_seen:
                 self._count("notes", "waiting", label, "Already pending review.")
@@ -977,11 +977,11 @@ class Writer:
         if old_h == h and cur:
             return self._count("servers", "unchanged", name)
         if old_h and not cur:
-            return self._count("servers", "deleted", name, "You removed it in Frith, so it wasn't added again.")
+            return self._count("servers", "deleted", name, "You removed it in Shiel, so it wasn't added again.")
         if cur and (cur.get("enabled") or cur.get("status") not in ("unchecked", "needs_auth")):
             if self.write:
                 self._remember(owner, self.src, "server", sid, h, fid)
-            return self._count("servers", "kept", name, "You've already set it up in Frith, so it was left as it is.")
+            return self._count("servers", "kept", name, "You've already set it up in Shiel, so it was left as it is.")
         if not self.cx:
             return self._count("servers", "skipped", name, "Connectors aren't available here.")
         if command and not url:
@@ -999,7 +999,7 @@ class Writer:
         else:
             return self._count("servers", "skipped", name, "It has neither a web address nor a command.")
         if not cur and len(self.cx._servers(owner)) >= 40:
-            return self._count("servers", "skipped", name, "You already have the most servers Frith allows (40).")
+            return self._count("servers", "skipped", name, "You already have the most servers Shiel allows (40).")
         body.update(title=name, id=name, ref=f"import:{self.src}", needs=spec["needs"],
                     description=f"Imported from {self.label}. Check it, then switch it on.")
         if self.write:

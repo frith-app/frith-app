@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/frith-banner.svg" alt="Frith: a private, self-hosted AI workspace. Chat, images and code, on hardware you own." width="100%">
+  <img src="docs/assets/shiel-banner.svg" alt="Shiel: a private, self-hosted AI workspace. Chat, images and code, on hardware you own." width="100%">
 </p>
 
 <p align="center">
@@ -19,9 +19,9 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-> **frith** /frɪθ/ *noun · Old English*: peace, protection, sanctuary.
+> **shiel** /ʃiːl/ *noun · Scots*: shelter, refuge, protection.
 
-**Frith** is a self-hosted AI workspace for a local model served by
+**Shiel** is a self-hosted AI workspace for a local model served by
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. It gives you chat, image generation and a
 coding agent in one installable web app, on hardware you own, shared with the few people you choose. Your
 conversations stay on your machine; only the web searches, pages and connectors you use reach the internet.
@@ -32,7 +32,7 @@ HTML, CSS and JavaScript in `static/`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-chat-dark.png">
-  <img alt="Frith's chat screen: the sidebar on the left, the doorway mark and the line &quot;Make yourself at home.&quot; in the middle, and the message box below." src="docs/assets/screenshot-chat-light.png">
+  <img alt="Shiel's chat screen: the sidebar on the left, the doorway mark and the line &quot;Make yourself at home.&quot; in the middle, and the message box below." src="docs/assets/screenshot-chat-light.png">
 </picture>
 
 ## Highlights
@@ -54,28 +54,28 @@ HTML, CSS and JavaScript in `static/`.
 
 ## Quick start
 
-> **Frith is in public beta** (current version: see [`VERSION`](VERSION) and the [changelog](CHANGELOG.md)).
+> **Shiel is in public beta** (current version: see [`VERSION`](VERSION) and the [changelog](CHANGELOG.md)).
 > Expect rough edges, back up your data before upgrading, and please [report issues](https://github.com/frith-app/frith-app/issues).
 
-### Option A: Frith Desktop (easiest, no terminal)
+### Option A: Shiel Desktop (easiest, no terminal)
 
-Download **Frith Desktop** from the [Releases page](https://github.com/frith-app/frith-app/releases): the `.dmg`
+Download **Shiel Desktop** from the [Releases page](https://github.com/frith-app/frith-app/releases): the `.dmg`
 for macOS (Apple Silicon), the `-setup.exe` for Windows, or the `.deb` for Debian/Ubuntu. The beta builds are
-not notarized or code-signed yet: on macOS, open Frith once, then allow it under **System Settings → Privacy &
-Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Frith.app`); on Windows, choose
+not notarized or code-signed yet: on macOS, open Shiel once, then allow it under **System Settings → Privacy &
+Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Shiel.app`); on Windows, choose
 **More info → Run anyway** in SmartScreen.
 
-Open **Frith Desktop** (a native Tauri v2 app, built from [`desktop/`](desktop/README.md)), then
-click **Set up this computer (1 click)**. Frith inspects your computer, picks a model that fits your memory,
+Open **Shiel Desktop** (a native Tauri v2 app, built from [`desktop/`](desktop/README.md)), then
+click **Set up this computer (1 click)**. Shiel inspects your computer, picks a model that fits your memory,
 downloads everything and opens right into Chat. The desktop app also keeps your chat history, Code sessions
 and gallery readable offline.
 
 ### Option B: One-command install (macOS, Linux, Windows)
 
 No `sudo`, no Homebrew and no manual Python setup. The installer creates a private Python environment and opens
-Frith's **Setup Wizard** in your browser, with a **One-click Express Setup** button. The commands below install
+Shiel's **Setup Wizard** in your browser, with a **One-click Express Setup** button. The commands below install
 the latest code on `main`; to install a specific release, use the `install.sh` / `install.ps1` attached to it on
-the [Releases page](https://github.com/frith-app/frith-app/releases) (or set `FRITH_REPO_BRANCH=v<version>`).
+the [Releases page](https://github.com/frith-app/frith-app/releases) (or set `SHIEL_REPO_BRANCH=v<version>`).
 
 **macOS and Linux:**
 
@@ -89,52 +89,52 @@ curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh
 irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
 ```
 
-**Prefer double-clicking?** Download the repository ZIP, unzip it, and double-click **`Install Frith.command`**
-(macOS) or **`Install Frith.bat`** (Windows).
+**Prefer double-clicking?** Download the repository ZIP, unzip it, and double-click **`Install Shiel.command`**
+(macOS) or **`Install Shiel.bat`** (Windows).
 
-Once installed, the `frith` command manages everything:
+Once installed, the `shiel` command manages everything:
 
 ```bash
-frith          # open Frith in your browser (starts it if stopped)
-frith setup    # re-open the Setup Wizard to change models or add Image / Code mode
-frith status   # check whether Frith and the model server are running
-frith doctor   # print detected hardware, tools and config paths
-frith logs     # show recent server logs
-frith restart  # restart background services
-frith stop     # stop background services
-frith update   # update to the newest release (see below)
-frith uninstall  # remove Frith from this computer (see below)
+shiel          # open Shiel in your browser (starts it if stopped)
+shiel setup    # re-open the Setup Wizard to change models or add Image / Code mode
+shiel status   # check whether Shiel and the model server are running
+shiel doctor   # print detected hardware, tools and config paths
+shiel logs     # show recent server logs
+shiel restart  # restart background services
+shiel stop     # stop background services
+shiel update   # update to the newest release (see below)
+shiel uninstall  # remove Shiel from this computer (see below)
 ```
 
 #### Updating
 
 ```bash
-frith update --check         # only say whether a newer release exists
-frith update                 # install it: stops Frith, updates, starts it again, prints old -> new
-frith update --beta          # include pre-releases (automatic when you're already on a beta)
-frith update --version v0.1.0-beta.3   # install a specific release (also to go back)
+shiel update --check         # only say whether a newer release exists
+shiel update                 # install it: stops Shiel, updates, starts it again, prints old -> new
+shiel update --beta          # include pre-releases (automatic when you're already on a beta)
+shiel update --version v0.1.0-beta.3   # install a specific release (also to go back)
 ```
 
-`frith update` asks GitHub for Frith's releases only when you run it, then runs that release's own installer
+`shiel update` asks GitHub for Shiel's releases only when you run it, then runs that release's own installer
 in bootstrap-only mode, so the Setup Wizard doesn't reopen. Your settings, accounts, chats, models and the
 Python environment stay. Settings → Data also has a **Check for updates** link; it asks only when pressed.
 
-Re-running the one-line installer updates an existing install too: it installs `FRITH_REPO_BRANCH` (a
+Re-running the one-line installer updates an existing install too: it installs `SHIEL_REPO_BRANCH` (a
 branch or a tag, default `main`; a release's attached installer defaults to its own tag). A git checkout is
 moved to that ref unless it has local changes; an archive install gets the new code copied over it, keeping
-`venv/`, `models/`, `bin/`, `data/` and `jobs/`. The ref used is written to `.frith-ref` in the app folder.
+`venv/`, `models/`, `bin/`, `data/` and `jobs/`. The ref used is written to `.shiel-ref` in the app folder.
 
 #### Uninstalling
 
 ```bash
-frith uninstall --dry-run       # list what would be removed, and how big it is
-frith uninstall                 # list it, ask, then remove it
-frith uninstall --keep-config   # keep ~/.config/frith (settings, accounts, API keys, chats)
+shiel uninstall --dry-run       # list what would be removed, and how big it is
+shiel uninstall                 # list it, ask, then remove it
+shiel uninstall --keep-config   # keep ~/.config/shiel (settings, accounts, API keys, chats)
 ```
 
-This stops Frith and removes its services (launchd agents `local.frith.*`, systemd user units `frith-*`, or the
-Windows scheduled task "Frith"), the `frith` command, the app folder (including downloaded models), logs, the
-`frith-searxng` Docker container and, unless `--keep-config`, the config folder. Qwen Code and ComfyUI are
+This stops Shiel and removes its services (launchd agents `local.shiel.*`, systemd user units `shiel-*`, or the
+Windows scheduled task "Shiel"), the `shiel` command, the app folder (including downloaded models), logs, the
+`shiel-searxng` Docker container and, unless `--keep-config`, the config folder. Qwen Code and ComfyUI are
 removed only if the Setup Wizard installed them; `~/ComfyUI-Shared` and `uv` are left in place. Nothing outside
 your home folder is touched, and symlinks are removed without following them.
 
@@ -148,12 +148,12 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 1. **Start llama-server** with an API key file and the model alias the UI expects:
 
    ```bash
-   mkdir -p ~/.config/frith && openssl rand -hex 32 > ~/.config/frith/api-key && chmod 600 ~/.config/frith/api-key
+   mkdir -p ~/.config/shiel && openssl rand -hex 32 > ~/.config/shiel/api-key && chmod 600 ~/.config/shiel/api-key
    ```
 
    ```bash
    llama-server -m /path/to/model.gguf --alias qwen4-35b-a3b --jinja -fa on -ngl 999 \
-     --host 127.0.0.1 --port 8080 --api-key-file ~/.config/frith/api-key
+     --host 127.0.0.1 --port 8080 --api-key-file ~/.config/shiel/api-key
    ```
 
    Optional extras:
@@ -164,11 +164,11 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 2. **Install the web UI:**
 
    ```bash
-   git clone https://github.com/frith-app/frith-app.git ~/.local/share/frith-app
+   git clone https://github.com/frith-app/frith-app.git ~/.local/share/shiel-app
    ```
 
    ```bash
-   cd ~/.local/share/frith-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+   cd ~/.local/share/shiel-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
    ```
 
 3. **Run it:**
@@ -183,7 +183,7 @@ This gets chat running by hand on one machine. Image, Code and the model API are
 </details>
 
 > [!WARNING]
-> With `auth_mode` set to `local` (or no config at all), Frith only answers this computer: requests must be
+> With `auth_mode` set to `local` (or no config at all), Shiel only answers this computer: requests must be
 > addressed to `localhost`/`127.0.0.1` and carry no proxy headers, and it refuses to listen on another address.
 > To reach it from other devices, turn on built-in sign-in or Cloudflare Access first. See
 > [Accounts and sign-in](#accounts-and-sign-in).
@@ -217,7 +217,7 @@ Open any section to see what it covers.
 - Markdown, code highlighting, KaTeX and Mermaid render in the page.
 - **Profiles** (such as *Normal* and *Unfiltered*) each have their own instructions, knowledge and memories.
   A profile can also switch on a LoRA adapter in llama-server.
-- **Memory you approve.** With *Ask me before remembering* on, notes Frith wants to keep (or forget) show up as
+- **Memory you approve.** With *Ask me before remembering* on, notes Shiel wants to keep (or forget) show up as
   cards under the reply (Remember / Edit / Not now) and in the profile's Memory settings. Notes picked up while
   reading web pages or apps always wait for your OK.
 - Chats, settings and files are stored per account on the server, so they show up on every device. Edits
@@ -295,9 +295,9 @@ Open any section to see what it covers.
 - **Projects belong to accounts.** Each project has an owner and can be shared with other accounts.
 - **Add a project from GitHub.** *Add GitHub repo…* opens a searchable picker of the repositories in your connected
   GitHub account. Private repos clone with that account's token, which never reaches the command line or
-  `.git/config`. Frith Desktop also has *Add local folder…* with a native folder chooser.
+  `.git/config`. Shiel Desktop also has *Add local folder…* with a native folder chooser.
 - Sessions remember which agent they ran on, and resume where they left off.
-- Frith Desktop mirrors session transcripts, diffs and tool runs for offline reading through a read-only
+- Shiel Desktop mirrors session transcripts, diffs and tool runs for offline reading through a read-only
   `/history` endpoint.
 
 </details>
@@ -340,7 +340,7 @@ Open any section to see what it covers.
   Cloudflare Access still works as an alternative.
 - **Admin dashboard** at `/admin`: sign-in sessions, activity, token usage by account, source and model,
   request timing, and CSV export.
-- A **System** tab shows live telemetry for the computer Frith runs on.
+- A **System** tab shows live telemetry for the computer Shiel runs on.
 - Users, roles, invite links and password resets are managed from `/admin#users` or the `auth.py` command line.
 
 </details>
@@ -348,7 +348,7 @@ Open any section to see what it covers.
 ## Architecture
 
 ```
-browser / Frith Desktop ──► tunnel (optional) ──► server.py :8090 ──► llama-server :8080   (the model)
+browser / Shiel Desktop ──► tunnel (optional) ──► server.py :8090 ──► llama-server :8080   (the model)
                                                      │
                                                      ├──► draw-things-cli        (all three, macOS) default
                                                      ├──► ComfyUI :8188          (SDXL / SD 1.5)   LoRAs, Linux
@@ -364,8 +364,8 @@ All services listen on `127.0.0.1`. The only way in from outside is the tunnel y
 
 ## Configuration
 
-All config and secrets live outside the repo, in `~/.config/frith/` (on Linux `$XDG_CONFIG_HOME/frith`;
-`FRITH_CONFIG_DIR` overrides both). Every file is optional except `api-key`.
+All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$XDG_CONFIG_HOME/shiel`;
+`SHIEL_CONFIG_DIR` overrides both). Every file is optional except `api-key`.
 
 <details>
 <summary><b>Config files</b></summary>
@@ -375,9 +375,9 @@ All config and secrets live outside the repo, in `~/.config/frith/` (on Linux `$
 | File | Used by | What it holds |
 |---|---|---|
 | `api-key` | server.py, api_proxy.py | llama-server's API key (first line). |
-| `webui.json` | server.py | Main config ([below](#webuijson)). `FRITH_WEBUI_CONFIG` overrides the path. |
-| `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `FRITH_API_PROXY_CONFIG` overrides the path. |
-| `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `FRITH_API_KEYS` overrides the path. |
+| `webui.json` | server.py | Main config ([below](#webuijson)). `SHIEL_WEBUI_CONFIG` overrides the path. |
+| `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `SHIEL_API_PROXY_CONFIG` overrides the path. |
+| `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `SHIEL_API_KEYS` overrides the path. |
 | `imagegen.json` | imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `imagegen.py`. |
 | `brave-api-key` | tools.py | Brave Search API key. Used if SearXNG isn't running. |
 | `civitai-api-key` | imagegen.py | Civitai key. Set it from Settings; some downloads need it. |
@@ -434,13 +434,13 @@ All config and secrets live outside the repo, in `~/.config/frith/` (on Linux `$
 
 &nbsp;
 
-Set `"auth_mode": "builtin"` in `webui.json` to use Frith's built-in sign-in instead of a Cloudflare Access
+Set `"auth_mode": "builtin"` in `webui.json` to use Shiel's built-in sign-in instead of a Cloudflare Access
 redirect. A Cloudflare Tunnel can still route HTTPS traffic to `127.0.0.1:8090` with no Access policy in front.
 
 1. **Initial admin setup:** Start `server.py` and open `/auth/setup` to create the first admin account and pick
    **Whitelist** (invite / pre-approved emails only) or **Open access**. Direct localhost requests can run
    setup immediately; remote requests require the one-time token printed to stdout and saved in
-   `~/.config/frith/setup-token`. Reusing your existing email keeps all existing chats, memories, gallery items
+   `~/.config/shiel/setup-token`. Reusing your existing email keeps all existing chats, memories, gallery items
    and API keys.
 2. **GitHub and Discord SSO:** Open `/admin#users` → **Access & SSO** to enable either (neither requires app
    review):
@@ -463,11 +463,11 @@ redirect. A Cloudflare Tunnel can still route HTTPS traffic to `127.0.0.1:8090` 
 
 &nbsp;
 
-Installs from before the rename to Frith keep working as they are: with no `~/.config/frith/`, the app reads
+Installs from before the rename to Shiel keep working as they are: with no `~/.config/shiel/`, the app reads
 `~/.config/qwen4/`; the old `QWEN4_*` variables still apply; the `local.qwen4.*` launchd agents and `qwen4-*`
 systemd units are restarted under those names while the new ones aren't installed; the image gallery stays in
-`~/ComfyUI-Shared/output/qwen-webui/` while there's no `output/frith/`; and the browser's saved `qwen.*` keys
-move to `frith.*` on first load. To move over, rename the folder (and the gallery folder) and reinstall the
+`~/ComfyUI-Shared/output/qwen-webui/` while there's no `output/shiel/`; and the browser's saved `qwen.*` keys
+move to `shiel.*` on first load. To move over, rename the folder (and the gallery folder) and reinstall the
 services under the new names.
 
 </details>
@@ -608,8 +608,8 @@ Draw Things maps weights from disk, so most of its memory is file-backed and the
   Qwen Code's own settings at the model API.
 - The web UI reads the daemon token from `~/.config/qwen-code/server-token` and the project list from
   `projects.json` in the same folder.
-- It restarts the daemon with `launchctl kickstart` on macOS (`local.frith.code`) or `systemctl --user restart`
-  on Linux (`frith-code`) using the service named in `code_service`. Set `code_service` to `null` to turn that
+- It restarts the daemon with `launchctl kickstart` on macOS (`local.shiel.code`) or `systemctl --user restart`
+  on Linux (`shiel-code`) using the service named in `code_service`. Set `code_service` to `null` to turn that
   off.
 - Your messages have the same tools as in Chat (copy, edit), plus **Rewind** (go back to before a message,
   optionally putting back the files changed since) and **Fork** (under each reply: a new session with the
@@ -627,7 +627,7 @@ Draw Things maps weights from disk, so most of its memory is file-backed and the
 
 &nbsp;
 
-Copy the example config from the docstring at the top of `api_proxy.py` into `~/.config/frith/api-proxy.json`,
+Copy the example config from the docstring at the top of `api_proxy.py` into `~/.config/shiel/api-proxy.json`,
 then run:
 
 ```bash
@@ -643,7 +643,7 @@ venv/bin/python api_keys.py list
 </details>
 
 <details>
-<summary><b>Cloudflare Tunnel and Access</b>: reaching Frith from outside</summary>
+<summary><b>Cloudflare Tunnel and Access</b>: reaching Shiel from outside</summary>
 
 &nbsp;
 
@@ -661,41 +661,41 @@ venv/bin/python api_keys.py list
 &nbsp;
 
 The Setup Wizard installs these for you. Each process runs as a launchd agent in `~/Library/LaunchAgents/`. The
-names used here are `local.frith.server` (llama-server), `local.frith.app`, `local.frith.apiproxy`,
-`local.frith.code`, `local.comfyui.engine`, `local.mlx.engine` and the `cloudflared` tunnel. A minimal agent for
+names used here are `local.shiel.server` (llama-server), `local.shiel.app`, `local.shiel.apiproxy`,
+`local.shiel.code`, `local.comfyui.engine`, `local.mlx.engine` and the `cloudflared` tunnel. A minimal agent for
 the web UI:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>local.frith.app</string>
+  <key>Label</key><string>local.shiel.app</string>
   <key>ProgramArguments</key><array>
-    <string>/Users/YOU/.local/share/frith-app/venv/bin/python</string>
+    <string>/Users/YOU/.local/share/shiel-app/venv/bin/python</string>
     <string>-I</string>
-    <string>/Users/YOU/.local/share/frith-app/server.py</string>
+    <string>/Users/YOU/.local/share/shiel-app/server.py</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/frith/webui.log</string>
-  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/frith/webui.log</string>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/shiel/webui.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/shiel/webui.log</string>
 </dict></plist>
 ```
 
 Load the agent:
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.frith.app.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.shiel.app.plist
 ```
 
 Restart it after changes:
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/local.frith.app
+launchctl kickstart -k gui/$(id -u)/local.shiel.app
 ```
 
-`frith uninstall` boots out and deletes every `local.frith.*` agent (and, on Linux, disables and deletes the
-`frith-*` user units).
+`shiel uninstall` boots out and deletes every `local.shiel.*` agent (and, on Linux, disables and deletes the
+`shiel-*` user units).
 
 On Linux, use the systemd user units in `deploy/systemd/` instead ([guide](docs/linux.md#4-services-systemd)).
 
@@ -708,12 +708,12 @@ On Linux, use the systemd user units in `deploy/systemd/` instead ([guide](docs/
 
 &nbsp;
 
-Frith was tuned for one setup. These are the places to change for yours:
+Shiel was tuned for one setup. These are the places to change for yours:
 
 - **Model name.** Set `model_id` (the name sent to llama-server, i.e. its `--alias`) and `model_name` (what
   the page shows) in `webui.json`. They default to `qwen4-35b-a3b` and "Qwen4 35B". Code mode uses `model_id`
   and `model_id-unfiltered`; rename the entries in `api-proxy.json` to match.
-- **Branding.** The mark and logo are `static/frith-*.svg` (source and alternates in `design/frith-logo/`), the
+- **Branding.** The mark and logo are `static/shiel-*.svg` (source and alternates in `design/shiel-logo/`), the
   app icons are `static/icon*` and `static/favicon*`, and the name appears in `static/index.html`,
   `static/admin.html` and `static/manifest.webmanifest`. The welcome card is in `static/welcome.js`.
 - **The Unfiltered profile** expects a LoRA at adapter id 0 (`profiles.py`, `api_proxy.py`). With no adapter
@@ -737,11 +737,11 @@ Runtime data stays in the repo folder but is git-ignored:
 - `data/telemetry.db` holds the admin dashboard's data.
 - `data/files/` holds uploads.
 - `data/activity.json` and `data/push-subs.json` hold activity marks and each device's push subscription. The
-  push (VAPID) key pair is made on first use in `~/.config/frith/vapid.json`.
+  push (VAPID) key pair is made on first use in `~/.config/shiel/vapid.json`.
 - `jobs/` holds finished replies for 7 days.
 
 Image gallery files and the LoRA ownership list are stored outside the repo, in
-`~/ComfyUI-Shared/output/frith/`. Back up `data/` and that folder if they matter to you. Secrets are never
+`~/ComfyUI-Shared/output/shiel/`. Back up `data/` and that folder if they matter to you. Secrets are never
 stored in the repo.
 
 </details>
@@ -770,24 +770,24 @@ python3 scripts/set_version.py 0.1.0-beta.2   # writes VERSION and the desktop a
 git tag v0.1.0-beta.2 && git push origin v0.1.0-beta.2
 ```
 
-The tag runs [`release.yml`](.github/workflows/release.yml): it checks the tag against `VERSION`, builds Frith
+The tag runs [`release.yml`](.github/workflows/release.yml): it checks the tag against `VERSION`, builds Shiel
 Desktop for macOS, Windows and Linux, and publishes a GitHub Release (a pre-release for `-alpha`/`-beta`/`-rc`)
-with the changelog section as its notes. The app shows its version in Settings → Data, and `frith --version`
+with the changelog section as its notes. The app shows its version in Settings → Data, and `shiel --version`
 prints it.
 
-The release also carries `install.sh` / `install.ps1` pinned to its tag; `frith update` finds releases through
+The release also carries `install.sh` / `install.ps1` pinned to its tag; `shiel update` finds releases through
 the GitHub API (drafts skipped, pre-releases only with `--beta` or from a pre-release), orders them by semver,
 and runs the chosen release's installer. Release tags must stay `v<VERSION>` for that to work.
 
 </details>
 
 <details>
-<summary><b>Design system</b>: how Frith looks, in four rules</summary>
+<summary><b>Design system</b>: how Shiel looks, in four rules</summary>
 
 &nbsp;
 
-Frith's look is a small, strict system, written down in [DESIGN.md](DESIGN.md) and implemented in
-`static/frith.css`, which every page loads first:
+Shiel's look is a small, strict system, written down in [DESIGN.md](DESIGN.md) and implemented in
+`static/shiel.css`, which every page loads first:
 
 - **Tiles on a black ground.** Working surfaces are rounded tiles separated by a narrow gutter; navigation sits
   on the ground itself.
@@ -795,7 +795,7 @@ Frith's look is a small, strict system, written down in [DESIGN.md](DESIGN.md) a
   or operate.
 - **Functional color only.** One cobalt accent, signal orange for "needs your attention", green and red for
   status.
-- **The lit doorway.** The mark's dawn gradient appears only on the mark and on "Frith is working right now"
+- **The lit doorway.** The mark's dawn gradient appears only on the mark and on "Shiel is working right now"
   states, never on buttons or decoration.
 
 Read DESIGN.md before changing anything in `static/`.
@@ -825,19 +825,19 @@ importer.py      import core;  import_hermes.py, import_openwebui.py  the app re
 hostos.py        what differs between macOS and Linux (config dir, caches, service restarts)
 hwprobe.py       hardware probe;  gguf_header.py  model fit estimates
 setup_plan.py    setup planning;  setup_apply.py  installs;  setup_server.py  the Setup Wizard backend
-frithctl.py      the `frith` command;  updater.py  releases for `frith update`;  uninstaller.py  `frith uninstall`
-install.sh, install.ps1, Install Frith.*   one-command and double-click installers
+shielctl.py      the `shiel` command;  updater.py  releases for `shiel update`;  uninstaller.py  `shiel uninstall`
+install.sh, install.ps1, Install Shiel.*   one-command and double-click installers
 catalog.json     downloadable runtimes and models for setup
 api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI
 telemetry.py     usage and activity recording;  sysstats.py  live system stats;  admin.py  dashboard routes
 notify.py        activity marks (running / needs approval / finished) and Web Push
-desktop/         Frith Desktop (Tauri v2)
+desktop/         Shiel Desktop (Tauri v2)
 deploy/          systemd user units and the Qwen Code launcher for Linux
 static/          the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 tests/           unittest suite
 design/          logo explorations and the build script for the mark
 docs/            Linux guide, design specs and plans; docs/assets/ holds README images
-DESIGN.md        the Frith design system
+DESIGN.md        the Shiel design system
 ```
 
 </details>
@@ -846,8 +846,8 @@ DESIGN.md        the Frith design system
 
 | Read | For |
 |---|---|
-| [docs/linux.md](docs/linux.md) | Running Frith on Linux: GPU drivers, systemd units, ComfyUI, Code sandbox |
-| [desktop/README.md](desktop/README.md) | Frith Desktop: architecture, offline mirror, building |
+| [docs/linux.md](docs/linux.md) | Running Shiel on Linux: GPU drivers, systemd units, ComfyUI, Code sandbox |
+| [desktop/README.md](desktop/README.md) | Shiel Desktop: architecture, offline mirror, building |
 | [DESIGN.md](DESIGN.md) | The design system, before touching anything in `static/` |
 | [docs/superpowers/](docs/superpowers) | Design specs and plans behind each feature |
 
@@ -856,15 +856,15 @@ DESIGN.md        the Frith design system
 Issues and pull requests are welcome. A few things keep changes easy to review:
 
 - Keep it dependency-light. No build step, no front-end framework; new pip packages need a good reason.
-- Follow [DESIGN.md](DESIGN.md) for anything visual, and use the tokens in `static/frith.css` rather than new
+- Follow [DESIGN.md](DESIGN.md) for anything visual, and use the tokens in `static/shiel.css` rather than new
   colors or sizes.
 - Add or update tests in `tests/` for server changes, and run the suite before opening a pull request.
-- Never commit secrets or runtime data. Config lives in `~/.config/frith/`; `data/` and `jobs/` are
+- Never commit secrets or runtime data. Config lives in `~/.config/shiel/`; `data/` and `jobs/` are
   git-ignored.
 
 ## Security
 
-Frith has three sign-in modes: built-in accounts (`"auth_mode": "builtin"`, with optional GitHub/Discord
+Shiel has three sign-in modes: built-in accounts (`"auth_mode": "builtin"`, with optional GitHub/Discord
 sign-in), Cloudflare Access, or none. With none, the server only answers direct requests to `localhost` from
 this computer, and whoever uses it there is the admin. If you find a vulnerability, please report it privately
 through [GitHub's security advisories](https://github.com/frith-app/frith-app/security/advisories/new)
@@ -878,7 +878,7 @@ licenses too (see [Image generation](#optional-components)).
 
 ## Acknowledgements
 
-Frith is built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
+Shiel is built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
 [Qwen Code](https://github.com/QwenLM/qwen-code), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),
 [Draw Things](https://drawthings.ai), [MLX](https://github.com/ml-explore/mlx),
 [mflux](https://github.com/filipstrand/mflux) and [Tauri](https://tauri.app), and is set in Inter (Rasmus

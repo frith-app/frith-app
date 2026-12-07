@@ -1,4 +1,4 @@
-//! Runtime benchmarks for Frith Desktop, read by `scripts/bench_desktop.py`.
+//! Runtime benchmarks for Shiel Desktop, read by `scripts/bench_desktop.py`.
 //!
 //! Ignored by default. Run with the release profile so the numbers reflect what ships:
 //!
@@ -12,13 +12,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use frith_desktop_lib::db::MirrorDb;
-use frith_desktop_lib::gateway;
-use frith_desktop_lib::setup::SetupPhase;
-use frith_desktop_lib::state::AppState;
+use shiel_desktop_lib::db::MirrorDb;
+use shiel_desktop_lib::gateway;
+use shiel_desktop_lib::setup::SetupPhase;
+use shiel_desktop_lib::state::AppState;
 use serde_json::json;
 
-const COOKIE: &str = "frith_desktop";
+const COOKIE: &str = "shiel_desktop";
 
 fn emit(name: &str, v: serde_json::Value) {
     eprintln!("BENCH_JSON {}", json!({ "bench": name, "values": v }));
@@ -138,8 +138,8 @@ fn fts_search_200_chats() {
 #[ignore]
 async fn setup_proxy_overhead() {
     // Point the setup manager at this checkout; pre-warm never bootstraps a venv.
-    std::env::set_var("FRITH_APP_DIR", repo_root());
-    std::env::set_var("FRITH_DESKTOP_NO_PREWARM", "1");
+    std::env::set_var("SHIEL_APP_DIR", repo_root());
+    std::env::set_var("SHIEL_DESKTOP_NO_PREWARM", "1");
     let data = tempfile::tempdir().unwrap();
     let state = AppState::new(data.path().to_path_buf(), static_dir()).unwrap();
     let gw_port = gateway::start_server(state.clone()).await.unwrap();

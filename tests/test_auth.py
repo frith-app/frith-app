@@ -228,7 +228,7 @@ class BuiltinAuthServerTests(unittest.TestCase):
         self.assertTrue(data["needs_setup"])
 
         # Public assets are served, login.html directly is 404
-        self.assertEqual(self.req("GET", "/frith.css")[0], 200)
+        self.assertEqual(self.req("GET", "/shiel.css")[0], 200)
         self.assertEqual(self.req("GET", "/login.js")[0], 200)
         self.assertEqual(self.req("GET", "/login.html")[0], 302)  # not in PUBLIC_STATIC
 
@@ -247,7 +247,7 @@ class BuiltinAuthServerTests(unittest.TestCase):
         }, headers={"Cf-Connecting-Ip": "203.0.113.5", "X-Forwarded-Proto": "https"})
         self.assertEqual(st, 200, data)
         set_cookie = hdrs.get("Set-Cookie") or ""
-        self.assertIn("__Host-frith_session=", set_cookie)
+        self.assertIn("__Host-shiel_session=", set_cookie)
         self.assertIn("HttpOnly", set_cookie)
         self.assertIn("Secure", set_cookie)
         self.assertIn("SameSite=Lax", set_cookie)

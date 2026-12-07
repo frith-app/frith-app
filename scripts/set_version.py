@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set or check Frith's version everywhere it is written.
+"""Set or check Shiel's version everywhere it is written.
 
     python3 scripts/set_version.py 0.1.0-beta.2   # write VERSION and every copy
     python3 scripts/set_version.py --check        # exit 1 if any copy differs from VERSION
@@ -62,7 +62,7 @@ def copies():
     out["tauri.conf.json wix"] = (((conf.get("bundle") or {}).get("windows") or {}).get("wix") or {}).get("version")
     m = re.search(r'^\[package\][^\[]*?^version\s*=\s*"([^"]+)"', _read(os.path.join(TAURI, "Cargo.toml")), re.M | re.S)
     out["Cargo.toml"] = m and m.group(1)
-    m = re.search(r'name = "frith-desktop"\nversion = "([^"]+)"', _read(os.path.join(TAURI, "Cargo.lock")))
+    m = re.search(r'name = "shiel-desktop"\nversion = "([^"]+)"', _read(os.path.join(TAURI, "Cargo.lock")))
     out["Cargo.lock"] = m and m.group(1)
     return out
 
@@ -103,7 +103,7 @@ def set_version(v):
 
     p = os.path.join(TAURI, "Cargo.lock")
     text = _read(p)
-    text = re.sub(r'(name = "frith-desktop"\nversion = ")[^"]+(")', lambda m: m.group(1) + v + m.group(2), text, count=1)
+    text = re.sub(r'(name = "shiel-desktop"\nversion = ")[^"]+(")', lambda m: m.group(1) + v + m.group(2), text, count=1)
     _write(p, text)
 
 
@@ -128,7 +128,7 @@ def main(argv):
         return 0 if ok else 1
     v = argv[0].lstrip("v")
     set_version(v)
-    print(f"Frith {v} (MSI {wix_version(v)})")
+    print(f"Shiel {v} (MSI {wix_version(v)})")
     return 0
 
 

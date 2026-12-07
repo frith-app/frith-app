@@ -61,7 +61,7 @@
         "rule": "gradient-text",
         "value": "*",
         "files": [
-          ".frith-next/app/static/frith.css"
+          ".shiel-next/app/static/shiel.css"
         ],
         "createdAt": "2026-12-06T00:04:16.763Z",
         "reason": "Claude triage: .live-text is the live 'being written' sweep on Thinking/step labels, a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/app.css"
@@ -70,7 +70,7 @@
         "rule": "gradient-text",
         "value": "*",
         "files": [
-          "static/frith.css"
+          "static/shiel.css"
         ],
         "createdAt": "2026-12-06T00:04:16.781Z",
         "reason": "Claude triage: .live-text is the live 'being written' sweep on Thinking/step labels, a functional progress indicator with a reduced-motion fallback; same exception already recorded for static/app.css"

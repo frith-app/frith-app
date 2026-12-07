@@ -37,7 +37,7 @@ pub fn is_auth_redirect_or_block(status: reqwest::StatusCode, content_type: &str
     false
 }
 
-/// The Frith server itself answered "sign in through Cloudflare Access": it runs in Access mode
+/// The Shiel server itself answered "sign in through Cloudflare Access": it runs in Access mode
 /// and this address reached it without passing through Cloudflare (typically
 /// http://127.0.0.1:8090). No sign-in window can fix that, since Access never sees the request,
 /// so the user needs the server's public URL instead. (Through the public URL, Cloudflare's edge
@@ -54,7 +54,7 @@ pub fn access_bypass_message(status: reqwest::StatusCode, body: &str) -> Option<
     ))
 }
 
-const ACCESS_BYPASS_PREFIX: &str = "This Frith server only accepts sign-ins through Cloudflare Access";
+const ACCESS_BYPASS_PREFIX: &str = "This Shiel server only accepts sign-ins through Cloudflare Access";
 
 /// True when a probe error came from [`access_bypass_message`], so callers show it as is.
 pub fn is_access_bypass(err: &str) -> bool {
@@ -577,7 +577,7 @@ fn maybe_notify(state: &AppState, item: &Value, status: &str) {
         .get("title")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Frith");
+        .unwrap_or("Shiel");
     let body = match status {
         "waiting" => "Needs your approval to continue.",
         "done" => "Finished.",

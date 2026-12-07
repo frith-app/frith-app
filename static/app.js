@@ -401,7 +401,7 @@
       modelOnline = !!c.online;
       paintStatus();
       const tip = c.online ? "Model is running" : "Model server is not responding";
-      const name = c.model || "Frith";
+      const name = c.model || "Shiel";
       els.dot.title = tip;
       els.model.textContent = name;
       if (els.drawerDot) els.drawerDot.title = tip;
@@ -426,7 +426,7 @@
     // stays up with its own button: a Home Screen app has no browser reload button
     toast("You've been signed out.", { error: true, ms: Infinity, action: { label: "Sign in again", run: go } });
   }
-  addEventListener("frith:signedout", noteSignedOut);
+  addEventListener("shiel:signedout", noteSignedOut);
   try {
     const u = new URL(location.href);
     const authErr = u.searchParams.get("auth_error");
@@ -782,7 +782,7 @@
       if (location.hash !== "#c=" + id) return;
       current = d;
       followMode(d);
-      document.title = "Frith";
+      document.title = "Shiel";
       renderThread(); renderList(); updateBusy(); scrollToBottom(true);
       followAll(d);
       applyJump();
@@ -822,7 +822,7 @@
       node.focus({ preventScroll: true });
       setTimeout(() => node.classList.remove("jump-hit"), 2400);
     }
-    if (blocked) toast("That part is in an earlier version of this chat. Switch with the arrows once Frith finishes replying.");
+    if (blocked) toast("That part is in an earlier version of this chat. Switch with the arrows once Shiel finishes replying.");
     else if (switched) toast("Showing the earlier version of this chat where that came up.");
   }
 
@@ -872,7 +872,7 @@
   function newChat({ keepHash = false } = {}) {
     current = null;
     greetingSeed = Math.random(); greetingSeed2 = Math.random();
-    document.title = "Frith";
+    document.title = "Shiel";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
     renderThread(); renderList(); closeDrawer(); updateBusy();
     if (!coarse) els.input.focus({ preventScroll: true });
@@ -1070,7 +1070,7 @@
       }
       p.status.append(e);
     }
-    if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Frith to continue."));
+    if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Shiel to continue."));
 
     // what it asked to remember or forget, waiting for your OK (learning.js)
     const learnSig = m.streaming ? "" : (m.steps || []).map((s) => s.proposal?.id || "").join(",");
@@ -1493,7 +1493,7 @@
     v.tail = tail;
     return v;
   }
-  const BUSY_TEXT = "Frith is still writing a reply. Wait for it to finish, or stop it, then try again.";
+  const BUSY_TEXT = "Shiel is still writing a reply. Wait for it to finish, or stop it, then try again.";
 
   function switchUserVersion(m, n, label) {
     const chat = current;
@@ -1733,7 +1733,7 @@
     const fullH = {};
     const full = () => fullH[orient()] || innerHeight;
     // how tall the keyboard was last time, per screen width, so the box can start rising with it
-    const gapKey = () => "frith.kbgap." + innerWidth + orient();
+    const gapKey = () => "shiel.kbgap." + innerWidth + orient();
     let target = null;     // the height the app is heading to (null: the full screen)
     let typing = false;    // a text field has focus, so an on-screen keyboard may be up (iOS)
     let hold = 0;          // until then, keep a height set ahead of the keyboard: its first readings lag
@@ -1831,7 +1831,7 @@
     const d = chatState(), key = `${d.id}|${d.profile}|${d.busy}|${current?.messages?.length || 0}`;
     if (key === lastChatState) return;
     lastChatState = key;
-    window.dispatchEvent(new CustomEvent("frith:chatstate", { detail: d }));
+    window.dispatchEvent(new CustomEvent("shiel:chatstate", { detail: d }));
   }
   function updateBusy() {
     emitChatState();

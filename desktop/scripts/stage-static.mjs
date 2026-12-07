@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stage ../static (shared with the web app) into desktop/dist-static, the copy
-// that gets bundled into Frith Desktop as the "static" resource.
+// that gets bundled into Shiel Desktop as the "static" resource.
 //
 // Only the bundle is trimmed; static/ itself is never modified. Excluded:
 //   - legacy font formats (.ttf/.otf/.woff/.eot) when a .woff2 with the same

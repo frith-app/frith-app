@@ -105,6 +105,7 @@ import hostos  # noqa: E402  (what differs between macOS and Linux)
 import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
+from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -147,6 +148,34 @@ def _is_loopback(host):
         return ipaddress.ip_address(h).is_loopback
     except ValueError:
         return False
+
+
+def images_installed():
+    """True when at least one image model is installed (imagegen caches the scan for a few seconds)."""
+    try:
+        return bool(imagegen.models())
+    except Exception:  # noqa: BLE001  (an image engine problem must never stop a chat)
+        return False
+
+
+_PROXY_HEADERS = ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-Ip")
+
+
+def local_request_ok(headers, cfg):
+    """Without any auth, accept only direct requests to a loopback name (or a host listed in
+    "allowed_hosts"); "allow_open_admin": true turns the check off."""
+    if cfg.get("allow_open_admin") is True:
+        return True
+    if any(headers.get(hd) for hd in _PROXY_HEADERS):
+        return False
+    host = (headers.get("Host") or "").strip().lower()
+    if not host:
+        return True   # HTTP/1.0 without Host: only a local tool would send that
+    name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+    name = name.strip("[]")
+    if name in ("localhost", "127.0.0.1", "::1") or name.endswith(".localhost"):
+        return True
+    return name in {str(x).strip().lower() for x in (cfg.get("allowed_hosts") or [])}
 
 
 def check_listen_safety(cfg, auth_mode):
@@ -498,7 +527,8 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     if has_docs:
         p += (" The user's documents appear inside <file> tags. When a document is cut short, call read_file "
               "with its id and a start offset to read more.")
-    p += imagegen.system_prompt(settings) + imageskill.system_prompt(settings)
+    if images_installed():   # don't offer image tools on a computer with no image model
+        p += imagegen.system_prompt(settings) + imageskill.system_prompt(settings)
     name = _clean((settings.get("profile") or {}).get("name"), 80)
     if name:
         p += f"\n\nThe user's name is {name}."
@@ -602,7 +632,7 @@ def _toolset_for_panel(owner, settings, web, has_docs, memory):
     except Exception:  # noqa: BLE001
         image = []
     return (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + image \
-        + imageskill.TOOLS + (profiles.TOOLS if memory else []) + app_tools
+        + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
 
 
 def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
@@ -1214,7 +1244,7 @@ class Job:
                 sys.stderr.write(f"job {self.id}: connectors: {type(e).__name__}: {e}\n")
                 app_tools, self.app_names = [], {}
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
-                + imageskill.TOOLS + (profiles.TOOLS if memory else []) + app_tools
+                + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
             while True:
                 final = rounds >= MAX_TOOL_ROUNDS
                 body = dict(req, messages=messages, model=MODEL_ID, stream=True)
@@ -1302,7 +1332,8 @@ class Job:
                        "earlier message to shorten it.")
         except Exception as e:
             if not self.cancelled:
-                status, err = "error", "Lost the connection to the model server."
+                status, err = "error", ("Couldn't reach the model server. Check that it's running (frith status), then try again."
+                                        if isinstance(e, ConnectionRefusedError) else "Lost the connection to the model server.")
                 sys.stderr.write(f"job {self.id}: {type(e).__name__}: {e}\n")
         finally:
             try:
@@ -1749,6 +1780,15 @@ class Handler(BaseHTTPRequestHandler):
                 TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
             return True, email
         claims = None
+        if VERIFIER is None and not local_request_ok(self.headers, CFG):
+            # No auth at all: only this computer's own browser may use it. A tunnel or proxy pointed at
+            # 127.0.0.1 (forwarding headers) or a DNS-rebinding page (a foreign Host) would otherwise get
+            # every account's chats, the admin dashboard and Code mode.
+            self._tele = (None, None)
+            self._send(403, b"Forbidden: this Frith server has no sign-in, so it only answers this computer "
+                            b"(localhost). To reach it from elsewhere, turn on built-in sign-in "
+                            b"(\"auth_mode\": \"builtin\") or Cloudflare Access.\n", "text/plain")
+            return False, None
         if VERIFIER is not None:
             token = self.headers.get("Cf-Access-Jwt-Assertion", "")
             claims = VERIFIER.verify(token) if token else None
@@ -2182,7 +2222,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- model
     def _config(self, email):
-        info = {"model": CFG["model_name"], "model_id": MODEL_ID, "host": hostos.host_kind(),
+        info = {"version": __version__, "model": CFG["model_name"], "model_id": MODEL_ID, "host": hostos.host_kind(),
                 "auth_mode": AUTH_MODE,
                 "lora_available": False, "user": email, "online": False,
                 "code": codemode.allowed(email, CFG), "admin": telemetry.is_admin(email, CFG),
@@ -2386,7 +2426,7 @@ if __name__ == "__main__":
         mode = f"Cloudflare Access required ({VERIFIER.team})"
     else:
         mode = "no auth (local only)"
-    print(f"frith on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
+    print(f"frith {__version__} on http://{CFG['listen']}:{CFG['port']} -> {CFG['upstream']} [{mode}]", flush=True)
     if AUTH is not None and AUTH.needs_setup():
         tok = AUTH.setup_token()
         print(f"initial admin setup: open http://{CFG['listen']}:{CFG['port']}/auth/setup "

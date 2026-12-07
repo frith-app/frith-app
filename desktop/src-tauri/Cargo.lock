@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "frith-desktop"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "async-stream",
  "axum",

@@ -27,6 +27,13 @@ on:
       - "catalog.json"
       - "frithctl.py"
   workflow_dispatch:
+  # release.yml calls this to build the bundles it attaches to a GitHub Release
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build (default: the triggering ref)"
+        type: string
+        default: ""
 
 jobs:
   # A push to a branch that already has an open PR is built by the PR run;
@@ -70,11 +77,16 @@ jobs:
           - os: windows-latest
             platform: windows-x64
     runs-on: ${{ matrix.os }}
+    env:
+      # set only when release.yml calls this for a tag: the app then installs that tag's server code
+      FRITH_RELEASE_REF: ${{ inputs.ref }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -136,7 +148,8 @@ jobs:
       # shipped binary size. Loose "ci" ceilings in scripts/bench_baseline.json.
       # Informational on Windows until it has a measured baseline.
       - name: Benchmark regression check
-        continue-on-error: ${{ runner.os == 'Windows' }}
+        # informational on Windows, and on release builds (a noisy runner must not block a release)
+        continue-on-error: ${{ runner.os == 'Windows' || inputs.ref != '' }}
         env:
           FRITH_DESKTOP_NO_PREWARM: "1"
         run: python scripts/bench_desktop.py --platform ci --json bench-report.json

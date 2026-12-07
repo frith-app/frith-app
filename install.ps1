@@ -116,7 +116,7 @@ if ($UseScriptDir) {
     $TmpZip = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N") + ".zip")
     $TmpDir = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N"))
     try {
-        $ZipUrl = "https://github.com/$RepoOwner/$RepoName/archive/refs/heads/$RepoBranch.zip"
+        $ZipUrl = "https://github.com/$RepoOwner/$RepoName/archive/$RepoBranch.zip"   # a branch or a tag
         Note "Fetching $ZipUrl"
         Invoke-WebRequest -UseBasicParsing -Uri $ZipUrl -OutFile $TmpZip
         Expand-Archive -Path $TmpZip -DestinationPath $TmpDir -Force

@@ -210,8 +210,8 @@
       const i = list.indexOf(document.activeElement);
       if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1 + list.length) % list.length].focus(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length].focus(); }
-      else if (e.key === "Home") { e.preventDefault(); list[0].focus(); }
-      else if (e.key === "End") { e.preventDefault(); list[list.length - 1].focus(); }
+      else if (e.key === "Home") { e.preventDefault(); list[0]?.focus(); }
+      else if (e.key === "End") { e.preventDefault(); list[list.length - 1]?.focus(); }
     }
 
     function open({ fromKey = false } = {}) {

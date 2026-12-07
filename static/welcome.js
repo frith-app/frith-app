@@ -84,7 +84,7 @@
           h("span", { class: "frith-def-pos" }, "noun · Old English")),
         h("p", { class: "frith-def-gloss" }, "Peace, protection, sanctuary.")),
       h("p", { class: "welcome-lead", id: "welcomeLead" },
-        `Running ${cfg?.model || "Qwen 4"} privately on ${cfg?.host === "server" ? "this server" : "this Mac"}. It can search the web and read attachments. Here is what else it can do:`),
+        `Running ${cfg?.model || "your model"} privately on ${cfg?.host === "server" ? "this server" : "this Mac"}. It can search the web and read attachments. Here is what else it can do:`),
       h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
         h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
         h("div", { class: "welcome-text" },

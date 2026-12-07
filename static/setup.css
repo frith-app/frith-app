@@ -579,3 +579,6 @@ body[data-step="done"] .pane-col { max-width: 64rem; padding: var(--s16) var(--s
   .pane-col.enter, .license.swing, .done-door img { animation: none; }
   .seg, .track .over, .bar i, .pbar i { transition: none; }
 }
+
+/* setup service unreachable (setup.js boot) */
+.setup-unreachable p { margin: var(--s4) 0 var(--s8); color: var(--ink-2, inherit); }

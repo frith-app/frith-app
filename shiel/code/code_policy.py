@@ -116,7 +116,8 @@ def inside(path, project):
         if rel_wt == ".":
             return False
         raw = path.split("/")
-        at = max((i for i in range(len(raw) - 2) if raw[i].casefold() == ".qwen" and raw[i + 1] == "worktrees"), default=None)
+        at = max((i for i in range(len(raw) - 2)
+                  if raw[i].casefold() in (".qwen", ".claude") and raw[i + 1] == "worktrees"), default=None)
         tail = raw[at + 3:] if at is not None else []
         return not any(p.casefold() in _GUARDED for p in rel_wt.split(os.sep) + tail)
     raw_rel = []
@@ -276,16 +277,21 @@ def check_project(path, home):
 
 
 # ---------------------------------------------------------------- permission modes
+# plan:   read-only inspection inside the project (no edits, deletes, moves, shell commands, or web fetches).
 # manual: the rule above (edits inside the project go ahead, everything else asks).
 # auto:   also commands that stay inside the project, reads inside it and web reading;
 #         installs, pushes, sudo, system tools and anything outside the project still ask.
 # full:   everything in the work scope goes ahead: every command, install, plugin tool and
 #         edit inside the project (its guarded folders too). Only files outside it ask.
 MODES = ("manual", "auto", "full")     # in order: each allows more than the one before
+SESSION_MODES = ("plan",) + MODES
 
 
 def clamp_mode(mode, ceiling):
-    """mode, lowered to ceiling when it allows more (an unknown mode counts as manual)."""
+    """mode, lowered to ceiling when it allows more (an unknown mode counts as manual).
+    "plan" is stricter than every mode in MODES, so it is always permitted."""
+    if mode == "plan":
+        return "plan"
     m = MODES.index(mode) if mode in MODES else 0
     c = MODES.index(ceiling) if ceiling in MODES else len(MODES) - 1
     return MODES[min(m, c)]
@@ -388,6 +394,16 @@ def safe_command(command, project):
 def decide(intent, project, mode):
     """True when the bridge approves a request (an Intent) by itself in this permission mode."""
     if not isinstance(intent, Intent):
+        return False
+    if mode == "plan":
+        if intent.subagent:
+            return intent.subagent == "scout" and code_subagents.managed_launch("scout", project)
+        if intent.kind == "read":
+            paths = _file_paths(intent)
+            return bool(paths) and all(_in_scope(p, project) for p in paths)
+        if intent.kind in ("search", "think"):
+            return not any(isinstance(p, str) and p.startswith("/") and not _in_scope(p, project)
+                           for p in intent.paths or [])
         return False
     if intent.subagent:
         # starting a subagent is safe when it is one of Shiel's roles: its own requests come back here

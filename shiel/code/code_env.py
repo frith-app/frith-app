@@ -676,7 +676,8 @@ def _split_results(groups, total):
 
 
 # ---------------------------------------------------------------- what the agent loads at the start
-MEMORY_FILES = ("QWEN.md", "AGENTS.md", "CLAUDE.md", os.path.join(".qwen", "QWEN.md"))
+MEMORY_FILES = ("QWEN.md", "AGENTS.md", "CLAUDE.md",
+                os.path.join(".qwen", "QWEN.md"), os.path.join(".claude", "CLAUDE.md"))
 MAX_LOADED = 256 * 1024      # bytes read from any one file
 
 
@@ -702,8 +703,9 @@ def _front(text, *keys):
 def loaded_parts(home, project):
     """Tokens the agent reads before the conversation begins, as {"memory", "agents", "skills"}: instruction
     files (whole), and the name and description of each custom agent and skill (what the model is shown)."""
-    roots = [r for r in (home, os.path.join(project, ".qwen") if project else None) if r]
-    memory = sum(len(_read(os.path.join(r, n))) for r, n in [(home, "QWEN.md")] if home)
+    roots = [r for r in (home, os.path.join(project, ".qwen") if project else None,
+                         os.path.join(project, ".claude") if project else None) if r]
+    memory = sum(len(_read(os.path.join(home, n))) for n in ("QWEN.md", "CLAUDE.md")) if home else 0
     if project:
         memory += sum(len(_read(os.path.join(project, n))) for n in MEMORY_FILES)
     agents = skills = 0

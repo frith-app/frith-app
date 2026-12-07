@@ -314,7 +314,7 @@ class TestEngineEligibilityAndPlan(unittest.TestCase):
 
         # AMD without /opt/rocm + Code mode without Node.js
         amd = _probe_linux_amd_rdna4(has_rocm=False, has_docker=True)
-        ch_amd = {**setup_plan.express_choices(amd, CATALOG), "code": True, "radianceVulkan": True}
+        ch_amd = {**setup_plan.express_choices(amd, CATALOG), "code": True, "codeHarness": "qwen", "radianceVulkan": True}
         with mock.patch("shutil.which", return_value=None):
             plan_amd = setup_plan.build_plan(amd, ch_amd, CATALOG)
         kinds_amd = [a["kind"] for a in plan_amd["actions"]]

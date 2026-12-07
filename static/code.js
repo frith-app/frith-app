@@ -76,11 +76,17 @@
     fork: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2"/><circle cx="18" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M6 7.5v1a3 3 0 003 3h6a3 3 0 003-3v-1M12 11.5v5"/></svg>',
     chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
-  const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
+  const MODES = [["plan", "Plan", "Read-only exploration and planning; no file edits or commands run"],
+                 ["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
                  ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes, and anything outside it ask"],
                  ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
-  const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
-  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
+  const EFFORTS = [["none", "Off", "Fastest, no thinking"],
+                   ["low", "Low", "Brief thinking"],
+                   ["medium", "Medium", "Balanced thinking"],
+                   ["high", "High", "Thorough thinking"],
+                   ["xhigh", "Extra high", "Deep thinking"],
+                   ["max", "Max", "Maximum thinking"]];
+  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false };
   const ENVS = [["local", "Local", "Edits your project folder directly."],
                 ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
@@ -204,10 +210,22 @@
     });
     els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
     els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
+    els.modelPill = h("button", { type: "button", class: "pill menu-pill code-model-pill", "aria-label": "Model", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      h("span", { class: "menu-val", text: "Model" }), svg(ICON.chev));
+    els.modelMenu = window.appShell.pillMenu(els.modelPill, {
+      heading: "Model",
+      options: [],
+      value: "",
+      onSelect: (v) => setPrefs({ model: v }),
+    });
+    els.restricted = h("button", { type: "button", class: "pill toggle code-restricted", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Restricted");
+    els.restricted.onclick = () => setPrefs({ restricted: els.restricted.getAttribute("aria-pressed") !== "true" });
+    els.suggest = h("div", { class: "code-suggest", hidden: true });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
+      els.suggest,
       h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.unf),
+        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.restricted, els.unf),
         els.send)));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -429,20 +447,52 @@
   // ---------------------------------------------------------------- session settings
   // modes above the account's highest one (set by an admin) aren't offered; the server holds to it too
   const rank = (m) => Math.max(0, MODES.findIndex(([v]) => v === m));
+  function paintSuggest() {
+    if (!els.suggest) return;
+    const text = st.suggestion;
+    const show = !!(text && !st.busy && !els.pending?.childNodes?.length && capsNow()?.suggestions);
+    els.suggest.hidden = !show;
+    if (!show) { els.suggest.replaceChildren(); return; }
+    const btn = h("button", { type: "button", class: "code-suggest-btn", text: text });
+    btn.onclick = () => {
+      st.suggestion = null;
+      paintSuggest();
+      els.input.value = text;
+      autosize();
+      paintSend();
+      els.input.focus();
+    };
+    els.suggest.replaceChildren(btn);
+  }
   function paintPrefs() {
     const p = st.prefs;
+    const caps = capsNow();
     if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
-    els.modeMenu.setOptions(MODES.filter(([v]) => rank(v) <= rank(st.maxMode))
+    if (p.mode === "plan" && caps && !caps.plan) p.mode = "manual";
+    els.modeMenu.setOptions(MODES.filter(([v]) => rank(v) <= rank(st.maxMode) && (v !== "plan" || !!caps?.plan))
       .map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })));
-    els.modeMenu.setValue(p.mode); els.effortMenu.setValue(p.effort);
+    const effAllowed = caps?.options?.effort;
+    const effOpts = effAllowed ? EFFORTS.filter(([v]) => effAllowed.includes(v)) : EFFORTS;
+    els.effortMenu.setOptions(effOpts.map(([v, t, d]) => ({ value: v, label: t, desc: d })));
+    const effVal = effOpts.some(([v]) => v === p.effort) ? p.effort : (effOpts[effOpts.length - 1]?.[0] || p.effort);
+    els.modeMenu.setValue(p.mode); els.effortMenu.setValue(effVal);
     els.modePill.classList.toggle("spicy", p.mode === "full");
     // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
-    const caps = capsNow();
     els.attach.hidden = !!caps && !caps.images;
-    els.effortPill.hidden = !!caps && !caps.options?.effort;
-    els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
+    els.effortPill.hidden = !!caps && !effAllowed;
+    const curAgent = agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent);
+    const models = curAgent?.models || [];
+    els.modelPill.hidden = !(caps?.models && models.length > 1);
+    if (!els.modelPill.hidden) {
+      els.modelMenu.setOptions(models.map((m) => ({ value: m, label: m })));
+      els.modelMenu.setValue(p.model && models.includes(p.model) ? p.model : models[0]);
+    }
+    els.restricted.hidden = !caps?.restricted;
+    els.restricted.setAttribute("aria-pressed", String(!!p.restricted));
+    const supportsUnf = caps ? (caps.models && caps.unfiltered !== false) : true;
+    els.unf.hidden = (!st.lora && !p.unfiltered) || !supportsUnf;
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
-    paintHead(); paintRowEnd();
+    paintHead(); paintSuggest(); paintRowEnd();
   }
   async function setPrefs(patch) {
     const before = st.prefs;
@@ -855,7 +905,7 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    st.sid = null; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
     emitCode("close");
@@ -983,11 +1033,13 @@
         if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
         return;
       }
-      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; return;
+      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; st.suggestion = null; return;
       case "notice": closeUser(); st.items.push({ type: "note", text: f.text || "" }); return;
-      case "busy": case "turn_start": st.busy = true; return;
+      case "suggestion": st.suggestion = f.text || null; paintSuggest(); return;
+      case "busy": case "turn_start": st.busy = true; st.suggestion = null; paintSuggest(); return;
       case "turn_end":
         st.busy = false;
+        paintSuggest();
         clearTimeout(refreshList.t); refreshList.t = setTimeout(refreshList, 1500);
         for (const t of st.tools.values()) {
           if (t.perm?.state === "pending") t.perm.state = "ended";
@@ -1150,6 +1202,7 @@
     patch(els.msgs, out);
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintPending();
+    paintSuggest();
     paintSend();
     paintHead();
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;

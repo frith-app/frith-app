@@ -14,7 +14,7 @@ import threading
 from shiel.code import code_agents
 from shiel.code import code_policy
 
-EFFORTS = ("none", "low", "medium", "xhigh")   # Shiel's thinking levels (adapters map them)
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")   # Shiel's thinking levels (adapters map them)
 DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}
 CAP = 5000                 # stored frames per session
 CHUNKS = ("message_chunk", "thought_chunk", "user_chunk")
@@ -68,6 +68,7 @@ class Session:
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "calls": 0}   # tokens the agent reported
         self.usage_seen = False
         self.context = None           # {"used", "size"}: the model's context as the agent last reported it
+        self.suggestion = None        # predicted next user prompt (when the agent emits one)
 
     @property
     def root(self):
@@ -95,6 +96,8 @@ class Session:
             prev = out[-1] if out else None
             if k in CHUNKS and prev is not None and prev.get("type") == k and "file" not in f and "file" not in prev:
                 merged = dict(prev, text=str(prev.get("text") or "") + str(f.get("text") or ""))
+                if f.get("pid") and not merged.get("pid"):
+                    merged["pid"] = f["pid"]
                 merged["n"] = f["n"]   # a reader that had reached f has everything in merged
                 out[-1] = merged
             else:
@@ -136,12 +139,20 @@ def clean_prefs(raw, base=None, ceiling=None):
     out = _renamed(dict(base or DEFAULT_PREFS))
     if isinstance(raw, dict):
         raw = _renamed(dict(raw))
-        if raw.get("mode") in code_policy.MODES:
+        if raw.get("mode") in code_policy.SESSION_MODES:
             out["mode"] = raw["mode"]
         if raw.get("effort") in EFFORTS:
             out["effort"] = raw["effort"]
         if isinstance(raw.get("unfiltered"), bool):
             out["unfiltered"] = raw["unfiltered"]
+        if isinstance(raw.get("restricted"), bool):
+            out["restricted"] = raw["restricted"]
+        if isinstance(raw.get("model"), str):
+            m = raw["model"].strip()[:100]
+            if m:
+                out["model"] = m
+            else:
+                out.pop("model", None)
     if ceiling:
         out["mode"] = code_policy.clamp_mode(out.get("mode"), ceiling)
     return out
@@ -278,19 +289,35 @@ class Hub:
 
     # -- settings
     def _apply(self, s):
-        """Tells the agent the session's model and reasoning effort, when they changed."""
+        """Tells the agent the session's model, reasoning effort, and mode/restricted flags when they changed."""
         a = self.agents[s.agent]
         caps = a.capabilities
         if caps.get("models"):
-            model = self.models["unfiltered" if s.prefs.get("unfiltered") else "normal"]
+            if caps.get("unfiltered", True) and s.prefs.get("unfiltered"):
+                model = self.models["unfiltered"]
+            elif s.prefs.get("model"):
+                model = s.prefs["model"]
+            else:
+                model = self.models["normal"]
             if s.applied.get("model") != model:
                 a.set_model(s.id, model)
                 s.applied["model"] = model
                 s.applied.pop("effort", None)    # a model switch can reset the effort
         effort = s.prefs.get("effort")
-        if effort and "effort" in (caps.get("options") or {}) and s.applied.get("effort") != effort:
-            a.set_option(s.id, "effort", effort)
-            s.applied["effort"] = effort
+        eff_opts = (caps.get("options") or {}).get("effort")
+        if effort and eff_opts:
+            if effort not in eff_opts:
+                effort = "low" if effort == "none" and "low" in eff_opts else (
+                    "xhigh" if effort == "max" and "xhigh" in eff_opts else eff_opts[-1])
+            if s.applied.get("effort") != effort:
+                a.set_option(s.id, "effort", effort)
+                s.applied["effort"] = effort
+        if caps.get("plan") and s.applied.get("mode") != s.prefs.get("mode"):
+            a.set_option(s.id, "mode", s.prefs.get("mode"))
+            s.applied["mode"] = s.prefs.get("mode")
+        if caps.get("restricted") and s.applied.get("restricted") != bool(s.prefs.get("restricted")):
+            a.set_option(s.id, "restricted", bool(s.prefs.get("restricted")))
+            s.applied["restricted"] = bool(s.prefs.get("restricted"))
 
     def set_prefs(self, sid, raw):
         """Changes a session's permission mode, effort or unfiltered switch. Requests already
@@ -492,6 +519,9 @@ class Hub:
             if f.get("type") == "usage":
                 for k in ("prompt", "cached", "completion", "calls"):
                     s.usage[k] += n(k)
+                cost = f.get("cost_usd")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+                    s.usage["cost_usd"] = round(float(cost), 6)
                 s.usage_seen = True
             elif n("size") > 0:
                 s.context = {"used": n("used"), "size": n("size")}
@@ -501,6 +531,10 @@ class Hub:
         t = f.get("type")
         if t in ("usage", "context"):
             self._take_usage(s, f)      # numbers for the session panel: not a frame, never stored or shown
+            return
+        if t == "suggestion":
+            s.suggestion = f.get("text") or None
+            s.add(f)
             return
         if t == "permission":
             rid = f.get("rid")
@@ -561,5 +595,6 @@ class Hub:
             return
         elif t == "turn_start":
             s.busy = True
+            s.suggestion = None
             self._report(s, "running")
         s.add(f)

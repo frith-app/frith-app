@@ -214,12 +214,57 @@ def apply_budget(path, limit, models):
 _PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
+_CLAUDE_TOOLS = {
+    "read_file": "Read",
+    "glob": "Glob",
+    "grep_search": "Grep",
+    "web_fetch": "WebFetch",
+    "run_shell_command": "Bash",
+}
+_CLAUDE_NO_NEST = ["Agent", "Task", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion",
+                   "CronCreate", "CronDelete", "ScheduleWakeup", "Monitor"]
+
+
+def claude_roles(cfg, upstream=None):
+    """Shiel's scout/builder/checker subagent definitions formatted for `claude --agents`."""
+    limit = max_parallel(cfg, upstream)
+    out = {}
+    for name in ROLE_NAMES:
+        r = ROLES[name]
+        entry = {
+            "description": r["description"].format(max=limit),
+            "prompt": r["prompt"],
+            "permissionMode": "default",
+            "maxTurns": r["turns"],
+        }
+        if r["tools"]:
+            entry["tools"] = [_CLAUDE_TOOLS[t] for t in r["tools"] if t in _CLAUDE_TOOLS]
+        else:
+            entry["disallowedTools"] = list(_CLAUDE_NO_NEST)
+        out[name] = entry
+    return out
+
+
+def install_claude(path, cfg, upstream=None):
+    """Writes or removes Shiel's `--agents` JSON file for Claude Code at `path`."""
+    if not enabled(cfg):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write(path, json.dumps(claude_roles(cfg, upstream), indent=2) + "\n")
+    return True
+
+
 def shadowed(role, *folders):
     """True when a project defines its own agent of this name; it could declare any approval mode."""
     for root in folders:
-        for ext in (".md", ".yaml", ".yml"):
-            if root and os.path.exists(os.path.join(root, ".qwen", "agents", role + ext)):
-                return True
+        for agent_dir in (".qwen", ".claude"):
+            for ext in (".md", ".yaml", ".yml"):
+                if root and os.path.exists(os.path.join(root, agent_dir, "agents", role + ext)):
+                    return True
     return False
 
 
@@ -241,14 +286,18 @@ def _real(path):
 
 
 def worktree_of(path, project):
-    """The root of the subagent worktree (<project>/.qwen/worktrees/<name>) that path lies in, or None. The
-    folder must hold a git worktree's .git file, so one an agent merely made there doesn't count."""
-    base = os.path.join(os.path.realpath(project), ".qwen", "worktrees")
+    """The root of the subagent worktree (<project>/.(qwen|claude)/worktrees/<name>) that path lies in, or None.
+    The folder must hold a git worktree's .git file, so one an agent merely made there doesn't count."""
     real = _real(path)
-    if not real.startswith(base + os.sep):
-        return None
-    name = real[len(base) + 1:].split(os.sep)[0]
-    if not _PLAIN.fullmatch(name):
-        return None
-    wt = os.path.join(base, name)
-    return wt if os.path.isfile(os.path.join(wt, ".git")) else None
+    proj_real = os.path.realpath(project)
+    for agent_dir in (".qwen", ".claude"):
+        base = os.path.join(proj_real, agent_dir, "worktrees")
+        if not real.startswith(base + os.sep):
+            continue
+        name = real[len(base) + 1:].split(os.sep)[0]
+        if not _PLAIN.fullmatch(name):
+            continue
+        wt = os.path.join(base, name)
+        if os.path.isfile(os.path.join(wt, ".git")):
+            return wt
+    return None

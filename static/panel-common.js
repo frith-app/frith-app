@@ -244,6 +244,9 @@
       row("Cached", num(u.cached), { swatch: "var(--pc-c3)" }),
       row("Completion", num(u.completion), { swatch: "var(--pc-c2)" }),
       row(callsLabel || "Calls", num(u.calls)));
+    if (isNum(u.cost_usd) && u.cost_usd > 0) {
+      rows.append(row("Cost", "$" + u.cost_usd.toFixed(u.cost_usd < 0.1 ? 4 : 2)));
+    }
     return rows;
   }
 

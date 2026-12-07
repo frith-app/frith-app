@@ -199,7 +199,9 @@
       dt: mc.has.drawthings ? "existing" : "install", dtPath: mc.details?.drawthings_bin || "", dtPathTested: false, dtMsg: "", dtErr: "", dtLoras: false,
       comfyDir: mc.details?.comfy_dir || "", comfyDirTested: false, comfyDirMsg: "", comfyDirErr: "",
       comfyUrl: "", comfyTested: false, comfyMsg: "", comfyErr: "", licenses: new Set(), hfToken: "",
-      code: false, search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
+      code: false, codeHarness: "claude", claudeProvider: "proxy", claudeApiKey: "",
+      customAgentId: "my-agent", customAgentLabel: "My Coding Agent", customAgentCmd: "", customAgentArgs: "--acp",
+      search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null, accessUrl: "http://127.0.0.1:8090", installErr: "",
     };
     fitContext(d.ctx, d.parallel);
@@ -211,7 +213,9 @@
     const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "engine", "autoBench", "benchProfile", "radianceVulkan",
       "model", "quant", "ctx", "parallel", "vision", "lora",
       "ollamaTag", "serverUrl", "serverKey", "serverModel", "wantImages", "comfy", "dt", "dtPath", "dtLoras",
-      "comfyDir", "comfyUrl", "hfToken", "code", "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
+      "comfyDir", "comfyUrl", "hfToken", "code", "codeHarness", "claudeProvider", "claudeApiKey",
+      "customAgentId", "customAgentLabel", "customAgentCmd", "customAgentArgs",
+      "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
     for (const k of keys) {
       if (k in c && c[k] !== undefined) S[k] = c[k];
     }
@@ -230,7 +234,10 @@
       wantImages: S.wantImages, images: Array.from(S.images), comfy: S.comfy,
       dt: S.dt, dtPath: S.dtPath, dtLoras: S.dtLoras,
       comfyDir: S.comfyDir, comfyUrl: S.comfyUrl, hfToken: S.hfToken, licenses: Array.from(S.licenses),
-      code: S.code, search: S.search, braveKey: S.braveKey, searxUrl: S.searxUrl,
+      code: S.code, codeHarness: S.codeHarness, claudeProvider: S.claudeProvider, claudeApiKey: S.claudeApiKey,
+      customAgentId: S.customAgentId, customAgentLabel: S.customAgentLabel,
+      customAgentCmd: S.customAgentCmd, customAgentArgs: S.customAgentArgs,
+      search: S.search, braveKey: S.braveKey, searxUrl: S.searxUrl,
       api: S.api, autostart: S.autostart,
     };
   }
@@ -560,12 +567,27 @@
         else a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, via draw-things-cli models ensure` : `${v.label}, into ~/ComfyUI-Shared/models`, gb: v.dl });
       }
     }
-    if (S.code) {
+    const needsClaude = S.code && (S.codeHarness === "claude" || S.codeHarness === "both");
+    const needsQwen = S.code && (S.codeHarness === "qwen" || S.codeHarness === "both");
+    const needsCustom = S.code && S.codeHarness === "custom";
+    const wantsApi = S.api || (needsClaude && S.claudeProvider === "proxy");
+    if (needsClaude) {
+      if (has("claude")) {
+        a.push({ id: "claude", what: "Configure Claude Code", detail: `Uses existing ${mc.details?.claude_bin || "claude"} as Shiel's default coding harness` });
+      } else {
+        a.push({ id: "claude", what: "Install Claude Code", detail: "Native Claude Code CLI into ~/.local/bin (no sudo), set as default harness", gb: 0.12 });
+      }
+    }
+    if (needsQwen) {
       if (!has("node") && mc.osKind !== "windows") a.push({ id: "node", what: "Bundle Node.js 22", detail: "Standalone Node.js runtime into ~/.local/share/shiel-app/node (no sudo)", gb: 0.026 });
       a.push({ id: "code", what: "Install Qwen Code", detail: "Into ~/.local/share/qwen-code, pointed at your model", gb: 0.25 });
     }
+    if (needsCustom) {
+      a.push({ id: "custom-agent", what: `Configure ${S.customAgentLabel || S.customAgentId || "custom agent"}`,
+        detail: `Runs ${S.customAgentCmd || "ACP command"} over Agent Client Protocol` });
+    }
     if (S.search === "searxng" && has("docker") && !S.searxUrl) a.push({ id: "searx", what: "Run SearXNG in Docker", detail: "Port 8888 on 127.0.0.1, JSON results enabled", gb: 0.2 });
-    if (S.api) a.push({ id: "api", what: "Turn on the model API proxy", detail: "Port 8081, with per-account keys from Settings" });
+    if (wantsApi) a.push({ id: "api", what: "Turn on the model API proxy", detail: "Port 8081, with per-account keys from Settings" });
     if (S.access === "cloudflare") a.push({ id: "cf", what: "Enable Cloudflare Access verification", detail: S.cfDomain });
     if (S.access === "tailscale") a.push({ id: "ts", what: "Turn on tailscale serve", detail: `HTTPS at https://${mc.tailscaleDns || mc.host + ".tailnet.ts.net"}` });
     a.push({ id: "save", what: "Save your Shiel configuration", detail: "~/.config/shiel/webui.json and stack.json" });
@@ -874,7 +896,33 @@
 
     extras() {
       const mc = M();
-      const codeMore = has("node") || mc.osKind === "windows" ? "" : `<p class="field-hint">Setup bundles standalone Node.js 22 automatically into <code>~/.local/share/shiel-app/node</code> (no sudo, works inside the sandbox).</p>`;
+      const claudeFound = has("claude");
+      const claudeMore = (S.codeHarness !== "claude" && S.codeHarness !== "both") ? "" : `
+        <p class="field-hint">${claudeFound
+          ? `Found Claude Code${mc.details?.claude_version ? ` (${esc(mc.details.claude_version)})` : ""} at <code>${esc(mc.details?.claude_bin || "~/.local/bin/claude")}</code>.`
+          : "Setup installs the native Claude Code CLI into <code>~/.local/bin</code> (no Node.js required)."}</p>
+        <div class="choices" style="margin-top: var(--s2)">
+          ${choice("claudeProvider", "proxy", "Use Shiel's local model", "Runs Claude Code against your local model via Shiel's API proxy (port 8081).", { checked: S.claudeProvider === "proxy", tag: "Private", tagCls: "ok" })}
+          ${choice("claudeProvider", "anthropic", "Use Anthropic API or Claude account", "Uses Anthropic's hosted Claude models with an API key or existing Claude login.", {
+            checked: S.claudeProvider === "anthropic",
+            more: S.claudeProvider === "anthropic" ? field("claudeApiKey", "Anthropic API key (optional if signed in)", { type: "password", value: S.claudeApiKey, ph: "sk-ant-…", hint: "Leave empty to use an existing Claude login, or paste an API key." }) : "" })}
+        </div>`;
+      const qwenMore = has("node") || mc.osKind === "windows" ? "" : `<p class="field-hint">Setup bundles standalone Node.js 22 automatically into <code>~/.local/share/shiel-app/node</code> (no sudo, works inside the sandbox).</p>`;
+      const customMore = S.codeHarness !== "custom" ? "" : `
+        ${field("customAgentId", "Harness ID", { value: S.customAgentId, ph: "opencode", hint: "Lowercase letters, numbers, or hyphens." })}
+        ${field("customAgentLabel", "Display name", { value: S.customAgentLabel, ph: "OpenCode" })}
+        ${field("customAgentCmd", "Command", { value: S.customAgentCmd, ph: "opencode", hint: "Binary name on PATH or full executable path." })}
+        ${field("customAgentArgs", "Arguments", { value: S.customAgentArgs, ph: "--acp", hint: "Space-separated flags to launch the agent in ACP mode." })}`;
+      const harnessGroup = !S.code ? "" : `
+        <fieldset class="group"><legend class="group-title">Coding harness</legend>
+          <p class="group-hint">Claude Code is Shiel's default sandboxed coding harness. You can also run Qwen Code alongside it or bring any Agent Client Protocol (ACP) harness.</p>
+          <div class="choices">
+            ${choice("codeHarness", "claude", "Claude Code", "Dedicated per-session sandboxed agent with Plan mode, subagents, rewind, fork, and Connectors.", { checked: S.codeHarness === "claude", tag: "Recommended", tagCls: "accent", more: claudeMore })}
+            ${choice("codeHarness", "both", "Claude Code + Qwen Code", "Claude Code as the default, with Qwen Code available in the session agent picker.", { checked: S.codeHarness === "both", more: S.codeHarness === "both" ? claudeMore + qwenMore : "" })}
+            ${choice("codeHarness", "qwen", "Qwen Code", "Shared Qwen Code daemon (port 4170) pointed at your local model.", { checked: S.codeHarness === "qwen", more: S.codeHarness === "qwen" ? qwenMore : "" })}
+            ${choice("codeHarness", "custom", "Bring your own harness (ACP)", "Connect any coding agent that speaks the Agent Client Protocol.", { checked: S.codeHarness === "custom", more: customMore })}
+          </div>
+        </fieldset>`;
       const searxRec = loraOn();
       const searxMore = S.search !== "searxng" ? "" : has("docker")
         ? `<p class="field-hint">Docker is here, so setup runs SearXNG for you on port 8888. Already run one? Enter its address instead.</p>
@@ -884,10 +932,11 @@
            ${howto("docker", { after: `<p>${recheck("docker")}</p>` })}${howto("searxng")}`;
       return head("Extras", "Optional parts. Each one can be turned on later.") + `
         <section class="group"><div class="panel">
-          ${sw("code", "Code mode", "Lets the model work in folders you pick: file edits go ahead, commands wait for your OK.", { disabled: mc.osKind === "windows", why: mc.osKind === "windows" ? "Code mode daemon currently supports macOS and Linux." : "", more: codeMore })}
-          ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI API.")}
+          ${sw("code", "Code mode", "Lets a coding harness work in folders you pick: edits inside the project proceed while commands ask for approval.", { disabled: mc.osKind === "windows", why: mc.osKind === "windows" ? "Code mode currently supports macOS and Linux." : "" })}
+          ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI or Anthropic API.")}
           ${sw("autostart", "Start with the computer", `Adds a ${esc(mc.svc)} so Shiel starts automatically. Without it, run <code>shiel start</code> whenever you want.`)}
         </div></section>
+        ${harnessGroup}
         <fieldset class="group"><legend class="group-title">Web search</legend>
           ${searxRec ? `<p class="group-hint">You turned on the Unfiltered adapter, so SearXNG is recommended: it asks many engines at once and filters nothing itself.</p>` : ""}
           <div class="choices">
@@ -911,7 +960,9 @@
         : S.backend === "ollama" ? `${esc(S.ollamaTag)}<small>Ollama</small>` : `Your server<small>${esc(S.serverUrl)}</small>`;
       const comfyText = { existing: "your ComfyUI", folder: "your ComfyUI folder", install: "a new ComfyUI", url: "ComfyUI at " + esc(S.comfyUrl) }[S.comfy];
       const imgText = selectedImages().length ? selectedImages().map((im) => esc(im.name)).join(", ") + `<small>${[usesDt() && "Draw Things", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
-      let extras = [S.code && "Code mode", S.api && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
+      const hLabel = S.code && ({ claude: "Claude Code", qwen: "Qwen Code", both: "Claude Code + Qwen Code", custom: S.customAgentLabel || S.customAgentId || "Custom ACP" }[S.codeHarness] || "Code mode");
+      const wantsApi = S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy");
+      let extras = [hLabel, wantsApi && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
       const errBanner = S.installErr ? `<div class="notice bad">${ico("fail")}<div><p><b>Could not start install.</b> ${esc(S.installErr)}</p></div></div>` : "";
@@ -937,7 +988,10 @@
         ["Web app", "port 8090"],
         usesComfy() && ["ComfyUI", S.comfy === "url" ? S.comfyUrl : "port 8188"],
         usesDt() && ["Draw Things", "draw-things-cli, started per picture"],
-        S.code && ["Qwen Code", "port 4170"], S.api && ["Model API", "port 8081"],
+        S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && ["Claude Code", "sandboxed per session"],
+        S.code && (S.codeHarness === "qwen" || S.codeHarness === "both") && ["Qwen Code", "port 4170"],
+        S.code && S.codeHarness === "custom" && [S.customAgentLabel || S.customAgentId || "Custom agent", "ACP"],
+        (S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy")) && ["Model API", "port 8081"],
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
       return `<div class="done-hero">
@@ -1215,6 +1269,12 @@
       if (usesComfy() && S.comfy === "url" && !S.comfyTested) return "Enter ComfyUI's address and press Test.";
     }
     if (id === "extras") {
+      if (S.code && S.codeHarness === "custom") {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test((S.customAgentId || "").trim()) || ["qwen", "claude"].includes((S.customAgentId || "").trim())) {
+          return "Enter a lowercase id for your custom harness (letters, numbers, hyphens).";
+        }
+        if (!(S.customAgentCmd || "").trim()) return "Enter the command to launch your custom ACP harness.";
+      }
       if (S.search === "brave" && S.braveKey.length < 8) return "Paste your Brave Search API key, or pick another search.";
       if (S.search === "searxng" && !has("docker") && !/^https?:\/\//.test(S.searxUrl)) return "Install Docker, or enter the address of a SearXNG you run.";
     }

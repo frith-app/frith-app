@@ -120,6 +120,19 @@ def usage_frame(u):
             "completion": _count(u.get("outputTokens")), "calls": 1}
 
 
+def anthropic_usage_frame(u, cost_usd=None, calls=1):
+    """A usage frame from Anthropic/Claude Code stream-json token usage."""
+    u = _dict(u)
+    if not any(k in u for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")):
+        return None
+    prompt = _count(u.get("input_tokens")) + _count(u.get("cache_creation_input_tokens"))
+    out = {"type": "usage", "prompt": prompt, "cached": _count(u.get("cache_read_input_tokens")),
+           "completion": _count(u.get("output_tokens")), "calls": calls}
+    if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0:
+        out["cost_usd"] = float(cost_usd)
+    return out
+
+
 def context_frame(used, size):
     """A context frame from ACP's usage_update (tokens used, context size), or None when they aren't numbers."""
     if not all(isinstance(v, int) and not isinstance(v, bool) for v in (used, size)) or used < 0 or size <= 0:
@@ -264,6 +277,124 @@ def normalize_qwen(tc):
         else:
             intent.title = f"Start a {kind} subagent (it edits without asking you each time): {what}"
     return intent
+
+
+CLAUDE_EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+CLAUDE_READ_TOOLS = {"Read", "LS"}
+CLAUDE_SEARCH_TOOLS = {"Glob", "Grep"}
+CLAUDE_FETCH_TOOLS = {"WebFetch", "WebSearch"}
+CLAUDE_AGENT_TOOLS = {"Agent", "Task"}
+
+
+def _claude_kind(name):
+    if name in CLAUDE_EDIT_TOOLS:
+        return "edit"
+    if name in CLAUDE_READ_TOOLS:
+        return "read"
+    if name in CLAUDE_SEARCH_TOOLS:
+        return "search"
+    if name in CLAUDE_FETCH_TOOLS:
+        return "fetch"
+    if name == "Bash":
+        return "execute"
+    return "other"
+
+
+def _claude_title(name, raw):
+    if name == "Bash":
+        return str(raw.get("description") or raw.get("command") or "Bash")[:200]
+    for k in ("file_path", "path", "notebook_path", "url", "pattern", "query", "description"):
+        if isinstance(raw.get(k), str) and raw[k]:
+            return f"{name}: {raw[k]}"[:200]
+    return str(name or "Tool")
+
+
+def normalize_claude(tc):
+    """A Claude Code tool_use / can_use_tool payload as a code_policy.Intent."""
+    tc = _dict(tc)
+    name = str(tc.get("tool_name") or tc.get("name") or "")
+    raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
+    kind = _claude_kind(name)
+    paths = []
+    if kind in code_policy.FILE_KINDS:
+        for k in _FILE_KEYS:
+            if isinstance(raw.get(k), str):
+                paths.append(raw[k])
+    elif kind in ("fetch", "think", "search"):
+        paths = [raw[k] for k in _LOOK_KEYS if isinstance(raw.get(k), str)]
+    command = raw.get("command") if kind == "execute" and isinstance(raw.get("command"), str) else None
+    url = raw.get("url") if isinstance(raw.get("url"), str) else None
+    tool_label = "agent" if name in CLAUDE_AGENT_TOOLS else name
+    intent = code_policy.Intent(
+        kind=kind, paths=paths, command=command, url=url,
+        install=code_policy.install_target(command) if command else None,
+        trust=bool(command) and code_policy.grants_trust(command),
+        builtin=kind == "edit" and name in CLAUDE_EDIT_TOOLS,
+        title=_claude_title(name, raw),
+        tool=tool_label,
+    )
+    if name in CLAUDE_AGENT_TOOLS:
+        sub = str(raw.get("subagent_type") or "general-purpose")
+        intent.subagent = sub
+        what = str(raw.get("description") or "").strip()[:120]
+        if sub in code_subagents.ROLE_NAMES:
+            intent.title = f"Start a {sub} subagent: {what}" if what else f"Start a {sub} subagent"
+        else:
+            intent.title = f"Start a {sub} subagent (it edits without asking you each time): {what}"
+    return intent
+
+
+def _claude_diffs(name, raw):
+    path = next((raw[k] for k in _FILE_KEYS if isinstance(raw.get(k), str)), "")
+    if not path:
+        return []
+    if name == "Write" and isinstance(raw.get("content"), str):
+        return [{"type": "diff", "path": path, "oldText": "", "newText": raw["content"]}]
+    if name == "Edit" and isinstance(raw.get("new_string"), str):
+        return [{"type": "diff", "path": path, "oldText": str(raw.get("old_string") or ""), "newText": raw["new_string"]}]
+    if name == "MultiEdit" and isinstance(raw.get("edits"), list):
+        return [{"type": "diff", "path": path, "oldText": str(e.get("old_string") or ""),
+                 "newText": str(e.get("new_string") or "")}
+                for e in raw["edits"] if isinstance(e, dict) and isinstance(e.get("new_string"), str)]
+    return []
+
+
+def claude_tool(tc, tid):
+    """A Shiel tool frame from a Claude Code tool_use / can_use_tool / tool_result payload."""
+    tc = _dict(tc)
+    name = str(tc.get("tool_name") or tc.get("name") or "")
+    raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
+    kind = _claude_kind(name)
+    f = {"type": "tool", "id": tid, "kind": kind}
+    if name:
+        f["name"] = "agent" if name in CLAUDE_AGENT_TOOLS else name
+    f["title"] = str(tc.get("title") or _claude_title(name, raw))
+    if tc.get("status") in ("pending", "in_progress", "completed", "failed"):
+        f["status"] = tc["status"]
+    if kind == "execute" and isinstance(raw.get("command"), str):
+        f["command"] = raw["command"]
+    for k, keys in (("path", ("file_path", "path", "notebook_path")), ("description", ("description",))):
+        v = next((raw[x] for x in keys if isinstance(raw.get(x), str) and raw[x]), None)
+        if v:
+            f[k] = v
+    if f.get("path"):
+        f["locations"] = [{"path": f["path"], "line": None}]
+    diffs = _claude_diffs(name, raw)
+    if diffs:
+        f["content"] = diffs
+    if isinstance(tc.get("content"), list) and tc["content"]:
+        f["content"] = list(f.get("content") or []) + tc["content"]
+    if isinstance(tc.get("parent"), str) and tc["parent"]:
+        f["parent"] = tc["parent"]
+    if isinstance(tc.get("agent"), dict):
+        f["agent"] = tc["agent"]
+    if name in CLAUDE_AGENT_TOOLS and raw:
+        f["delegate"] = {
+            "type": str(raw.get("subagent_type") or "general-purpose")[:64],
+            "isolation": raw.get("isolation") == "worktree",
+            "background": raw.get("run_in_background") is True,
+        }
+    return f
 
 
 def _content(items):

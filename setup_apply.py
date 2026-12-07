@@ -1794,6 +1794,41 @@ class InstallJob:
             self._log(f"  subagent roles not written: {e}")
         _mark_installed_by_shiel(prefix, *([qhome] if fresh_home else []))
 
+    def _do_claude_setup(self, idx, p):
+        qhome = self.paths["qwen_home"]
+        os.makedirs(qhome, exist_ok=True)
+        proj_dir = os.path.join(self.paths["home"], "Qwen Code")
+        os.makedirs(proj_dir, exist_ok=True)
+        pfile = os.path.join(qhome, "projects.json")
+        if not os.path.isfile(pfile):
+            _write_json(pfile, [proj_dir])
+        prov = p.get("provider", "proxy")
+        self._log(f"  Claude Code configured ({'Anthropic API' if prov == 'anthropic' else p.get('model_id') or 'local model'})")
+
+    def _do_claude_install(self, idx, p):
+        existing = shutil.which("claude") or next(
+            (cand for cand in (
+                os.path.join(self.paths["local_bin"], "claude"),
+                "/opt/homebrew/bin/claude",
+                "/usr/local/bin/claude",
+            ) if os.path.isfile(cand) and os.access(cand, os.X_OK)),
+            None,
+        )
+        if not existing:
+            os_kind = p.get("os_kind", self.probe.get("osKind", "linux"))
+            if os_kind == "windows":
+                raise RuntimeError("Install Claude Code for Windows, then retry.")
+            url = ((self.catalog.get("claude_code") or {}).get("install_url") or "https://claude.ai/install.sh")
+            if self.catalog and not setup_plan.check_allowed_url(url, self.catalog):
+                raise ValueError(f"Refusing non-allowlisted Claude install URL: {url}")
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                script = r.read().decode("utf-8", errors="replace")
+            r = self.run_cmd(["bash", "-s"], input=script, capture_output=True, text=True, check=False)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout or "Claude Code installer failed").strip()[-300:])
+        self._do_claude_setup(idx, p)
+
     def _do_searxng_docker(self, idx, p):
         docker = shutil.which("docker")
         if not docker:
@@ -1861,9 +1896,50 @@ class InstallJob:
             webui["auth_mode"] = webui.get("auth_mode") if webui.get("auth_mode") == "builtin" else "local"
             webui["require_access"] = False
 
-        if c.get("api"):
+        harness = (c.get("codeHarness") or "qwen") if c.get("code") else None
+        needs_claude = harness in ("claude", "both")
+        needs_qwen = harness in ("qwen", "both")
+        wants_api = bool(c.get("api")) or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+
+        if wants_api:
             webui["api_users"] = webui.get("api_users") or "*"
             webui["api_models_from"] = "http://127.0.0.1:8081"
+
+        if c.get("code"):
+            if harness == "claude":
+                webui["code_agents"] = {"enabled": ["claude"], "default": "claude"}
+            elif harness == "both":
+                webui["code_agents"] = {"enabled": ["claude", "qwen"], "default": "claude"}
+            elif harness == "qwen":
+                webui["code_agents"] = {"enabled": ["qwen"], "default": "qwen"}
+            elif harness == "custom":
+                cid = (c.get("customAgentId") or "custom-agent").strip()
+                clabel = (c.get("customAgentLabel") or cid).strip()
+                ccmd = (c.get("customAgentCmd") or "").strip()
+                cargs = (c.get("customAgentArgs") or "--acp").split()
+                webui["code_agents"] = {
+                    "enabled": [cid],
+                    "default": cid,
+                    "allow_unverified": True,
+                    "definitions": [{
+                        "id": cid,
+                        "label": clabel,
+                        "description": f"Custom ACP harness ({ccmd}).",
+                        "protocol": "acp",
+                        "verified": True,
+                        "command": ccmd,
+                        "args": cargs,
+                        "env": {"SHIEL_MODEL_KEY": "{api_key}", "ANTHROPIC_BASE_URL": "{anthropic_url}", "ANTHROPIC_AUTH_TOKEN": "{api_key}"},
+                        "capabilities": {"images": True, "resume": True},
+                    }],
+                }
+            if needs_claude:
+                cprov = c.get("claudeProvider", "proxy")
+                ckey = (c.get("claudeApiKey") or "").strip()
+                if cprov == "anthropic":
+                    webui["claude"] = {"provider": "anthropic", **({"api_key": ckey} if ckey else {"use_oauth": True})}
+                else:
+                    webui["claude"] = {"provider": "proxy", "model": p["model_id"]}
 
         # Code mode: no sign-in (local) and the first built-in account may already use it; behind
         # Cloudflare Access the admin named in setup is added to code_users
@@ -1898,7 +1974,7 @@ class InstallJob:
                 ig["comfy"] = c["comfyUrl"].strip().rstrip("/")   # the key imagegen reads
             _write_json(ig_path, ig)
 
-        if c.get("api"):
+        if wants_api:
             proxy_path = os.path.join(cfg_dir, "api-proxy.json")
             if not os.path.exists(proxy_path):
                 lora_info = self.state_ctx.get("lora_info") or {}
@@ -1941,7 +2017,9 @@ class InstallJob:
             "access_url": p.get("access_url", "http://127.0.0.1:8090"),
             "autostart": bool(c.get("autostart", True)),
             "code": bool(c.get("code")),
-            "api": bool(c.get("api")),
+            "code_qwen": needs_qwen,
+            "code_harness": harness or "",
+            "api": wants_api,
             "llama_bin": llama_bin,
             "model_path": self.state_ctx.get("model_path", ""),
             "mmproj_path": self.state_ctx.get("mmproj_path", ""),
@@ -2000,7 +2078,7 @@ class InstallJob:
             services.append(("apiproxy", "local.shiel.apiproxy", "shiel-apiproxy", "Shiel model API proxy",
                              [py, "-I", os.path.join(app_dir, "api_proxy.py")], os.path.join(self.paths["logs_dir"], "apiproxy.log"),
                              {}, app_dir))
-        if stack.get("code") and os_kind != "windows":
+        if stack.get("code") and stack.get("code_qwen", True) and os_kind != "windows":
             services.append(("code", "local.shiel.code", "shiel-code", "Qwen Code daemon for Shiel",
                              [os.path.join(app_dir, "deploy", "shiel-code.sh")], os.path.join(self.paths["logs_dir"], "code.log"),
                              {}, app_dir))

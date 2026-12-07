@@ -1190,6 +1190,40 @@ class Connectors:
             self.db.execute("DELETE FROM connector_plugins WHERE owner=? AND id=?", (owner, pid))
 
     # ------------------------------------------------------------ for the model
+    def code_exports(self, owner):
+        """MCP servers and skill/plugin directories for Code mode agents (such as ClaudeAdapter)."""
+        if not owner:
+            return {"mcp_servers": {}, "plugin_dirs": []}
+        mcp_servers = {}
+        for s in self._servers(owner):
+            if not s.get("enabled"):
+                continue
+            _, secret = self._server(owner, s["id"], with_secret=True)
+            spec = self._spec(s, secret or {})
+            sid = str(s.get("id") or s.get("title") or "").strip()
+            if not sid:
+                continue
+            if spec.get("transport") == "stdio" and spec.get("command"):
+                mcp_servers[sid] = {
+                    "type": "stdio",
+                    "command": spec["command"],
+                    "args": list(spec.get("args") or []),
+                    "env": dict(spec.get("env") or {}),
+                }
+            elif spec.get("url"):
+                mcp_servers[sid] = {
+                    "type": "sse" if spec.get("transport") == "sse" else "http",
+                    "url": spec["url"],
+                    "headers": dict(spec.get("headers") or {}),
+                }
+        plugin_dirs = []
+        for sk in self._skills(owner):
+            if sk.get("enabled") and sk.get("id"):
+                d = self._skill_dir(owner, sk["id"])
+                if os.path.isdir(d):
+                    plugin_dirs.append(d)
+        return {"mcp_servers": mcp_servers, "plugin_dirs": plugin_dirs}
+
     def system_prompt(self, owner):
         """Stays the same from turn to turn until the account changes its connectors (prompt cache)."""
         p = ""

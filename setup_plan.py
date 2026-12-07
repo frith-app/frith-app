@@ -491,6 +491,9 @@ def express_choices(probe, catalog, use_ollama=False):
         "hfToken": "",
         "licenses": [],
         "code": False,
+        "codeHarness": "claude",
+        "claudeProvider": "proxy",
+        "claudeApiKey": "",
         "search": "builtin",
         "braveKey": "",
         "searxUrl": "",
@@ -654,6 +657,17 @@ def validate_choices(probe, choices, catalog):
         uses_dt = any(_image_variant(im, accel)["engine"] == "drawthings" for im in imgs)
         if uses_dt and choices.get("dt") == "path" and not (choices.get("dtPath") or "").strip():
             return "Enter the path to draw-things-cli."
+
+    if choices.get("code"):
+        harness = choices.get("codeHarness") or "qwen"
+        if harness not in ("claude", "qwen", "both", "custom"):
+            return "Choose a coding harness."
+        if harness == "custom":
+            cid = (choices.get("customAgentId") or "").strip()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", cid) or cid in ("qwen", "claude"):
+                return "Enter a lowercase id for your custom harness (letters, numbers, hyphens)."
+            if not (choices.get("customAgentCmd") or "").strip():
+                return "Enter the command to launch your custom ACP harness."
 
     search = choices.get("search", "builtin")
     if search == "brave" and len((choices.get("braveKey") or "").strip()) < 8:
@@ -1064,7 +1078,38 @@ def build_plan(probe, choices, catalog):
             })
 
     # Extras
-    if c.get("code"):
+    code_harness = c.get("codeHarness") or "qwen"
+    needs_claude = bool(c.get("code")) and code_harness in ("claude", "both")
+    needs_qwen = bool(c.get("code")) and code_harness in ("qwen", "both")
+    needs_custom = bool(c.get("code")) and code_harness == "custom"
+    wants_api = bool(c.get("api")) or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+
+    if needs_claude:
+        cprov = c.get("claudeProvider", "proxy")
+        ckey = c.get("claudeApiKey", "")
+        if has.get("claude"):
+            cbin = (probe.get("details") or {}).get("claude_bin") or "claude"
+            actions.append({
+                "id": "claude",
+                "kind": "claude_setup",
+                "what": "Configure Claude Code",
+                "detail": f"Uses existing {cbin} as Shiel's default coding harness",
+                "gb": 0.0,
+                "params": {"model_id": model_id, "upstream": upstream, "provider": cprov, "api_key": ckey},
+            })
+        else:
+            cc_cat = catalog.get("claude_code") or {}
+            actions.append({
+                "id": "claude",
+                "kind": "claude_install",
+                "what": "Install Claude Code",
+                "detail": "Native Claude Code CLI into ~/.local/bin (no sudo), set as default harness",
+                "gb": round(float(cc_cat.get("mb", 120)) / 1024.0, 2),
+                "params": {"os_kind": os_kind, "model_id": model_id, "upstream": upstream,
+                           "provider": cprov, "api_key": ckey},
+            })
+
+    if needs_qwen:
         if not has.get("node") and os_kind in ("linux", "mac"):
             node_cat = catalog.get("node") or {}
             nver = node_cat.get("version", "22.14.0")
@@ -1085,6 +1130,19 @@ def build_plan(probe, choices, catalog):
             "params": {"model_id": model_id, "upstream": upstream},
         })
 
+    if needs_custom:
+        cid = (c.get("customAgentId") or "custom-agent").strip()
+        clabel = (c.get("customAgentLabel") or cid).strip()
+        ccmd = (c.get("customAgentCmd") or "").strip()
+        actions.append({
+            "id": "custom-agent",
+            "kind": "noop",
+            "what": f"Configure {clabel}",
+            "detail": f"Runs {ccmd} over Agent Client Protocol as Shiel's coding harness",
+            "gb": 0.0,
+            "params": {"id": cid, "label": clabel, "command": ccmd},
+        })
+
     if c.get("search") == "searxng" and has.get("docker") and not (c.get("searxUrl") or "").strip():
         actions.append({
             "id": "searx",
@@ -1095,7 +1153,7 @@ def build_plan(probe, choices, catalog):
             "params": {"port": 8888},
         })
 
-    if c.get("api"):
+    if wants_api:
         actions.append({
             "id": "api",
             "kind": "noop",
@@ -1156,7 +1214,8 @@ def build_plan(probe, choices, catalog):
             "what": f"Set up {probe.get('svc', 'background service')}",
             "detail": f"{probe.get('svcPath', '')}, so Shiel starts with your computer",
             "gb": 0.0,
-            "params": {"autostart": True, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
+            "params": {"autostart": True, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")),
+                       "code_qwen": needs_qwen, "api": wants_api},
         })
     else:
         actions.append({
@@ -1165,7 +1224,8 @@ def build_plan(probe, choices, catalog):
             "what": "Start Shiel in the background",
             "detail": "Run `shiel start` or `shiel stop` anytime from a terminal",
             "gb": 0.0,
-            "params": {"autostart": False, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
+            "params": {"autostart": False, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")),
+                       "code_qwen": needs_qwen, "api": wants_api},
         })
 
     actions.append({

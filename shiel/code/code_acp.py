@@ -442,6 +442,8 @@ class Journal:
             if k in self.CHUNKS and "file" not in frame:
                 if prev and prev.get("type") == k and len(prev.get("text") or "") < 65536:
                     prev["text"] = (prev.get("text") or "") + str(frame.get("text") or "")
+                    if frame.get("pid") and not prev.get("pid"):
+                        prev["pid"] = frame["pid"]
                     return
                 self.flush(sid)
                 self.open_chunk[sid] = dict(frame)
@@ -669,8 +671,10 @@ class AcpAdapter:
         try:
             home = self.home(owner)
             # the model's URL as seen from inside the sandbox (bwrap moves a port below 1024)
+            inside_url = self.sandbox.model_url_inside(str(creds.get("base_url") or ""))
+            api_origin = inside_url[:-3] if inside_url.endswith("/v1") else inside_url
             ctx = {"home": home, "project": project,
-                   "base_url": self.sandbox.model_url_inside(str(creds.get("base_url") or "")),
+                   "base_url": inside_url, "api_origin": api_origin, "anthropic_url": api_origin,
                    "model": str(creds.get("model") or ""), "api_key": str(creds["api_key"])}
             files_ctx = dict(ctx, api_key="")       # the key goes in the environment, never on disk
             for rel, content in (self.defn.get("files") or {}).items():

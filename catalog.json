@@ -18,7 +18,8 @@
     "repo.amd.com",
     "nodejs.org",
     "codeberg.org",
-    "registry.npmjs.org"
+    "registry.npmjs.org",
+    "claude.ai"
   ],
   "llama_cpp": {
     "repo": "ggml-org/llama.cpp",
@@ -266,6 +267,10 @@
   "qwen_code": {
     "package": "@qwen-code/qwen-code",
     "mb": 250
+  },
+  "claude_code": {
+    "install_url": "https://claude.ai/install.sh",
+    "mb": 120
   },
   "quants": [
     { "q": "Q8_0", "bpw": 8.5, "qual": "Same as the original" },

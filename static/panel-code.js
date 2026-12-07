@@ -14,7 +14,7 @@
     const head = Math.ceil((max - 1) * 0.4), tail = max - 1 - head;
     return s.slice(0, head) + "…" + s.slice(s.length - tail);
   }
-  const MODES = { manual: "Manual", auto: "Auto", full: "Full access" };
+  const MODES = { plan: "Plan", manual: "Manual", auto: "Auto", full: "Full access" };
 
   // ---------------------------------------------------------------- state
   const S = {

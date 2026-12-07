@@ -1193,7 +1193,11 @@ def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=1
     body = {"model": MODEL_ID, "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off", "messages": messages}
     if lora:
-        body["lora"] = lora
+        if _LORA_PROTO.get("protocol") == "radiance":
+            if any(a.get("scale", 0) > 0 for a in lora):
+                body["model"] = f"{MODEL_ID}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+        else:
+            body["lora"] = lora
     st, r = upstream_json("/v1/chat/completions", "POST", body, timeout=timeout)
     if st != 200:
         raise RuntimeError(f"the model server returned {st}")

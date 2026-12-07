@@ -3,8 +3,10 @@ skills and slash commands. No network: the fake server listens on 127.0.0.1."""
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -286,13 +288,16 @@ GOOD_DRAFT = ("---\nname: tidy-invoices\ndescription: Tidy a folder of invoices 
 class SaveAsSkill(Base):
     """Writing a skill from a chat: the digest, repairing the model's draft, owner scoping, export."""
 
-    def chat(self, owner="a@x", cid="chat1", messages=None):
+    def chat(self, owner="a@x", cid="chat1", messages=None, profile=None):
         msgs = messages if messages is not None else [
             {"id": "u1", "role": "user", "text": "Sort my invoices and total them"},
             {"id": "a1", "role": "assistant", "reasoning": "SECRET-REASONING", "content": "<think>hmm</think>Here is the table.",
              "steps": [{"id": "t1", "name": "web_search", "args": {"query": "invoice totals"}, "ok": True,
                         "summary": "5 results", "detail": "RAW-TOOL-RESULT", "sources": [{"url": "https://x.test"}]}]}]
-        self.store.put_chat(owner, {"id": cid, "title": "Invoices", "messages": msgs}, None)
+        doc = {"id": cid, "title": "Invoices", "messages": msgs}
+        if profile is not None:
+            doc["profile"] = profile
+        self.store.put_chat(owner, doc, None)
         return cid
 
     # -------- the digest
@@ -392,6 +397,54 @@ class SaveAsSkill(Base):
         k = self.c.install_skill("a@x", {"content": d["content"], "distilled": {"chat_id": cid}})
         self.assertEqual(k["source"], {"distilled": {"chat_id": cid}})
         self.assertIn("tidy-invoices: Tidy a folder", self.c.system_prompt("a@x"))
+
+    def test_unfiltered_chat_drafts_with_lora(self):
+        seen = []
+        self.c.llm = lambda owner, msgs, n, lora=None: seen.append(lora) or GOOD_DRAFT
+        # normal chat: no LoRA
+        self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="c-norm", profile="normal")})[0], 200)
+        # unfiltered profile chat: LoRA enabled
+        self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="c-unf", profile="unfiltered")})[0], 200)
+        # custom profile with unfiltered adapter enabled
+        self.store.put_settings("a@x", {"profiles": [
+            {"id": "normal", "name": "Normal", "lora": 0},
+            {"id": "custom_unf", "name": "Custom", "lora": 1},
+        ]})
+        self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="c-cust", profile="custom_unf")})[0], 200)
+        # legacy chat (no profile field) whose last reply used lora
+        self.store.put_settings("a@x", {"profiles": [
+            {"id": "normal", "name": "Normal", "lora": 0},
+            {"id": "unfiltered", "name": "Unfiltered", "lora": 1},
+        ]})
+        legacy_msgs = [
+            {"id": "u1", "role": "user", "text": "Do the thing"},
+            {"id": "a1", "role": "assistant", "content": "Done.", "lora": True},
+        ]
+        self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="c-leg", messages=legacy_msgs)})[0], 200)
+        self.assertEqual(seen, [None, [{"id": 0, "scale": 1.0}], [{"id": 0, "scale": 1.0}], [{"id": 0, "scale": 1.0}]])
+
+    def test_complete_passes_lora_to_server_only_when_loaded(self):
+        calls, probes = [], []
+        loaded = [True]
+        fake_server = types.SimpleNamespace(
+            lora_loaded=lambda: probes.append(True) or loaded[0],
+            quick_completion=lambda msgs, n, lora=None, **kw: calls.append(lora) or GOOD_DRAFT,
+        )
+        self.c.llm = None
+        old_server = sys.modules.get("server")
+        sys.modules["server"] = fake_server
+        try:
+            self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="s-norm", profile="normal")})[0], 200)
+            self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="s-unf1", profile="unfiltered")})[0], 200)
+            loaded[0] = False
+            self.assertEqual(self.c.draft_skill("a@x", {"chat_id": self.chat(cid="s-unf2", profile="unfiltered")})[0], 200)
+        finally:
+            if old_server is None:
+                sys.modules.pop("server", None)
+            else:
+                sys.modules["server"] = old_server
+        self.assertEqual(calls, [None, [{"id": 0, "scale": 1.0}], None])
+        self.assertEqual(len(probes), 2)   # normal chat didn't need to probe upstream
 
     def test_slow_model_answers_202_then_the_draft(self):
         go = threading.Event()

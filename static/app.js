@@ -617,9 +617,16 @@
   titleBtn.addEventListener("click", () => { if (current && !titleBtn.disabled) startRename(bar.name, current); });
   function paintTitle() {
     if (!bar.head) return;
+    const active = !!current?.id;
+    bar.head.hidden = !active;
+    if (!active) {
+      bar.head.classList.remove("scrolled");
+      if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);
+      return;
+    }
     if (bar.name.querySelector(".rename:not(.done)")) return;      // being renamed: leave the field alone
     if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);   // back from a rename
-    const named = current && !current._loading ? (current.title || "").trim() : "";
+    const named = (current.title || "").trim();
     const renamable = !!(current && !current._loading && !current._error && current.messages?.length);
     if (titleBtn.textContent !== (named || "New chat")) titleBtn.textContent = named || "New chat";
     titleBtn.classList.toggle("untitled", !named);

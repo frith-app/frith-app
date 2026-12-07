@@ -127,6 +127,13 @@
 #view-settings .switch-row .switch { margin-top: .1rem; align-self: flex-start; }
 #view-settings .switch-row:has(.field-hint) .switch { margin-top: .05rem; }
 #view-settings .account-line { margin-top: calc(var(--s2) - var(--s5)); }
+#view-settings .app-version .link {
+  border: 0; background: none; padding: 0; margin-left: .35rem; color: var(--accent-text);
+  font: inherit; font-weight: 500; cursor: pointer;
+}
+#view-settings .app-version .link:hover { text-decoration: underline; text-underline-offset: .2em; }
+#view-settings .app-version .link:disabled { opacity: .6; cursor: default; }
+#view-settings .app-version .update-state { margin-left: .35rem; }
 #view-settings .agent-fields { display: flex; flex-direction: column; gap: var(--s5); }
 #view-settings .copy-row + .copy-row { margin-top: var(--s1); }
 

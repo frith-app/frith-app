@@ -121,7 +121,7 @@
       "lora": true,
       "kvKB": 20,
       "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 256, "used": 8, "expertFrac": 0.555, "moeLayers": 41, "leadingDense": 0}, "from": "GGUF header, Qwen4-35B-A3B-UD-Q5_K_M (10 of 41 layers use attention)"},
-      "desc": "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter."
+      "desc": "A mixture of experts, so it's quick for its size. Reads images."
     },
     {
       "id": "qwen3-30b-a3b",

@@ -6,6 +6,30 @@ Frith follows [Semantic Versioning](https://semver.org). The version lives in [`
 (`.github/workflows/release.yml`). Versions with `-alpha.N`, `-beta.N` or `-rc.N` are published as
 pre-releases.
 
+## [Unreleased]
+
+### Setup wizard
+- **Express picks a model by quality.** It walks the models from best to smallest and takes the first that
+  fits at Q4_K_M or better, shrinking context before stepping down: 16–24 GB get Qwen3 8B, 32–36 GB get
+  Qwen3 30B (was Qwen4 35B at IQ2_M), 48 GB+ get Qwen4 35B. A computer too small for any local model
+  (8 GB Macs) gets a clear message pointing to Ollama or another server instead of a plan that fails.
+- **ComfyUI installs download the image models** (WAI-Illustrious, FLUX.2 klein and their VAE / text
+  encoders) into `~/ComfyUI-Shared/models`, with checksums where published. Gated FLUX weights need a
+  Hugging Face token and the licence accepted on the `FLUX.2-klein-9b-fp8` page; the step says so.
+- **Code mode configures Qwen Code**: `~/.config/qwen-code/settings.json` gets a provider for your model
+  (merged into an existing file), and the subagent roles.
+- **A custom SearXNG address is saved** (`searxng_url` in `webui.json`) and used by web search.
+- The "Unfiltered adapter" step only appears for models with a downloadable adapter (none yet), and new
+  accounts get the Unfiltered profile only while llama-server has an adapter loaded.
+
+### Updating and uninstalling
+- Re-running `install.sh` / `install.ps1` updates an existing install, git or archive, to
+  `FRITH_REPO_BRANCH` (a branch or tag), keeping `venv/`, `models/`, `data/` and other runtime folders.
+- `frith update [--check] [--beta] [--version vX]` installs a newer release; `frith uninstall
+  [--dry-run] [--keep-config] [--yes]` removes services, the `frith` command and the app (Qwen Code and
+  ComfyUI only when Frith installed them).
+- Settings → Data has a **Check for updates** link (asks GitHub only when you click it).
+
 ## [0.1.0-beta.2] - 2026-12-06
 
 Fixes found while writing the Frith docs, plus a refreshed README.

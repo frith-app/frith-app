@@ -89,6 +89,20 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
+# Written into folders the wizard installs (Qwen Code, ComfyUI); `frith uninstall` (uninstaller.py, same
+# name) removes such a folder only when it holds this file. Kept here: Frith Desktop bundles this module alone.
+INSTALL_MARKER = ".installed-by-frith"
+
+
+def _mark_installed_by_frith(*dirs):
+    for d in dirs:
+        try:
+            with open(os.path.join(d, INSTALL_MARKER), "w", encoding="utf-8") as f:
+                f.write("Installed by Frith's setup wizard; `frith uninstall` removes this folder.\n")
+        except OSError:
+            pass
+
+
 def _read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as f:
@@ -1134,7 +1148,8 @@ class InstallJob:
         shared = os.path.join(self.paths["comfy_shared"], "models")
         for sub in ("checkpoints", "vae", "loras", "diffusion_models", "text_encoders"):
             os.makedirs(os.path.join(shared, sub), exist_ok=True)
-        if not os.path.isdir(cdir):
+        cloned = not os.path.isdir(cdir)   # a ComfyUI the user already had is never marked as Frith's
+        if cloned:
             git = shutil.which("git")
             if not git:
                 raise RuntimeError("git is required to install ComfyUI")
@@ -1161,6 +1176,8 @@ class InstallJob:
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[-300:] or "ComfyUI requirements install failed")
         self._write_comfy_extra_paths(cdir, shared)
+        if cloned:
+            _mark_installed_by_frith(cdir)   # `frith uninstall` removes ComfyUI only when Frith cloned it
 
     def _do_comfy_link(self, idx, p):
         cdir = os.path.expanduser(p["dir"])
@@ -1293,6 +1310,7 @@ class InstallJob:
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout or "npm install failed").strip()[-300:])
         qhome = self.paths["qwen_home"]
+        fresh_home = not os.path.isdir(qhome)   # an existing Qwen Code setup stays on `frith uninstall`
         os.makedirs(qhome, exist_ok=True)
         tok = os.path.join(qhome, "server-token")
         if not os.path.isfile(tok):
@@ -1316,6 +1334,7 @@ class InstallJob:
             pass
         except (OSError, ValueError) as e:
             self._log(f"  subagent roles not written: {e}")
+        _mark_installed_by_frith(prefix, *([qhome] if fresh_home else []))
 
     def _do_searxng_docker(self, idx, p):
         docker = shutil.which("docker")

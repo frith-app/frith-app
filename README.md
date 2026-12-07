@@ -102,7 +102,41 @@ frith doctor   # print detected hardware, tools and config paths
 frith logs     # show recent server logs
 frith restart  # restart background services
 frith stop     # stop background services
+frith update   # update to the newest release (see below)
+frith uninstall  # remove Frith from this computer (see below)
 ```
+
+#### Updating
+
+```bash
+frith update --check         # only say whether a newer release exists
+frith update                 # install it: stops Frith, updates, starts it again, prints old -> new
+frith update --beta          # include pre-releases (automatic when you're already on a beta)
+frith update --version v0.1.0-beta.3   # install a specific release (also to go back)
+```
+
+`frith update` asks GitHub for Frith's releases only when you run it, then runs that release's own installer
+in bootstrap-only mode, so the Setup Wizard doesn't reopen. Your settings, accounts, chats, models and the
+Python environment stay. Settings → Data also has a **Check for updates** link; it asks only when pressed.
+
+Re-running the one-line installer updates an existing install too: it installs `FRITH_REPO_BRANCH` (a
+branch or a tag, default `main`; a release's attached installer defaults to its own tag). A git checkout is
+moved to that ref unless it has local changes; an archive install gets the new code copied over it, keeping
+`venv/`, `models/`, `bin/`, `data/` and `jobs/`. The ref used is written to `.frith-ref` in the app folder.
+
+#### Uninstalling
+
+```bash
+frith uninstall --dry-run       # list what would be removed, and how big it is
+frith uninstall                 # list it, ask, then remove it
+frith uninstall --keep-config   # keep ~/.config/frith (settings, accounts, API keys, chats)
+```
+
+This stops Frith and removes its services (launchd agents `local.frith.*`, systemd user units `frith-*`, or the
+Windows scheduled task "Frith"), the `frith` command, the app folder (including downloaded models), logs, the
+`frith-searxng` Docker container and, unless `--keep-config`, the config folder. Qwen Code and ComfyUI are
+removed only if the Setup Wizard installed them; `~/ComfyUI-Shared` and `uv` are left in place. Nothing outside
+your home folder is touched, and symlinks are removed without following them.
 
 <details>
 <summary><b>Manual setup</b> (advanced: run every piece by hand)</summary>
@@ -660,6 +694,9 @@ Restart it after changes:
 launchctl kickstart -k gui/$(id -u)/local.frith.app
 ```
 
+`frith uninstall` boots out and deletes every `local.frith.*` agent (and, on Linux, disables and deletes the
+`frith-*` user units).
+
 On Linux, use the systemd user units in `deploy/systemd/` instead ([guide](docs/linux.md#4-services-systemd)).
 
 </details>
@@ -738,6 +775,10 @@ Desktop for macOS, Windows and Linux, and publishes a GitHub Release (a pre-rele
 with the changelog section as its notes. The app shows its version in Settings → Data, and `frith --version`
 prints it.
 
+The release also carries `install.sh` / `install.ps1` pinned to its tag; `frith update` finds releases through
+the GitHub API (drafts skipped, pre-releases only with `--beta` or from a pre-release), orders them by semver,
+and runs the chosen release's installer. Release tags must stay `v<VERSION>` for that to work.
+
 </details>
 
 <details>
@@ -784,7 +825,7 @@ importer.py      import core;  import_hermes.py, import_openwebui.py  the app re
 hostos.py        what differs between macOS and Linux (config dir, caches, service restarts)
 hwprobe.py       hardware probe;  gguf_header.py  model fit estimates
 setup_plan.py    setup planning;  setup_apply.py  installs;  setup_server.py  the Setup Wizard backend
-frithctl.py      the `frith` command
+frithctl.py      the `frith` command;  updater.py  releases for `frith update`;  uninstaller.py  `frith uninstall`
 install.sh, install.ps1, Install Frith.*   one-command and double-click installers
 catalog.json     downloadable runtimes and models for setup
 api_proxy.py     model-name/LoRA proxy and per-account key swap;  api_keys.py  key store and CLI

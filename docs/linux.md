@@ -107,7 +107,7 @@ sudo apt install python3-venv git
 ```
 
 ```bash
-git clone https://github.com/frith-app/frith-app.git ~/.local/share/shiel-app && cd ~/.local/share/shiel-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
+git clone https://github.com/shiel-app/shiel-app.git ~/.local/share/shiel-app && cd ~/.local/share/shiel-app && python3 -m venv venv && venv/bin/pip install -r requirements.txt
 ```
 
 Ubuntu 24.04's Python is 3.12, which works. Run `venv/bin/python server.py` and open

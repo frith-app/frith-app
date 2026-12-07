@@ -2,7 +2,7 @@
 # Shiel one-click bootstrap installer for macOS and Linux.
 #
 # Usage (one-line install, no sudo, no Homebrew, no Xcode required):
-#   curl -fsSL https://raw.githubusercontent.com/frith-app/frith-app/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.sh | bash
 #
 # Flags:
 #   --bootstrap-only   Install uv/Python/repo/venv and the `shiel` command, then exit (used by Shiel Desktop)
@@ -15,8 +15,8 @@
 # bin, data and jobs are kept. `shiel update` does this for the newest release.
 set -euo pipefail
 
-REPO_OWNER="${SHIEL_REPO_OWNER:-frith-app}"
-REPO_NAME="${SHIEL_REPO_NAME:-frith-app}"
+REPO_OWNER="${SHIEL_REPO_OWNER:-shiel-app}"
+REPO_NAME="${SHIEL_REPO_NAME:-shiel-app}"
 REPO_BRANCH="${SHIEL_REPO_BRANCH:-main}"
 APP_DIR="${SHIEL_APP_DIR:-$HOME/.local/share/shiel-app}"
 LOCAL_BIN="$HOME/.local/bin"

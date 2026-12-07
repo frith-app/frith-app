@@ -52,7 +52,7 @@ OAUTH_TTL_S = 600
 TOUCH_INTERVAL_S = 60
 SLIDE_INTERVAL_S = 86400
 DEFAULT_SESSION_DAYS = 30
-UA = "Shiel-Auth/1.0 (https://github.com/frith-app/frith-app)"
+UA = "Shiel-Auth/1.0 (https://github.com/shiel-app/shiel-app)"
 
 _SCRYPT_SEM = threading.BoundedSemaphore(4)
 

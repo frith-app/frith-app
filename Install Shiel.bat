@@ -6,6 +6,6 @@ set "HERE=%~dp0"
 if exist "%HERE%install.ps1" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%install.ps1"
 ) else (
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.ps1 | iex"
 )
 if errorlevel 1 pause

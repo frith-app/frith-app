@@ -1,7 +1,7 @@
 # Shiel one-click bootstrap installer for Windows (PowerShell).
 #
 # Usage (one-line install, no administrator rights required):
-#   irm https://raw.githubusercontent.com/frith-app/frith-app/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.ps1 | iex
 #
 # Flags:
 #   -BootstrapOnly   Install uv/Python/repo/venv and the `shiel` command, then exit (used by Shiel Desktop)
@@ -23,8 +23,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoOwner  = if ($env:SHIEL_REPO_OWNER)  { $env:SHIEL_REPO_OWNER }  else { "frith-app" }
-$RepoName   = if ($env:SHIEL_REPO_NAME)   { $env:SHIEL_REPO_NAME }   else { "frith-app" }
+$RepoOwner  = if ($env:SHIEL_REPO_OWNER)  { $env:SHIEL_REPO_OWNER }  else { "shiel-app" }
+$RepoName   = if ($env:SHIEL_REPO_NAME)   { $env:SHIEL_REPO_NAME }   else { "shiel-app" }
 $RepoBranch = if ($env:SHIEL_REPO_BRANCH) { $env:SHIEL_REPO_BRANCH } else { "main" }
 
 $ShielRoot = Join-Path $env:LOCALAPPDATA "Shiel"

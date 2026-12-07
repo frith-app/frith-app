@@ -26,7 +26,7 @@ Projects belong to the account that added them and are private until shared (sto
 projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
 Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
-or to the local account when Cloudflare Access is off. A session belongs to the account that
+("*" means every signed-in account), or to the local account when Cloudflare Access is off. A session belongs to the account that
 created it (store.code_sessions): only its owner sees and works in it; admins see every session,
 may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
 permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how sessions
@@ -178,7 +178,8 @@ def allowed(email, cfg):
         return not _restricted(cfg)
     if _allowed_check is not None:
         return bool(_allowed_check(email))
-    return email.strip().lower() in {u.strip().lower() for u in cfg.get("code_users") or []}
+    users = {u.strip().lower() for u in cfg.get("code_users") or []}
+    return "*" in users or email.strip().lower() in users
 
 
 def code_home():
@@ -1065,12 +1066,12 @@ def handle(h, method, path, query, email, owner, read_json):
     try:
         if method == "GET" and sub == "status":
             return _status(h, admin, ceiling_for(email), agents_for(email, admin), owner) or True
-        if method == "GET" and sub == "sessions" and q1("project") == "all":
         if method == "GET" and sub == "branches":
             p = _project_arg(q1("project"), admin, owner)
             if not p or not code_env.is_git_root(p):
                 return h._json(400, {"error": "That folder isn't a Git project."}) or True
             return h._json(200, code_env.list_branches(p)) or True
+        if method == "GET" and sub == "sessions" and q1("project") == "all":
             hub().adapter().ping()   # raises AgentDown -> 503 when it's down
             items = list_all(visible_projects(admin, owner), _list_sessions)
             return h._json(200, {"sessions": visible_sessions(items, owner, admin)}) or True
@@ -1100,11 +1101,11 @@ def handle(h, method, path, query, email, owner, read_json):
             branch = body.get("branch")
             if branch is not None and not isinstance(branch, str):
                 return h._json(400, {"error": "Use a branch name like frith/fix-login."}) or True
-            wt = None
             base = body.get("base")        # the branch the session starts from (Local: checked out; Worktree: branched off)
             if base is not None and not isinstance(base, str):
                 return h._json(400, {"error": "Choose a branch from the list."}) or True
             base = (base or "").strip() or None
+            wt = None
             try:
                 if kind == "worktree":
                     wt = code_env.create_worktree(p, worktrees_root(), (branch or "").strip() or None, base)
@@ -1345,7 +1346,7 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
                            "self": is_self(p), "git": code_env.is_git_root(p), "owner": a["owner"], "shared": a["shared"], "legacy": a["legacy"],
                            "who": "Admins" if is_self(p) else access_label(a, owner),
                            "manage": not is_self(p) and can_manage(p, owner, admin, recs)}, **repo_info(p)))
-    people = sorted({u.strip().lower() for u in _cfg.get("code_users") or [] if isinstance(u, str)} - {owner})
+    people = sorted({u.strip().lower() for u in _cfg.get("code_users") or [] if isinstance(u, str)} - {owner, "*"})
     box = sandbox_box()
     acp = [n for n, a in hub().agents.items() if getattr(a, "protection", None)]
     h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,

@@ -89,6 +89,8 @@
   const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false };
   const ENVS = [["local", "Local", "Edits your project folder directly."],
                 ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
+  const RESTRICTED_OPTS = [["standard", "Standard", "Built-in tools and project settings stay available."],
+                           ["restricted", "Restricted", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -196,6 +198,7 @@
       svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
     els.modeMenu = window.appShell.pillMenu(els.modePill, {
       heading: "Permission mode",
+      top: restrictedPicker,
       options: MODES.map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })),
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
@@ -218,14 +221,12 @@
       value: "",
       onSelect: (v) => setPrefs({ model: v }),
     });
-    els.restricted = h("button", { type: "button", class: "pill toggle code-restricted", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Restricted");
-    els.restricted.onclick = () => setPrefs({ restricted: els.restricted.getAttribute("aria-pressed") !== "true" });
     els.suggest = h("div", { class: "code-suggest", hidden: true });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.pending,
       els.suggest,
       h("div", { class: "composer-bar" },
-        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.restricted, els.unf)),
+        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.unf)),
       h("div", { class: "box" }, els.files, els.attach, els.input, els.send));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
@@ -263,6 +264,26 @@
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
 
+  function topSegmented(label, options, getVal, setVal) {
+    const hint = h("div", { class: "pill-env-hint" });
+    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": label },
+      ...options.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setVal(v); paint(); } })));
+    const paint = () => {
+      const cur = getVal();
+      for (const b of seg.children) { const on = b.dataset.v === cur; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      hint.textContent = (options.find(([v]) => v === cur) || options[0])[2];
+    };
+    seg.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation();
+      const idx = options.findIndex(([v]) => v === getVal());
+      const next = options[(idx + (e.key === "ArrowRight" ? 1 : options.length - 1)) % options.length][0];
+      setVal(next); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
+    });
+    paint();
+    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: label }), seg, hint);
+  }
+
   // Local | Worktree for a new session, offered at the top of the repository menu; remembered in this browser,
   // for git projects only
   let envChoice = localStorage.getItem("code.env") === "worktree" ? "worktree" : "local";
@@ -270,19 +291,13 @@
   function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintBranch(); }
   function envPicker() {
     if (!canEnv()) return null;
-    const hint = h("div", { class: "pill-env-hint" });
-    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": "Work in" },
-      ...ENVS.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setEnv(v); paint(); } })));
-    const paint = () => {
-      for (const b of seg.children) { const on = b.dataset.v === envChoice; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
-      hint.textContent = ENVS.find(([v]) => v === envChoice)[2];
-    };
-    seg.addEventListener("keydown", (e) => {
-      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
-      e.preventDefault(); e.stopPropagation(); setEnv(envChoice === "local" ? "worktree" : "local"); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
-    });
-    paint();
-    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: "Work in" }), seg, hint);
+    return topSegmented("Work in", ENVS, () => envChoice, setEnv);
+  }
+  function restrictedPicker() {
+    if (!capsNow()?.restricted) return null;
+    return topSegmented("Tool scope", RESTRICTED_OPTS,
+      () => (st.prefs.restricted ? "restricted" : "standard"),
+      (v) => setPrefs({ restricted: v === "restricted" }));
   }
 
   // the branch picker: only for a new session in a git project
@@ -476,6 +491,11 @@
     els.effortMenu.setOptions(effOpts.map(([v, t, d]) => ({ value: v, label: t, desc: d })));
     const effVal = effOpts.some(([v]) => v === p.effort) ? p.effort : (effOpts[effOpts.length - 1]?.[0] || p.effort);
     els.modeMenu.setValue(p.mode); els.effortMenu.setValue(effVal);
+    if (caps?.restricted && p.restricted) {
+      const m = MODES.find(([v]) => v === p.mode);
+      const val = els.modePill.querySelector(".menu-val");
+      if (m && val) val.textContent = `${m[1]} · Restricted`;
+    }
     els.modePill.classList.toggle("spicy", p.mode === "full");
     // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
     els.attach.hidden = !!caps && !caps.images;
@@ -487,8 +507,6 @@
       els.modelMenu.setOptions(models.map((m) => ({ value: m, label: m })));
       els.modelMenu.setValue(p.model && models.includes(p.model) ? p.model : models[0]);
     }
-    els.restricted.hidden = !caps?.restricted;
-    els.restricted.setAttribute("aria-pressed", String(!!p.restricted));
     const supportsUnf = caps ? (caps.models && caps.unfiltered !== false) : true;
     els.unf.hidden = (!st.lora && !p.unfiltered) || !supportsUnf;
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));

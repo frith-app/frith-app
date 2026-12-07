@@ -9,6 +9,9 @@
 #   -Listen <addr>   Bind address for the Setup Wizard (default 127.0.0.1)
 #   -Port <num>      Port for the Setup Wizard (default 8099)
 #   -AppDir <path>   Install directory (default %LOCALAPPDATA%\Frith\app)
+#
+# Re-running it updates an existing install to $env:FRITH_REPO_BRANCH (a branch or a tag); venv,
+# models, bin, data and jobs are kept. `frith update` does this for the newest release.
 
 param(
     [switch]$BootstrapOnly,
@@ -109,10 +112,43 @@ if ($WaitedForOther -and $BootstrapOnly -and $PrevStatus -eq "ok" -and (Test-Pat
     exit 0
 }
 
-if ($UseScriptDir) {
-    Say "Using Frith folder at $AppDir"
-} elseif (-not (Test-Path (Join-Path $AppDir "server.py"))) {
-    Say "Downloading Frith into $AppDir"
+# Top-level entries of $AppDir that hold what Frith made at run time, never replaced by an update:
+# the Python environment, downloaded models and llama.cpp binaries, chat data and jobs.
+$RuntimeEntries = @("venv", ".venv", "models", "bin", "data", "jobs", "logs", "node_modules", ".frith-ref", ".frith-files")
+
+function Test-RuntimeEntry($name) {
+    if (-not $name -or $name -eq "." -or $name -eq ".." -or $name.Contains("/") -or $name.Contains("\")) { return $true }
+    return ($RuntimeEntries -contains $name)
+}
+
+# Bring a git checkout to $RepoBranch (a branch or a tag). Installer-made clones are shallow and may be
+# detached at a tag, so fetch the ref and check it out. Local changes, or a full clone on another
+# branch, are left alone. Returns $true when the checkout now matches $RepoBranch.
+function Update-GitCheckout {
+    $ErrorActionPreference = "Continue"   # git reports progress on stderr; only exit codes count here
+    $dirty = & git -C $AppDir status --porcelain --untracked-files=no 2>$null
+    if ($dirty) { Note "$AppDir has local changes; leaving it as it is."; return $false }
+    $shallow = ((& git -C $AppDir rev-parse --is-shallow-repository 2>$null) -eq "true")
+    if ($shallow) { & git -C $AppDir fetch --depth 1 origin $RepoBranch | Out-Host } else { & git -C $AppDir fetch origin $RepoBranch | Out-Host }
+    if ($LASTEXITCODE -ne 0) { Note "Could not fetch $RepoBranch; continuing with local copy."; return $false }
+    $cur = & git -C $AppDir symbolic-ref -q --short HEAD 2>$null
+    if ($cur -eq $RepoBranch -and -not $shallow) {
+        & git -C $AppDir merge --ff-only FETCH_HEAD | Out-Host
+    } elseif ($cur -eq $RepoBranch) {
+        & git -C $AppDir reset -q --hard FETCH_HEAD | Out-Host
+    } elseif (-not $cur -or $shallow) {
+        & git -C $AppDir checkout -q --detach FETCH_HEAD | Out-Host
+    } else {
+        Note "$AppDir is on branch $cur; not switching it to $RepoBranch."
+        return $false
+    }
+    if ($LASTEXITCODE -ne 0) { Note "Could not move to $RepoBranch; continuing with local copy."; return $false }
+    return $true
+}
+
+# Download $RepoBranch as a zip and put its code into $AppDir. On an existing install the code from
+# the old archive (listed in .frith-files) and the new one is replaced; runtime folders stay.
+function Install-Archive {
     $TmpZip = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N") + ".zip")
     $TmpDir = Join-Path $env:TEMP ("frith-" + [guid]::NewGuid().ToString("N"))
     try {
@@ -125,11 +161,45 @@ if ($UseScriptDir) {
             throw "Downloaded archive did not contain Frith."
         }
         New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+        $NewNames = @(Get-ChildItem -Force -Path $Inner.FullName | ForEach-Object { $_.Name })
+        if (Test-Path (Join-Path $AppDir "server.py")) {
+            $Names = @($NewNames)
+            $Manifest = Join-Path $AppDir ".frith-files"
+            if (Test-Path $Manifest) { $Names += @(Get-Content $Manifest) }
+            foreach ($name in ($Names | Sort-Object -Unique)) {
+                if (Test-RuntimeEntry $name) { continue }
+                $target = Join-Path $AppDir $name
+                if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            }
+        }
         Copy-Item -Path (Join-Path $Inner.FullName "*") -Destination $AppDir -Recurse -Force
+        Set-Content -Path (Join-Path $AppDir ".frith-files") -Value $NewNames -Encoding ASCII
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpDir
     }
+}
+
+if ($UseScriptDir) {
+    Say "Using Frith folder at $AppDir"
+} else {
+    $HasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+    $CodeUpdated = $true
+    if ((Test-Path (Join-Path $AppDir ".git")) -and $HasGit) {
+        Say "Updating Frith in $AppDir to $RepoBranch"
+        $CodeUpdated = Update-GitCheckout
+    } elseif (Test-Path (Join-Path $AppDir ".git")) {
+        Note "$AppDir is a git checkout but git isn't available; leaving it as it is."
+        $CodeUpdated = $false
+    } else {
+        if (Test-Path (Join-Path $AppDir "server.py")) { Say "Updating Frith in $AppDir to $RepoBranch" } else { Say "Downloading Frith into $AppDir" }
+        Install-Archive
+    }
+    if ($CodeUpdated) {
+        Set-Content -Path (Join-Path $AppDir ".frith-ref") -Value $RepoBranch -Encoding ASCII   # the branch or tag this install came from
+    }
+    $InstalledVersion = if (Test-Path (Join-Path $AppDir "VERSION")) { (Get-Content -Raw (Join-Path $AppDir "VERSION")).Trim() } else { "(unknown version)" }
+    Note "Frith $InstalledVersion in $AppDir"
 }
 
 # 2. Ensure uv (standalone Python manager)

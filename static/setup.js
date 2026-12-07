@@ -128,7 +128,7 @@
   let CHAT_MODELS = [
     { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, sizeParams: 55.4, moe: true, vision: true, lora: true, kvKB: 20,
       kv: { kvBytesPerToken: 20480, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 256, used: 8, expertFrac: 0.555, moeLayers: 41, leadingDense: 0 } },
-      desc: "A mixture of experts, so it's quick for its size. Reads images and has an Unfiltered adapter." },
+      desc: "A mixture of experts, so it's quick for its size. Reads images." },
     { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
       kv: { kvBytesPerToken: 98304, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 128, used: 8, expertFrac: 0.95, moeLayers: 48, leadingDense: 0 } },
       desc: "A mixture of experts too. Text only." },

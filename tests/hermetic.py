@@ -29,3 +29,7 @@ for k in [k for k in os.environ if k.startswith("QWEN4_")] + ["FRITH_GITHUB_TOKE
     os.environ.pop(k, None)   # names from before the rename, and a real token
 with open(os.path.join(CONFIG_DIR, "api-key"), "w") as f:
     f.write("sk-test-not-a-real-key\n")
+# No test may reach a real model server (on a dev machine llama-server listens on the default 8080):
+# port 9 (discard) refuses at once. Tests that need a model start their own fake and set "upstream".
+with open(os.path.join(CONFIG_DIR, "webui.json"), "w") as f:
+    f.write('{"upstream": "http://127.0.0.1:9"}\n')

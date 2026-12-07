@@ -171,7 +171,7 @@
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount(c.auth_mode);
-      if (c.version) ver.textContent = "Frith " + c.version;
+      if (c.version) { verText.textContent = "Frith " + c.version; checkUpd.hidden = false; }
       if (c.auth_mode === "builtin") loadAuthAccount(authBox);
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
@@ -215,6 +215,27 @@
     });
     const acct = el("p", "field-hint account-line");
     const ver = el("p", "field-hint app-version", "");
+    const verText = el("span"), updState = el("span", "update-state");
+    // asks GitHub (through the server) only when pressed; nothing checks on its own
+    const checkUpd = el("button", "link check-updates", "Check for updates");
+    checkUpd.type = "button"; checkUpd.hidden = true;
+    checkUpd.addEventListener("click", async () => {
+      checkUpd.disabled = true; updState.textContent = "Checking…";
+      try {
+        const r = await window.Api.req("GET", "/api/update-check");
+        updState.textContent = "";
+        if (r.error) updState.textContent = r.error;
+        else if (r.update_available && r.latest) {
+          updState.append("Frith " + r.latest + " is available — run ", el("code", null, "frith update"));
+          if (r.url) {
+            const a = el("a", null, "Release notes"); a.href = r.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+            updState.append(" · ", a);
+          }
+        } else updState.textContent = "Up to date";
+      } catch (e) { updState.textContent = e.message || "Couldn't check for updates."; }
+      finally { checkUpd.disabled = false; }
+    });
+    ver.append(verText, " ", checkUpd, " ", updState);
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");

@@ -1,6 +1,8 @@
 /* Shiel Desktop overlay stylesheet — strictly follows DESIGN.md tokens & surface contracts. */
 
-/* macOS frameless Overlay titlebar: drag on the ground topbar, leave traffic-light clearance on left */
+/* macOS frameless Overlay titlebar: drag on the ground topbar, leave traffic-light clearance on left.
+   WKWebView/WebKitGTK ignore -webkit-app-region, so desktop.js sets data-tauri-drag-region="deep"
+   on .topbar for Tauri's native window drag handler; -webkit-app-region stays for Chromium webviews. */
 body.shiel-desktop .topbar {
   -webkit-app-region: drag;
   user-select: none;

@@ -73,7 +73,7 @@
 .code-agent-note { margin-top: var(--s2); color: var(--muted); font-size: var(--t-sm); }
 
 /* prompt suggestion chip above the composer */
-.code-suggest { display: flex; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
+.code-suggest { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
 .code-suggest-btn {
   display: inline-flex; align-items: center; max-width: 100%; min-height: 2rem;
   padding: .35rem .85rem; border-radius: var(--r-pill);
@@ -390,20 +390,18 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 /* ======================================================================== composer pills */
 /* the shared .pill / .menu-pill look; the repo pill keeps its icon, the others show theirs on phones (chat.css) */
 .code-where-pill { max-width: min(60%, 16rem); }
-.code-where-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
-.code-branch-pill > svg:first-child { width: 1rem; height: 1rem; color: var(--muted); }
+.code-where-pill > svg:first-child,
+.code-branch-pill > svg:first-child,
+.code-agent-pill > svg:first-child { width: .875rem; height: .875rem; color: var(--muted); }
 
-/* The pill row on a desktop-width screen is one line. The two pills that carry names (repository, branch) give
-   way first: their text is cut with an ellipsis, the whole name is in the tooltip and the menu. The rest keep
-   their size; a narrow composer then drops the words "Thinking" and the caret, before anything wraps. */
+/* The pill row on a desktop-width screen is one line inside the slim bar above the box. The two pills that carry
+   names (repository, branch) give way first: their text is cut with an ellipsis, the whole name is in the menu.
+   The rest keep their size; a narrow composer then drops the words "Thinking" and the caret. */
 @media (min-width: 861px) {
-  #view-code .composer .box { container: code-composer / inline-size; }
-  #view-code .tools { flex-wrap: nowrap; }
-  #view-code .tools > * { flex: none; }
-  #view-code .tools .pill { padding: 0 .7rem; }
-  #view-code .tools > .code-where-pill { flex: 0 3 auto; min-width: 6rem; max-width: 15rem; }
-  #view-code .tools > .code-branch-pill { flex: 0 1 auto; min-width: 4.75rem; max-width: 12rem; }
-  #view-code .tools .pill > svg { flex: none; }
+  #view-code .composer .composer-bar { container: code-composer / inline-size; }
+  #view-code .composer-bar .tools > .code-where-pill { flex: 0 3 auto; min-width: 5.5rem; max-width: 14rem; }
+  #view-code .composer-bar .tools > .code-branch-pill { flex: 0 1 auto; min-width: 4.5rem; max-width: 11rem; }
+  #view-code .composer-bar .pill > svg { flex: none; }
 }
 @container code-composer (max-width: 44rem) {
   #view-code .tools .code-effort-pill .lbl { display: none; }
@@ -418,6 +416,12 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 .pill-env { display: flex; align-self: stretch; }
 .pill-env button { flex: 1; min-height: 1.75rem; padding: .25rem .65rem; text-align: center; }
 .pill-env-hint { color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
+@media (min-width: 861px) {
+  .pill-env-wrap { gap: .25rem; padding: .2rem .5rem .375rem; margin-bottom: .25rem; }
+  .pill-env-label { font-size: .6875rem; }
+  .pill-env button { min-height: 1.5rem; padding: .2rem .5rem; font-size: var(--t-xs); }
+  .pill-env-hint { font-size: .6875rem; line-height: 1.35; }
+}
 .code-agent-pill { max-width: min(50%, 14rem); }
 /* Full access speaks in the signal colour */
 #view-code .code-mode-pill.spicy { background: var(--signal-soft); color: var(--signal-text); }
@@ -447,6 +451,9 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
   .code-detail { margin-left: 1.5rem; }
   .code-files { max-width: 88%; }
   .code-out-more, .code-retry { min-height: 2.5rem; }
+  .code-where-pill > svg:first-child,
+  .code-branch-pill > svg:first-child,
+  .code-agent-pill > svg:first-child { width: 1rem; height: 1rem; }
 }
 @media (hover: none) {
   .code-repo-add { width: 2.5rem; height: 2.5rem; }

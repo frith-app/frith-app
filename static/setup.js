@@ -326,7 +326,7 @@
     let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : ((m.sizeParams || m.params) * Q.bpw / 8);
     let w = file;
     if (S.vision && m.vision) w += 0.9;
-    if (S.lora && m.lora) w += 0.35;
+    if (S.lora && m.lora) w += m.lora_adapter?.gb || 0.35;
     return { w, file, ctx: kvGb(m), local };
   }
 
@@ -441,7 +441,7 @@
       if (S.vision && m.vision) a.push(p.local?.mmproj
         ? { id: "mmproj", what: "Use your existing image reader", detail: p.local.mmproj.path, gb: 0 }
         : { id: "mmproj", what: "Download the image reader", detail: "mmproj GGUF, lets the model see pictures you upload", gb: 0.9 });
-      if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: 0.35 });
+      if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: m.lora_adapter?.gb || 0.35 });
       a.push({ id: "key", what: "Create a local model key", detail: "Generated on this computer and kept in ~/.config/shiel/api-key" });
     } else if (S.backend === "ollama") {
       a.push({ id: "ollama", what: "Connect to Ollama", detail: `Model ${S.ollamaTag} on http://127.0.0.1:11434` });

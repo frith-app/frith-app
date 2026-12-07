@@ -8,6 +8,14 @@ pre-releases.
 
 ## [Unreleased]
 
+### Setup wizard
+
+- **The Unfiltered adapter now downloads.** Qwen4 35B uses OpenUncensored's
+  [Qwen4-35B-A3B-Uncensored-LoRA](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA)
+  (138 MB, Apache 2.0). It is published as a PEFT adapter, which llama.cpp can't load, so setup converts it
+  to GGUF after downloading (`lora_gguf.py`, no extra packages). The output was checked byte for byte
+  against a GGUF adapter that llama-server already loads. The wizard's Unfiltered switch is no longer disabled for this model.
+
 ### Changed
 - The server's library modules now live in a `shiel/` package, grouped into `accounts`, `chat`, `code`,
   `image`, `importers`, `mcp` and `ops`. The entry points and the files the desktop wizard bundles

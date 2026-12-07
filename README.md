@@ -161,7 +161,9 @@ This gets chat running by hand on one machine. Image, Code and the model API are
    Optional extras:
    - `--mmproj` for image input.
    - `--lora-scaled /path/adapter.gguf:0` loads an adapter switched off. The *Unfiltered* profile then turns
-     on adapter id 0 per request.
+     on adapter id 0 per request. The Setup Wizard downloads
+     [OpenUncensored's Qwen4 35B-A3B LoRA](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA)
+     and converts it to GGUF for you (`lora_gguf.py`); llama.cpp needs a build that supports it.
 
 2. **Install the web UI:**
 
@@ -817,6 +819,7 @@ shielctl.py        the `shiel` command
 setup_plan.py, setup_apply.py, setup_server.py   the Setup Wizard: planning, installs, backend
 hostos.py          what differs between macOS and Linux (config dir, caches, service restarts)
 hwprobe.py, gguf_header.py   hardware probe and model fit estimates
+lora_gguf.py        converts a PEFT LoRA adapter to the GGUF adapter llama-server loads
 version.py, VERSION   the version, written once
 catalog.json       downloadable runtimes and models for setup
 install.sh, install.ps1, Install Shiel.*   one-command and double-click installers

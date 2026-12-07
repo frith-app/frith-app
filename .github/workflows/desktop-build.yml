@@ -13,6 +13,7 @@ on:
       - "hwprobe.py"
       - "scripts/bench_*"
       - "gguf_header.py"
+      - "lora_gguf.py"
       - "catalog.json"
       - "shielctl.py"
   pull_request:
@@ -26,6 +27,7 @@ on:
       - "hwprobe.py"
       - "scripts/bench_*"
       - "gguf_header.py"
+      - "lora_gguf.py"
       - "catalog.json"
       - "shielctl.py"
   workflow_dispatch:

@@ -263,7 +263,9 @@ def fit_context(probe, choices, catalog):
 def lora_adapter(model):
     """The model's Unfiltered adapter, or None. A catalog chat model may carry
     "lora_adapter": {"repo": "<hf repo>", "file": "<path in repo>", "sha256": "<hex, optional>", "gb": 0.35}
-    alongside "lora": true. No public adapter exists yet, so no catalog entry has one and setup offers none."""
+    alongside "lora": true; a model without one gets no adapter step. A GGUF file is used as it is. A PEFT
+    adapter_model.safetensors is converted to GGUF after the download (lora_gguf.py), which also needs
+    "config": "<adapter_config.json in the repo>" and "gguf": {the model facts lora_gguf.convert records}."""
     a = model.get("lora_adapter") if model.get("lora") else None
     if isinstance(a, dict) and str(a.get("repo") or "").strip() and str(a.get("file") or "").strip():
         return a
@@ -741,7 +743,8 @@ def build_plan(probe, choices, catalog):
                 "detail": "Loaded switched off; profiles turn it on per chat",
                 "gb": float(adapter.get("gb") or 0.35),
                 "params": {"model_id": model["id"], "repo": adapter["repo"], "file": adapter["file"],
-                           "sha256": adapter.get("sha256") or "", "hf_token": c.get("hfToken", "")},
+                           "sha256": adapter.get("sha256") or "", "hf_token": c.get("hfToken", ""),
+                           **{k: adapter[k] for k in ("config", "gguf") if adapter.get(k)}},
             })
         actions.append({
             "id": "key",

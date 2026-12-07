@@ -69,7 +69,7 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
 /* the panel's frame: head, scrolling body, foot (a tile on wide screens, a card on phones) */
 .sp-head {
   flex: none; display: flex; align-items: center; gap: 2px;
-  min-height: 3rem; padding: var(--s2) var(--s2) var(--s2) var(--s5);
+  min-height: 3.5rem; padding: var(--s2) var(--s2) var(--s2) var(--s5);
   border-bottom: 1px solid var(--line);
 }
 .sp-title {
@@ -230,7 +230,6 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
   html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel {
     bottom: calc(var(--s3) + env(safe-area-inset-bottom) + 2.75rem + var(--s2)); max-height: calc(78dvh - 2.75rem - var(--s2));
   }
-  .sp-head { min-height: 3.25rem; }
   .sp-head-btn { width: 2.5rem; height: 2.5rem; }
   .sp-body { flex: 0 1 auto; padding-bottom: var(--s6); }
 }

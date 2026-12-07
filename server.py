@@ -431,13 +431,36 @@ def sse_lines(resp):
         yield buf.strip()
 
 
+_LORA_PROTO = {"protocol": "llama", "adapter": "unfiltered"}
+
+
+def _probe_lora_upstream(timeout=3):
+    """Detect whether the model server has a LoRA loaded (`llama-server` /lora-adapters or Radiance /v1/loras)."""
+    try:
+        st, adapters = upstream_json("/lora-adapters", timeout=timeout)
+        if st == 200 and bool(adapters):
+            _LORA_PROTO.update(protocol="llama", adapter="unfiltered")
+            return True
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    try:
+        st, payload = upstream_json("/v1/loras", timeout=timeout)
+        if st == 200 and payload:
+            items = payload if isinstance(payload, list) else (payload.get("data") or payload.get("loras") or [])
+            if items:
+                first = items[0]
+                aname = (first.get("name") or first.get("id") or "unfiltered") if isinstance(first, dict) else str(first)
+                aname = aname.split(":")[-1] or "unfiltered"
+                _LORA_PROTO.update(protocol="radiance", adapter=aname)
+                return True
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    return False
+
+
 def lora_loaded():
     """Whether the model server has a LoRA adapter loaded (what /api/config reports as lora_available)."""
-    try:
-        st, adapters = upstream_json("/lora-adapters", timeout=3)
-        return st == 200 and bool(adapters)
-    except (OSError, ValueError, http.client.HTTPException):
-        return False
+    return _probe_lora_upstream(timeout=3)
 
 
 def ensure_settings(owner):
@@ -2379,8 +2402,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             st, _ = upstream_json("/v1/models")
             info["online"] = st == 200
-            st, adapters = upstream_json("/lora-adapters")
-            info["lora_available"] = st == 200 and bool(adapters)
+            info["lora_available"] = _probe_lora_upstream(timeout=3)
         except OSError:
             pass
         self._json(200, info)
@@ -2438,7 +2460,14 @@ class Handler(BaseHTTPRequestHandler):
         prof = profiles.for_chat(settings, chat, upto=idx)
         chat["profile"] = prof["id"]
         if "lora" in body:  # the page sends it only while the adapter is loaded; the profile sets the strength
-            body["lora"] = [{"id": 0, "scale": prof["lora"]}]
+            if _LORA_PROTO.get("protocol") == "radiance":
+                body.pop("lora", None)
+                if prof["lora"] > 0:
+                    body["model"] = f"{MODEL_ID}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+                else:
+                    body["model"] = MODEL_ID
+            else:
+                body["lora"] = [{"id": 0, "scale": prof["lora"]}]
             msgs[idx]["lora"] = prof["lora"] > 0
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)

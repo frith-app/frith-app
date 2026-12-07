@@ -141,16 +141,56 @@ def _nvm_bin(home):
     return bins[0]
 
 
-def node_dirs(home=None):
-    """Existing user toolchain bin dirs (nvm, fnm, volta, mise, asdf, ~/.local/bin) that a service's
-    PATH lacks, best first. Used for coding agents and stdio MCP servers (npx, uvx)."""
+def node_dirs(home=None, app_dir=None):
+    """Existing user toolchain bin dirs (Shiel bundled Node.js, nvm, fnm, volta, mise, asdf, ~/.local/bin)
+    that a service's PATH lacks, best first. Used for coding agents and stdio MCP servers (npx, uvx)."""
     h = home or HOME
-    cands = [_nvm_bin(h),
-             os.path.join(h, ".local", "share", "fnm", "aliases", "default", "bin"),
-             os.path.join(h, ".volta", "bin"),
-             os.path.join(h, ".local", "share", "mise", "shims"),
-             os.path.join(h, ".asdf", "shims"),
-             os.path.join(h, ".local", "bin")]
+    bundled = []
+    app = app_dir or env("APP_DIR")
+    if app:
+        bundled.append(os.path.join(os.path.expanduser(app), "node", "bin"))
+    bundled.append(os.path.join(h, ".local", "share", "shiel-app", "node", "bin"))
+    cands = [
+        *bundled,
+        _nvm_bin(h),
+        os.path.join(h, ".local", "share", "fnm", "aliases", "default", "bin"),
+        os.path.join(h, ".volta", "bin"),
+        os.path.join(h, ".local", "share", "mise", "shims"),
+        os.path.join(h, ".asdf", "shims"),
+        os.path.join(h, ".local", "bin"),
+    ]
+    seen, out = set(), []
+    for d in cands:
+        if d and os.path.isdir(d) and d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def bundled_runtime_lib_dirs(app_dir=None, extra_dirs=()):
+    """Existing shared-library directories bundled by Shiel (CUDA cudart, ROCm pip wheels, engine libs).
+
+    Returned in priority order for `LD_LIBRARY_PATH` on Linux so inference engines work without a
+    system-wide CUDA Toolkit or `/opt/rocm` install.
+    """
+    app = os.path.expanduser(app_dir or env("APP_DIR") or os.path.join(HOME, ".local", "share", "shiel-app"))
+    cands = [os.path.expanduser(d) for d in extra_dirs if d]
+    cands.extend([
+        os.path.join(app, "runtimes", "cuda", "lib"),
+        os.path.join(app, "runtimes", "cuda"),
+        os.path.join(app, "runtimes", "rocm", "lib"),
+        os.path.join(app, "runtimes", "rocm"),
+        os.path.join(app, "bin"),
+    ])
+    # Pip-bundled ROCm libraries (`rocm[libraries]` / `_rocm_sdk_libraries_*`) live under site-packages
+    rocm_venv = os.path.join(app, "runtimes", "rocm")
+    if os.path.isdir(rocm_venv):
+        for pat in (
+            os.path.join(rocm_venv, "lib", "python*", "site-packages", "_rocm_sdk_*", "lib"),
+            os.path.join(rocm_venv, "lib", "python*", "site-packages", "_rocm_sdk_*", "lib64"),
+            os.path.join(rocm_venv, "lib", "python*", "site-packages", "rocm_sdk*", "lib"),
+        ):
+            cands.extend(sorted(glob.glob(pat)))
     seen, out = set(), []
     for d in cands:
         if d and os.path.isdir(d) and d not in seen:

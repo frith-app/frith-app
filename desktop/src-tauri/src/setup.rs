@@ -16,6 +16,7 @@ pub const WIZARD_FILES: &[&str] = &[
     "engine_bench.py",
     "hwprobe.py",
     "hostos.py",
+    "filepicker.py",
     "gguf_header.py",
     "lora_gguf.py",
     "catalog.json",

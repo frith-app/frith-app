@@ -762,6 +762,11 @@ class Store:
             for p in self.list_proposals(owner, profile):
                 if p["kind"] == kind and (p["target_id"] == target if kind == "forget"
                                           else (p["text"] or "").lower() == (payload.get("text") or "").lower()):
+                    # a real suggestion to forget replaces one that was only there to be checked
+                    if kind == "forget" and p["payload"].get("suggest") and not payload.get("suggest"):
+                        del p["payload"]["suggest"]
+                        self.db.execute("UPDATE proposals SET payload=? WHERE id=?",
+                                        (json.dumps(p["payload"], ensure_ascii=False), p["id"]))
                     if flagged and not p["flagged"]:
                         self.db.execute("UPDATE proposals SET flagged=1 WHERE id=?", (p["id"],))
                         p["flagged"] = True
@@ -834,6 +839,36 @@ class Store:
             self._decide(owner, pid, "approved")
             p["status"] = "approved"
             return p, result
+
+    def decide_proposals(self, owner, decisions):
+        """Answers many remember/forget suggestions at once. decisions: [(id, keep, edited text or None)],
+        keep meaning the note is in memory afterwards. Deletions run first, to make room. Returns
+        (done, failed, gone): done is [(proposal, "approved"|"dismissed", approve result or None)],
+        failed [{"id", "error"}] (still waiting), gone the ids that weren't waiting."""
+        done, failed, gone, todo, seen = [], [], [], [], set()
+        with self.lock:
+            for pid, keep, text in decisions:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                p = self.get_proposal(owner, pid)
+                if not p or p["status"] != "pending" or p["kind"] not in ("memory", "forget"):
+                    gone.append(pid)
+                    continue
+                todo.append((p, bool(keep) == (p["kind"] == "memory"), text))
+            for p, approve, text in sorted(todo, key=lambda t: not (t[1] and t[0]["kind"] == "forget")):
+                try:
+                    if approve:
+                        p, result = self.approve_proposal(owner, p["id"], text)
+                        done.append((p, "approved", result))
+                    else:
+                        self.dismiss_proposal(owner, p["id"])
+                        done.append((p, "dismissed", None))
+                except ValueError as e:   # too long, empty, memory full, vault unavailable
+                    failed.append({"id": p["id"], "error": str(e)})
+        order = {pid: i for i, (pid, _, _) in enumerate(decisions)}
+        done.sort(key=lambda d: order[d[0]["id"]])
+        return done, failed, gone
 
     def dismiss_proposal(self, owner, pid):
         """Sets a waiting proposal aside. False if there's no such waiting proposal."""

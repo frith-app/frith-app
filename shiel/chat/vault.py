@@ -4,6 +4,8 @@ import os
 import re
 import secrets
 import stat
+from datetime import date
+from itertools import islice
 from pathlib import Path
 
 
@@ -14,6 +16,10 @@ SEARCH_BYTES = 16 * 1024
 SEARCH_ENTRIES = 1500
 MEMORY_FILE = re.compile(r"m(\d{1,15})\.md\Z")
 MEMORY_META = re.compile(r"\A---\ncreated: (\d{1,12}(?:\.\d{1,9})?)\n---\n\n")
+MEMORY_LINKS = re.compile(r"\n\nRelated: .*\Z", re.S)
+INDEX = "index.md"
+RELATED = 5
+NOTE_CAP = 4 * 12000
 
 
 class VaultError(ValueError):
@@ -29,6 +35,14 @@ def relative(value, *, root=False):
     if any(not part or part.startswith(".") or part != part.rstrip(" .") for part in value.split("/")):
         raise VaultError("Use a path relative to the vault, with forward slashes.")
     return Path(value)
+
+
+def _words(text):
+    return {w.removesuffix("s") for w in re.findall(r"\w{5,}", text.casefold())}
+
+
+def _link(rel, label):
+    return f"[[{rel.with_suffix('').as_posix()}|{re.sub(r'[][|]', '', label).strip()[:60]}]]"
 
 
 def _linked(info):
@@ -205,11 +219,70 @@ class Vault:
         return {"notes": [{"path": path, "excerpt": excerpt} for _, path, excerpt in hits[:8]],
                 "scan_limited": remaining == 0}
 
+    def _related(self, profile, text, skip, memories=True):
+        """Wikilinks to this profile's notes (and memories) that share several words with text."""
+        mine, folder, scored = _words(text), self._profile(profile) / "Knowledge", []
+        try:
+            for path in islice(self._path(folder).iterdir(), SEARCH_ENTRIES):
+                rel = folder / path.name
+                if path.suffix != ".md" or path.name == INDEX or rel == skip or path.is_symlink():
+                    continue
+                try:
+                    body = self._read(rel, SEARCH_BYTES)[0]
+                except (VaultError, FileNotFoundError):
+                    continue
+                title = next((l[2:] for l in body.splitlines() if l.startswith("# ")), path.stem)
+                scored.append((len(mine & _words(body)), rel, title))
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        for m in self.memories(profile) if memories else ():
+            rel = self._memory_dir(profile) / f"m{m['id']}.md"
+            if rel != skip:
+                scored.append((len(mine & _words(m["text"])), rel, f"m{m['id']}"))
+        scored.sort(key=lambda hit: (-hit[0], hit[1].as_posix()))
+        return [_link(rel, title) for n, rel, title in scored[:RELATED] if n >= 3]
+
+    def _index(self, profile, rel, title):
+        """Best effort: list the note in its folder's index, so no note is an orphan."""
+        try:
+            path = self._path(self._profile(profile) / "Knowledge" / INDEX)
+            fresh = not path.exists()
+            with path.open("a", encoding="utf-8", newline="\n") as file:
+                file.write(("# Knowledge index\n\n" if fresh else "") + f"- {_link(rel, title)}\n")
+        except (VaultError, OSError):
+            pass
+
     def save_note(self, profile, title, text):
         self.check_available()
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:55] or "note"
         rel = self._profile(profile) / "Knowledge" / f"{slug}-{secrets.token_hex(4)}.md"
-        self._write(rel, f"# {title}\n\n{text}\n")
+        today = date.today().isoformat()
+        body = (f"---\ntitle: {json.dumps(title)}\ntype: knowledge\ncreated: {today}\nupdated: {today}\n---\n\n"
+                f"# {title}\n\n{text}\n")
+        if related := self._related(profile, f"{title} {text}", rel):
+            body += "\n## Related\n" + "".join(f"- {link}\n" for link in related)
+        self._write(rel, body)
+        self._index(profile, rel, title)
+        return rel.as_posix()
+
+    def append_note(self, profile, ref, text):
+        self.check_available()
+        rel = relative(ref)
+        if rel.suffix.lower() != ".md" or not _within(rel, self._profile(profile) / "Knowledge"):
+            raise VaultError("Only notes Shiel saved for this profile can be added to.")
+        try:
+            old = self._read(rel)[0]
+        except FileNotFoundError as exc:
+            raise VaultError("That vault note no longer exists.") from exc
+        if old.startswith("---\n"):
+            old = re.sub(r"(?m)^updated: .*$", f"updated: {date.today().isoformat()}", old, count=1)
+        new = f"{old.rstrip()}\n\n{text}\n"
+        if len(new) > NOTE_CAP:
+            raise VaultError("That note is full. Save a new note that links to it instead.")
+        try:
+            self._path(rel).write_text(new, encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise VaultError("The vault note could not be saved.") from exc
         return rel.as_posix()
 
     def _memory_dir(self, profile):
@@ -231,7 +304,7 @@ class Vault:
                 meta = MEMORY_META.match(text)
                 if meta:
                     text, created = text[meta.end():], float(meta[1])
-                if text := " ".join(text.split())[:300]:
+                if text := " ".join(MEMORY_LINKS.sub("", text).split())[:300]:
                     memories.append({"id": int(match[1]), "text": text, "created": created})
         except FileNotFoundError:
             pass
@@ -242,7 +315,9 @@ class Vault:
     def save_memory(self, profile, memory):
         self.check_available()
         rel = self._memory_dir(profile) / f"m{memory['id']}.md"
-        self._write(rel, f"---\ncreated: {memory['created']:.6f}\n---\n\n{memory['text']}\n")
+        links = self._related(profile, memory["text"], rel, memories=False)
+        self._write(rel, f"---\ncreated: {memory['created']:.6f}\n---\n\n{memory['text']}\n"
+                         + (f"\nRelated: {', '.join(links)}\n" if links else ""))
 
     def remove_memory(self, profile, mid):
         self.check_available()
@@ -265,8 +340,12 @@ TOOLS = [
           {"query": {"type": "string"}}, ["query"]),
     _tool("read_vault_note", "Read a Markdown note from a vault search result. Use next_start to continue a long note.",
           {"path": {"type": "string"}, "start": {"type": "integer"}}, ["path"]),
-    _tool("save_vault_note", "Create a new Markdown note in the active profile's Obsidian folder when the user asks to save knowledge. Requires their approval.",
-          {"title": {"type": "string"}, "text": {"type": "string", "maxLength": NOTE_CHARS}}, ["title", "text"]),
+    _tool("save_vault_note", "Create a Markdown note in the active profile's Obsidian folder when the user asks to save knowledge, "
+                             "or pass path (a Shiel note from an earlier save) to add text to it instead of duplicating it. "
+                             "Search first, and link related notes in the text as [[vault/path/without .md|label]]. Shiel adds "
+                             "frontmatter, an index entry and links to similar notes and memories itself. Requires approval.",
+          {"title": {"type": "string"}, "text": {"type": "string", "maxLength": NOTE_CHARS}, "path": {"type": "string"}},
+          ["title", "text"]),
 ]
 TOOL_NAMES = {tool["function"]["name"] for tool in TOOLS}
 READ_TOOLS = {"search_vault", "read_vault_note"}
@@ -285,18 +364,19 @@ def run_tool(vault, profile, name, args, approve):
             results = vault.read_note(profile, args.get("path"), start)
             summary = results["path"]
         else:
-            title = args.get("title")
-            text = args.get("text")
-            if not isinstance(title, str) or not isinstance(text, str):
+            title, text, path = args.get("title"), args.get("text"), args.get("path")
+            if not isinstance(text, str) or not (isinstance(title, str) or isinstance(path, str)):
                 raise VaultError("A note needs a title and Markdown text.")
-            title, text = " ".join(title.split()), text.strip()
-            if not title or len(title) > 100 or not text or len(text) > NOTE_CHARS:
+            title, text = " ".join(str(title or "").split()), text.strip()
+            if path is not None:
+                relative(path)
+            if (not title and path is None) or len(title) > 100 or not text or len(text) > NOTE_CHARS:
                 raise VaultError(f"A note needs a title of up to 100 characters and up to {NOTE_CHARS} characters of text.")
             decision = approve({"app": "Obsidian", "tool": "Save note", "name": name, "once_only": True,
-                                "args": f"{title}\n\n{text}"})
+                                "args": (f"Add to {path}" if path else title) + f"\n\n{text}"})
             if decision != "once":
                 return "The user did not approve saving this note.", {"ok": False, "error": "not approved"}
-            summary = vault.save_note(profile, title, text)
+            summary = vault.append_note(profile, path, text) if path else vault.save_note(profile, title, text)
             results = {"saved": summary}
         return json.dumps(results, ensure_ascii=False), {"ok": True, "summary": summary}
     except (VaultError, OSError) as exc:

@@ -177,6 +177,7 @@
 
   // ------------------------------------------------------------------ mode & state
   let LIVE = false;
+  let CAN_BROWSE = false;   // the setup service can show the OS file chooser (this browser is on the computer)
   let EMBEDDED = false;
   let LIVE_EXPRESS = null;
   let LIVE_EXPRESS_OLLAMA = null;
@@ -639,10 +640,14 @@
       </label>${why ? `<p class="why">${ico("alert")}<span>${why}</span></p>` : ""}
       ${more ? `<div class="choice-more">${more}</div>` : ""}
     </div>`;
-  const field = (k, label, { type = "text", hint = "", ph = "", value = "" } = {}) => `
+  // `browse` ("folder" | "file") adds a Browse… button that opens the OS chooser, when this browser can use it
+  const field = (k, label, { type = "text", hint = "", ph = "", value = "", browse = "" } = {}) => {
+    const input = `<input type="${type}" id="f-${k}" data-text="${k}" placeholder="${esc(ph)}" value="${esc(value)}" autocomplete="off" spellcheck="false">`;
+    return `
     <label class="field"><span class="field-label">${label}</span>
-      <input type="${type}" id="f-${k}" data-text="${k}" placeholder="${esc(ph)}" value="${esc(value)}" autocomplete="off" spellcheck="false">
+      ${browse && CAN_BROWSE ? `<span class="browse-row">${input}<button type="button" class="btn-quiet" data-act="browse" data-k="${k}" data-kind="${browse}" aria-label="Browse for ${esc(label.toLowerCase())}">Browse…</button></span>` : input}
       ${hint ? `<span class="field-hint">${hint}</span>` : ""}</label>`;
+  };
   const sw = (k, title, desc, { disabled, why, more = "" } = {}) => `
     <div class="switch-block"><label class="switch-row"><span class="switch-text"><span class="switch-title">${title}</span><span class="switch-desc">${desc}</span>${why ? `<span class="why">${ico("alert")}<span>${why}</span></span>` : ""}</span>
       <input type="checkbox" class="switch" data-k="${k}" ${S[k] ? "checked" : ""} ${disabled ? "disabled" : ""}></label>${more ? `<div class="switch-more">${more}</div>` : ""}</div>`;
@@ -859,7 +864,7 @@
           <div class="choices">
           ${mc.has.comfy ? choice("comfy", "existing", "Use the ComfyUI that's running", "Port 8188. Setup shares ~/ComfyUI-Shared/models so checkpoints and LoRAs show up in both.", { checked: S.comfy === "existing", tag: "Found", tagCls: "ok" }) : ""}
           ${choice("comfy", "folder", "Use my ComfyUI folder", "Point setup at the folder ComfyUI is installed in. Setup links its models folder.", {
-            checked: S.comfy === "folder", more: S.comfy === "folder" ? `<div class="field-row">${field("comfyDir", "ComfyUI folder", { value: S.comfyDir, ph: mc.osKind === "mac" ? "~/ComfyUI or /Applications/ComfyUI" : "~/ComfyUI" })}
+            checked: S.comfy === "folder", more: S.comfy === "folder" ? `<div class="field-row">${field("comfyDir", "ComfyUI folder", { browse: "folder", value: S.comfyDir, ph: mc.osKind === "mac" ? "~/ComfyUI or /Applications/ComfyUI" : "~/ComfyUI" })}
               <button type="button" class="btn-quiet" data-act="comfydir">Check</button></div>
               ${S.comfyDirTested ? ok(S.comfyDirMsg || "ComfyUI folder verified") : S.comfyDirErr ? errMsg(S.comfyDirErr) : ""}${howto("comfy")}` : "" })}
           ${choice("comfy", "install", "Install ComfyUI for me", `Clones ComfyUI into ~/ComfyUI with its own Python environment and ${esc(mc.torch)}${noRocm ? " (bundles user-space ROCm libs, no /opt/rocm needed)" : ""}. About 4.6 GB.`, {
@@ -876,7 +881,7 @@
           ${mc.has.drawthings ? choice("dt", "existing", "Use the draw-things-cli that's installed", `Found at ${esc(mc.details?.drawthings_bin || "~/.local/bin/draw-things-cli")}.`, { checked: S.dt === "existing", tag: "Found", tagCls: "ok" }) : ""}
           ${choice("dt", "install", "Install draw-things-cli for me", "The release build from Draw Things' GitHub into ~/.local/bin. About 280 MB. No sudo.", { checked: S.dt === "install", tag: mc.has.drawthings ? "" : "Recommended", tagCls: "accent" })}
           ${choice("dt", "path", "Use a copy I installed", "Homebrew's, or one you downloaded yourself.", {
-            checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
+            checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { browse: "file", value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
               <button type="button" class="btn-quiet" data-act="dtpath">Check</button></div>
               ${S.dtPathTested ? ok(S.dtMsg || "draw-things-cli ready") : S.dtErr ? errMsg(S.dtErr) : ""}${howto("drawthings")}` : "" })}
           </div>
@@ -911,7 +916,7 @@
       const customMore = S.codeHarness !== "custom" ? "" : `
         ${field("customAgentId", "Harness ID", { value: S.customAgentId, ph: "opencode", hint: "Lowercase letters, numbers, or hyphens." })}
         ${field("customAgentLabel", "Display name", { value: S.customAgentLabel, ph: "OpenCode" })}
-        ${field("customAgentCmd", "Command", { value: S.customAgentCmd, ph: "opencode", hint: "Binary name on PATH or full executable path." })}
+        ${field("customAgentCmd", "Command", { browse: "file", value: S.customAgentCmd, ph: "opencode", hint: "Binary name on PATH or full executable path." })}
         ${field("customAgentArgs", "Arguments", { value: S.customAgentArgs, ph: "--acp", hint: "Space-separated flags to launch the agent in ACP mode." })}`;
       const harnessGroup = !S.code ? "" : `
         <fieldset class="group"><legend class="group-title">Coding harness</legend>
@@ -1430,6 +1435,17 @@
       startInstall();
       return;
     }
+    if (name === "browse") {
+      const k = el.dataset.k, kind = el.dataset.kind;
+      el.disabled = true;
+      try {
+        const picked = await Browse.pick({ kind, title: kind === "file" ? "Choose a file" : "Choose a folder", start: S[k] || "" });
+        const inp = $("#f-" + k);
+        if (picked && inp) { inp.value = picked; inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); }
+      } catch (e) { $("#navNote").textContent = e.message || "Couldn't open the file chooser."; }
+      finally { el.disabled = false; }
+      return;
+    }
     if (name === "recheck") {
       const k = el.dataset.what;
       S.checking = k; render();
@@ -1571,6 +1587,10 @@
           const data = await r.json();
           if (data.live && data.probe) {
             LIVE = true;
+            if (window.Browse) {
+              Browse.useBase("/api/setup/browse");
+              Browse.available().then((ok) => { if (ok) { CAN_BROWSE = true; render(); } });
+            }
             MACHINES.live = data.probe;
             // the Unfiltered switch needs a downloadable adapter (catalog "lora_adapter"; setup_plan.lora_adapter)
             if (data.catalog?.chat_models) CHAT_MODELS = data.catalog.chat_models.map((m) => ({ ...m, lora: !!(m.lora && m.lora_adapter?.repo && m.lora_adapter?.file) }));

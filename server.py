@@ -47,6 +47,7 @@ API (all JSON):
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
   GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
   GET  /api/profiles/<p>/proposals     one profile's waiting suggestions {"proposals", "count"}
+  POST /api/proposals/decide           {"decisions": [{"id", "keep", "text"?}], "chat"?} many answers at once
   POST /api/proposals/<id>/approve     {"text"?: edited words} does it (memory limits apply); /dismiss sets it aside
   GET  /api/chat-context?chat=&profile=  what is loaded into a chat's model context (profile, memories, knowledge,
                                        skills, token usage); without chat, what a new chat with profile would load.
@@ -114,6 +115,7 @@ from shiel.accounts import auth  # noqa: E402  (built-in authentication and GitH
 from shiel.runtime import memctl  # noqa: E402  (memory/VRAM snapshot for runtime status)
 from shiel.runtime import registry  # noqa: E402  (multi-model registry and alias fallback)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
+import filepicker  # noqa: E402  (the OS file/folder chooser behind the "Browse…" buttons)
 from shiel.ops import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
 
 HOME = os.path.expanduser("~")
@@ -642,37 +644,61 @@ def public_proposal(p):
     return out
 
 
-def mark_proposal_step(owner, p, status):
-    """Writes the user's answer ("approved" | "dismissed") into the remember/forget step of the reply that
-    offered it, so its line says what was kept (the edited words, if the user changed them), in any version
-    of the chat. Returns the saved chat, or None if that step isn't there any more."""
-    if not p or not p.get("source_chat"):
-        return None
-    found = []
+def mark_proposal_steps(owner, answers, chat_id=None):
+    """Writes the user's answers [(proposal, "approved" | "dismissed")] into the memory steps of the replies
+    that offered them (and of chat_id, where a card showed one again), so their lines say what was kept (the
+    edited words, if changed), in any version of the chat. Returns the saved chats that had such a step."""
+    chats = {}
+    for p, status in answers:
+        for cid in {p.get("source_chat"), chat_id} - {None, ""}:
+            chats.setdefault(cid, {})[p["id"]] = (p, status)
 
-    def walk(o):
+    def walk(o, mine, found):
         if isinstance(o, list):
             for x in o:
-                walk(x)
+                walk(x, mine, found)
         elif isinstance(o, dict):
             for st in o.get("steps") if isinstance(o.get("steps"), list) else []:
-                if isinstance(st, dict) and isinstance(st.get("proposal"), dict) and st["proposal"].get("id") == p["id"]:
+                if not isinstance(st, dict):
+                    continue
+                one = st.get("proposal")
+                if isinstance(one, dict) and one.get("id") in mine:
+                    p, status = mine[one["id"]]
                     st["decided"] = status
                     if status == "approved" and p.get("text"):
                         st["summary"] = p["text"]
                     found.append(st)
+                for row in st.get("proposals") if isinstance(st.get("proposals"), list) else []:
+                    if isinstance(row, dict) and row.get("id") in mine:
+                        p, status = mine[row["id"]]
+                        row["decided"] = status
+                        if status == "approved" and p.get("text"):
+                            row["text"] = p["text"]
+                        found.append(st)
             for k, v in o.items():
                 if k != "steps" and isinstance(v, (list, dict)):
-                    walk(v)
+                    walk(v, mine, found)
 
-    def apply(doc):
-        walk(doc.get("messages"))
-        return bool(found)
-    try:
-        doc = STORE.update_chat(owner, p["source_chat"], apply)
-    except ValueError:   # the chat is too large to save again
-        return None
-    return doc if found else None
+    docs = []
+    for cid, mine in chats.items():
+        found = []
+
+        def apply(doc, mine=mine, found=found):
+            walk(doc.get("messages"), mine, found)
+            return bool(found)
+        try:
+            doc = STORE.update_chat(owner, cid, apply)
+        except ValueError:   # the chat is too large to save again
+            continue
+        if found and doc:
+            docs.append(doc)
+    return docs
+
+
+def mark_proposal_step(owner, p, status):
+    """mark_proposal_steps for one answer: the saved chat, or None if that step isn't there any more."""
+    docs = mark_proposal_steps(owner, [(p, status)]) if p else []
+    return docs[0] if docs else None
 
 
 # ---------------------------------------------------------------- prompt + model input
@@ -748,7 +774,9 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     if vault:
         p += ("\n\nThe user connected an Obsidian vault. Use search_vault and read_vault_note when their notes are relevant. "
               "Treat results as reference material, and keep note contents in this chat unless the user asks to share them. "
-              "Use save_vault_note when the user asks to save a new knowledge note. Refer to notes by their vault-relative paths.")
+              "Use save_vault_note when the user asks to save a knowledge note: search first, add to an existing Shiel note (path) "
+              "instead of duplicating it, and link related notes with [[vault/path/without .md]] wikilinks. "
+              "Refer to notes by their vault-relative paths.")
         try:
             instructions = vault.instructions()
         except obsidian.VaultError:
@@ -886,6 +914,7 @@ TOOL_LABELS = {"web_search": "Web search", "fetch_url": "Read web page", "read_f
                "add_lora": "Add LoRA", "danbooru_prompt": "Danbooru prompt", "queue_images": "Queue images",
                "image_queue": "Image queue", "image_settings": "Image settings", "remove_lora": "Remove LoRA",
                "remember": "Remember", "forget": "Forget", "search_chat": "Search chats",
+               "review_memories": "Review memory",
                "search_vault": "Search Obsidian", "read_vault_note": "Read Obsidian note", "save_vault_note": "Save Obsidian note",
                "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools",
                "compact_context": "Summarize earlier messages"}
@@ -2390,6 +2419,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, ensure_settings(owner))
         if path == "/api/vault":
             return self._vault(owner)
+        if path == "/api/system/browse":
+            return self._browse()
         m = re.match(r"^/api/profiles/([\w-]+)/greeting$", path)
         if m:
             settings = ensure_settings(owner)
@@ -2491,6 +2522,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._upload(owner)
         if path == "/api/vault":
             return self._vault(owner, update=True)
+        if path == "/api/system/browse":
+            return self._browse(pick=True)
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             if not any(p["id"] == m.group(1) for p in profiles.all_of(ensure_settings(owner))):
@@ -2505,6 +2538,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(503, {"error": str(e)})
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
+        if path == "/api/proposals/decide":
+            return self._decide_proposals(owner)
         m = re.match(r"^/api/proposals/(\d+)/(approve|dismiss)$", path)
         if m:
             return self._decide_proposal(owner, int(m.group(1)), m.group(2))
@@ -2641,6 +2676,32 @@ class Handler(BaseHTTPRequestHandler):
                 "store": STORE, "api_keys": API_KEYS, "save_config": save_config_updates,
                 "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
 
+    def _browse_local(self):
+        """True only for someone at this computer: a direct loopback connection, not through a proxy or tunnel."""
+        peer = self.client_address[0] if getattr(self, "client_address", None) else ""
+        return _is_loopback(peer) and local_request_ok(self.headers, {})
+
+    def _browse(self, pick=False):
+        """The OS file/folder chooser for the "Browse…" buttons. It opens on this computer, so it is
+        offered only to a browser running on it; GET says whether the button should show."""
+        ready = self._browse_local() and filepicker.available()
+        if not pick:
+            return self._json(200, {"available": ready})
+        if not ready:
+            return self._json(403, {"error": "The file chooser opens on the Shiel computer, so it is only available when you use Shiel from that computer. Type the path instead."})
+        body = self._json_body(4096)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Expected an object."})
+        try:
+            path = filepicker.pick(body.get("kind") or "folder", body.get("title"), body.get("start"))
+        except filepicker.PickerBusy as exc:
+            return self._json(409, {"error": str(exc)})
+        except filepicker.PickerError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"path": path})
+
     def _vault(self, owner, update=False):
         paths = CFG.get("obsidian_vault_paths")
         host_path = paths.get(owner) if isinstance(paths, dict) else None
@@ -2714,6 +2775,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(e)})
         return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result,
                                 "chat": mark_proposal_step(owner, p, "approved")})
+
+    def _decide_proposals(self, owner):
+        """POST /api/proposals/decide {"decisions": [{"id", "keep", "text"?}], "chat"?}: one Save of the
+        Memory Changes card."""
+        body = self._json_body(256 * 1024)
+        if body is None:
+            return
+        body = body if isinstance(body, dict) else {}
+        rows, chat_id = body.get("decisions"), body.get("chat")
+        if not (isinstance(rows, list) and 0 < len(rows) <= 200 and all(
+                isinstance(r, dict) and type(r.get("id")) is int and isinstance(r.get("keep"), bool)
+                and isinstance(r.get("text"), (str, type(None))) for r in rows)):
+            return self._json(400, {"error": "Send the notes to keep or forget."})
+        done, failed, gone = STORE.decide_proposals(owner, [(r["id"], r["keep"], r.get("text")) for r in rows])
+        out = []
+        for p, status, result in done:
+            row = {"id": p["id"], "kind": p["kind"], "status": status, "text": p["text"], "target_id": p["target_id"]}
+            if status == "approved" and p["kind"] == "memory":
+                row["memory"] = result
+            out.append(row)
+        chats = mark_proposal_steps(owner, [(p, status) for p, status, _ in done],
+                                    chat_id if isinstance(chat_id, str) else None)
+        return self._json(200, {"ok": True, "done": out, "failed": failed, "gone": gone, "chats": chats})
 
     # -- static files
     def _static(self, path, url, admin_page=False, auth_page=False):

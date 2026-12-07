@@ -315,6 +315,10 @@
     const pathField = field("Vault folder on the Shiel host", "Use this folder when opening the vault in Obsidian.", path);
     const folderField = field("Read folders", "Enter one vault-relative folder per line. Use a single dot for the whole vault. Leave blank to read the active profile’s saved notes only.", folders);
     const noteField = field("Instructions note", "Optional Markdown path inside a read folder, such as Instructions.md. Applies to every profile.", instructions);
+    const pathRow = el("div", "browse-row");
+    path.replaceWith(pathRow);
+    const pathBrowse = window.Browse.attach(path, { kind: "folder", title: "Choose your Obsidian vault folder" });
+    pathRow.append(path, pathBrowse);
     const row = el("div", "btn-row");
     const save = el("button", "btn-primary"); save.type = "submit";
     row.append(save);
@@ -338,6 +342,7 @@
       modeField.hidden = !!c;
       path.value = c?.path || result.host_path || "";
       path.readOnly = !!c || !result.local_path;
+      pathBrowse.disabled = path.readOnly;
       folders.value = (c?.folders || []).join("\n");
       instructions.value = c?.instructions || "";
       status.textContent = result.issue || (c ? "Vault connected. Shiel saves new notes and memories in the Shiel folder."
@@ -1016,26 +1021,20 @@
         p.review === true, (v) => setProfile(id, { review: v }));
       const waiting = el("div", "mem-waiting");
       const waitHead = el("h4", "mem-waiting-head");
-      const waitList = el("ul", "mem-waiting-list");
+      const waitList = el("div", "mem-waiting-list");
       waiting.append(waitHead, waitList);
+      const seen = new Map();   // every suggestion shown here, so an answered one keeps its line
       function paintWaiting() {
         const ps = window.Learning?.forProfile(id) || [];
-        const ids = new Set(ps.map((x) => String(x.id)));
-        // entries answered here stay as their one-line answer (and keep the keyboard) until the page changes
-        const kept = [...waitList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
-        const have = new Set(kept.map((li) => li.dataset.pid));
-        waiting.hidden = !ps.length && !kept.length;
+        for (const x of ps) seen.set(x.id, { id: x.id, kind: x.kind, text: x.text });
+        window.Learning?.fill(waitList, [...seen.values()], { source: true, onDone: (pp, status, result) => {
+          if (status !== "approved") return;
+          if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
+          if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
+          paint();
+        } });
+        waiting.hidden = !ps.length && !waitList.childElementCount;
         waitHead.textContent = ps.length ? `Pending review (${ps.length})` : "Nothing pending review.";
-        waitList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
-          const li = el("li"); li.dataset.pid = String(x.id);
-          li.append(window.Learning.card(x, { source: true, onDone: (pp, status, result) => {
-            if (status !== "approved") return;
-            if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
-            if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
-            paint();
-          } }));
-          return li;
-        }));
       }
       const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paintWaiting(); });
       paintWaiting();
@@ -1090,7 +1089,7 @@
       } catch (e) { window.appShell.toast(e.message, { error: true }); save.disabled = false; }
     });
     paintProjects();
-    const addRow = el("div", "code-set-add field"); addRow.append(addIn, addBtn); addIn.setAttribute("aria-label", "Folder to add");
+    const addRow = el("div", "code-set-add field"); addRow.append(addIn, window.Browse.attach(addIn, { kind: "folder", title: "Choose a project folder" }), addBtn); addIn.setAttribute("aria-label", "Folder to add");
 
     // GitHub repos: cloned into throwaway containers on the Mac, added and removed on their own
     let repos = status.projects.filter((p) => p.container);

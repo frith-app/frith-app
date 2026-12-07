@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### Memory Changes card
+- **One card for many memory decisions:** two or more suggestions (under a reply, or in Settings → Memory) now share a card with Keep / Forget per note and a single Save. Chat models can open it with the new `review_memories` tool (up to 48 notes), for example when asked to clean up what they remember.
+
 ### Dynamic multi-model switching & memory coordination
 - **Model Broker (`shiel/runtime/`):** Added a central multi-model registry (`models.json` with automatic single-model fallback and local GGUF/Ollama discovery), heterogeneous engine adapters (`llama-server` Router Mode with `--no-models-autoload`, plus standalone `llama`, `Strata`, `Basalt`, `Radiance`, and external endpoints), and a turn-level lease scheduler with anti-thrashing batching, pinned small-model co-residency, and task aliases (`shiel:default`, `shiel:fast`, `shiel:code`, `shiel:vision`).
 - **Cross-platform memory & swap hot-swapping (`shiel/runtime/memctl.py`):** Enforces `--load-mode mmap` (disallowing `mlock` on switchable models) so weights stay warm in OS file caches; adds macOS Metal wired-memory pressure guards, Linux cgroup v2 `memory.reclaim` / anonymous-only `process_madvise(MADV_PAGEOUT)` / `zram` detection / NVIDIA R570+ `cuda-checkpoint` suspend-resume, and strict dedicated-VRAM admission on Windows to avoid WDDM spillover. Automatically gates off disk KV slot restore on hybrid SSM/recurrent models while enabling LRU slot caching on full-attention models.

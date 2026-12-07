@@ -838,6 +838,7 @@ mlx_engine.py      standalone MLX image engine (own venv)
 shielctl.py        the `shiel` command
 setup_plan.py, setup_apply.py, setup_server.py   the Setup Wizard: planning, installs, backend
 hostos.py          what differs between macOS and Linux (config dir, caches, service restarts)
+filepicker.py      the OS file/folder chooser behind the Browse… buttons
 hwprobe.py, gguf_header.py   hardware probe and model fit estimates
 lora_gguf.py        converts a PEFT LoRA adapter to the GGUF adapter llama-server loads
 version.py, VERSION   the version, written once

@@ -160,6 +160,7 @@
   const listProposals = () => req("GET", "/api/proposals");
   const approveProposal = (id, text) => req("POST", `/api/proposals/${encodeURIComponent(id)}/approve`, text == null ? {} : { text });
   const dismissProposal = (id) => req("POST", `/api/proposals/${encodeURIComponent(id)}/dismiss`, {});
+  const decideProposals = (decisions, chat) => req("POST", "/api/proposals/decide", { decisions, ...(chat ? { chat } : {}) });
   async function deleteProfile(pid) {
     clearTimeout(saveTimer);
     await flushSettings();  // an unsent edit must not bring the profile back
@@ -309,6 +310,6 @@
     listChats, getChat, putChat, deleteChat, deleteAllChats, startJob, clean,
     upload, fileRef, fileUrl, imgUrl, importLocalChats,
     listMemories, greetingLine, addMemory, deleteMemory, clearMemories, deleteProfile,
-    listProposals, approveProposal, dismissProposal,
+    listProposals, approveProposal, dismissProposal, decideProposals,
   };
 })();

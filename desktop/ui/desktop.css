@@ -1,5 +1,25 @@
 /* Shiel Desktop overlay stylesheet — strictly follows DESIGN.md tokens & surface contracts. */
 
+/* Window corners (macOS). The native window is transparent (tauri.conf.json `transparent` + macOSPrivateApi) and
+   the page paints its own rounded outline, so the window radius can be nested around the tiles: a tile of radius
+   --r-tile sits --gap in from the window edge, so the window's outer radius is --r-tile + --gap (concentric
+   corners, same centre point). desktop.js sets html.desk-round on macOS and drops it in native full screen,
+   where the window has square corners. */
+:root {
+  --r-window: calc(var(--r-tile) + var(--gap));
+}
+html.desk-round {
+  /* A transparent *image* (not just colour) keeps body's background from propagating to the canvas, which
+     would repaint the whole window rectangle and ignore the body's rounding. */
+  background: linear-gradient(transparent, transparent);
+}
+html.desk-round body {
+  min-height: 100vh;
+  background: var(--ground);
+  /* clip-path (not overflow) so fixed-position scrims, dialogs and toasts are rounded with the window too */
+  clip-path: inset(0 round var(--r-window));
+}
+
 /* macOS frameless Overlay titlebar: drag on the ground topbar, leave traffic-light clearance on left.
    WKWebView/WebKitGTK ignore -webkit-app-region, so desktop.js sets data-tauri-drag-region="deep"
    on .topbar for Tauri's native window drag handler; -webkit-app-region stays for Chromium webviews. */

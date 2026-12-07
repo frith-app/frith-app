@@ -12,7 +12,7 @@
     "beforeBuildCommand": "node scripts/stage-static.mjs"
   },
   "app": {
-    "macOSPrivateApi": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -30,7 +30,7 @@
           "x": 18,
           "y": 23
         },
-        "backgroundColor": "#0A0A0B"
+        "transparent": true
       }
     ],
     "security": {
@@ -57,6 +57,7 @@
       "../../engine_bench.py": "wizard/engine_bench.py",
       "../../hwprobe.py": "wizard/hwprobe.py",
       "../../hostos.py": "wizard/hostos.py",
+      "../../filepicker.py": "wizard/filepicker.py",
       "../../gguf_header.py": "wizard/gguf_header.py",
       "../../lora_gguf.py": "wizard/lora_gguf.py",
       "../../catalog.json": "wizard/catalog.json"

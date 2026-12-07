@@ -655,7 +655,7 @@ class TestRuntimeHandoff(unittest.TestCase):
     def test_bundled_wizard_runs_with_shiel_app_dir(self):
         """Shiel Desktop layout: <res>/wizard/*.py + <res>/static/, app dir not created yet."""
         bundled = ["setup_server.py", "setup_apply.py", "setup_plan.py", "engine_bench.py", "hwprobe.py", "hostos.py",
-                   "gguf_header.py", "lora_gguf.py", "catalog.json"]
+                   "filepicker.py", "gguf_header.py", "lora_gguf.py", "catalog.json"]
         with tempfile.TemporaryDirectory() as td:
             res = os.path.join(td, "res")
             os.makedirs(os.path.join(res, "wizard"))

@@ -97,6 +97,55 @@ def _read_json(path, default=None):
         return {} if default is None else default
 
 
+def normalize_searx_url(url):
+    """A SearXNG address the way tools.py calls it (http or https, path ending in /search), or "" if it
+    isn't one. "http://host:8888" and "http://host:8888/" both become "http://host:8888/search"."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return ""
+    path = parts.path.rstrip("/")
+    if not path.endswith("/search"):
+        path += "/search"
+    return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc, path, "", ""))
+
+
+def merge_qwen_settings(path, model_id, base_url, env_key="FRITH_MODEL_KEY"):
+    """Points Qwen Code's settings.json at Frith's model: an OpenAI-style provider entry (key read from the
+    env_key variable, which deploy/frith-code.sh exports), selected as the model, with the openai auth
+    type. Merges into an existing file: other keys and providers stay; an entry with the same id is
+    updated in place. A file that doesn't parse is left for the user to fix (RuntimeError)."""
+    doc = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"{path} isn't valid JSON ({e}); fix or remove it, then retry") from None
+        if not isinstance(doc, dict):
+            raise RuntimeError(f"{path} isn't a JSON object; fix or remove it, then retry")
+    base = str(base_url or "").rstrip("/")
+    entry = {"id": model_id, "name": "Frith", "baseUrl": base if base.endswith("/v1") else base + "/v1",
+             "envKey": env_key}
+    sec = doc["security"] if isinstance(doc.get("security"), dict) else {}
+    auth = sec["auth"] if isinstance(sec.get("auth"), dict) else {}
+    doc["security"] = dict(sec, auth=dict(auth, selectedType="openai"))
+    mp = doc["modelProviders"] if isinstance(doc.get("modelProviders"), dict) else {}
+    olist = [e for e in mp.get("openai") or [] if isinstance(e, dict)] if isinstance(mp.get("openai"), list) else []
+    i = next((n for n, e in enumerate(olist) if e.get("id") == model_id), None)
+    if i is None:
+        olist.append(entry)
+    else:
+        olist[i] = dict(olist[i], **entry)
+    doc["modelProviders"] = dict(mp, openai=olist)
+    model = doc["model"] if isinstance(doc.get("model"), dict) else {}
+    doc["model"] = dict(model, name=model_id)
+    _write_json(path, doc)
+    return doc
+
+
 def _http_json(url, headers=None, timeout=20, catalog=None):
     if catalog and not setup_plan.check_allowed_url(url, catalog):
         raise ValueError(f"Refusing request to non-allowlisted host: {url}")
@@ -1024,7 +1073,21 @@ class InstallJob:
         self.state_ctx["mmproj_path"] = dest
 
     def _do_lora_download(self, idx, p):
-        self._log("  optional adapter skipped unless configured in stack.json")
+        """The catalog's "lora_adapter" file, into the model's folder; write_config loads it switched off."""
+        repo, path = str(p.get("repo") or "").strip(), str(p.get("file") or "").strip().lstrip("/")
+        if not repo or not path or ".." in path.split("/"):
+            raise RuntimeError("This model has no Unfiltered adapter to download")
+        dest = os.path.join(self.paths["models_dir"], p["model_id"], os.path.basename(path))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        self._log(f"  fetching {os.path.basename(path)} from {repo}")
+        self.downloader(
+            f"https://huggingface.co/{repo}/resolve/main/{urllib.parse.quote(path)}", dest,
+            expected_sha256=p.get("sha256") or None,
+            token=p.get("hf_token", ""),
+            on_progress=lambda frac: self._update_item(idx, p=round(frac, 3)),
+            catalog=self.catalog,
+        )
+        self.state_ctx["lora_path"] = dest
 
     def _do_api_key(self, idx, p):
         key_path = os.path.join(self.paths["config_dir"], "api-key")
@@ -1145,6 +1208,20 @@ class InstallJob:
         pfile = os.path.join(qhome, "projects.json")
         if not os.path.isfile(pfile):
             _write_json(pfile, [proj_dir])
+        model_id = p.get("model_id") or "qwen4-35b-a3b"
+        merge_qwen_settings(os.path.join(qhome, "settings.json"), model_id, p.get("upstream") or "http://127.0.0.1:8080")
+        self._log(f"  Qwen Code points at {model_id}")
+        # subagent roles + parallel budget, as codemode.setup_subagents writes them at each web UI start
+        # (no upstream: the model server may not be running yet, so the default budget until then)
+        # The desktop app's bundled wizard ships without code_subagents.py: the web UI writes them then.
+        webui = _read_json(os.path.join(self.paths["config_dir"], "webui.json"), {})
+        try:
+            import code_subagents
+            code_subagents.install(qhome, webui, None, [model_id, model_id + "-unfiltered"])
+        except ImportError:
+            pass
+        except (OSError, ValueError) as e:
+            self._log(f"  subagent roles not written: {e}")
 
     def _do_searxng_docker(self, idx, p):
         docker = shutil.which("docker")
@@ -1217,6 +1294,22 @@ class InstallJob:
             webui["api_users"] = webui.get("api_users") or "*"
             webui["api_models_from"] = "http://127.0.0.1:8081"
 
+        # Code mode: no sign-in (local) and the first built-in account may already use it; behind
+        # Cloudflare Access the admin named in setup is added to code_users
+        if c.get("code") and c.get("access") == "cloudflare" and (c.get("cfAdmin") or "").strip():
+            users = [u for u in webui.get("code_users") or [] if isinstance(u, str)]
+            if c["cfAdmin"].strip().lower() not in {u.strip().lower() for u in users}:
+                users.append(c["cfAdmin"].strip())
+            webui["code_users"] = users
+
+        if c.get("search") == "searxng":
+            searx = normalize_searx_url(c.get("searxUrl"))
+            if not searx:   # SearXNG that setup runs in Docker: the port that step publishes
+                port = next((it["params"].get("port", 8888) for it in self.items if it["kind"] == "searxng_docker"), None)
+                searx = f"http://127.0.0.1:{int(port)}/search" if port else ""
+            if searx:
+                webui["searxng_url"] = searx
+
         _write_json(webui_path, webui)
 
         if c.get("search") == "brave" and (c.get("braveKey") or "").strip():
@@ -1274,6 +1367,8 @@ class InstallJob:
             extra = []
             if stack.get("mmproj_path"):
                 extra.extend(["--mmproj", stack["mmproj_path"]])
+            if stack.get("lora_path"):
+                extra.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
             if int(run.get("n_cpu_moe") or 0) > 0:
                 extra.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
             env_path = os.path.join(cfg_dir, "llama-server.env")

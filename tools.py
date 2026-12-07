@@ -1,6 +1,6 @@
 """Internet tools for Frith: web search and page reading.
 
-web_search: tries, in order: a local SearXNG instance (127.0.0.1:8888), the
+web_search: tries, in order: SearXNG (webui.json "searxng_url", else 127.0.0.1:8888), the
             Brave Search API if ~/.config/frith/brave-api-key exists, then
             keyless metasearch through the `ddgs` library. SafeSearch is set by
             the server per reply (0 = off, 1 = moderate), never by the model.
@@ -31,7 +31,8 @@ from pypdf import PdfReader
 import hostos
 
 BRAVE_KEY_PATH = hostos.config_path("brave-api-key")
-SEARXNG_URL = "http://127.0.0.1:8888/search"
+DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888/search"
+SEARXNG_URL = DEFAULT_SEARXNG_URL   # webui.json "searxng_url" overrides it (configure, at server start)
 ENGINES = ["bing", "yahoo", "duckduckgo", "brave", "yandex", "mojeek", "google"]
 NEWS_ENGINES = ["bing", "duckduckgo", "yahoo"]
 TIMELIMIT = {"day": "d", "week": "w", "month": "m", "year": "y"}
@@ -117,6 +118,22 @@ def _duration(v):
 
 
 # ---------------------------------------------------------------- search
+def configure(cfg):
+    """Takes the SearXNG address from webui.json ("searxng_url", which setup saves); an address that
+    isn't http(s) keeps the default. A base address gets /search added."""
+    global SEARXNG_URL
+    url = str((cfg or {}).get("searxng_url") or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        parts = urllib.parse.urlsplit("")
+    if parts.scheme.lower() in ("http", "https") and parts.netloc:
+        SEARXNG_URL = url if parts.path.rstrip("/").endswith("/search") else url.rstrip("/") + "/search"
+    else:
+        SEARXNG_URL = DEFAULT_SEARXNG_URL
+    return SEARXNG_URL
+
+
 def _searxng(query, kind, max_results, time_range, safesearch):
     params = {"q": query, "format": "json", "safesearch": safesearch,
               "categories": {"news": "news", "images": "images", "videos": "videos"}.get(kind, "general")}

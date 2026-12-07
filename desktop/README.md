@@ -1,5 +1,7 @@
 # Shiel Desktop (Tauri v2)
 
+Part of [Shiel](https://shiel.app); the full documentation is at [docs.shiel.app](https://docs.shiel.app).
+
 A lightweight native desktop client for Shiel on macOS and Linux with full offline access to chat history, Code mode work history, attachments, and Image Gallery.
 
 ## Architecture

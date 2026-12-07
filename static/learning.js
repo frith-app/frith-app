@@ -48,12 +48,11 @@
     const skills = list.filter((p) => p.kind === "skill").length;
     const what = skills === total ? (total === 1 ? "skill" : "skills") : skills ? "suggestions" : total === 1 ? "note" : "notes";
     const label = total ? `${total} ${what} pending review` : "";
-    if (!total) { b?.remove(); link.removeAttribute("aria-label"); link.removeAttribute("title"); }
+    if (!total) { b?.remove(); link.removeAttribute("aria-label"); }
     else {
       if (!b) { b = el("span", "learn-badge"); b.setAttribute("aria-hidden", "true"); link.append(b); }
       b.textContent = total > 99 ? "99+" : String(total);
       link.setAttribute("aria-label", `Settings, ${label}`);
-      link.title = `${label[0].toUpperCase()}${label.slice(1)}: see Settings`;
     }
     // phones: the list button carries a dot, since the Settings link is inside the closed sidebar
     document.getElementById("openDrawer")?.classList.toggle("has-learn", total > 0);

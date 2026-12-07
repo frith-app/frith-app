@@ -211,6 +211,7 @@ Categorical charts, the side-panel context grid, and resource bars share one hue
 | `70` | Fullscreen modals & lightboxes (`.cx` Connectors dialog, `.img-lightbox`; native `<dialog>` elements `.lightbox` and `.welcome` enter top layer) | `connectors.css`, `image.css`, `chat.css`, `welcome.css` |
 | `80` | Floating `.notices:not(.docked)` pinned under top strip (hidden while any lightbox is open) | `app.css` |
 | `90` | `.toast` (lifted `calc(env(safe-area-inset-bottom) + 7rem)` on phones `≤ 860px` to clear the composer) | `shiel.css` |
+| `400` | App-wide icon-only button `.tooltip` (appended inside `dialog:modal` or `body`) | `tooltip.css`, `tooltip.js` |
 
 ---
 
@@ -244,6 +245,12 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 - **Inline SVG Icon Voice:**
   - Inline `<svg viewBox="0 0 24 24" aria-hidden="true">` with `fill: none`, `stroke: currentColor`, `stroke-width: 1.75`, `stroke-linecap: round`, `stroke-linejoin: round`.
   - Shared buttons/pills/chips size icons to `1.125rem` (`shiel.css`), while `app.css` sets a `:where(svg[viewBox="0 0 24 24"])` default of `1.25rem`. Keep one stroke voice; never use emoji or Unicode glyphs as icons.
+- **Tooltips (`static/tooltip.js`, `static/tooltip.css`):**
+  - **Icon-only buttons only:** Tooltips apply exclusively to buttons that render only an icon/graphic and have **no visible text label** (e.g., `.icon-btn`, `.send`, `.arch-act`, `.code-repo-add`, `.stage-btn.icon-only`, `label.icon-btn`, `.shape-opt`). **Never** add tooltips to buttons with visible text labels (`.btn`, `.pill`, `.drawer-item`, `.stage-btn` with text, etc.) or to non-button elements.
+  - **Single word or very short phrase:** Use 1–3 words (max ~24 characters) describing the action (`"Refresh"`, `"Delete"`, `"Hide sidebar"`, `"Attach files"`). Never write full sentences, explanations, shortcuts, or dynamic item names/paths in tooltips; put full item-specific context in `aria-label` (e.g., `data-tooltip="Delete"` with `aria-label='Delete "Chat title"'`).
+  - **Contract (`data-tooltip` + `Tooltip.set`):** Declare button tooltips via `data-tooltip="..."` in HTML/JS and update dynamic ones with `window.Tooltip?.set(el, text)` (never `title="..."` on buttons). `tooltip.js` enforces `Tooltip.isIconOnlyButton(el)` at runtime, strips `title` on buttons so native OS tooltips never appear, and auto-fills `aria-label` if omitted.
+  - **Disabled on mobile & touch screens:** `@media (hover: none), (pointer: coarse)` in `tooltip.css` and touch-input guards in `tooltip.js` suppress all tooltips on phones, tablets, and touch interactions.
+  - **Surface tokens:** `.tooltip` uses `--island` / `--on-island` with `--shadow-pop` (never undefined tokens like `--bg`). Enforce compliance via `tests/test_tooltips.py`.
 
 ---
 
@@ -252,6 +259,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 | File | Surface / Scope | Tile Composition & Role |
 |---|---|---|
 | `static/shiel.css` | All pages (`index.html`, `admin.html`, `setup.html`, `oauth-done.html`) | Design tokens (light + dark), font faces & `@font-feature-values`, base/scrollbar/focus resets, typography classes, `.tile`/`.pop`, shared components, `.toast`, reduced motion. |
+| `static/tooltip.css`, `static/tooltip.js` | App shell (`index.html`) | Icon-only button tooltips (`--island` / `--on-island`), `data-tooltip` / `Tooltip.set()` contract, runtime icon-only gate, disabled on mobile & touch screens. |
 | `static/app.css` | App shell (`index.html`) | Locked `100dvh` `.shell`, `.topbar` & sliding `.mode-pill` on `--ground`, receding `.drawer` (`--tile-2`), chat list rows & hover/touch tools, phone slide-out drawer + `.scrim`, `.act-mark`/`.act-dot`, docked & floating `.notices`. |
 | `static/chat.css` | Chat (`#view-chat`) & Code (`#view-code`) frame | Desktop single `--tile` (scrolling `.thread` + docked `.composer`) -> phone split tiles (`.thread` `--tile` + `.composer` `--raised` tile), `.empty` greeting, user `.bubble` (`--raised`), markdown, always-dark `--stage` code blocks, KaTeX/Mermaid, search galleries/videos, attachments, `.drop-hint`, `.lightbox`. |
 | `static/settings.css` | Settings (`#view-settings`) | Single `--tile` with CSS container queries (`settings`): sticky `.set-head` (two-tone title), left `.set-nav` rail (sticky `.scroll-x` pill strip `< 44rem`), hairline-divided sections, profile editor, memories, Code projects/repos, notification switch grid. |
@@ -297,6 +305,7 @@ Do not redefine these classes in surface stylesheets; use them directly or add s
 - [ ] Using `font-feature-settings` for `ss01`–`ss20`, italicising Uncut Sans, applying `tabular-nums` to Uncut Sans, letting a CSS `font:` shorthand wipe out `font-variant-ligatures: none`, or letting `background:` wipe out `background-image: var(--chevron)`.
 - [ ] Letter-spacing tighter than `-0.04em`.
 - [ ] Theme-specific surface overrides that omit either `:root[data-theme="dark"]` or `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }`.
+- [ ] Tooltips (`data-tooltip` or `title`) on labeled buttons, full-sentence tooltips (> 3 words) or item-name tooltips, or using `title` instead of `data-tooltip` on icon-only buttons.
 
 ## Categorical Hue Wheel
 

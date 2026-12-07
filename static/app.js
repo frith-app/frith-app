@@ -141,7 +141,7 @@
     $("#drawerTitle").textContent = m === "code" ? "Sessions" : "Chats";
     $("#openDrawer").setAttribute("aria-label", m === "code" ? "Open session list" : "Open chat list");
     $("#newChatTop").setAttribute("aria-label", m === "code" ? "New session" : "New chat");
-    $("#newChatTop").title = m === "code" ? "New session" : "New chat";
+    window.Tooltip?.set($("#newChatTop"), m === "code" ? "New session" : "New chat");
     closeDrawer();
     openPillMenu?.close();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
@@ -248,7 +248,6 @@
         const selected = !item.action && item.value === cur;
         b.setAttribute("aria-selected", String(selected));
         if (item.disabled) b.setAttribute("aria-disabled", "true");
-        if (item.title) b.title = item.title;
         if (item.action) b.insertAdjacentHTML("beforeend", plusSvg);
         const body = el("span", "pill-opt-body");
         const lbl = el("span", "pill-opt-label");
@@ -560,20 +559,20 @@
     a.href = "#c=" + c.id;
     if (current && c.id === current.id) a.setAttribute("aria-current", "page");
     const tools = el("span", "chat-tools");
-    const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }));
+    const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }), c.pinned ? "Unpin" : "Pin");
     pin.classList.toggle("on", !!c.pinned);
-    const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
-    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true));
-    const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
+    const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c), "Rename");
+    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true), "Archive");
+    const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id), "Delete");
     // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
     const skill = hasReply(docs.get(c.id)) ?? c.replied
-      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); })
+      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); }, "Save as skill")
       : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
       const r = more.getBoundingClientRect();
       chatMenu([c.id], { x: r.right - 200, y: r.bottom + 4 });
-    });
+    }, "More");
     more.className = "chat-more";
     more.setAttribute("aria-haspopup", "menu");
     tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), arc, del, more);
@@ -631,7 +630,6 @@
     if (titleBtn.textContent !== (named || "New chat")) titleBtn.textContent = named || "New chat";
     titleBtn.classList.toggle("untitled", !named);
     titleBtn.disabled = !renamable;
-    titleBtn.title = renamable ? "Rename this chat" : "";
     const prof = chatProfile(current);
     bar.profile.hidden = profilesList().length < 2;
     bar.profile.textContent = prof.name;
@@ -998,8 +996,8 @@
       const a = el("div", "actions user-actions");
       // an edited message: its earlier versions, each with the replies that followed it
       if (hasVersions(m)) a.append(versionSwitcher(m, "Your message", (n, label) => switchUserVersion(m, n, label)));
-      a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
-      if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
+      a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b), "Copy"));
+      if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m), "Edit"));
       wrap.append(a);
       return wrap;
     }
@@ -1123,7 +1121,7 @@
   function actionsFor(m, isLast) {
     const a = el("div", "actions");
     if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
-    if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
+    if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b), "Copy"));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
     // the finished chat's last reply: write down how this was done, for next time (connectors.js)
     // (connectors.js loads after this file, so it's looked up on click: the first paint may come before it)
@@ -1132,7 +1130,7 @@
       const s = btn(icon.skill, "", () => window.Connectors?.draftSkillFromChat(chatId));
       s.classList.add("act-label");
       s.removeAttribute("aria-label");   // named by its text
-      s.title = "Turn this chat's workflow into a reusable skill";
+      s.removeAttribute("data-tooltip");
       s.append(el("span", null, "Save as skill"));
       a.append(s);
     }
@@ -1157,8 +1155,8 @@
     const v = el("span", "versions");
     v.setAttribute("role", "group");
     v.setAttribute("aria-label", `${what}, version ${pos + 1} of ${total}`);   // read out when focus lands in it
-    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"));
-    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"));
+    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"), "Previous");
+    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"), "Next");
     prev.disabled = pos === 0; next.disabled = pos === total - 1;
     const num = el("span", "vnum", `${pos + 1} / ${total}`);
     num.setAttribute("aria-hidden", "true");   // the group's label says it in words
@@ -1342,9 +1340,11 @@
     return out;
   }
 
-  function btn(svg, label, fn) {
+  function btn(svg, label, fn, tooltip = label) {
     const b = el("button");
-    b.type = "button"; b.innerHTML = svg; b.title = label; b.setAttribute("aria-label", label);
+    b.type = "button"; b.innerHTML = svg;
+    if (label) b.setAttribute("aria-label", label);
+    if (tooltip) b.dataset.tooltip = tooltip;
     b.onclick = (e) => { e.preventDefault(); fn(b); };
     return b;
   }
@@ -1702,7 +1702,7 @@
       if (m.role !== "user") return;
       const node = els.messages.children[i];
       const acts = node?.querySelector(".user-actions");
-      if (acts && !acts.querySelector('[aria-label="Edit message"]')) acts.append(btn(icon.edit, "Edit message", () => editMessage(node, m)));
+      if (acts && !acts.querySelector('[aria-label="Edit message"]')) acts.append(btn(icon.edit, "Edit message", () => editMessage(node, m), "Edit"));
     });
   }
 
@@ -1851,6 +1851,7 @@
     const b = chatBusy(current);
     els.send.classList.toggle("busy", b);
     els.send.setAttribute("aria-label", b ? "Stop" : "Send");
+    window.Tooltip?.set(els.send, b ? "Stop" : "Send");
     updateSend();
     paintStatus();
   }
@@ -1914,8 +1915,6 @@
     const prof = chatProfile(current);
     profileMenu.setValue(prof.id);
     profileMenu.setDisabled(locked);
-    els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
-      : "Profile for this chat: its instructions, knowledge, and memory";
     rowEnds();
   }
   // On phones a composer's pill row scrolls sideways and fades at the right while it continues;

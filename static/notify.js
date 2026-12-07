@@ -202,6 +202,7 @@
     x.className = "notice-x";
     x.innerHTML = svg("M6 6l12 12M18 6L6 18");
     x.setAttribute("aria-label", "Close this notice");
+    x.dataset.tooltip = "Dismiss";
     let dragged = false;
     // opening it is dealing with it: the card doesn't come back (the dot on its row and tab stays
     // until it's answered)

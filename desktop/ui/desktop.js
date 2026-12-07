@@ -56,7 +56,6 @@
   const pill = el("button", {
     type: "button",
     class: "desk-pill",
-    title: "Connection & offline sync status",
     "aria-haspopup": "dialog",
     "aria-expanded": "false",
     onclick: () => togglePop(),
@@ -134,7 +133,6 @@
     type: "button",
     class: "desk-stat-link",
     text: "Clear",
-    title: "Remove downloaded images and files. Chats stay; media downloads again when needed.",
     onclick: async () => {
       try {
         await dapi("POST", "/_desktop/cache/clear");

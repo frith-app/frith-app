@@ -135,7 +135,7 @@
 
     const head = el("header", "set-head");
     const back = el("a", "icon-btn set-back");
-    back.href = "#"; back.setAttribute("aria-label", "Back to chat");
+    back.href = "#"; back.setAttribute("aria-label", "Back to chat"); back.dataset.tooltip = "Back";
     back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
     // narrow, inside a section: back goes up to the menu; otherwise back to the chat
     back.addEventListener("click", (e) => {
@@ -913,7 +913,7 @@
           const li = el("li");
           const a = el("a", null, f.name); a.href = window.Api.fileUrl(f.id); a.target = "_blank"; a.rel = "noopener";
           const size = el("span", "kn-size", f.chars ? `${f.chars.toLocaleString()} characters` : "");
-          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Remove ${f.name}`);
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Remove ${f.name}`); rm.dataset.tooltip = "Remove";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
           rm.onclick = () => { setProfile(id, { files: files().filter((x) => x.id !== f.id) }); paint(); };
           li.append(a, size, rm);
@@ -957,7 +957,7 @@
       function paint() {
         list.replaceChildren(...mems.map((m) => {
           const li = el("li");
-          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`);
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`); rm.dataset.tooltip = "Forget";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
           rm.onclick = async () => {
             try { await window.Api.deleteMemory(id, m.id); mems = mems.filter((x) => x.id !== m.id); paint(); }
@@ -1048,7 +1048,7 @@
         const li = el("li"); li.append(el("span", "code-set-path", p));
         if (info?.who) li.append(el("span", "field-hint code-set-who", info.who));
         const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
-        if (info && !info.manage) { rm.disabled = true; rm.title = "Shared with you: only its owner or an admin can remove it."; }
+        if (info && !info.manage) rm.disabled = true;
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));

@@ -584,9 +584,11 @@
           <h3 class="express-title">One-click Express Setup</h3>
           <span class="tag accent">Recommended</span>
         </div>
-        <p class="express-desc">Installs <b>${esc(ex.modelLabel)}</b>, llama.cpp, and built-in web search for this computer (${fmt(ex.gb)} download). You can add images, Code mode, or remote access anytime later.</p>
+        ${ex.choices.tooSmall
+          ? `<p class="express-desc">${esc(ex.choices.tooSmallMsg || "This computer doesn't have enough memory for a chat model.")}</p>`
+          : `<p class="express-desc">Installs <b>${esc(ex.modelLabel)}</b>, llama.cpp, and built-in web search for this computer (${fmt(ex.gb)} download). You can add images, Code mode, or remote access anytime later.</p>`}
         <div class="express-actions">
-          <button type="button" class="btn-primary" data-act="express">Install now (1 click)</button>
+          ${ex.choices.tooSmall ? "" : `<button type="button" class="btn-primary" data-act="express">Install now (1 click)</button>`}
           ${ollamaBtn}
           <button type="button" class="btn-quiet" data-goto="1">Customize step by step</button>
         </div>
@@ -1242,6 +1244,7 @@
     if (name === "express" || name === "express-ollama") {
       const ex = expressSummary();
       const chosen = (name === "express-ollama" && ex.ollama) ? ex.ollama.choices : ex.choices;
+      if (chosen.tooSmall) return; // nothing fits: the card explains the alternatives instead
       applyChoices(chosen);
       S.maxStep = 5;
       go(5);

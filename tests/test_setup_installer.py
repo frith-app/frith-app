@@ -141,6 +141,82 @@ class TestSetupPlan(unittest.TestCase):
         self.assertEqual(ex_tiny["model"], "qwen3-4b")
         self.assertEqual(setup_plan.validate_choices(tiny, ex_tiny, CATALOG), "")
 
+    def test_express_prefers_good_quant_of_smaller_model(self):
+        good = [q["q"] for q in CATALOG["quants"]][:4]
+        all_q = [q["q"] for q in CATALOG["quants"]]
+        express_ids = [m["id"] for m in setup_plan.express_models(CATALOG)]
+        self.assertNotIn("gemma3-27b", express_ids)
+
+        def mac(gb):
+            p = _probe_mac_64()
+            p["ollamaTags"] = []
+            p["pools"] = [{"id": "main", "label": "Unified memory", "gb": float(gb),
+                           "sys": round(min(8.0, max(3.5, gb * 0.14)), 1)}]
+            return p
+
+        def some_good_fits(p):
+            for m in setup_plan.express_models(CATALOG):
+                for ctx in CATALOG["context_sizes"]:
+                    t = {"backend": "managed", "model": m["id"], "ctx": ctx, "parallel": 1, "vision": bool(m.get("vision"))}
+                    if any(setup_plan.fit_of_quant(p, t, CATALOG, q) in ("ok", "tight", "offload") for q in good):
+                        return True
+            return False
+
+        # memory -> (expected model or None for "too small", exact quant or None)
+        cases = [
+            ("mac8", mac(8), None, None),
+            ("mac16", mac(16), "qwen3-8b", None),
+            ("mac24", mac(24), "qwen3-8b", None),
+            ("mac32", mac(32), "qwen3-30b-a3b", None),
+            ("mac36", mac(36), "qwen3-30b-a3b", None),
+            ("mac48", mac(48), "qwen4-35b-a3b", None),
+            ("mac64", mac(64), "qwen4-35b-a3b", None),
+            ("rtx4090", _probe_rtx_4090(), "qwen4-35b-a3b", "Q5_K_M"),
+        ]
+        for name, p, want_model, want_quant in cases:
+            with self.subTest(machine=name):
+                ex = setup_plan.express_choices(p, CATALOG, use_ollama=False)
+                fit = setup_plan.fit_of_quant(p, ex, CATALOG, ex["quant"])
+                err = setup_plan.validate_choices(p, ex, CATALOG)
+                if some_good_fits(p):
+                    self.assertIn(ex["quant"], good, (name, ex["model"], ex["quant"]))
+                    self.assertNotEqual(ex["quant"], "IQ2_M")
+                if want_model is None:
+                    self.assertTrue(ex["tooSmall"])
+                    self.assertEqual(fit, "no")
+                    self.assertIn("Ollama", err)
+                    self.assertIn("Frith server", err)
+                    plan = setup_plan.build_plan(p, ex, CATALOG)  # the setup page still builds a plan
+                    self.assertIn("actions", plan)
+                    continue
+                self.assertFalse(ex["tooSmall"])
+                self.assertEqual(err, "", (name, ex))
+                self.assertIn(fit, ("ok", "offload"), (name, ex))
+                self.assertEqual(ex["model"], want_model, (name, ex["quant"], ex["ctx"]))
+                self.assertIn(ex["quant"], all_q)
+                if want_quant:
+                    self.assertEqual(ex["quant"], want_quant)
+                if name == "mac64":
+                    self.assertIn(ex["quant"], good)
+                    self.assertGreaterEqual(ex["ctx"], 64)
+
+        # Same machine with an Ollama model: the too-small message names it.
+        p8 = dict(mac(8), ollamaTags=[{"tag": "qwen3:1.7b", "gb": 1.4}])
+        ex8 = setup_plan.express_choices(p8, CATALOG, use_ollama=False)
+        self.assertIn("qwen3:1.7b", setup_plan.validate_choices(p8, ex8, CATALOG))
+        # ...and the flag doesn't block a later choice that does fit.
+        self.assertEqual(setup_plan.validate_choices(p8, dict(ex8, backend="ollama", ollamaTag="qwen3:1.7b"), CATALOG), "")
+
+    def test_express_prefers_local_good_quant(self):
+        p = _probe_mac_64()
+        m = setup_plan._find_model("qwen4-35b-a3b", {}, CATALOG)
+        gb = m["files"]["Q4_K_M"]["gb"] if (m.get("files") or {}).get("Q4_K_M", {}).get("gb") else 33.6
+        p["localGguf"] = [{"path": "/hf/Qwen4-35B-A3B-Q4_K_M.gguf", "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+                           "name": "Qwen4-35B-A3B-Q4_K_M", "sizeBytes": int(gb * 1024 ** 3), "source": "hf",
+                           "repo": "Qwen/Qwen4-35B-A3B-GGUF", "quant": "Q4_K_M", "isMmproj": False}]
+        ex = setup_plan.express_choices(p, CATALOG, use_ollama=False)
+        self.assertEqual((ex["model"], ex["quant"]), ("qwen4-35b-a3b", "Q4_K_M"))
+
     def test_rtx_moe_offload_and_validation(self):
         rtx = _probe_rtx_4090()
         choices = setup_plan.express_choices(rtx, CATALOG)

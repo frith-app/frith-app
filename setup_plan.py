@@ -204,6 +204,20 @@ def kv_cache_gb(model, ctx, parallel):
     return float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0 + 1.2
 
 
+def _ctx_candidates(choices, catalog):
+    """(ctx, parallel) settings to try, roomiest first, starting from the choices' own.
+
+    Keeps at least 32K per chat by going to one chat at once before cutting context further.
+    """
+    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])})
+    ctx0, par0 = int(choices.get("ctx", 64)), int(choices.get("parallel", 2))
+    ladder = sorted([x for x in sizes if x <= ctx0] or [sizes[0]], reverse=True)
+    roomy, short = [x for x in ladder if x >= 32] or ladder[:1], [x for x in ladder if x < 32]
+    pars = [par0, 1] if par0 > 1 else [par0]
+    cands = [(x, p) for p in pars for x in roomy] + [(x, p) for x in short for p in pars]
+    return [c for i, c in enumerate(cands) if c not in cands[:i]]
+
+
 def fit_context(probe, choices, catalog):
     """Lower the default context (then chats at once) until a good quant fits without strain.
 
@@ -215,14 +229,7 @@ def fit_context(probe, choices, catalog):
     c = dict(choices)
     if c.get("backend", "managed") != "managed":
         return c
-    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])})
-    ctx0, par0 = int(c.get("ctx", 64)), int(c.get("parallel", 2))
-    ladder = sorted([x for x in sizes if x <= ctx0] or [sizes[0]], reverse=True)
-    roomy, short = [x for x in ladder if x >= 32] or ladder[:1], [x for x in ladder if x < 32]
-    pars = [par0, 1] if par0 > 1 else [par0]
-    # Keep at least 32K per chat by going to one chat at once before cutting context further.
-    cands = [(x, p) for p in pars for x in roomy] + [(x, p) for x in short for p in pars]
-    cands = [c for i, c in enumerate(cands) if c not in cands[:i]]
+    cands = _ctx_candidates(c, catalog)
     good = [x["q"] for x in (catalog.get("quants") or [])][:4]
     fallback = None
     for ctx, par in cands:
@@ -458,16 +465,101 @@ def express_choices(probe, catalog, use_ollama=False):
         "cfAdmin": "",
     }
     if choices["backend"] == "managed":
-        choices.update(fit_context(probe, choices, catalog))
-        choices["quant"] = recommend_quant(probe, choices, catalog)
-        # If even the smallest quant doesn't fit on a tiny machine, step down to Qwen3 4B automatically.
-        if fit_of_quant(probe, choices, catalog, choices["quant"]) == "no":
-            choices["model"] = "qwen3-4b"
-            choices["ctx"] = 16
-            choices["parallel"] = 1
-            choices["vision"] = False
-            choices["quant"] = recommend_quant(probe, choices, catalog)
+        choices.update(express_model_choice(probe, choices, catalog))
     return choices
+
+
+# Chat models Express never picks on its own (still offered in Customize). Gemma 3 27B is
+# left out: it is dense, so it runs several times slower than the Qwen mixtures of experts
+# that fit in the same memory, and it has no Unfiltered adapter (lora) like Qwen4 35B. Its
+# one edge, reading images, doesn't outweigh that for a beginner's default, so the Qwen
+# line wins. A catalog entry can also opt out with "express": false.
+_EXPRESS_SKIP = frozenset({"gemma3-27b"})
+
+# Quants whose experts may spill from a separate GPU into system RAM ("offload"); Q8_0 and
+# Q6_K would put so much in RAM that a smaller quant fully on the GPU side is the better trade.
+_OFFLOAD_QUANTS = frozenset({"Q5_K_M", "Q4_K_M", "Q3_K_M", "IQ2_M"})
+
+
+def express_models(catalog):
+    """Chat models Express may pick, best first (catalog order)."""
+    return [m for m in catalog.get("chat_models") or []
+            if m.get("express", True) is not False and m["id"] not in _EXPRESS_SKIP]
+
+
+def _express_fit(probe, base, catalog, model, quants, states, local_tight=False):
+    """First (ctx, parallel, quant) for `model`, roomiest context first, whose fit is in `states`.
+
+    A quant already on disk wins over a download at the same setting (as in recommend_quant),
+    and with `local_tight` it may also be "tight". Returns a choices update or None.
+    """
+    c = dict(base, model=model["id"], vision=bool(model.get("vision")), lora=False, quant=None)
+    use_local = c.get("useLocal", True) and bool(local_gguf_entries(probe))
+
+    def accepts(q, st, local):
+        if st == "offload" and q not in _OFFLOAD_QUANTS:
+            return False
+        return st in states or (local and local_tight and st == "tight")
+
+    for ctx, par in _ctx_candidates(c, catalog):
+        t = dict(c, ctx=ctx, parallel=par)
+        st = {q: fit_of_quant(probe, t, catalog, q) for q in quants}
+        if use_local:
+            for q in quants:
+                if accepts(q, st[q], True) and match_local_gguf(probe, model, q):
+                    return dict(t, quant=q)
+        for q in quants:
+            if accepts(q, st[q], False):
+                return dict(t, quant=q)
+    return None
+
+
+def express_model_choice(probe, choices, catalog):
+    """Pick Express's chat model, quant and context: a smaller model at good quality beats a
+    bigger one at poor quality.
+
+    Passes, each walking the Express models best first and shrinking context (then chats at
+    once) before stepping down a model:
+      1. a good quant (Q4_K_M or better) that fits comfortably ("ok", or MoE experts in RAM
+         on a separate GPU; a good quant already on disk may be "tight");
+      2. a good quant that fits "tight";
+      3. Q3_K_M, then 4. IQ2_M (last resort) -- reached only when not even the smallest
+         model fits at Q4_K_M;
+      5. anything that runs at all, smallest model first (e.g. a dense model spilling to RAM).
+    If nothing fits, returns the smallest model with `tooSmall` and a readable `tooSmallMsg`
+    (validate_choices surfaces it) instead of a plan that can't load.
+    """
+    base = dict(choices, tooSmall=False, tooSmallMsg="")
+    models = express_models(catalog) or (catalog.get("chat_models") or [])[-1:]
+    quants = [x["q"] for x in (catalog.get("quants") or [])] or ["Q4_K_M"]
+    good, low = quants[:4], quants[4:]
+    passes = [
+        (models, good, ("ok", "offload"), True),
+        (models, good, ("tight",), False),
+    ] + [(models, [q], ("ok", "offload", "tight"), False) for q in low] + [
+        (list(reversed(models)), good + low, ("ok", "offload", "tight", "slow"), False),
+    ]
+    for ms, qs, states, local_tight in passes:
+        for m in ms:
+            hit = _express_fit(probe, base, catalog, m, qs, states, local_tight)
+            if hit:
+                return hit
+    # Nothing fits: report it rather than return a plan validate_choices would reject.
+    m = models[-1]
+    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16])})
+    out = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, ctx=sizes[0], parallel=1, quant=quants[-1])
+    lay = fit_layout(probe, out, catalog, quant=quants[-1], with_images=False)
+    short = max((-p["free"] for p in lay["pools"]), default=0.0)
+    tags = probe.get("ollamaTags") or []
+    alt = (f"use the model you already have in Ollama ({tags[0]['tag']})" if tags
+           else "use a model you already have in Ollama")
+    out["tooSmall"] = True
+    out["tooSmallMsg"] = (
+        f"This computer doesn't have enough free memory to run a chat model here: even "
+        f"{m.get('name') or m['id']} needs about {max(0.1, round(short, 1)):g} GB more than is free after "
+        f"the system's share. In Customize, {alt}, or connect to another Frith server or model server."
+    )
+    return out
 
 
 def validate_choices(probe, choices, catalog):
@@ -493,6 +585,8 @@ def validate_choices(probe, choices, catalog):
     else:
         q = choices.get("quant") or recommend_quant(probe, choices, catalog)
         if fit_of_quant(probe, choices, catalog, q) == "no":
+            if choices.get("tooSmall") and choices.get("tooSmallMsg"):
+                return choices["tooSmallMsg"]
             return "That quantization doesn't fit in memory. Pick a smaller one or reduce context."
         if choices.get("model") == "custom":
             cm = choices.get("customModel") or {}

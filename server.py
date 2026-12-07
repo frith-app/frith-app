@@ -109,6 +109,7 @@ import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
+import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
 
 HOME = os.path.expanduser("~")
 CONFIG_PATH = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
@@ -2004,6 +2005,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             return self._config(email)
+        if path == "/api/update-check":   # the user pressed "Check for updates"; answers are cached for an hour
+            return self._json(200, updater.check_cached(__version__))
         if path == "/api/api-key":
             return self._api_key(email)
         if path == "/api/settings":

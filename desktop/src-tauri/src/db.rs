@@ -1186,7 +1186,7 @@ fn clip_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-/// Iterative walk matching store.py's index_entries (handles nested alts/branch tails).
+/// Iterative walk matching shiel/chat/store.py's index_entries (handles nested alts/branch tails).
 fn extract_chat_index_entries(doc: &Value) -> Vec<(Option<String>, String, Option<f64>, String)> {
     let mut out = Vec::new();
     let mut stack: Vec<&Vec<Value>> = Vec::new();

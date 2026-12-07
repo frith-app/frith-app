@@ -14,10 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import server  # noqa: E402
-import store  # noqa: E402
-import connectors  # noqa: E402
-import compaction  # noqa: E402
-import telemetry as _telemetry  # noqa: E402
+from shiel.chat import store  # noqa: E402
+from shiel.mcp import connectors  # noqa: E402
+from shiel.chat import compaction  # noqa: E402
+from shiel.ops import telemetry as _telemetry  # noqa: E402
 from test_tool_loop import FakeConn, text_reply  # noqa: E402
 
 EMAIL = "me@x"
@@ -199,7 +199,7 @@ class Server(unittest.TestCase):
         self.send("chat-c", "/compact", text_reply("<summary>SUM</summary>"))
         chat = self.st.get_chat(self.owner, "chat-c")
         settings = server.ensure_settings(self.owner)
-        import profiles
+        from shiel.chat import profiles
         d = server.chat_panel(self.owner, chat, profiles.for_chat(settings, chat), settings)
         self.assertEqual(d["compact"]["chars"], 3)
         self.assertIn("summary", [c["key"] for c in d["breakdown"]["categories"]])

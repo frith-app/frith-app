@@ -46,17 +46,18 @@ import threading
 import time
 import urllib.parse
 
-import api_keys
-import code_acp
-import code_agents
-import code_bridge
-import code_env
-import code_policy
-import code_sandbox
-import code_subagents
+from shiel import ROOT
+from shiel.accounts import api_keys
+from shiel.code import code_acp
+from shiel.code import code_agents
+from shiel.code import code_bridge
+from shiel.code import code_env
+from shiel.code import code_policy
+from shiel.code import code_sandbox
+from shiel.code import code_subagents
 import hostos
-import store as store_mod
-import telemetry
+from shiel.chat import store as store_mod
+from shiel.ops import telemetry
 
 DEFAULT_DAEMON = "http://127.0.0.1:4170"
 SERVICE = hostos.default_service("code")   # local.shiel.code (launchd) or shiel-code (systemd)
@@ -69,7 +70,7 @@ _clones = {}                          # "owner/name" -> {"repo", "path", "state"
 # The web UI's own folder (this checkout). Admins may add it as a Code project to work on the
 # web UI itself; it's hidden (~/.local/share), so it never passes check_project, and other
 # Code users never see it or its sessions.
-SELF_DIR = os.path.dirname(os.path.realpath(__file__))
+SELF_DIR = os.path.realpath(ROOT)
 
 _cfg = {}
 _store = None

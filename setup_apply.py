@@ -89,7 +89,7 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-# Written into folders the wizard installs (Qwen Code, ComfyUI); `shiel uninstall` (uninstaller.py, same
+# Written into folders the wizard installs (Qwen Code, ComfyUI); `shiel uninstall` (shiel/ops/uninstaller.py, same
 # name) removes such a folder only when it holds this file. Kept here: Shiel Desktop bundles this module alone.
 INSTALL_MARKER = ".installed-by-shiel"
 
@@ -112,7 +112,7 @@ def _read_json(path, default=None):
 
 
 def normalize_searx_url(url):
-    """A SearXNG address the way tools.py calls it (http or https, path ending in /search), or "" if it
+    """A SearXNG address the way shiel/chat/tools.py calls it (http or https, path ending in /search), or "" if it
     isn't one. "http://host:8888" and "http://host:8888/" both become "http://host:8888/search"."""
     try:
         parts = urllib.parse.urlsplit(str(url or "").strip())
@@ -1325,10 +1325,10 @@ class InstallJob:
         self._log(f"  Qwen Code points at {model_id}")
         # subagent roles + parallel budget, as codemode.setup_subagents writes them at each web UI start
         # (no upstream: the model server may not be running yet, so the default budget until then)
-        # The desktop app's bundled wizard ships without code_subagents.py: the web UI writes them then.
+        # The desktop app's bundled wizard ships without shiel/code/code_subagents.py: the web UI writes them then.
         webui = _read_json(os.path.join(self.paths["config_dir"], "webui.json"), {})
         try:
-            import code_subagents
+            from shiel.code import code_subagents
             code_subagents.install(qhome, webui, None, [model_id, model_id + "-unfiltered"])
         except ImportError:
             pass

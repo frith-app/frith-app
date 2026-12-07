@@ -17,8 +17,8 @@ from unittest import mock
 import hermetic  # noqa: F401
 import shielctl
 import setup_apply
-import uninstaller
-import updater
+from shiel.ops import uninstaller
+from shiel.ops import updater
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

@@ -14,7 +14,7 @@ import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.confi
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
-import tools  # noqa: E402
+from shiel.chat import tools  # noqa: E402
 
 CATALOG = hwprobe.load_catalog()
 ADAPTER = {"repo": "someone/qwen4-unfiltered-lora", "file": "gguf/unfiltered.gguf", "sha256": "ab" * 32, "gb": 0.4}

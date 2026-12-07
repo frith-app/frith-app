@@ -7,7 +7,7 @@ settings["defaults"]["profile"]. Memories are stored per profile in store.py.
 import re
 from datetime import datetime
 
-import store
+from shiel.chat import store
 
 PROFILE_ID = re.compile(r"^[a-z0-9_-]{1,24}$")
 MAX_PROFILES = 8

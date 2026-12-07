@@ -10,10 +10,10 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import code_agents  # noqa: E402
-import code_bridge  # noqa: E402
-import codemode  # noqa: E402
-import store  # noqa: E402
+from shiel.code import code_agents  # noqa: E402
+from shiel.code import code_bridge  # noqa: E402
+from shiel.code import codemode  # noqa: E402
+from shiel.chat import store  # noqa: E402
 
 
 class FakeHandler:
@@ -246,7 +246,7 @@ class AgentPicker(Base):
     """Which agents are on (webui.json code_agents), who may pick which, and a session on an ACP agent."""
 
     def configure(self, **agents_cfg):
-        import api_keys
+        from shiel.accounts import api_keys
         import sys as _sys
         self._keys, api_keys.PATH = api_keys.PATH, os.path.join(self.root, "api-keys.json")
         fake = {"id": "fake-acp", "label": "Fake", "description": "A test agent.", "verified": True,
@@ -258,7 +258,7 @@ class AgentPicker(Base):
                             "code_agents": dict({"definitions": [fake]}, **agents_cfg)}, self.store, home=self.home)
 
     def tearDown(self):
-        import api_keys
+        from shiel.accounts import api_keys
         if hasattr(self, "_keys"):
             api_keys.PATH = self._keys
         super().tearDown()
@@ -692,7 +692,7 @@ class ProjectSharing(Ownership):
         box = codemode.sandbox_box()
         others = box.others(self.mine)
         self.assertIn(self.proj, others)
-        import code_sandbox
+        from shiel.code import code_sandbox
         plan = code_sandbox.plan(self.mine, self.root, self.root, box.settings, home=self.home, others=others,
                                  protect=box.protect)
         self.assertIn(os.path.realpath(self.proj), plan.deny)

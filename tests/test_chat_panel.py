@@ -13,11 +13,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import connectors  # noqa: E402
-import profiles  # noqa: E402
+from shiel.mcp import connectors  # noqa: E402
+from shiel.chat import profiles  # noqa: E402
 import server  # noqa: E402
-import store  # noqa: E402
-import telemetry as _telemetry  # noqa: E402
+from shiel.chat import store  # noqa: E402
+from shiel.ops import telemetry as _telemetry  # noqa: E402
 
 EMAIL, OTHER = "me@x", "you@x"
 SKILL = "---\nname: Haiku Helper\ndescription: Write haiku.\n---\nCount syllables 5-7-5."

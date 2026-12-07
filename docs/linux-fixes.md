@@ -56,7 +56,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 - **Where:** `docs/linux.md` §4 (the `enable --now shiel-server shiel-app` line), §6, §7.
 - **Problem:**
   - §7's Qwen Code settings use `http://127.0.0.1:8081/v1`, and `qwen-acp` uses `shiel-apiproxy.service`
-    (`codemode.py` defaults to 8081), but nothing enables `shiel-apiproxy`, so Code mode gets "connection refused".
+    (`shiel/code/codemode.py` defaults to 8081), but nothing enables `shiel-apiproxy`, so Code mode gets "connection refused".
   - §6 never enables `comfyui.service`, so Image mode shows "engine unavailable".
 - **Fix:** In §7 add `systemctl --user enable --now shiel-apiproxy` (or switch the example to `:8080`). In §6
   add `systemctl --user enable --now comfyui`. In the §4 table, mark `api-proxy.json` as optional: `api_proxy.py`
@@ -64,7 +64,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 - **Check:** Following the doc start to finish leaves 8080, 8081 (if Code mode), 8090, 8188 (if images) listening.
 
 ### A3. ComfyUI and Shiel look at different model folders
-- **Where:** `deploy/systemd/comfyui.service`, `docs/linux.md` §6, `imagegen.py` (`SHARED`, `COMFY_TEMP` ~line
+- **Where:** `deploy/systemd/comfyui.service`, `docs/linux.md` §6, `shiel/image/imagegen.py` (`SHARED`, `COMFY_TEMP` ~line
   217, the model checks ~lines 529–532 and 583–590).
 - **Problem:** Shiel decides a model is installed by looking in `~/ComfyUI-Shared/models/{checkpoints,
   diffusion_models,text_encoders,vae}` and writes LoRAs to `~/ComfyUI-Shared/models/loras`. On the Mac,
@@ -79,7 +79,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
   ComfyUI's `/object_info` lists, and the image in `~/ComfyUI-Shared/temp` is deleted after a render.
 
 ### A4. No live previews while rendering
-- **Where:** `deploy/systemd/comfyui.service`; the `/prompt` request in `imagegen.py` (~line 1380).
+- **Where:** `deploy/systemd/comfyui.service`; the `/prompt` request in `shiel/image/imagegen.py` (~line 1380).
 - **Problem:** The Mac launcher passes `--preview-method taesd --preview-size 512`; the unit doesn't, and
   ComfyUI defaults to no previews. The UI says "Live previews appear here as it renders".
 - **Fix:** Add `--preview-method taesd --preview-size 512` to the unit. Better: also send
@@ -88,8 +88,8 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 - **Check:** Preview frames arrive over the websocket during an SDXL render.
 
 ### A5. Node is only found through nvm (qwen-acp and stdio MCP servers)
-- **Where:** `code_agents.json` (`qwen-acp` `"path": ["~/.nvm/versions/node/*/bin"]`), `code_acp.py`
-  (~lines 129–136, `_path_for`), `mcp_client.py` (~lines 346–350, child env), `deploy/systemd/shiel-app.service`
+- **Where:** `code_agents.json` (`qwen-acp` `"path": ["~/.nvm/versions/node/*/bin"]`), `shiel/code/code_acp.py`
+  (~lines 129–136, `_path_for`), `shiel/mcp/mcp_client.py` (~lines 346–350, child env), `deploy/systemd/shiel-app.service`
   (no PATH), `docs/linux.md` §7 (~line 212 claims fnm/volta/mise/asdf work).
 - **Problem:** Under systemd the PATH is roughly `/usr/local/bin:/usr/bin:/bin`. Only `shiel-code.sh` searches
   fnm/volta/mise/asdf. An fnm user enabling `qwen-acp` gets `/usr/bin/env: 'node': No such file`; any
@@ -128,8 +128,8 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 ## B. Security issues in Code mode and network access
 
 ### B1. Sandbox makes all of `~/.local` readable
-- **Where:** `hostos.py` `tool_dirs()` (~line 111 adds `~/.local/bin`), `code_acp.py` (~line 136 passes it on),
-  `code_sandbox.py` `plan()` (~lines 237–240: any PATH dir named `bin` under home becomes its parent).
+- **Where:** `hostos.py` `tool_dirs()` (~line 111 adds `~/.local/bin`), `shiel/code/code_acp.py` (~line 136 passes it on),
+  `shiel/code/code_sandbox.py` `plan()` (~lines 237–240: any PATH dir named `bin` under home becomes its parent).
 - **Problem:** `~/.local/bin` turns into `~/.local`, so agents can read shell histories
   (`~/.local/share/fish`), `~/.local/state`, Trash, other apps' data and Shiel's own checkout. Only
   `SENSITIVE` and `data/` are hidden. macOS doesn't hit this because `~/.local/bin` isn't on its agent PATH.
@@ -140,7 +140,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
   include `~/.local/bin` and not `~/.local`; `~/.nvm/versions/node/v22/bin` still widens to its parent.
 
 ### B2. Auto mode's risky-command list only knows macOS tools
-- **Where:** `code_policy.py` `_RISKY_CMDS` (~line 294).
+- **Where:** `shiel/code/code_policy.py` `_RISKY_CMDS` (~line 294).
 - **Problem:** `launchctl`, `open`, `osascript` etc. are listed, but `systemctl`, `systemd-run`, `loginctl`,
   `xdg-open`, `gio`, `gsettings`, `dconf`, `setsid`, `pkexec`, `nmcli`, `at`, `busctl` aren't. In auto mode,
   `systemctl --user stop shiel-app` runs without asking. This matters most for the shared `qwen` daemon,
@@ -150,7 +150,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 
 ### B3. Listening on the network without Access makes everyone an admin
 - **Where:** `server.py` (`load_config`, default `listen` 127.0.0.1 ~line 122; the Access check
-  ~lines 313–317), `telemetry.py` (~lines 375–377, `is_admin(None)` is True unless `require_access`).
+  ~lines 313–317), `shiel/ops/telemetry.py` (~lines 375–377, `is_admin(None)` is True unless `require_access`).
 - **Problem:** On a headless box people will set `"listen": "0.0.0.0"` to reach it. Without Cloudflare
   Access every LAN visitor is an admin, and admins can add stdio MCP servers (they run any command) and import
   from any server path.
@@ -160,10 +160,10 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 - **Check:** Test: `listen: 0.0.0.0` with no Access config exits non-zero with the message; with the opt-in, it starts.
 
 ### B4. Sandbox check is cached until Shiel restarts
-- **Where:** `code_sandbox.py` `backend()` (`lru_cache`, ~line 108), `docs/linux.md` §7 AppArmor steps
+- **Where:** `shiel/code/code_sandbox.py` `backend()` (`lru_cache`, ~line 108), `docs/linux.md` §7 AppArmor steps
   (~lines 262–281).
 - **Problem:** If the AppArmor profile is installed while Shiel runs, Shiel keeps "no sandbox" while
-  `code_sandbox.py status` (a fresh process) says `bwrap`.
+  `shiel/code/code_sandbox.py status` (a fresh process) says `bwrap`.
 - **Fix:** Add `systemctl --user restart shiel-app` after the profile step. Optionally re-probe once when the
   cached result is "none" and an agent is about to start.
 
@@ -183,7 +183,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
   units into a temp `$XDG_CONFIG_HOME/systemd/user` first if verify needs them installed).
 
 ### C2. Linux disk list (the failing test)
-- **Where:** `sysstats.py` `mounts()` / `disks()` (~lines 264–315); `tests/test_sysstats.py:83`.
+- **Where:** `shiel/ops/sysstats.py` `mounts()` / `disks()` (~lines 264–315); `tests/test_sysstats.py:83`.
 - **Problem:** Empty when `/` is overlay (containers): the `/` fallback only runs on `OSError`. btrfs
   subvolumes and ZFS datasets each get their own entry; a separate `/boot` is listed; nfs/cifs can hang
   `statvfs`.
@@ -193,7 +193,7 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
 - **Check:** `test_disks_mark_what_they_hold` passes in an Ubuntu container (`docker run ubuntu:24.04`).
 
 ### C3. Image mode warms a big model on open
-- **Where:** `imagegen.py` `warm()` (~lines 1623–1653).
+- **Where:** `shiel/image/imagegen.py` `warm()` (~lines 1623–1653).
 - **Problem:** On the Mac, Draw Things makes this a no-op. On Linux, opening Image mode queues a 1-step render
   that loads FLUX.2/Krea 2 (9–13 GB) into the GPU memory llama-server uses, and keeps it for
   `idle_free_minutes`.
@@ -201,20 +201,20 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
   warm SDXL-size models).
 
 ### C4. Small Linux-only issues
-- `code_policy.py:255` refuses a project folder named `library`/`Library` on Linux; only do that when `hostos.IS_MAC`.
-- `code_sandbox.py` `classify` (~line 568): bwrap-hidden reads fail with ENOENT/EACCES, not EPERM, so no
+- `shiel/code/code_policy.py:255` refuses a project folder named `library`/`Library` on Linux; only do that when `hostos.IS_MAC`.
+- `shiel/code/code_sandbox.py` `classify` (~line 568): bwrap-hidden reads fail with ENOENT/EACCES, not EPERM, so no
   "Blocked: outside this project" hint. Also match those for paths outside the plan.
-- `sysstats.py:180`: AMD GPUs are named "GPU"; read `/sys/class/drm/cardN/device/product_name` or the PCI id.
+- `shiel/ops/sysstats.py:180`: AMD GPUs are named "GPU"; read `/sys/class/drm/cardN/device/product_name` or the PCI id.
 - Snap tools (`/snap/bin` is in `tool_dirs()`) can't run inside bwrap (no_new_privs, `/run` tmpfs).
   Document "use nvm or NodeSource, not snap, for Node" in §7.
 - `deploy/shiel-code.sh` (~line 40) takes the newest nvm Node; prefer `~/.nvm/alias/default`.
-- `imagegen.py` ~lines 132–175: the time estimates were measured on an M1 Max. Optionally add CUDA/ROCm starting values.
+- `shiel/image/imagegen.py` ~lines 132–175: the time estimates were measured on an M1 Max. Optionally add CUDA/ROCm starting values.
 
 ### C5. Wording and docs
 - `static/admin.html:199` says memory is counted "the way Activity Monitor does". Word it per host
   (Linux uses MemTotal − MemAvailable).
 - `static/importer.js:21` Hermes placeholder is `/Users/name/.hermes`; `:35` Open WebUI placeholder is the
-  in-container path. Use host-appropriate examples. In `importer.py` (~lines 345, 361), report
+  in-container path. Use host-appropriate examples. In `shiel/importers/importer.py` (~lines 345, 361), report
   `PermissionError` instead of "Nothing was found at that path", and pass `onerror` to `os.walk`.
 - `README.md` ~lines 167 and 494 clone `TigerFeng37/chat.feng.works.git`. The correct repo is
   `https://github.com/TigerFeng37/frith-app.git` (as `docs/linux.md` already uses): replace every
@@ -222,8 +222,8 @@ Ubuntu's AppArmor profile, the units on a real systemd host.
   references to the repo URL (leave the site's domain alone where it means the website, not the repo).
 - `README.md` ~lines 337–338 only describe `launchctl kickstart`; add the `systemctl --user restart shiel-code`
   case. Add "On Linux, follow docs/linux.md" at the top of Quick start.
-- `static/settings.js:890`, `codemode.py:21`, `code_sandbox.py:33` point to `MAINTENANCE.md`, which is
-  git-ignored. Point them at `docs/linux.md` §7 or the `code_sandbox.py` docstring.
+- `static/settings.js:890`, `shiel/code/codemode.py:21`, `shiel/code/code_sandbox.py:33` point to `MAINTENANCE.md`, which is
+  git-ignored. Point them at `docs/linux.md` §7 or the `shiel/code/code_sandbox.py` docstring.
 - `static/setup.js` (a prototype with mock data): Linux mocks name `shiel.service` and `~/.local/share/shiel`
   (real: `shiel-app.service`, `<repo>/data`), and Krea 2 is labelled "Apple Silicon only". Fix the names, or
   keep it off the served path.

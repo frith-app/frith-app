@@ -14,10 +14,10 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import api_keys  # noqa: E402
+from shiel.accounts import api_keys  # noqa: E402
 import api_proxy  # noqa: E402
 import server  # noqa: E402
-import telemetry  # noqa: E402
+from shiel.ops import telemetry  # noqa: E402
 
 server.TELE = telemetry.Telemetry(os.path.join(tempfile.mkdtemp(), "telemetry.db"))
 MASTER = "master-key"

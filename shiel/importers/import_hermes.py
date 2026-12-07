@@ -25,7 +25,7 @@ import json
 import os
 import re
 
-from importer import ImportProblem, clip, columns, ms, open_sqlite, tables
+from shiel.importers.importer import ImportProblem, clip, columns, ms, open_sqlite, tables
 
 SOURCE = "hermes"
 LABEL = "Hermes Agent"

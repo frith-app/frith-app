@@ -9,8 +9,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import codemode  # noqa: E402
-import store  # noqa: E402
+from shiel.code import codemode  # noqa: E402
+from shiel.chat import store  # noqa: E402
 from test_codemode import A, B, Ownership, run  # noqa: E402
 
 

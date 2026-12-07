@@ -19,7 +19,7 @@ with open(os.path.join(ROOT, "catalog.json"), encoding="utf-8") as _f:
 class WindowsImports(unittest.TestCase):
     def test_imagegen_has_no_top_level_pty_import(self):
         """pty needs termios, which Windows lacks; server.py imports imagegen unconditionally."""
-        with open(os.path.join(ROOT, "imagegen.py"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "shiel", "image", "imagegen.py"), encoding="utf-8") as f:
             tree = ast.parse(f.read())
         top = [n.name for node in tree.body if isinstance(node, ast.Import) for n in node.names]
         self.assertNotIn("pty", top)

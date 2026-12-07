@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import tools
+from shiel.chat import tools
 
 UA = "shiel-connectors/1.0"
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"

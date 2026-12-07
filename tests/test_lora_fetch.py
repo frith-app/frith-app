@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import imagegen  # noqa: E402
+from shiel.image import imagegen  # noqa: E402
 
 A = "a@example.com"
 
@@ -120,7 +120,7 @@ class FetchLoras(unittest.TestCase):
 
 class SystemPrompt(unittest.TestCase):
     def test_every_model_builds_the_skill_prompt(self):
-        import imageskill
+        from shiel.image import imageskill
         for mid in imagegen.BUILTIN_MODELS:
             self.assertIn("civitai field", imageskill.system_prompt({"image": {"model": mid}}), mid)
 

@@ -13,8 +13,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import imagegen  # noqa: E402
-from imagegen import ImageError  # noqa: E402
+from shiel.image import imagegen  # noqa: E402
+from shiel.image.imagegen import ImageError  # noqa: E402
 from PIL import Image  # noqa: E402
 
 A = "a@example.com"

@@ -1,7 +1,7 @@
 """MLX image engine: FLUX.2 [klein] 9B and Krea 2 Turbo through mflux, for the web UI's image queue.
 
 Runs in its own venv (~/ComfyUI-Installs/mlx-engine/venv: mlx + mflux), launchd local.mlx.engine, 127.0.0.1:8190.
-imagegen.py sends it FLUX.2 and Krea 2 jobs; ComfyUI keeps the SDXL / SD 1.5 checkpoints. One model is in memory at
+shiel/image/imagegen.py sends it FLUX.2 and Krea 2 jobs; ComfyUI keeps the SDXL / SD 1.5 checkpoints. One model is in memory at
 a time: a job for the other architecture (or another model folder) drops the current one first.
 
 Why MLX and this memory plan (measured on the M1 Max 64 GB, next to llama-server's ~45-54 GB):

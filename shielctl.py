@@ -39,8 +39,8 @@ import hostos  # noqa: E402
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_server  # noqa: E402
-import uninstaller  # noqa: E402
-import updater  # noqa: E402
+from shiel.ops import uninstaller  # noqa: E402
+from shiel.ops import updater  # noqa: E402
 
 
 def _load_stack(paths):

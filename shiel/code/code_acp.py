@@ -54,11 +54,11 @@ import threading
 import time
 import weakref
 
-import code_agents
-import code_policy
-import code_sandbox
+from shiel.code import code_agents
+from shiel.code import code_policy
+from shiel.code import code_sandbox
 import hostos
-from code_agents import AgentDown
+from shiel.code.code_agents import AgentDown
 
 PROTOCOL_VERSION = 1
 MAX_LINE = 8 * 1024 * 1024

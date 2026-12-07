@@ -8,6 +8,14 @@ pre-releases.
 
 ## [Unreleased]
 
+### Changed
+- The server's library modules now live in a `shiel/` package, grouped into `accounts`, `chat`, `code`,
+  `image`, `importers`, `mcp` and `ops`. The entry points and the files the desktop wizard bundles
+  (`server.py`, `api_proxy.py`, `setup_*.py`, `shielctl.py`, `hostos.py`, ...) stay at the repo root, so
+  installs, service units and the desktop app are unchanged. `auth.py` and `api_keys.py` command lines are
+  now `python -m shiel.accounts.auth` and `python -m shiel.accounts.api_keys`.
+- `LINUX_FIXES.md` moved to `docs/linux-fixes.md`.
+
 ## [0.1.0-beta.1] - 2026-12-07
 
 The first public beta of Shiel (previously developed under the name Frith): a private, self-hosted AI

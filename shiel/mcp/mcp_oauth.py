@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import tools
+from shiel.chat import tools
 
 UA = "shiel-mcp/1.0"
 CLIENT_NAME = "Shiel"

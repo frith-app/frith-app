@@ -330,5 +330,5 @@ only; on Linux, use `qwen-acp` for sandboxed sessions.)
 - [ ] VRAM has room for the image model with the LLM loaded (`nvidia-smi` or `amd-smi`)
 - [ ] An SDXL render finishes in Image mode
 - [ ] Services come back after a reboot (`systemctl --user status`)
-- [ ] If using ACP Code agents, `code_sandbox.py status` prints `bwrap`
+- [ ] If using ACP Code agents, `shiel/code/code_sandbox.py status` prints `bwrap`
 - [ ] With Cloudflare Access on, `require_access` is `true` before the tunnel goes live

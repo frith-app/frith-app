@@ -19,9 +19,9 @@ import shutil
 import time
 import urllib.request
 
-import auth
-import sysstats
-import telemetry
+from shiel.accounts import auth
+from shiel.ops import sysstats
+from shiel.ops import telemetry
 
 # Requests that change something become activity entries: (method, route pattern, kind).
 # Replies, uploads and queued images are recorded where they happen, with more detail.

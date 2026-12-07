@@ -17,9 +17,9 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import connectors  # noqa: E402
-import importer  # noqa: E402
-import store  # noqa: E402
+from shiel.mcp import connectors  # noqa: E402
+from shiel.importers import importer  # noqa: E402
+from shiel.chat import store  # noqa: E402
 
 ME = "sam@example.com"
 

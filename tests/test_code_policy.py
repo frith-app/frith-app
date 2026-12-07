@@ -8,9 +8,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
-import code_agents  # noqa: E402
-import code_policy as cp  # noqa: E402
-import store  # noqa: E402
+from shiel.code import code_agents  # noqa: E402
+from shiel.code import code_policy as cp  # noqa: E402
+from shiel.chat import store  # noqa: E402
 
 N = code_agents.normalize_qwen      # the rules see Intents; these tests write Qwen tool calls
 

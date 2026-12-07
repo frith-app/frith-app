@@ -10,10 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import hermetic  # noqa: F401  (first: a scratch config dir, never ~/.config/shiel)
-import connectors
-import mcp_client
-import mcp_oauth
-import store
+from shiel.mcp import connectors
+from shiel.mcp import mcp_client
+from shiel.mcp import mcp_oauth
+from shiel.chat import store
 
 
 class FakeMcp(BaseHTTPRequestHandler):

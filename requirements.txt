@@ -1,10 +1,10 @@
 # Web UI and model-API proxy (server.py, api_proxy.py). Python 3.11+.
 # Everything else is the standard library.
-ddgs>=9.16          # keyless web search fallback (tools.py)
-trafilatura>=2.4    # page text as Markdown (tools.py)
-pypdf>=7.2          # PDFs: fetch_url and uploads (tools.py, media.py)
-pillow>=13.0        # image checks, thumbnails, gallery (media.py, imagegen.py)
-websocket-client>=1.9   # ComfyUI progress and previews (imagegen.py)
-cryptography>=44    # Web Push encryption and VAPID signing (notify.py)
+ddgs>=9.16          # keyless web search fallback (shiel/chat/tools.py)
+trafilatura>=2.4    # page text as Markdown (shiel/chat/tools.py)
+pypdf>=7.2          # PDFs: fetch_url and uploads (shiel/chat/tools.py, shiel/chat/media.py)
+pillow>=13.0        # image checks, thumbnails, gallery (shiel/chat/media.py, shiel/image/imagegen.py)
+websocket-client>=1.9   # ComfyUI progress and previews (shiel/image/imagegen.py)
+cryptography>=44    # Web Push encryption and VAPID signing (shiel/ops/notify.py)
 
 # mlx_engine.py runs in a separate venv on Apple Silicon: pip install mlx mflux numpy

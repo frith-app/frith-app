@@ -1,6 +1,8 @@
 name: desktop-build
 on:
   push:
+    # branches only: a release tag is built by release.yml, which calls this workflow
+    branches: ["**"]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop-build.yml"
@@ -64,7 +66,9 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     # Keyed by branch, so opening a PR cancels the branch's in-flight push run.
     concurrency:
-      group: desktop-build-${{ github.head_ref || github.ref_name }}
+      # github.workflow is the caller's name when release.yml calls this, so a release build never
+      # shares (and cancels) a group with a branch build
+      group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
       cancel-in-progress: true
     strategy:
       fail-fast: false

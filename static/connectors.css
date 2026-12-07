@@ -377,10 +377,10 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .slash-item .slash-tok { color: var(--accent-text); }
-.slash-desc { color: var(--muted); font-size: .6875rem; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-desc { color: var(--muted); font-size: .6875rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-hint {
   flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--muted); font: 400 .6875rem/1 var(--mono); letter-spacing: 0;
+  color: var(--muted); font: 400 .6875rem/1.35 var(--mono); letter-spacing: 0;
 }
 .slash-none { padding: .625rem .625rem .75rem; }
 .slash-none p { margin: 0; color: var(--ink); font-size: var(--t-xs); font-weight: 500; }
@@ -439,7 +439,7 @@
 .step-more {
   display: inline-flex; align-items: center; min-height: 1.75rem; margin: .125rem 0 0 -.5rem; padding: 0 .5rem;
   border: 0; border-radius: var(--r-pill); background: none; color: var(--accent-text);
-  font: 500 var(--t-xs)/1 var(--font); cursor: pointer;
+  font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer;
   transition: background var(--dur-1) var(--ease);
 }
 .step-more:hover { background: var(--accent-soft); }

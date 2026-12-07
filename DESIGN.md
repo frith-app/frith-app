@@ -69,7 +69,7 @@ Shiel is a private, self-hosted AI workspace (Chat, Image, and Code modes, plus 
 
 - **Reading preferences (`Settings → Appearance`):** `--reply-font` defaults to `var(--font)` (`:root[data-font="serif"]` swaps to `var(--font-serif)`). `--reply-size` defaults to `var(--t-md)` (`:root[data-size="s"]` = `var(--t-base)`, `:root[data-size="l"]` = `1.1875rem` / 19px). Reading measure is `--col: 38rem` (~72ch at 17px). Tracking must never be tighter than `-0.04em`.
 - **Responsive view-title scaling:** View titles step down across breakpoints rather than wrapping awkwardly:
-  - **Settings (`settings.css`):** `@container settings (min-width: 60rem)` uses `--t-2xl` (`line-height: 1.04`, `--track-display`); default container uses `--t-xl` (`1.15`, `--track-xl`); `@container settings (max-width: 43.99rem)` drops to `--t-lg` (`--track-lg`) and hides `.dim`.
+  - **Settings (`settings.css`):** `@container settings (min-width: 60rem)` uses `--t-2xl` (`line-height: 1.25`, `--track-display`); default container uses `--t-xl` (`1.25`, `--track-xl`); `@container settings (max-width: 43.99rem)` drops to `--t-lg` (`--track-lg`) and hides `.dim`.
   - **Admin (`admin.css`):** `@media (min-width: 1100px)` promotes `.head .title` to `--t-2xl`; default uses `.title` (`--t-xl`); `@media (max-width: 700px)` drops to `--t-lg`.
   - **Connectors (`connectors.css`):** `.cx-head .title` uses `--t-xl`, dropping to `--t-lg` at `@media (max-width: 860px)`.
   - **Setup (`setup.css`):** `.display` steps from `--t-2xl` to `--t-xl` (`line-height: 1.08`), and `.display.hero` steps to `--t-2xl` at `@media (max-width: 760px)`.

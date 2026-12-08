@@ -179,6 +179,14 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("data-tooltip", js)
         self.assertNotIn(".title =", js)
 
+    def test_code_mode_falls_back_to_browse_for_local_folder(self):
+        code = self.read("code.js")
+        self.assertIn("browseOk", code, "code.js should track Browse availability")
+        self.assertIn("window.Browse?.available?.()", code, "code.js should check Browse.available()")
+        self.assertIn("window.Browse.pick(", code, "code.js should use Browse.pick() as fallback")
+        self.assertIn("window.ShielDesktop?.pickFolder || browseOk", code,
+                       "code.js should show 'Add local folder…' when Browse is available")
+
 
 if __name__ == "__main__":
     unittest.main()

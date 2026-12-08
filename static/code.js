@@ -275,6 +275,7 @@
                todos: [], status: "", todosOpen: false, turns: 0,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
+  let browseOk = false;   // whether the server can open the OS folder chooser (for "Add local folder…")
 
   function topSegmented(label, options, getVal, setVal) {
     const hint = h("div", { class: "pill-env-hint" });
@@ -350,7 +351,10 @@
   }
 
   async function start() {
-    if (!st.started) { st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions()); }
+    if (!st.started) {
+      st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions());
+      window.Browse?.available?.().then((v) => { browseOk = !!v; if (!st.sid) paintWhere(); }).catch(() => {});
+    }
     await refreshStatus();
   }
 
@@ -436,7 +440,7 @@
       : [{ value: "", label: "No repository", disabled: true }];
     if (!st.sid) {
       opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
-      if (window.ShielDesktop?.pickFolder) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
+      if (window.ShielDesktop?.pickFolder || browseOk) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
     }
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
@@ -628,17 +632,24 @@
     } catch (e) { toast(e.message, { error: true }); }
   }
 
-  // Shiel Desktop only: choose a folder on this computer for Code mode to work in.
+  // Choose a folder on this computer for Code mode to work in. Uses the Shiel Desktop picker when
+  // available; otherwise falls back to the server's OS file chooser (Browse).
   async function addFolder() {
     let pick;
-    try { pick = await window.ShielDesktop.pickFolder(); }
-    catch (e) { toast(e.message, { error: true }); return; }
-    if (!pick) return;
-    const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
-    if (!pick.loopback && st.host && pick.hostname && host(st.host) !== host(pick.hostname)) {
-      const ok = await Dialog.confirm(`Code mode runs on ${st.host}, not on this computer, so it can't open ${pick.path} unless that folder exists there too. Add it anyway?`,
-        { title: "Folder is on this computer", ok: "Add anyway" });
-      if (!ok) return;
+    if (window.ShielDesktop?.pickFolder) {
+      try { pick = await window.ShielDesktop.pickFolder(); }
+      catch (e) { toast(e.message, { error: true }); return; }
+      if (!pick) return;
+      const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
+      if (!pick.loopback && st.host && pick.hostname && host(st.host) !== host(pick.hostname)) {
+        const ok = await Dialog.confirm(`Code mode runs on ${st.host}, not on this computer, so it can't open ${pick.path} unless that folder exists there too. Add it anyway?`,
+          { title: "Folder is on this computer", ok: "Add anyway" });
+        if (!ok) return;
+      }
+    } else {
+      try { pick = { path: await window.Browse.pick({ kind: "folder", title: "Choose a folder for Code mode" }) }; }
+      catch (e) { toast(e.message, { error: true }); return; }
+      if (!pick?.path) return;
     }
     const cur = st.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
     if (cur.includes(pick.path)) { st.project = pick.path; localStorage.setItem("code.project", pick.path); paintWhere(); toast("That folder is already added."); return; }
@@ -1346,7 +1357,7 @@
     other: (rs, a, alone) => `${a ? "Using" : "Used"} ${plural(rs.length, alone ? "tool" : "other tool")}`,
   };
   const plural = (n, one, many) => window.StepGroup.plural(n, one, many);
-  const asks = (t) => t.name === "AskUserQuestion";
+  const asks = (t) => t.name === "AskUserQuestion" || t.name === "ask_user_question" || !!t.perm?.questions?.length;
   // skipping a question reaches the agent as a refused tool call, which is not a failure to point at
   const failedStep = (t) => t.status === "failed" && !(asks(t) && t.perm?.state === "rejected");
   function stepRow(t) {
@@ -1610,7 +1621,7 @@
         if (!q.multiSelect && other.value.trim()) { d.picked = []; for (const box of boxes) box.checked = false; }
         paint();
       };
-      return h("fieldset", { class: "code-q" }, h("legend", { text: q.question }),
+      return h("fieldset", { class: "code-q" }, h("legend", { text: q.header ? `${q.header}: ${q.question}` : q.question }),
         q.options.map((o, n) => h("label", { class: "code-q-opt" }, boxes[n],
           h("span", {}, o.label, o.description ? h("small", { text: o.description }) : null))),
         other);

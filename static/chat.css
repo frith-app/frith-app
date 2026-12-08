@@ -501,11 +501,11 @@
 .chat-hits a { color: var(--accent-text); }
 
 /* the message a link from an earlier-chats search opened at: a brief cobalt wash */
-.msg.jump-hit { border-radius: var(--r-card); box-shadow: 0 0 0 .5rem var(--accent-soft); background: var(--accent-soft);
-                transition: background-color .6s ease, box-shadow .6s ease; }
+.msg { transition: background-color .6s var(--ease), box-shadow .6s var(--ease); }
+.msg.jump-hit { border-radius: var(--r-card); box-shadow: 0 0 0 .5rem var(--accent-soft); background: var(--accent-soft); }
 .msg:focus { outline: none; }
 .msg:focus-visible { outline: 2px solid var(--accent); outline-offset: .5rem; }
-@media (prefers-reduced-motion: reduce) { .msg.jump-hit { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .msg { transition: none; } }
 
 /* ======================================================================== search results */
 .slot-results:empty { display: none; }
@@ -1040,7 +1040,10 @@
   background: #000; color: var(--on-stage);
 }
 .lightbox::backdrop { background: #000; }
-.lightbox[open] { display: flex; flex-direction: column; }
+.lightbox[open] { display: flex; flex-direction: column; animation: media-lightbox-in var(--dur-2) var(--ease) both; }
+.lightbox[open]::backdrop { animation: media-lightbox-fade var(--dur-2) var(--ease) both; }
+@keyframes media-lightbox-in { from { opacity: 0; transform: scale(.99); } }
+@keyframes media-lightbox-fade { from { opacity: 0; } }
 .lightbox .lb-stage {
   position: relative; flex: 1; min-height: 0;
   display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
@@ -1206,7 +1209,7 @@
   .chat-queue, .chat-queue.is-steering .cq-dot { animation: none; }
   .empty { transition: opacity var(--dur-2) linear; transform: none !important; }
   .body.pending::after, .body.pending > *::after, .body.pending li::after { animation: none !important; }
-  .att-spin::after { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; }
+  .att-spin::after { animation: none !important; translate: 0 0; }
   .gal-tile:hover { transform: none; }
   .gal-tile:hover img, .body .md-play:hover img, .vcard-thumb:hover img { scale: none; }
 }

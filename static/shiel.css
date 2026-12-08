@@ -623,7 +623,7 @@ input, textarea { caret-color: var(--accent); }
   --lt-rest: var(--muted); --lt-peak: var(--ink);
   background: linear-gradient(90deg, var(--lt-rest) 0%, var(--lt-rest) 35%, var(--lt-peak) 50%, var(--lt-rest) 65%, var(--lt-rest) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: live-sweep 2.2s linear infinite;
+  animation: live-sweep 2.2s ease-in-out infinite;
 }
 /* on a stage tile or on the ground */
 .live-text.on-stage, .tile.stage .live-text, .on-stage .live-text, .on-ground .live-text { --lt-rest: var(--on-stage-muted); --lt-peak: var(--on-stage); }

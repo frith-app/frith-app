@@ -324,6 +324,12 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
   .scrim { display: block; }
+  @supports (transition-behavior: allow-discrete) {
+    #scrim {
+      transition: opacity var(--dur-3) var(--ease), display var(--dur-3) allow-discrete;
+    }
+    #scrim[hidden] { opacity: 0; pointer-events: none; }
+  }
   .only-narrow { display: inline-grid; }
 
   /* strip: menu, the modes in the middle, new chat (model status lives at the bottom of the drawer) */

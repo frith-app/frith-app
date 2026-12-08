@@ -1,7 +1,11 @@
 /* Subagents in Code mode (subagents.js): one card per subagent; several fold into a step group. */
 .sa-group { display: flex; flex-direction: column; gap: var(--s2); margin: 0 0 var(--s3); min-width: 0; }
 .step-group-body > .sa-card { margin-block: var(--s1); }
-.sa-card { min-width: 0; border-radius: var(--r-card); background: var(--fill-1); box-shadow: inset 0 0 0 1px var(--line); }
+.sa-card {
+  min-width: 0; border-radius: var(--r-card); background: var(--fill-1);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow var(--dur-1) var(--ease);
+}
 .sa-card.waiting { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 40%, transparent); }
 .sa-card.failed { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .sa-sum {
@@ -17,7 +21,10 @@
   flex: none; padding: .0625rem .4375rem; border-radius: 999px; background: var(--fill-2); color: var(--ink-2);
   font: 500 var(--t-xs)/1.5 var(--font); letter-spacing: var(--track-body);
 }
-.sa-task { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.sa-task {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2);
+  transition: color var(--dur-1) var(--ease);
+}
 .sa-task:not(.live-text) { color: var(--ink-2); }
 .sa-card[open] > .sa-sum .sa-task:not(.live-text), .sa-sum:hover .sa-task:not(.live-text) { color: var(--ink); }
 .sa-card.waiting .sa-task, .sa-card.waiting .sa-meta { color: var(--signal-text); }
@@ -26,8 +33,10 @@
 .sa-stop {
   flex: none; padding: .125rem .5rem; border: 0; border-radius: 999px; background: var(--fill-2); color: var(--ink-2);
   font: 500 var(--t-xs)/1.5 var(--font); cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), opacity var(--dur-1) var(--ease);
 }
 .sa-stop:hover:not(:disabled) { background: var(--fill-3); color: var(--ink); }
+.sa-stop:active:not(:disabled) { transform: scale(.96); }
 .sa-stop:disabled { opacity: .5; cursor: default; }
 .sa-body { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; padding: 0 .75rem .75rem; }
 .sa-steps { margin: 0; }

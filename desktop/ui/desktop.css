@@ -435,7 +435,7 @@ dialog.desk-dlg:not([open]) {
   background: transparent;
   color: var(--ink);
   cursor: pointer;
-  transition: background-color var(--dur-1) var(--ease);
+  transition: background-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
 .desk-hit:hover,
 .desk-hit[aria-selected="true"] {

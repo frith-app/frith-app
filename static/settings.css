@@ -186,7 +186,8 @@
 }
 #view-settings .pf-group.open > .pf-head .pf-chev { transform: rotate(180deg); }
 #view-settings .pf-body { display: none; flex-direction: column; gap: var(--s5); padding: var(--s1) 0 var(--s6); }
-#view-settings .pf-group.open > .pf-body { display: flex; }
+#view-settings .pf-group.open > .pf-body { display: flex; animation: pf-body-in var(--dur-2) var(--ease) both; }
+@keyframes pf-body-in { from { opacity: 0; } }
 @container settings (min-width: 44rem) { #view-settings .pf-group.open > .pf-head .pf-sum { display: none; } }
 #view-settings .pf-head:focus-visible { outline-offset: 2px; border-radius: var(--r-ctl); }
 
@@ -331,7 +332,7 @@
   #view-settings .settings[data-sub="knowledge"] .pf-group[data-group="knowledge"],
   #view-settings .settings[data-sub="memory"] .pf-group[data-group="memory"] { display: block; }
   #view-settings .settings[data-sub] .pf-group > .pf-head { display: none; }
-  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; }
+  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; animation: pf-body-in var(--dur-2) var(--ease) both; }
   #view-settings .settings[data-sub] .set-page[data-group] > .profile-tabs,
   #view-settings .settings[data-sub] .profile-tabs, #view-settings .settings[data-sub] .profile-delete,
   #view-settings .settings[data-sub] .set-section > .field, #view-settings .settings[data-sub] .set-section > .field-hint { display: none; }

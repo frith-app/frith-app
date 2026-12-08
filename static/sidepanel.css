@@ -25,15 +25,10 @@
    the freed width. The Create / Gallery / LoRAs switch is not part of the shell: it is .img-bar in the
    centre column under the strip (image.css).
 
-   The phone card: #panelInfo (2.25rem round, --raised with a hairline, absolute at top: --s2, right: --s3 of
-   .main, shown in Chat and Code when there is an existing chat / session) + #panelScrim (.scrim look). The
-   card is .sidepanel made position:fixed, inset one --s3 from the sides and the bottom (plus safe areas),
+   The phone card: #panelInfo sits in the active Chat or Code title bar, and #panelScrim has the scrim look.
+   The card is .sidepanel made position:fixed, inset one --s3 from the sides and the bottom (plus safe areas),
    max 78dvh, --tile, --r-tile, --shadow-pop, sliding up and fading in. Never saved. While open the panel has
    role="dialog" aria-modal="true" and the strip, drawer and work area are inert.
-   CSS var for other surfaces: --info-reserve (3rem, defined on :root at max-width 860px only; unset or 0px
-   elsewhere): room to leave at the right edge of anything that runs under #panelInfo, e.g.
-   padding-right: max(var(--pad), var(--info-reserve, 0px)). The Code session header (.code-session-in) is
-   handled here.
 
    Building blocks for what goes inside a pane (sections are spaced and divided by hairlines, never
    nested cards):
@@ -190,19 +185,15 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
 
 /* ------------------------------------------------------------ phone: the panel as a card */
 @media (max-width: 860px) {
-  :root { --info-reserve: 3.75rem; }
-
-  /* the round info button, top right of the response window, only with an existing chat / session; the
-     title bars of Chat and Code keep clear of it with --info-reserve */
+  /* The info button belongs to the active title bar, only with an existing chat or session. */
   html[data-panel-avail="1"] .panel-info { display: inline-grid; }
   .panel-info {
-    position: absolute; top: var(--s2); right: var(--s3); z-index: 11;
+    position: relative; flex: none;
     background: var(--raised); color: var(--ink-2); box-shadow: var(--shadow-raise);
   }
   .panel-info:hover, .panel-info[aria-expanded="true"] { background: var(--raised); color: var(--ink); }
   .panel-info:active { transform: scale(.94); }
   .panel-info svg { width: 1.25rem; height: 1.25rem; }
-  body[data-mode="code"] .code-session-in { padding-right: max(var(--pad, 1.25rem), var(--info-reserve)); }
 
   .sp-scrim { z-index: 41; }
   .sidepanel {

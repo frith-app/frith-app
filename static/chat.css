@@ -41,7 +41,7 @@
 /* Chat's counterpart of Code's session header (code.css .code-session): sticky at the top of the thread,
    on the tile; a hairline appears once the thread scrolls under it (app.js toggles .scrolled). */
 .chat-title {
-  position: sticky; top: 0; z-index: 10;       /* below the round info button that floats over the thread's corner */
+  position: sticky; top: 0; z-index: 10;
   background: var(--tile);
   transition: box-shadow var(--dur-1) var(--ease);
 }
@@ -1103,7 +1103,7 @@
     -webkit-mask-image: none; mask-image: none;
   }
   .column { padding-top: var(--s6); padding-bottom: var(--s6); }
-  .chat-title-in { min-height: 3rem; padding: var(--s2) var(--pad, 1.25rem); gap: var(--s3); padding-right: max(var(--pad, 1.25rem), var(--info-reserve, 0px)); }
+  .chat-title-in { min-height: 3rem; padding: var(--s2) var(--pad, 1.25rem); gap: var(--s3); }
   .chat-title-btn { padding: .4rem var(--s2); }
   .chat-title-profile { max-width: 7rem; }
   .chat-title-busy .live-text { display: none; }

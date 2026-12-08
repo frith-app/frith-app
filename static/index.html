@@ -114,11 +114,6 @@
   <div class="scrim" id="scrim" hidden></div>
 
   <main class="main">
-    <!-- phone widths, Chat and Code with an existing chat / session: round "Session details" button at the top right
-         of the response window; it opens #sidePanel as a card (sidepanel.js) -->
-    <button type="button" class="icon-btn panel-info" id="panelInfo" aria-label="Session details" data-tooltip="Session details" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidePanel">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.25"/><path d="M12 7.75v.01"/></svg>
-    </button>
     <section class="view" data-view="chat" id="view-chat">
       <section class="thread" id="thread" aria-live="polite">
         <header class="chat-title" id="chatTitle" aria-live="off" hidden>
@@ -128,6 +123,9 @@
               <span class="chat-title-busy" id="chatTitleBusy" hidden><span class="door live" aria-hidden="true"></span><span class="live-text">Working</span></span>
               <span class="tag chat-title-profile" id="chatTitleProfile" hidden></span>
             </div>
+            <button type="button" class="icon-btn panel-info" id="panelInfo" aria-label="Session details" data-tooltip="Session details" aria-haspopup="dialog" aria-expanded="false" aria-controls="sidePanel">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.25"/><path d="M12 7.75v.01"/></svg>
+            </button>
           </div>
         </header>
         <div class="column" id="messages"></div>

@@ -86,7 +86,7 @@ button.pc-file-row:focus-visible { outline: 2px solid var(--accent); outline-off
 
 /* ---------------------------------------------------------------- Flags (what the session header no longer shows) */
 /* panel closed: a dot on its button while the open session has a warning */
-#panelToggle { position: relative; }   /* (#panelInfo is already absolute) */
+#panelToggle { position: relative; }
 body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #panelInfo[aria-expanded="false"])::after {
   content: ""; position: absolute; top: .4rem; right: .4rem; width: .4rem; height: .4rem; border-radius: 50%; background: var(--ink-2);
 }

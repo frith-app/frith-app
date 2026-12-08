@@ -202,6 +202,9 @@
   // ------------------------------------------------------------------ sync: make the DOM and the provider match the state
   function sync() {
     const avail = availableMode();
+    // Keep the phone control in the active sticky header, below any banner above the thread.
+    const infoHost = avail === "code" ? $("#view-code .code-session-in") : avail === "chat" ? $("#chatTitle .chat-title-in") : null;
+    if (infoHost && els.info.parentElement !== infoHost) infoHost.append(els.info);
     const w = wide.matches;
     if (w || cardMode !== avail) cardMode = null;   // the card is a phone thing, and only for the mode it was opened in
     const forced = w && avail === "image";          // the generation controls are not optional

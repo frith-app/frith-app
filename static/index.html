@@ -33,6 +33,8 @@
 <link rel="stylesheet" href="resize.css">
 <link rel="stylesheet" href="ctxmenu.css">
 <link rel="stylesheet" href="tooltip.css">
+<link rel="stylesheet" href="graph/graph-view.css">
+<link rel="stylesheet" href="graph/host.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
@@ -235,5 +237,7 @@
 <script src="panel-chat.js"></script>
 <script src="panel-code.js"></script>
 <script src="welcome.js"></script>
+<!-- memory graph: vendored shiel-graph component + Shiel integration (module: sets window.ShielGraph / window.ShielMemoryGraph) -->
+<script type="module" src="graph/shiel-graph.js"></script>
 </body>
 </html>

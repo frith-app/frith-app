@@ -1,0 +1,180 @@
+/**
+ * Shiel graph view - component styles.
+ *
+ * The component sets --sg-* custom properties inline on its container from
+ * src/palette.js (single source of truth = dataviz palette.md tokens); the
+ * fallbacks below mirror the light theme so the component is styled even if
+ * applyTheme hasn't run yet. Dark values swap in via the container's
+ * [data-theme] attribute.
+ */
+
+.sg-container {
+  position: relative;
+  background: var(--sg-surface, #fcfcfb);
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 10px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.sg-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none; /* pointer events own pan/pinch/drag */
+  outline: none;
+}
+
+.sg-canvas:focus-visible {
+  outline: 2px solid var(--sg-ink-muted, #898781);
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+
+/* -- tooltip ------------------------------------------------------------------ */
+
+.sg-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  pointer-events: none;
+  max-width: 260px;
+  padding: 6px 10px;
+  background: var(--sg-surface, #fcfcfb);
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 8px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.sg-tooltip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sg-ink, #0b0b0b);
+  line-height: 1.3;
+}
+
+.sg-tooltip-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--sg-ink-secondary, #52514e);
+  line-height: 1.3;
+}
+
+/* -- reusable host chrome (toolbars, legend chips, lists) ---------------------- */
+
+.sg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: var(--sg-ink-secondary, #52514e);
+}
+
+.sg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sg-ink-secondary, #52514e);
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sg-chip:hover {
+  background: color-mix(in srgb, var(--sg-ink, #0b0b0b) 5%, transparent);
+}
+
+.sg-chip-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.sg-chip.is-off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.sg-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sg-ink-secondary, #52514e);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sg-btn:hover {
+  background: color-mix(in srgb, var(--sg-ink, #0b0b0b) 5%, transparent);
+  color: var(--sg-ink, #0b0b0b);
+}
+
+.sg-btn.is-active {
+  background: var(--sg-ink, #0b0b0b);
+  border-color: var(--sg-ink, #0b0b0b);
+  color: var(--sg-surface, #fcfcfb);
+}
+
+.sg-segment {
+  display: inline-flex;
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.sg-segment .sg-btn {
+  border: none;
+  border-radius: 0;
+}
+
+.sg-segment .sg-btn + .sg-btn {
+  border-left: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+}
+
+/* table/list companion view (also serves as the accessible tabular rendering
+   of the graph - dataviz relief rule for sub-3:1 marks) */
+
+.sg-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  color: var(--sg-ink, #0b0b0b);
+}
+
+.sg-list th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sg-ink-muted, #898781);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sg-baseline, #c3c2b7);
+}
+
+.sg-list td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  vertical-align: middle;
+}
+
+.sg-list tr:hover td {
+  background: color-mix(in srgb, var(--sg-ink, #0b0b0b) 3%, transparent);
+}
+
+.sg-list .num {
+  font-variant-numeric: tabular-nums;
+  color: var(--sg-ink-secondary, #52514e);
+}

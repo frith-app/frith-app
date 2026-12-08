@@ -77,6 +77,7 @@ def main():
             rid = resp.get("request_id")
             info = waiting_perm.pop(rid, None)
             if info:
+                log({"permission_response": resp.get("response") or {}})
                 rbody = resp.get("response") or {}
                 allowed = rbody.get("behavior") == "allow"
                 emit({"type": "user", "message": {"role": "user", "content": [
@@ -110,6 +111,20 @@ def main():
                 waiting_perm[rid] = {"tool_use_id": tid}
                 emit({"type": "control_request", "request_id": rid,
                       "request": {"subtype": "can_use_tool", "tool_name": "Write", "tool_use_id": tid, "input": inp}})
+            elif "askme" in text:
+                tid = f"tu_{turn_n}"
+                inp = {"questions": [
+                    {"question": "Which color?", "header": "Color", "multiSelect": False,
+                     "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cool"}]},
+                    {"question": "Which sizes?", "header": "Sizes", "multiSelect": True,
+                     "options": [{"label": "S", "description": "small"}, {"label": "L", "description": "large"}]}]}
+                emit({"type": "assistant", "uuid": f"asst-{turn_n}", "session_id": session_id, "parent_tool_use_id": None,
+                      "message": {"id": f"m_{turn_n}", "content": [{"type": "tool_use", "id": tid, "name": "AskUserQuestion", "input": inp}]}})
+                rid = f"req_{turn_n}"
+                waiting_perm[rid] = {"tool_use_id": tid}
+                emit({"type": "control_request", "request_id": rid,
+                      "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": tid,
+                                  "input": inp, "requires_user_interaction": True}})
             elif "runbg" in text:
                 tid = f"tu_bg_{turn_n}"
                 inp = {"command": "sleep 60", "description": "Wait a minute", "run_in_background": True}

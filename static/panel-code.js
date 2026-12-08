@@ -106,6 +106,16 @@
       const name = el("span", "pc-task-name", t.label); name.title = t.label;
       const time = el("span", "pc-task-time pc-num", elapsed(t.seconds));
       top.append(dot, name, time);
+      if (d.session?.agent === "claude") {
+        const stop = el("button", "sp-more pc-task-stop", "Stop"); stop.type = "button";
+        stop.setAttribute("aria-label", `Stop ${t.label}`);
+        stop.onclick = async () => {
+          stop.disabled = true;
+          try { await window.Api.req("POST", `/api/code/sessions/${encodeURIComponent(S.code.sid)}/cancel`, { task: t.id, project: S.code.project }); schedule(300); }
+          catch (e) { window.appShell?.toast?.(e.message, { error: true }); stop.disabled = false; }
+        };
+        top.append(stop);
+      }
       li.append(top);
       const kind = KINDS[t.kind] || "Task";
       const sub = el("span", t.command && t.command !== t.label ? "pc-task-sub pc-mono" : "pc-task-sub", t.command && t.command !== t.label ? t.command : kind);
@@ -114,6 +124,22 @@
       ul.append(li);
     }
     return section("Background tasks", list.length, ul);
+  }
+
+  // prompts the agent set for itself (Claude Code's /loop, cron and wake-ups)
+  function scheduled(d) {
+    const list = Array.isArray(d.schedules) ? d.schedules : [];
+    if (!list.length) return null;
+    const ul = el("ul", "sp-list");
+    for (const j of list) {
+      const li = el("li", "sp-item pc-task");
+      const top = el("div", "pc-task-top");
+      const name = el("span", "pc-task-name", j.prompt || "Scheduled prompt"); name.title = j.prompt || "";
+      top.append(name);
+      li.append(top, el("span", "pc-task-sub", `${j.when}${j.once ? ", once" : ""}`));
+      ul.append(li);
+    }
+    return section("Scheduled", list.length, ul, el("p", "pc-note", "These end if the session's agent stops."));
   }
 
   const STATUS = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", "?": "Untracked", U: "Conflict" };
@@ -261,7 +287,7 @@
     if (!S.data) {
       if (!S.error) out.push(empty(S.loaded ? "Nothing to show yet." : "Loading environment…"));
     } else {
-      for (const f of [environment, contextUsage, tokens, running, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, agent]) {
+      for (const f of [environment, contextUsage, tokens, running, scheduled, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, agent]) {
         try { const n = f(S.data); if (n) out.push(n); } catch (e) { console.error("panel-code", e); }
       }
     }

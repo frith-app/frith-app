@@ -55,6 +55,10 @@ class Intent:
     guarded  set by the bridge, not the adapter: it writes into a guarded folder or file
     title    a human line for display          tool     the agent's raw tool name, for display
     subagent the subagent type a launch asks for (code_subagents: "scout" ...; "general-purpose" when it names none)
+    questions what the agent asks the user to choose ({"question", "multiSelect", "options"}): only the
+             user can answer these, so no mode approves them
+    ask      another thing only the user can settle ("plan": approve a plan; "form", "url": a server
+             asks for input): no mode approves it either
     """
     kind: str = "other"
     paths: list = dataclasses.field(default_factory=list)
@@ -67,6 +71,8 @@ class Intent:
     title: str = ""
     tool: str = None
     subagent: str = None
+    questions: list = dataclasses.field(default_factory=list)
+    ask: str = None
 
     def as_dict(self):
         return dataclasses.asdict(self)
@@ -393,7 +399,7 @@ def safe_command(command, project):
 
 def decide(intent, project, mode):
     """True when the bridge approves a request (an Intent) by itself in this permission mode."""
-    if not isinstance(intent, Intent):
+    if not isinstance(intent, Intent) or intent.questions or intent.ask:
         return False
     if mode == "plan":
         if intent.subagent:

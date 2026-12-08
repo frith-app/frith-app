@@ -39,7 +39,8 @@ Adapter interface
                                              whose "branch" id is at (a copy; the original goes on unchanged)
     set_model(sid, model), set_option(sid, key, value)    key from capabilities["options"]
     answer(sid, rid, allow) -> bool          a one-time Allow or Reject; "always" options are never
-                                             offered or chosen
+                                             offered or chosen. An adapter whose intents carry questions
+                                             also takes answers={question: text} with an Allow
     events(sid, stopped)                     iterator of Shiel frames, reconnecting as needed, until
                                              the session ends (session_end) or stopped() is true
     normalize(raw_tool) -> code_policy.Intent
@@ -88,6 +89,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from shiel.code import code_claude_ui
 from shiel.code import code_policy
 from shiel.code import code_subagents
 
@@ -286,9 +288,13 @@ CLAUDE_READ_TOOLS = {"Read", "LS"}
 CLAUDE_SEARCH_TOOLS = {"Glob", "Grep"}
 CLAUDE_FETCH_TOOLS = {"WebFetch", "WebSearch"}
 CLAUDE_AGENT_TOOLS = {"Agent", "Task"}
+# Monitor runs a shell command too: judged and shown as one
+CLAUDE_SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 
 
-def _claude_kind(name):
+def _claude_kind(name, raw=None):
+    if name == "Monitor" and raw is not None and not isinstance(raw.get("command"), str):
+        return "fetch"          # a WebSocket monitor runs nothing
     if name in CLAUDE_EDIT_TOOLS:
         return "edit"
     if name in CLAUDE_READ_TOOLS:
@@ -297,18 +303,32 @@ def _claude_kind(name):
         return "search"
     if name in CLAUDE_FETCH_TOOLS:
         return "fetch"
-    if name == "Bash":
+    if name in CLAUDE_SHELL_TOOLS:
         return "execute"
     return "other"
 
 
 def _claude_title(name, raw):
-    if name == "Bash":
-        return str(raw.get("description") or raw.get("command") or "Bash")[:200]
+    if name in CLAUDE_SHELL_TOOLS:
+        return str(raw.get("description") or raw.get("command") or name)[:200]
     for k in ("file_path", "path", "notebook_path", "url", "pattern", "query", "description"):
         if isinstance(raw.get(k), str) and raw[k]:
             return f"{name}: {raw[k]}"[:200]
     return str(name or "Tool")
+
+
+def _claude_questions(raw):
+    """AskUserQuestion's questions, as the page draws them. The text is kept whole: answers are keyed by it."""
+    out = []
+    for q in raw.get("questions") if isinstance(raw.get("questions"), list) else []:
+        q = _dict(q)
+        if not isinstance(q.get("question"), str) or not q["question"]:
+            continue
+        options = [{"label": o["label"], "description": str(o.get("description") or "")}
+                   for o in (q.get("options") if isinstance(q.get("options"), list) else [])
+                   if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"]]
+        out.append({"question": q["question"], "multiSelect": q.get("multiSelect") is True, "options": options})
+    return out
 
 
 def normalize_claude(tc):
@@ -316,7 +336,7 @@ def normalize_claude(tc):
     tc = _dict(tc)
     name = str(tc.get("tool_name") or tc.get("name") or "")
     raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
-    kind = _claude_kind(name)
+    kind = _claude_kind(name, raw)
     paths = []
     if kind in code_policy.FILE_KINDS:
         for k in _FILE_KEYS:
@@ -326,6 +346,8 @@ def normalize_claude(tc):
         paths = [raw[k] for k in _LOOK_KEYS if isinstance(raw.get(k), str)]
     command = raw.get("command") if kind == "execute" and isinstance(raw.get("command"), str) else None
     url = raw.get("url") if isinstance(raw.get("url"), str) else None
+    if name == "Monitor" and kind == "fetch":
+        url = _dict(raw.get("ws")).get("url") if isinstance(_dict(raw.get("ws")).get("url"), str) else None
     tool_label = "agent" if name in CLAUDE_AGENT_TOOLS else name
     intent = code_policy.Intent(
         kind=kind, paths=paths, command=command, url=url,
@@ -335,6 +357,8 @@ def normalize_claude(tc):
         title=_claude_title(name, raw),
         tool=tool_label,
     )
+    if name == "AskUserQuestion":
+        intent.questions = _claude_questions(raw)
     if name in CLAUDE_AGENT_TOOLS:
         sub = str(raw.get("subagent_type") or "general-purpose")
         intent.subagent = sub
@@ -350,6 +374,8 @@ def _claude_diffs(name, raw):
     path = next((raw[k] for k in _FILE_KEYS if isinstance(raw.get(k), str)), "")
     if not path:
         return []
+    if name == "NotebookEdit" and isinstance(raw.get("new_source"), str):
+        return [{"type": "diff", "path": path, "oldText": "", "newText": raw["new_source"]}]
     if name == "Write" and isinstance(raw.get("content"), str):
         return [{"type": "diff", "path": path, "oldText": "", "newText": raw["content"]}]
     if name == "Edit" and isinstance(raw.get("new_string"), str):
@@ -366,7 +392,7 @@ def claude_tool(tc, tid):
     tc = _dict(tc)
     name = str(tc.get("tool_name") or tc.get("name") or "")
     raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
-    kind = _claude_kind(name)
+    kind = _claude_kind(name, raw)
     f = {"type": "tool", "id": tid, "kind": kind}
     if name:
         f["name"] = "agent" if name in CLAUDE_AGENT_TOOLS else name
@@ -396,7 +422,7 @@ def claude_tool(tc, tid):
             "isolation": raw.get("isolation") == "worktree",
             "background": raw.get("run_in_background") is True,
         }
-    return f
+    return code_claude_ui.decorate(f, name, raw)
 
 
 _TASK_KINDS = {"shell": "shell", "local_bash": "shell", "agent": "agent", "local_agent": "agent",

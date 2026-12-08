@@ -8,6 +8,26 @@ pre-releases.
 
 ## [Unreleased]
 
+### Rename a Code project
+- A project's row in the sidebar has a **⋯** menu (also on right-click) with *Rename* and *Share*. The new name is only how Shiel shows it; the folder and the GitHub repo keep theirs, and a blank name restores the original. Owners and admins can rename.
+- **Fix:** with Code mode offline, the sidebar lists your projects instead of saying there are none.
+
+### Claude Code's own screens in Code mode
+- **Plan approval:** the plan is shown in a card with *Approve*, *Approve with Auto* and *Keep planning* (with what to change). The permission mode now follows Claude Code in and out of plan mode.
+- **Task checklist** pinned above the message box, and **review findings** as their own block.
+- **Apps can ask for input:** MCP forms and sign-in links are shown instead of being refused.
+- **Approval cards say what will happen:** schedules, app tools and other tools show their details; `Monitor` and `PowerShell` show the command and are judged as commands.
+- **Background work:** scheduled prompts and background tasks are listed in the side panel (with *Stop*), are no longer cut off by the idle cleanup, and the turns they start show as working.
+- **Claude Code's `/` commands** are in the slash menu; `/model`, `/effort`, `/permissions`, `/plan`, `/rename`, `/rewind`, `/tasks`, `/resume` and `/mcp` open Shiel's own controls, and command output is shown as output.
+- Retries, compaction, `/clear`, model fallbacks and limits are said in the thread.
+- **Fixes:** pressing Stop no longer reports an error, and an instant command no longer leaves the session looking busy.
+
+### Agent actions on one line
+- **A run of agent actions is one collapsed line** in Chat and Code ("Ran 3 commands, edited 2 files"). In Code, the "Thought" rows between steps no longer split a run, and several subagents fold into the same line instead of stacking cards. In Chat, the thinking row joins the steps it led to. A pending Code approval no longer opens the whole run: the line says "needs approval" and the card above the message box asks.
+
+### Claude Code questions
+- **Fix: Claude Code's questions are shown instead of skipped.** `AskUserQuestion` was handled as an ordinary tool approval: Full access approved it unseen, and Allow in other modes sent no answers, so Claude was told nobody answered. Every permission mode now shows the questions in a card above the message box (pick one or several, or type your own), with Send and Skip.
+
 ### Memory Changes card
 - **One card for many memory decisions:** two or more suggestions (under a reply, or in Settings → Memory) now share a card with Keep / Forget per note and a single Save. Chat models can open it with the new `review_memories` tool (up to 48 notes), for example when asked to clean up what they remember.
 

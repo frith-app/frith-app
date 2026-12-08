@@ -37,12 +37,29 @@ def _diff(tool):
 
 def _ask_text(req):
     """What a permission request asks, in a line: an install, a command, or the tool's title."""
+    questions = getattr(req.get("intent"), "questions", None)
+    if questions:
+        return f"Question: {questions[0]['question']}"[:200]
+    if getattr(req.get("intent"), "ask", None):
+        return str(req["intent"].title)[:200]
     if req.get("install"):
         return f"Wants to install {req['install']}"
     if req.get("command"):
         return f"Wants to run: {str(req['command'])[:200]}"
     intent = req.get("intent")
     return str(getattr(intent, "title", "") or "Wants your OK to continue")[:200]
+
+
+def _answers(questions, raw):
+    """One non-empty answer for each question asked, or ValueError (anything else sent is dropped)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for q in questions:
+        a = raw.get(q["question"])
+        if not isinstance(a, str) or not a.strip():
+            raise ValueError("Answer every question, or skip them.")
+        out[q["question"]] = a.strip()[:4000]
+    return out
 
 
 class Session:
@@ -516,6 +533,19 @@ class Hub:
         stop = getattr(self.adapter_for(sid), "cancel_agent", None)
         return bool(stop and stop(sid, tool_id))
 
+    def schedules(self, sid):
+        """Prompts the agent scheduled for itself, if it can say."""
+        try:
+            f = getattr(self.adapter_for(sid), "schedules", None)
+            return f(sid) if f else []
+        except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
+            return []
+
+    def stop_task(self, sid, task_id):
+        """Stops one background task, if its agent can."""
+        stop = getattr(self.adapter_for(sid), "stop_task", None)
+        return bool(stop and stop(sid, task_id))
+
     def tasks(self, sid):
         """Processes still running for a session, if its agent can say. Never fails the caller."""
         try:
@@ -524,7 +554,9 @@ class Hub:
         except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
             return []
 
-    def answer(self, sid, rid, allow, who):
+    def answer(self, sid, rid, allow, who, answers=None, reply=None):
+        """Allow or reject a waiting request. A question is allowed only with its answers; reply is what
+        else the user said (a plan's next mode or what to change, a form's fields)."""
         s = self.get(sid)
         if not s:
             return False
@@ -532,16 +564,32 @@ class Hub:
             req = s.pending.get(rid)
         if not req:
             return False
-        if not self._vote(s, rid, allow):
+        questions = req["intent"].questions
+        answers = _answers(questions, answers) if allow and questions else None
+        reply = dict(reply) if isinstance(reply, dict) and req["intent"].ask else None
+        next_mode = None
+        if req["intent"].ask == "plan" and allow:
+            # the page picks how to carry the plan out; never above the account's highest mode
+            wanted = (reply or {}).get("mode")
+            next_mode = code_policy.clamp_mode(wanted if wanted in ("manual", "auto") else "manual", self._cap(sid) or "full")
+            reply = {"mode": next_mode}
+        if not self._vote(s, rid, allow, answers, reply):
             return False
+        if next_mode:
+            self.set_prefs(sid, {"mode": next_mode})
         with s.cond:
             s.answers[rid] = who
         s.add({"type": "answered", "rid": rid, "allow": bool(allow), "by": who})
         self._settled(s, rid)
         return True
 
-    def _vote(self, s, rid, allow):
-        return self.agents[s.agent].answer(s.id, rid, bool(allow))
+    def _vote(self, s, rid, allow, answers=None, reply=None):
+        extra = {}                   # only adapters whose agent asks for more than a yes or no take these
+        if answers:
+            extra["answers"] = answers
+        if reply:
+            extra["reply"] = reply
+        return self.agents[s.agent].answer(s.id, rid, bool(allow), **extra)
 
     def _log_install(self, s, command, target, outcome):
         if self.on_install:
@@ -600,7 +648,8 @@ class Hub:
 
     def _permission_frame(self, s, f, intent):
         intent.guarded = code_policy.guarded_write(intent, s.root)
-        return dict(f, intent=intent.as_dict())
+        extra = {"questions": intent.questions} if intent.questions else {}
+        return dict(f, intent=intent.as_dict(), **extra)
 
     @staticmethod
     def _take_usage(s, f):
@@ -652,6 +701,14 @@ class Hub:
                                  args=(s, summary, f, cap["on_new"]),
                                  daemon=True, name=f"code-compact-{s.id[:8]}").start()
                 return
+        if t == "mode":                # the agent entered or left plan mode by itself
+            prefs = clean_prefs({"mode": f.get("mode")}, s.prefs, self._cap(s.id))
+            if prefs != s.prefs:
+                s.prefs = prefs
+                self.prefs.put(s.id, prefs)
+                s.add({"type": "prefs", "prefs": prefs})
+            s.applied["mode"] = prefs["mode"]
+            return
         if t == "suggestion":
             s.suggestion = f.get("text") or None
             s.add(f)

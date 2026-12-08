@@ -218,6 +218,51 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: [f["type"] for f in s.frames].count("turn_end") >= 2))
         self.assertIn("denied", "".join(f.get("text") or "" for f in s.frames if f["type"] == "message_chunk"))
 
+    def replies(self):
+        return [e["permission_response"] for e in self.logs() if "permission_response" in e]
+
+    def ask(self, mode):
+        s = self.hub.open_new(self.P, owner="u1", prefs={"mode": mode})
+        self.hub.prompt(s.id, "askme")
+        self.assertTrue(wait_for(lambda: bool(s.pending)), s.frames)
+        return s, next(iter(s.pending))
+
+    def test_questions_wait_for_answers_even_with_full_access(self):
+        """Allowing AskUserQuestion with its input unchanged tells Claude nobody answered, so full access
+        skipped every question without showing it."""
+        s, rid = self.ask("full")
+        self.assertNotIn("auto_approved", [f["type"] for f in s.frames])
+        self.assertEqual(self.replies(), [])
+        frame = next(f for f in s.frames if f["type"] == "permission")
+        self.assertEqual([q["question"] for q in frame["questions"]], ["Which color?", "Which sizes?"])
+        self.assertTrue(frame["questions"][1]["multiSelect"])
+        self.assertEqual(frame["questions"][0]["options"][1], {"label": "Blue", "description": "cool"})
+
+        # a bare Allow, or an incomplete or unknown answer, is refused and the question keeps waiting
+        for bad in (None, {}, {"Which color?": "Blue"}, {"Which color?": "Blue", "Which sizes?": " "},
+                    {"Which color?": "Blue", "Which sizes?": 3}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.hub.answer(s.id, rid, True, "u1", bad)
+        self.assertIn(rid, s.pending)
+
+        answers = {"Which color?": "Blue", "Which sizes?": "S, L", "Not asked": "x"}
+        self.assertTrue(self.hub.answer(s.id, rid, True, "u1", answers))
+        self.assertTrue(wait_for(lambda: bool(self.replies())))
+        reply = self.replies()[0]
+        self.assertEqual(reply["behavior"], "allow")
+        self.assertEqual(reply["updatedInput"]["answers"], {"Which color?": "Blue", "Which sizes?": "S, L"})
+        self.assertEqual(len(reply["updatedInput"]["questions"]), 2)
+
+    def test_questions_can_be_skipped_and_a_mode_change_leaves_them_waiting(self):
+        s, rid = self.ask("manual")
+        self.hub.set_prefs(s.id, {"mode": "full"})
+        self.assertIn(rid, s.pending)
+        self.assertEqual(self.replies(), [])
+        self.assertTrue(self.hub.answer(s.id, rid, False, "u1"))
+        self.assertTrue(wait_for(lambda: bool(self.replies())))
+        self.assertEqual(self.replies()[0]["behavior"], "deny")
+        self.assertIn("skipped", self.replies()[0]["message"])
+
     def test_subagent_stream_rewind_fork_and_plan_mode(self):
         s = self.hub.open_new(self.P, owner="u1", prefs={"mode": "plan", "effort": "high", "restricted": True})
         init_argv = self.logs()[0]["argv"]

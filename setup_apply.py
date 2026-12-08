@@ -634,6 +634,25 @@ def extract_archive(archive_path, dest_dir):
 
 # ------------------------------------------------------------------ Service generators (pure, testable)
 
+def llama_spec_type(exe, paths, run=subprocess.run):
+    """"ngram-mod" when this llama-server build has it, else "".
+
+    It guesses the next tokens from text already in the chat, so rewriting code or quoting a file comes out
+    much faster. It needs no draft model and the output is checked token by token. Builds without it exit on
+    the flag, so ask the binary first.
+    """
+    env = dict(os.environ)
+    if engine_bench and sys.platform.startswith("linux"):
+        ld = engine_bench._merge_ld_library_path(paths, extra_dirs=[os.path.dirname(exe)])
+        if ld:
+            env["LD_LIBRARY_PATH"] = ld
+    try:
+        out = run([exe, "--help"], capture_output=True, text=True, errors="replace", timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "ngram-mod" if "ngram-mod" in f"{out.stdout}{out.stderr}" else ""
+
+
 def llama_server_args(stack, paths):
     """Build the command-line argv for managed llama-server."""
     exe = stack.get("llama_bin") or os.path.join(paths["bin_dir"], "llama-server.exe" if sys.platform == "win32" else "llama-server")
@@ -657,6 +676,8 @@ def llama_server_args(stack, paths):
         args.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
     if int(run.get("n_cpu_moe") or 0) > 0:
         args.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+    if stack.get("spec_type"):
+        args.extend(["--spec-type", stack["spec_type"]])
     return args
 
 
@@ -2032,6 +2053,10 @@ class InstallJob:
             stack["engine"] = active_engine
         if self.state_ctx.get("benchmark"):
             stack["benchmark"] = self.state_ctx["benchmark"]
+        if stack["backend"] == "managed" and llama_bin:
+            spec_type = llama_spec_type(llama_bin, self.paths)
+            if spec_type:
+                stack["spec_type"] = spec_type
         _write_json(os.path.join(cfg_dir, "stack.json"), stack)
         self.state_ctx["stack"] = stack
 
@@ -2044,6 +2069,8 @@ class InstallJob:
                 extra.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
             if int(run.get("n_cpu_moe") or 0) > 0:
                 extra.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+            if stack.get("spec_type"):
+                extra.extend(["--spec-type", stack["spec_type"]])
             env_path = os.path.join(cfg_dir, "llama-server.env")
             with open(env_path, "w", encoding="utf-8") as f:
                 f.write(

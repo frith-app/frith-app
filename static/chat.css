@@ -417,7 +417,7 @@
 .thinking summary > svg { width: .875rem; height: .875rem; color: var(--muted); transition: transform var(--dur-2) var(--ease); }
 .thinking[open] summary > svg { transform: rotate(90deg); }
 /* the doorway sits in the same 1rem icon column as the step icons below it */
-.thinking summary .door, .step summary .door { margin: 0 .1875rem; }   /* .door.sm, centred in the 1rem column */
+.thinking summary .door, .step > summary .door { margin: 0 .1875rem; }   /* .door.sm, centred in the 1rem column */
 .thinking .thoughts {
   margin: var(--s2) 0 var(--s3);
   padding: .875rem 1rem;
@@ -435,22 +435,22 @@
 .steps { display: flex; flex-direction: column; margin: 0 0 var(--s3); }
 .slot-thinking:has(+ .slot-steps > *) > .thinking { margin-bottom: 0; }
 .step { min-width: 0; }
-.step summary {
+.step > summary {
   display: flex; align-items: center; gap: .5rem; min-width: 0;
   min-height: var(--step-h);
   list-style: none; cursor: pointer;
   color: var(--muted); font: 400 var(--t-sm)/1.35 var(--font); letter-spacing: var(--track-body);
 }
-.step summary::-webkit-details-marker { display: none; }
-.step summary.bare { cursor: default; }
-.step summary > svg { width: 1rem; height: 1rem; color: var(--muted); }
+.step > summary::-webkit-details-marker { display: none; }
+.step > summary.bare { cursor: default; }
+.step > summary > svg { width: 1rem; height: 1rem; color: var(--muted); }
 .step-label {
   flex: 0 1 auto; min-width: 4rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   transition: color var(--dur-1) var(--ease);
 }
 .step-label:not(.live-text) { color: var(--ink-2); }
-.step summary:not(.bare):hover .step-label:not(.live-text), .step[open] > summary .step-label:not(.live-text) { color: var(--ink); }
+.step > summary:not(.bare):hover .step-label:not(.live-text), .step[open] > summary .step-label:not(.live-text) { color: var(--ink); }
 .step-meta {
   flex: none; max-width: 45%; margin-left: auto; padding-left: var(--s3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -478,6 +478,7 @@
   border-left: 1px solid var(--line);
 }
 .step-group.waiting > summary .step-chev svg { color: var(--signal-text); }
+.step-group-body > .thinking { margin: 0; }
 
 /* the summary a compaction wrote, under its row */
 .step-text {
@@ -1175,7 +1176,7 @@
   .bubble { max-width: 88%; }
   .attachments { padding: .25rem .375rem .375rem; }
   .drop-hint { display: none; }
-  .body .code-head button, .thinking summary, .step summary, .code-live, .error .btn-retry { min-height: 2.5rem; }
+  .body .code-head button, .thinking summary, .step > summary, .code-live, .error .btn-retry { min-height: 2.5rem; }
   .vplayer-close { width: 2.5rem; height: 2.5rem; }
 }
 @media (max-width: 560px) {

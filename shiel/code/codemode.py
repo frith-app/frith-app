@@ -91,6 +91,7 @@ _github_token = None  # owner -> the token of their connected GitHub account (or
 _connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...], "skills": [...]}
 _slash_fn = None      # (owner, email, text) -> {"kind", "name", "content"} | None
 _lock = threading.Lock()
+_names_lock = threading.Lock()   # its own: projects are forgotten while _lock is held
 _env_lock = threading.Lock()
 _models_lock = threading.Lock()
 _models_cache = {"key": None, "ts": 0.0, "items": None}
@@ -693,7 +694,7 @@ def _activity(s, state, detail):
     named = (_store.code_meta([s.id]).get(s.id) or {}).get("title") if _store else None
     title = named or _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
     text = (detail or {}).get("text") or ""
-    if state == "waiting":
+    if state == "waiting" and not text.startswith(("Question: ", "Plan ready", "Input needed")):
         text = f"Approval needed. {text}".strip()
     elif state == "done":
         text = text or "Shiel finished."
@@ -750,6 +751,40 @@ def _save_projects(paths):
     os.replace(tmp, p)
 
 
+# Display names people gave their projects ({real path: name}): a label only, the folder keeps its own name.
+NAME_MAX = 80
+
+
+def project_names():
+    try:
+        with open(os.path.join(code_home(), "project_names.json")) as f:
+            got = json.load(f)
+        if isinstance(got, dict):
+            return {k: v for k, v in got.items() if isinstance(v, str) and v}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _set_name(path, name):
+    """Gives a project a display name; an empty one goes back to its own."""
+    path = os.path.realpath(path)
+    with _names_lock:
+        names = project_names()
+        if names.get(path, "") == name:
+            return
+        if name:
+            names[path] = name
+        else:
+            del names[path]
+        p = os.path.join(code_home(), "project_names.json")
+        tmp = p + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(names, f, indent=1)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+
+
 def _restart_service():
     name = _cfg.get("code_service", SERVICE)
     if name is None:
@@ -799,6 +834,8 @@ def _set_access(path, owner, shared):
 
 
 def _forget_access(path):
+    """Drops what is kept about a removed project: who may use it and its display name."""
+    _set_name(path, "")
     if _store:
         _store.forget_code_project(os.path.realpath(path))
     else:
@@ -1248,12 +1285,13 @@ def _environment(h, sid, project, admin, owner):
     agent_home = a.home(owner or "local") if (a is not None and callable(getattr(a, "home", None))) else code_home()
     breakdown, tools, connectors = code_env.insights(sid, s.epoch, frames_n, tail, context["used"], context["size"],
                                                        code_env.loaded_parts(agent_home, s.project))
+    scheduled = hub().schedules(sid)
     return h._json(200, {"environment": env, "changes": changes,
                          "session": {"agent": s.agent, "label": getattr(a, "label", None), "model": model,
                                      "alive": bool(s.alive), "busy": bool(s.busy)},
                          "context": context, "usage": usage,
                          "breakdown": breakdown, "tools": tools, "connectors": connectors,
-                         "tasks": hub().tasks(sid)})
+                         "tasks": hub().tasks(sid), **({"schedules": scheduled} if scheduled else {})})
 
 
 def _attach(h, sid, admin=True, owner=None):
@@ -1499,11 +1537,17 @@ def handle(h, method, path, query, email, owner, read_json):
                                 pass
                     return h._json(200, {"prefs": prefs}) or True
                 if action == "cancel":
+                    if body.get("task"):     # one background task's Stop button
+                        return h._json(200, {"ok": hub().stop_task(sid, str(body["task"])[:200])}) or True
                     if body.get("agent"):    # one subagent's Stop button: its tool call id
                         return h._json(200, {"ok": hub().cancel_agent(sid, str(body["agent"])[:200])}) or True
                     return h._json(200, {"ok": hub().cancel(sid)}) or True
                 if action == "answer":
-                    ok = hub().answer(sid, str(body.get("requestId") or ""), bool(body.get("allow")), email or "local")
+                    try:
+                        ok = hub().answer(sid, str(body.get("requestId") or ""), bool(body.get("allow")), email or "local",
+                                          body.get("answers"), body.get("reply"))
+                    except ValueError as e:
+                        return h._json(400, {"error": str(e)}) or True
                     return (h._json(200, {"ok": True}) if ok else
                             h._json(409, {"error": "This request was already answered or has ended."})) or True
         if method == "GET" and sub == "plugins":
@@ -1553,6 +1597,11 @@ def handle(h, method, path, query, email, owner, read_json):
             if body is None:
                 return True
             return _put_access(h, body, owner, admin) or True
+        if method == "PUT" and sub == "projects/name":
+            body = body_obj()
+            if body is None:
+                return True
+            return _put_name(h, body, owner, admin) or True
         return h._json(404, {"error": "Not found."}) or True
     except code_bridge.DaemonDown:
         return h._json(503, {"error": "Code mode isn't running right now. It may still be starting; try again in a moment."}) or True
@@ -1623,20 +1672,24 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
     mine = list(hub().agents) if mine is None else mine
     up, version = (hub().adapter(mine[0]) if mine else hub().adapter()).health()
     recs = _records()
+    names = project_names()
     projs = []
     for p in visible_projects(admin, owner):
         a = project_access(p, recs)
         projs.append(dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p, "container": is_container(p),
                            "self": is_self(p), "git": code_env.is_git_root(p), "owner": a["owner"], "shared": a["shared"], "legacy": a["legacy"],
                            "who": "Admins" if is_self(p) else access_label(a, owner),
-                           "manage": not is_self(p) and can_manage(p, owner, admin, recs)}, **repo_info(p)))
+                           "manage": not is_self(p) and can_manage(p, owner, admin, recs),
+                           "label": names.get(os.path.realpath(p)),
+                           "rename": can_manage(p, owner, admin, recs)}, **repo_info(p)))
     people = sorted({u.strip().lower() for u in _cfg.get("code_users") or [] if isinstance(u, str)} - {owner, "*"})
     box = sandbox_box()
     acp = [n for n, a in hub().agents.items() if getattr(a, "protection", None)]
     h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
                   "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
                               "capabilities": a.capabilities, "protected": n in acp and box.active,
-                              "models": _claude_models() if n == "claude" else None}
+                              "models": _claude_models() if n == "claude" else None,
+                              "commands": a.slash_commands(owner) if hasattr(a, "slash_commands") else None}
                              for n, a in hub().agents.items() if n in mine],
                   "projects": projs, "people": people if any(x["manage"] for x in projs) or admin else [],
                   "me": owner,
@@ -1678,6 +1731,21 @@ def _put_access(h, body, owner, admin):
     _set_access(p, who, [x for x in sh if x != who])
     a = project_access(p)
     return h._json(200, {"path": p, "owner": a["owner"], "shared": a["shared"], "who": access_label(a, owner)})
+
+
+def _put_name(h, body, owner, admin):
+    """Renames how a project is shown: {"path", "name": "" to use its own name again}."""
+    p = _project_arg(body.get("path"), admin, owner)
+    if not p:
+        return h._json(404, {"error": "That isn't a Code project you can see."})
+    if not can_manage(p, owner, admin):
+        return h._json(403, {"error": "Only the project's owner or an admin can rename it."})
+    name = body.get("name")
+    name = " ".join(name.split()) if isinstance(name, str) else None
+    if name is None or len(name) > NAME_MAX:
+        return h._json(400, {"error": f"Use a name of {NAME_MAX} characters or fewer."})
+    _set_name(p, name)
+    return h._json(200, {"path": p, "label": name or None})
 
 
 def _put_projects(h, paths, owner=None, admin=True):

@@ -1067,7 +1067,7 @@
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
         const info = status.projects.find((x) => x.path === p);
-        const li = el("li"); li.append(el("span", "code-set-path", p));
+        const li = el("li"); li.append(el("span", "code-set-path", info?.label ? `${info.label} · ${p}` : p));
         if (info?.who) li.append(el("span", "field-hint code-set-who", info.who));
         const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
         if (info && !info.manage) rm.disabled = true;
@@ -1100,7 +1100,7 @@
     const paintRepos = (cloning = []) => {
       const rows = repos.map((p) => {
         const li = el("li");
-        const t = el("span", "code-set-path"); t.append(el("strong", null, p.repo || p.name), el("span", "field-hint", ` ${p.branch || ""}`));
+        const t = el("span", "code-set-path"); t.append(el("strong", null, p.label || p.repo || p.name), el("span", "field-hint", ` ${[p.label && p.repo, p.branch].filter(Boolean).join(" · ")}`));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
           if (!await Dialog.confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`, { ok: "Remove", danger: true })) return;

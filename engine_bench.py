@@ -934,6 +934,8 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
             argv.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
         if int(run.get("n_cpu_moe") or 0) > 0:
             argv.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+        if stack.get("spec_type"):
+            argv.extend(["--spec-type", stack["spec_type"]])
         return {
             "argv": argv, "env": env, "working_dir": edir,
             "health_url": f"{api_base}/health", "api_base": api_base, "cleanup_cmd": None,

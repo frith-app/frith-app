@@ -1,0 +1,71 @@
+/**
+ * Shiel memory graph — host layout. The component's own styles live in
+ * graph-view.css; colors ride the --sg-* tokens, which shiel-graph.js sets
+ * from palette.js (on the graph container, and via applyChrome on .mg-root
+ * for the surrounding chrome). This file is layout only.
+ */
+
+.mg-root { min-width: 0; }
+
+/* the component's chrome classes default to system-ui; follow the app's font */
+.mg-root .sg-toolbar, .mg-root .sg-chip, .mg-root .sg-btn, .mg-root .sg-list { font-family: inherit; }
+
+/* -- settings → Memory graph ------------------------------------------------ */
+
+.mg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2, 8px);
+  margin: var(--s2, 8px) 0;
+}
+.mg-bar .input { flex: 1 1 200px; min-width: 0; }
+
+.mg-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--s2, 8px); }
+.mg-legend:empty { display: none; }
+
+.mg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 var(--s2, 8px); }
+.mg-toolbar .mg-spacer { flex: 1 1 auto; }
+
+.mg-graph { height: 420px; }
+
+.mg-listwrap {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--sg-border, rgba(11, 11, 11, 0.1));
+  border-radius: 10px;
+}
+
+.mg-stats {
+  margin: var(--s2, 8px) 0 0;
+  color: var(--muted, #6b6b70);
+  font: 400 var(--t-xs, 12px)/1.4 var(--font, inherit);
+}
+
+.mg-dot { display: inline-block; margin-right: 6px; }
+
+.mg-listwrap .list-title {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mg-listwrap .list-title:hover { text-decoration: underline; }
+
+/* -- chat session panel → inline card --------------------------------------- */
+
+.pc-graph { margin-top: var(--s2, 8px); }
+
+.mg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2, 8px);
+  margin-bottom: 6px;
+}
+.mg-head .mg-stats { margin: 0; }
+
+.mg-graph-inline { height: 220px; }

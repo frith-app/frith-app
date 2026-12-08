@@ -8,6 +8,14 @@ pre-releases.
 
 ## [Unreleased]
 
+### Memory graph
+- Memory graph (the `shiel-graph` views, vendored into `static/graph/`): Settings → Memory graph draws
+  everything the profiles remember as a force graph, coloured by profile, with search, legend filtering,
+  an accessible list view and zoom/physics controls. The chat's session panel shows a live inline graph
+  of the open chat's profile under Memories, updating as memories are written, approved or forgotten.
+  Memories don't store links, so edges are computed from text similarity; profile colours persist across
+  sessions.
+
 ### Mobile session details
 - Keep the info button in the chat or Code title bar when a warning appears.
 

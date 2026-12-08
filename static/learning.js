@@ -67,6 +67,13 @@
     const r = await window.Api.approveProposal(p.id, text);
     drop(p.id);
     answered.set(p.id, { status: "approved", kind: p.kind });
+    // the memory graph (graph/shiel-graph.js) follows along: every approval of a
+    // memory suggestion is a write, every approved "forget" removes one
+    if (p.kind === "memory" && r?.result) {
+      document.dispatchEvent(new CustomEvent("shiel:memory-written", { detail: { profile: p.profile, memory: r.result } }));
+    } else if (p.kind === "forget" && r?.result?.forgotten) {
+      document.dispatchEvent(new CustomEvent("shiel:memory-forgotten", { detail: { profile: p.profile, id: p.target_id } }));
+    }
     // the reply's step line now says what was kept (app.js)
     if (r?.chat) window.appShell?.proposalAnswered?.(r.chat, p.id);
     return r;

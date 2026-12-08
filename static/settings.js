@@ -160,8 +160,9 @@
     const authBox = el("div", "auth-account"); authBox.hidden = true;
     const profiles = profilesSection();
     profiles.querySelector(".profile-tabs").before(field("Your name", "What Shiel calls you.", name));
+    const memoryGraph = memoryGraphSection();
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
-    main.append(profiles, codeSec);
+    main.append(profiles, memoryGraph, codeSec);
 
     // defaults
     const effort = el("select");
@@ -270,7 +271,7 @@
     main.append(image, vault, data);
 
     const nav = sectionNav([
-      ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
+      ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Memory graph", memoryGraph, "Everything Shiel remembers, drawn as a graph, coloured by profile"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
       ["Shiel", "Replies", replies, "Thinking level, web search, and mid-session queue"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
       ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
       ["Data", "Obsidian Vault", vault, "Connect a vault or create a private one on the Shiel host"],
@@ -912,7 +913,10 @@
           const rest = profilesList().filter((x) => x.id !== id);
           if (!await Dialog.confirm(`Delete the ${p.name} profile and everything it remembers? Its chats stay, and continue with ${rest[0].name}. This can't be undone.`, { ok: "Delete", danger: true })) return;
           del.disabled = true;
-          try { await window.Api.deleteProfile(id); editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`); }
+          try {
+            await window.Api.deleteProfile(id); editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`);
+            document.dispatchEvent(new CustomEvent("shiel:memory-cleared", { detail: { profile: id } }));   // its memories went with it
+          }
           catch (e) { del.disabled = false; window.appShell.toast(e.message, { error: true }); }
         };
         const row = el("div", "btn-row profile-delete"); row.append(del);
@@ -988,7 +992,11 @@
           const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`); rm.dataset.tooltip = "Forget";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
           rm.onclick = async () => {
-            try { await window.Api.deleteMemory(id, m.id); mems = mems.filter((x) => x.id !== m.id); paint(); }
+            try {
+              await window.Api.deleteMemory(id, m.id);
+              mems = mems.filter((x) => x.id !== m.id); paint();
+              document.dispatchEvent(new CustomEvent("shiel:memory-forgotten", { detail: { profile: id, id: m.id } }));
+            }
             catch (e) { window.appShell.toast(e.message, { error: true }); }
           };
           li.append(el("span", null, m.text), rm);
@@ -1002,7 +1010,12 @@
         const text = input.value.trim();
         if (!text) return;
         add.disabled = true;
-        try { const m = await window.Api.addMemory(id, text); if (!mems.some((x) => x.id === m.id)) mems.push(m); input.value = ""; paint(); }
+        try {
+          const m = await window.Api.addMemory(id, text);
+          if (!mems.some((x) => x.id === m.id)) mems.push(m);
+          input.value = ""; paint();
+          document.dispatchEvent(new CustomEvent("shiel:memory-written", { detail: { profile: id, memory: m } }));
+        }
         catch (e) { window.appShell.toast(e.message, { error: true }); }
         finally { add.disabled = false; }
       }
@@ -1010,7 +1023,10 @@
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
       clear.onclick = async () => {
         if (!await Dialog.confirm(`Forget everything the ${p.name} profile remembers? This can't be undone.`, { ok: "Forget", danger: true })) return;
-        try { await window.Api.clearMemories(id); mems = []; paint(); }
+        try {
+          await window.Api.clearMemories(id); mems = []; paint();
+          document.dispatchEvent(new CustomEvent("shiel:memory-cleared", { detail: { profile: id } }));
+        }
         catch (e) { window.appShell.toast(e.message, { error: true }); }
       };
       const addRow = el("div", "mem-add"); addRow.append(input, add);
@@ -1049,6 +1065,249 @@
     }
 
     paintTabs(); paintEditor();
+    return sec;
+  }
+
+  // ------------------------------------------------------------ memory graph
+  // Settings → Memory graph: the universal graph of every profile's memories,
+  // coloured by profile (graph/shiel-graph.js; memories don't store links —
+  // edges are text similarity). The section is rebuilt whenever Settings is
+  // rebuilt: the generation counter quiets the old listeners, and the old
+  // view (canvas included) is destroyed so nothing piles up.
+  let mgGen = 0, mgView = null, mgUnwatch = null;
+
+  function memoryGraphSection() {
+    const gen = ++mgGen;
+    mgView?.destroy(); mgView = null;
+    mgUnwatch?.(); mgUnwatch = null;
+    const sec = el("section", "set-section");
+    sec.append(h2("Memory graph"),
+      el("p", "field-hint", "Everything Shiel remembers across your profiles, drawn as a graph. Dots and lines are coloured by profile; click a profile in the legend to show or hide it."));
+    const root = el("div", "mg-root");
+    sec.append(root);
+    if (!window.ShielGraph || !window.ShielMemoryGraph) {
+      root.append(el("p", "field-hint", "The graph is still loading — open this page again in a moment."));
+      return sec;
+    }
+    const M = window.ShielMemoryGraph;
+    M.applyChrome(root, M.resolvedTheme());
+
+    const bar = el("div", "mg-bar");
+    const search = el("input", "input"); search.type = "search"; search.autocomplete = "off";
+    search.placeholder = "Search memories"; search.setAttribute("aria-label", "Search memories");
+    let listOn = false;
+    const viewSeg = choice(`mg-view-${gen}`, [["graph", "Graph"], ["list", "List"]], "graph", (v) => setView(v === "list"));
+    bar.append(search, viewSeg);
+
+    const legend = el("div", "mg-legend");
+    const toolbar = el("div", "mg-toolbar");
+    const seg = (values, labels, titles, active, onPick) => {
+      const g = el("div", "sg-segment");
+      const btns = values.map((v, i) => {
+        const b = el("button", "sg-btn" + (v === active ? " is-active" : ""), labels[i]);
+        b.type = "button"; b.title = titles[i];
+        b.addEventListener("click", () => {
+          for (const o of btns) o.classList.toggle("is-active", o === b);
+          onPick(v);
+        });
+        g.append(b);
+        return b;
+      });
+      return g;
+    };
+
+    const graphBox = el("div", "mg-graph");
+    const listBox = el("div", "mg-listwrap"); listBox.hidden = true;
+    const stats = el("p", "mg-stats"); stats.setAttribute("role", "status");
+    root.append(bar, legend, toolbar, graphBox, listBox, stats);
+
+    let view = null, data = { nodes: [], links: [], profiles: [] };
+    let matchCount = null, paused = false, pendingFocus = null;
+
+    // After unhiding, the component's ResizeObserver and the first draw land a
+    // couple of frames later, and fit/focus need the real canvas size by then.
+    function afterPaint(fn, depth = 3) {
+      requestAnimationFrame(() => {
+        if (gen !== mgGen) return;
+        if (depth > 0) afterPaint(fn, depth - 1);
+        else fn();
+      });
+    }
+
+    function focusNode(id) {
+      pendingFocus = id;
+      setView(false);
+    }
+
+    function setView(list) {
+      if (gen !== mgGen) return;
+      listOn = list;
+      for (const r of viewSeg.querySelectorAll("input")) r.checked = (r.value === "list") === list;
+      listBox.hidden = !list;
+      graphBox.hidden = list;
+      if (list) renderList();
+      else afterPaint(() => {
+        view?.fitToView({ animate: true });
+        if (pendingFocus) { const id = pendingFocus; pendingFocus = null; view?.focus(id); }
+      });
+    }
+
+    function renderLegend() {
+      const hidden = view.getHiddenFolders();
+      const counts = new Map();
+      for (const n of data.nodes) counts.set(n.folder, (counts.get(n.folder) || 0) + 1);
+      legend.textContent = "";
+      for (const item of view.palette.legend(view.getTheme())) {
+        const real = item.folders || [item.folder];
+        const isOff = real.every((f) => hidden.has(f));
+        const chip = el("button", "sg-chip" + (isOff ? " is-off" : ""));
+        chip.type = "button";
+        chip.title = `Show or hide ${item.folder}`;
+        const dot = el("span", "sg-chip-dot"); dot.style.background = item.color;
+        const count = real.reduce((s, f) => s + (counts.get(f) || 0), 0);
+        chip.append(dot, document.createTextNode(`${item.folder} · ${count}`));
+        chip.addEventListener("click", () => {
+          const target = !isOff;   // a fully hidden chip brings its folders back
+          for (const f of real) if (view.getHiddenFolders().has(f) !== target) view.toggleFolder(f);
+          renderLegend(); renderStats();
+        });
+        legend.append(chip);
+      }
+    }
+
+    function renderStats() {
+      const s = view.getStats();
+      let t = `${s.nodes} of ${s.totalNodes} memories · ${s.links} links`;
+      if (s.otherFolders.length) t += ` · ${s.otherFolders.length} profile${s.otherFolders.length === 1 ? "" : "s"} in Other`;
+      if (matchCount != null) t += ` · ${matchCount} match${matchCount === 1 ? "" : "es"}`;
+      stats.textContent = t;
+    }
+
+    // The accessible table companion (and the relief rendering of the graph).
+    function renderList() {
+      const degree = new Map(data.nodes.map((n) => [n.id, 0]));
+      for (const l of data.links) {
+        degree.set(l.source, (degree.get(l.source) || 0) + 1);
+        degree.set(l.target, (degree.get(l.target) || 0) + 1);
+      }
+      const hidden = view.getHiddenFolders();
+      const theme = view.getTheme();
+      const table = el("table", "sg-list");
+      const head = el("tr");
+      for (const h of ["Memory", "Profile", "Links", ""]) head.append(el("th", null, h));
+      const body = el("tbody");
+      const sorted = [...data.nodes].sort((a, b) =>
+        String(a.folder).localeCompare(String(b.folder)) || String(a.label).localeCompare(String(b.label)));
+      for (const n of sorted) {
+        const tr = el("tr");
+        if (hidden.has(n.folder)) tr.style.opacity = "0.45";
+        const tdT = el("td");
+        const btn = el("button", "list-title", n.label); btn.type = "button";
+        btn.title = n.meta?.text || n.label;
+        btn.addEventListener("click", () => focusNode(n.id));
+        tdT.append(btn);
+        const tdF = el("td");
+        const dot = el("span", "sg-chip-dot mg-dot"); dot.style.background = view.palette.colorFor(n.folder, theme);
+        tdF.append(dot, document.createTextNode(n.folder));
+        const tdL = el("td", "num", String(degree.get(n.id) || 0)); tdL.style.textAlign = "right";
+        const tdA = el("td");
+        const focusBtn = el("button", "sg-btn", "Focus"); focusBtn.type = "button";
+        focusBtn.addEventListener("click", () => focusNode(n.id));
+        tdA.append(focusBtn);
+        tr.append(tdT, tdF, tdL, tdA);
+        body.append(tr);
+      }
+      const thead = el("thead"); thead.append(head);
+      table.append(thead, body);
+      listBox.replaceChildren(table);
+    }
+
+    async function refresh() {
+      if (gen !== mgGen) return;
+      let r = null;
+      try { r = await M.loadAll(); } catch { /* offline: keep what's drawn */ }
+      if (gen !== mgGen || !r) return;
+      data = r;
+      if (!view) {
+        view = window.ShielGraph.createGraphView(graphBox, {
+          mode: "full", palette: M.paletteFor(), theme: M.resolvedTheme(),
+        });
+        mgView = view;
+        view.on("search", (e) => { matchCount = e.query ? e.matchCount : null; renderStats(); });
+        mgUnwatch = M.watchTheme((t) => {
+          if (gen !== mgGen) return;   // this section was rebuilt; the old one is gone
+          view.setTheme(t); M.applyChrome(root, t);
+          renderLegend(); if (listOn) renderList();
+        });
+        view.setData(data, { prewarmTicks: 120, fit: false });
+        requestAnimationFrame(() => { if (gen === mgGen) view.fitToView({ animate: false }); });
+      } else {
+        // A refresh re-reads the server; existing nodes keep their places.
+        view.setData(data, { reheat: 0.4, prewarmTicks: 0 });
+      }
+      renderLegend(); renderStats(); if (listOn) renderList();
+    }
+
+    // -- write-in events (settings.js, learning.js and the graph module's users) --
+    const onWritten = (e) => {
+      if (gen !== mgGen || !view) return;
+      const d = e.detail || {};
+      const prof = data.profiles.find((p) => p.id === d.profile);
+      if (!prof || !d.memory) return;
+      const node = M.nodeFor(prof, d.memory);
+      const links = M.linksFor(node, data.nodes);
+      view.ingest({ memory: node, links });
+      data.nodes = data.nodes.filter((n) => n.id !== node.id).concat([node]);
+      data.links = data.links.filter((l) => l.source !== node.id && l.target !== node.id).concat(links);
+      renderLegend(); renderStats(); if (listOn) renderList();
+    };
+    const onGone = (e) => {   // forgotten or cleared: drop the node(s), keep the rest of the layout
+      if (gen !== mgGen || !view) return;
+      const d = e.detail || {};
+      const ids = e.type === "shiel:memory-cleared"
+        ? new Set(data.nodes.filter((n) => n.meta?.profileId === d.profile).map((n) => n.id))
+        : new Set([`${d.profile}:m${d.id}`]);
+      if (!ids.size) return;
+      data.nodes = data.nodes.filter((n) => !ids.has(n.id));
+      data.links = data.links.filter((l) => !ids.has(l.source) && !ids.has(l.target));
+      view.setData(data, { reheat: 0.35, prewarmTicks: 0 });
+      renderLegend(); renderStats(); if (listOn) renderList();
+    };
+    document.addEventListener("shiel:memory-written", onWritten);
+    document.addEventListener("shiel:memory-forgotten", onGone);
+    document.addEventListener("shiel:memory-cleared", onGone);
+
+    // -- toolbar --
+    toolbar.append(
+      seg(["auto", "all", "off"], ["Auto", "All", "Off"], ["Node labels: only the important ones", "Node labels: every node", "Node labels: off"], "auto", (v) => view?.setLabelMode(v)),
+      seg(["source", "target", "neutral"], ["Source", "Target", "Neutral"],
+        ["Edge colour: from each link's source", "Edge colour: from each link's target", "Edge colour: neutral grey"], "source", (v) => view?.setEdgeColorMode(v)));
+    const physics = el("button", "sg-btn", "Pause physics"); physics.type = "button";
+    physics.setAttribute("aria-pressed", "false");
+    physics.addEventListener("click", () => {
+      paused = !paused;
+      view?.setPhysicsPaused(paused);
+      physics.textContent = paused ? "Resume physics" : "Pause physics";
+      physics.setAttribute("aria-pressed", String(paused));
+      physics.classList.toggle("is-active", paused);
+    });
+    const btn = (label, title, fn) => {
+      const b = el("button", "sg-btn", label); b.type = "button"; b.title = title;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    toolbar.append(physics, el("span", "mg-spacer"),
+      btn("Fit", "Fit the graph to the view", () => view?.fitToView({ animate: true })),
+      btn("−", "Zoom out", () => view?.zoomBy(1 / 1.25)),
+      btn("+", "Zoom in", () => view?.zoomBy(1.25)),
+      btn("Refresh", "Reload the memories from the server", refresh));
+
+    search.addEventListener("input", () => view?.search(search.value));
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); view?.focusFirstMatch(); }
+    });
+
+    refresh();
     return sec;
   }
 

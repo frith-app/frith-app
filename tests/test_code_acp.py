@@ -88,7 +88,8 @@ class Handshake(Base):
         init = next(m for m in self.methods() if m["method"] == "initialize")
         self.assertEqual(init["params"]["protocolVersion"], 1)
         self.assertEqual(init["params"]["clientCapabilities"],
-                         {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+                         {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                          "elicitation": {"form": {}}})
         new = next(m for m in self.methods() if m["method"] == "session/new")
         self.assertEqual(new["params"], {"cwd": self.P, "mcpServers": []})
         self.assertRegex(s.id, r"^[0-9a-f]{32}$")             # Shiel's own id, not the agent's
@@ -121,6 +122,35 @@ class Handshake(Base):
 
 
 class Permissions(Base):
+    def test_acp_elicitation_uses_the_shared_form_card_and_validates_answers(self):
+        session = self.hub.open_new(self.P, owner="u1")
+        acp = self.agent.sessions[session.id]
+
+        class Responses:
+            def __init__(self): self.items = []
+            def respond(self, jid, result=None, error=None):
+                self.items.append((jid, result, error)); return True
+
+        responses = Responses()
+        rpc = acp.rpc
+        original = rpc.respond
+        rpc.respond = responses.respond
+        self.addCleanup(setattr, rpc, "respond", original)
+        self.agent._request(acp, rpc, "elicitation/create", 41, {
+            "sessionId": acp.agent_sid, "mode": "form", "mcp_server_name": "opencode",
+            "message": "Choose a package manager", "requestedSchema": {
+                "type": "object", "required": ["pm"], "properties": {
+                    "pm": {"type": "string", "oneOf": [
+                        {"const": "bun", "title": "Bun"}, {"const": "npm", "title": "npm"}]}}}})
+        rid = "e41"
+        frame = next(f for f in reversed(acp.q) if f.get("type") == "permission" and f.get("rid") == rid)
+        self.assertEqual((frame["ui"]["kind"], frame["ui"]["fields"][0]["options"][0]["label"]), ("form", "Bun"))
+        with self.assertRaises(ValueError):
+            self.agent.answer(session.id, rid, True, reply={"content": {}})
+        self.assertIn(rid, acp.perms)
+        self.assertTrue(self.agent.answer(session.id, rid, True, reply={"content": {"pm": "bun"}}))
+        self.assertEqual(responses.items[-1], (41, {"action": "accept", "content": {"pm": "bun"}}, None))
+
     def test_ask_then_allow(self):
         s = self.hub.open_new(self.P, owner="u1")
         self.hub.prompt(s.id, "run make")

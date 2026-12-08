@@ -692,6 +692,28 @@ class QwenFrames(unittest.TestCase):
         self.assertEqual(self.conv(res("proceed_always"))[-1]["allowed"], True)   # options not seen: by the id
         self.assertEqual(self.conv(res(None))[-1]["allowed"], False)
 
+    def test_qwen_question_tool_is_a_user_question_and_returns_answers(self):
+        raw = {"questions": [{"question": "Which package manager?", "header": "Package manager",
+                              "options": [{"label": "Bun", "description": "Fast"}, {"label": "npm"}]}]}
+        tc = {"kind": "other", "title": "ask_user_question", "rawInput": raw,
+              "_meta": {"toolName": "ask_user_question"}}
+        intent = code_agents.normalize_qwen(tc)
+        self.assertEqual(intent.questions[0]["question"], "Which package manager?")
+
+        class Http:
+            def __init__(self): self.calls = []
+            def call(self, *args, **kwargs): self.calls.append((args, kwargs)); return 200, {}
+
+        a = code_agents.QwenAdapter("http://127.0.0.1:9", TOKEN)
+        a.http = Http()
+        live = a._begin("s1", "c1")
+        live.options["r1"] = OPTS
+        live.requests["r1"] = {"toolCall": tc}
+        self.assertTrue(a.answer("s1", "r1", True, answers={"Which package manager?": "Bun"}))
+        body = a.http.calls[0][0][2]
+        self.assertEqual(body["updatedInput"]["answers"], {"0": "Bun"})
+        self.assertEqual(body["outcome"]["optionId"], "proceed_once")
+
     def test_tool_frames(self):
         up = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "kind": "execute", "title": "ls",
               "rawInput": {"command": "ls", "description": "list"},

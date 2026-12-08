@@ -309,7 +309,7 @@
 .stage-frame.live .stage-bar { background: var(--stage-line); }
 .stage-bar span {
   display: block; height: 100%; width: 0; background: var(--dawn-h); background-size: 100cqw 100%;
-  transition: width .35s linear;
+  transition: width var(--dur-2) var(--ease);
 }
 
 .stage-meta { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s4); min-height: 2.25rem; }
@@ -421,6 +421,8 @@
   padding: calc(env(safe-area-inset-top) + var(--gap)) var(--gap) calc(env(safe-area-inset-bottom) + var(--gap));
   background: #000; color: var(--on-ground);
 }
+.img-lightbox:not([hidden]) { animation: img-lightbox-in var(--dur-2) var(--ease) both; }
+@keyframes img-lightbox-in { from { opacity: 0; } }
 .img-lightbox[hidden] { display: none; }
 .img-lightbox .lb-scrim { position: absolute; inset: 0; }
 .img-lightbox .lb-main { position: relative; min-width: 0; min-height: 0; display: grid; pointer-events: none; padding: var(--s12) var(--s16); }
@@ -498,7 +500,7 @@ progress.img-progress {
   border: 0; border-radius: var(--r-pill); background: var(--fill-2); overflow: hidden; color: var(--accent);
 }
 progress.img-progress::-webkit-progress-bar { background: var(--fill-2); border-radius: var(--r-pill); }
-progress.img-progress::-webkit-progress-value { background: var(--accent); border-radius: var(--r-pill); transition: width .35s linear; }
+progress.img-progress::-webkit-progress-value { background: var(--accent); border-radius: var(--r-pill); transition: width var(--dur-2) var(--ease); }
 progress.img-progress::-moz-progress-bar { background: var(--accent); border-radius: var(--r-pill); }
 /* search results */
 .civ-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--s6) var(--s4); }

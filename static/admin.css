@@ -123,8 +123,10 @@ body {
 .tab[data-panel="overview"] { grid-auto-flow: row dense; }
 .tab[data-panel="overview"] .recent-tile { grid-column: 8 / -1; grid-row: 2 / span 3; }
 
-/* while a refresh the user asked for is slow, the figures it replaces step back */
-.bento.loading .tab:not([data-state]) :is(.kpi, .panel) > :not(.panel-head) { opacity: .5; transition: opacity var(--dur-2) var(--ease) .3s; }
+/* Keep the transition on the resting state so the figures ease back when refresh finishes.
+   Delay only the dimming, so quick refreshes don't flicker. */
+.bento .tab:not([data-state]) :is(.kpi, .panel) > :not(.panel-head) { transition: opacity var(--dur-2) var(--ease); }
+.bento.loading .tab:not([data-state]) :is(.kpi, .panel) > :not(.panel-head) { opacity: .5; transition-delay: .3s; }
 
 /* --------------------------------------------------------------- head tile */
 .head {

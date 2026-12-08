@@ -121,11 +121,11 @@
   box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
   animation: act-halo 1.8s ease-out infinite;
 }
-.step.waiting .step-label { color: var(--signal-text); font-weight: 500; }
-.step.waiting .step-meta { color: var(--signal-text); }
-.step.waiting summary:hover .step-label { color: var(--signal-text); }
+.step.waiting > summary .step-label { color: var(--signal-text); font-weight: 500; }
+.step.waiting > summary .step-meta { color: var(--signal-text); }
+.step.waiting > summary:hover .step-label { color: var(--signal-text); }
 /* a failed step without a reason under it keeps its label on the row */
-#view-code .step.failed summary:not(:has(.step-error)) { flex-wrap: nowrap; }
+#view-code .step.failed > summary:not(:has(.step-error)) { flex-wrap: nowrap; }
 
 /* one turn arrives as several messages (words, a thought, a run of steps): space them as one reply, like Chat's */
 #view-code .msg.assistant + .msg.assistant { margin-top: var(--s3); }
@@ -319,6 +319,25 @@
 .code-card-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s1); }
 .code-card :is(.code-card-head, .code-card-what, .code-card-actions) { flex: none; }
 .code-card .code-run .code-cmd { max-height: 12rem; overflow-y: auto; }
+/* the agent's questions: choices as plain rows in the card, a hairline between questions */
+.code-q { display: flex; flex-direction: column; gap: var(--s1); margin: 0; padding: 0; border: 0; min-width: 0; }
+.code-q + .code-q { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
+.code-q legend {
+  float: left; width: 100%; margin: 0 0 var(--s1); padding: 0;
+  color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md); overflow-wrap: anywhere;
+}
+.code-q legend + * { clear: both; }
+.code-q-opt {
+  display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2);
+  border-radius: var(--r-ctl); cursor: pointer;
+  color: var(--ink); font: 500 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body); overflow-wrap: anywhere;
+}
+.code-q-opt:hover { background: var(--fill-1); }
+.code-q-opt:has(:checked) { background: var(--accent-soft); }
+.code-q-opt input { flex: none; width: 1rem; height: 1rem; margin: .1rem 0 0; accent-color: var(--accent); }
+.code-q-opt small { display: block; color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+.code-q .input { flex: none; width: 100%; }
+@media (pointer: coarse) { .code-q-opt { min-height: 2.75rem; } }
 .code-why { margin: 0; color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body); }
 .code-card .code-warn {
   display: flex; align-items: flex-start; gap: .5rem; margin: 0;
@@ -493,7 +512,6 @@ button.code-session-prot { border: 0; cursor: pointer; font-family: var(--font);
 /* who can use a project: a quiet lock (only its owner) or people (shared) next to its name */
 .code-repo-who { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
 .code-repo-who svg { width: .8125rem; height: .8125rem; transform: none; margin: 0; stroke-width: 1.75; }
-.code-repo-share[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); }
 .code-share {
   display: grid; gap: var(--s2); margin: var(--s1) 0 var(--s2); padding: var(--s3);
   border-radius: var(--r-card); background: var(--fill-1);

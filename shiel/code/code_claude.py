@@ -36,6 +36,7 @@ import weakref
 
 from shiel.code import code_acp
 from shiel.code import code_agents
+from shiel.code import code_claude_ui as ui
 from shiel.code import code_policy
 from shiel.code import code_sandbox
 from shiel.code import code_subagents
@@ -317,6 +318,11 @@ class _Sess:
         self.resume_session = bool(meta.get("resume_session"))
         self.fork_from = meta.get("fork_from")        # (src_agent_sid, at_uuid) on first launch of a fork
         self.resume_at = meta.get("resume_at")
+        self.inputs = {}           # tool_use_id -> (tool name, input), until its result arrives
+        self.todos = None          # the task checklist; None until read back from the journal
+        self.jobs = {}             # scheduled prompts, which live in the process
+        self.background = set()    # task ids that outlive their turn, to say when they finish
+        self.stopping = False      # the user pressed Stop: the turn's end is theirs, not an error
 
 
 def _iso(t):
@@ -361,6 +367,8 @@ class ClaudeAdapter:
         self.sessions = {}
         self.lock = threading.Lock()
         self._version = None
+        self._idle_s = code_acp.DEFAULT_LIMITS["idle_minutes"] * 60
+        self._commands = {}          # owner -> Claude Code's own "/" commands, as its last start listed them
         code_policy.guard([".claude", ".mcp.json"])
         self.pool.watch(self)
         _LIVE.add(self)
@@ -522,7 +530,12 @@ class ClaudeAdapter:
         s.local = _is_local(creds)
         self.sandbox.check()
         key = (self.name, s.sid)
-        self.pool.reserve(key, owner)
+        try:
+            self.pool.reserve(key, owner)
+        except code_acp.AgentBusy:
+            if not self._give_up_one(owner):
+                raise
+            self.pool.reserve(key, owner)
         try:
             home = self.home(owner)
             own = os.path.join(home, "home")
@@ -605,7 +618,7 @@ class ClaudeAdapter:
                 exe=cmd, path_dirs=path.split(os.pathsep),
                 relay_dir=os.path.join(self.state_dir, "relay"),
             )
-            s.tasks = {}
+            s.tasks, s.jobs, s.background = {}, {}, set()
             proc = _StreamProc(
                 argv, env, project,
                 on_message=lambda msg: self._on_message(s, proc, msg),
@@ -613,7 +626,10 @@ class ClaudeAdapter:
             )
             s.proc = proc
             proc.start()
-            proc.control({"subtype": "initialize"}, timeout=60)
+            hello = proc.control({"subtype": "initialize"}, timeout=60)
+            listed = ui.commands(hello.get("commands"))
+            if listed:
+                self._commands[owner] = listed
             s.last = time.time()
             return proc
         except BaseException:
@@ -641,6 +657,34 @@ class ClaudeAdapter:
         now = time.time()
         return [code_agents.task_entry(tid, t["kind"], t["label"], t["command"], now - t["started"])
                 for tid, t in s.tasks.items()]
+
+    def schedules(self, sid):
+        """Prompts Claude Code scheduled for itself (CronCreate, ScheduleWakeup)."""
+        s = self._sess(sid)
+        if not (s and s.proc and s.proc.alive):
+            return []
+        self._drop_fired(s)
+        return [{k: j[k] for k in ("id", "when", "prompt", "once")} for j in s.jobs.values()]
+
+    @staticmethod
+    def _drop_fired(s):
+        now = time.time()
+        if any(j.get("at") and j["at"] + 120 < now for j in s.jobs.values()):
+            s.jobs = {k: j for k, j in s.jobs.items() if not (j.get("at") and j["at"] + 120 < now)}
+
+    def stop_task(self, sid, task_id):
+        s = self._sess(sid)
+        proc = s and s.proc
+        if not (proc and proc.alive and task_id in s.tasks):
+            return False
+        try:
+            proc.control({"subtype": "stop_task", "task_id": task_id}, timeout=15)
+        except (AgentDown, RuntimeError):
+            return False
+        return True
+
+    def slash_commands(self, owner="local"):
+        return self._commands.get(owner or "local") or list(ui.DEFAULT_COMMANDS)
 
     def protection(self, sid=None):
         s = self._sess(sid) if sid else None
@@ -806,10 +850,12 @@ class ClaudeAdapter:
         proc = s and s.proc
         if not proc or not proc.alive:
             return True
+        s.stopping = s.prompting
         for rid in list(s.perms):
             entry = s.perms.pop(rid, None)
             if entry:
-                proc.respond_control(entry[0], {"behavior": "deny", "message": "Cancelled by user.", "interrupt": True})
+                proc.respond_control(entry[0], {"action": "cancel"} if entry[2] == "elicitation"
+                                     else {"behavior": "deny", "message": "Cancelled by user.", "interrupt": True})
                 self._emit(s, {"type": "resolved", "rid": rid, "allowed": False})
         try:
             proc.control({"subtype": "interrupt"}, callback=lambda r, e: None)
@@ -859,19 +905,43 @@ class ClaudeAdapter:
             if s.proc and s.proc.alive and not s.prompting and not s.perms:
                 s.proc.stop("reconfigure")
 
-    def answer(self, sid, rid, allow):
+    def answer(self, sid, rid, allow, answers=None, reply=None):
         s = self._sess(sid)
         if not s or not s.proc:
             return False
-        entry = s.perms.pop(rid, None)
+        entry = s.perms.get(rid)
         if not entry:
             return False
-        req_id, tool_input, _tool_name = entry
-        payload = ({"behavior": "allow", "updatedInput": tool_input} if allow
-                   else {"behavior": "deny", "message": "Rejected by user in Shiel."})
+        req_id, tool_input, tool_name = entry
+        reply = reply or {}
+        if tool_name == "elicitation":
+            # a form's values are checked while the request still waits, so a bad field can be fixed
+            payload = {"action": "decline"}
+            if allow:
+                payload = {"action": "accept", "content": ui.form_content(tool_input.get("fields") or [], reply.get("content"))}
+        elif allow:
+            # AskUserQuestion reads the user's choices from its input: allowed without them, nobody answered
+            payload = {"behavior": "allow", "updatedInput": dict(tool_input, answers=answers) if answers else tool_input}
+        else:
+            no = "Rejected by user in Shiel."
+            if tool_name == "AskUserQuestion":
+                no = "The user skipped these questions in Shiel."
+            elif tool_name == "ExitPlanMode":
+                said = str(reply.get("feedback") or "").strip()[:8000]
+                no = ("The user wants changes to the plan before you start: " + said if said
+                      else "The user wants to keep planning. Don't start yet; ask what to change.")
+            payload = {"behavior": "deny", "message": no}
+        if s.perms.pop(rid, None) is None:
+            return False
+        if tool_name == "ExitPlanMode" and allow:
+            # set before Claude Code hears the yes, so its own "plan mode is over" doesn't override the choice
+            s.mode = s.meta["mode"] = reply.get("mode") or "manual"
+            self.journal.update(sid, mode=s.mode)
         if not s.proc.respond_control(req_id, payload):
             return False
         s.last = time.time()
+        if tool_name == "elicitation":
+            self._emit(s, {"type": "tool", "id": rid, "status": "completed"})
         self._emit(s, {"type": "resolved", "rid": rid, "allowed": bool(allow)})
         return True
 
@@ -1059,16 +1129,30 @@ class ClaudeAdapter:
                 self._emit(s, {"type": "suggestion", "text": txt}, journal=False)
         elif t == "result":
             self._on_result(s, msg)
+        elif t == "control_cancel_request":
+            self._on_cancel_request(s, msg)
+        elif t == "conversation_reset":
+            self._on_reset(s)
+        elif t == "rate_limit_event":
+            self._on_rate_limit(s, msg)
 
     def _on_control_request(self, s, proc, msg):
         req_id = msg.get("request_id")
         req = msg.get("request") if isinstance(msg.get("request"), dict) else {}
+        if req.get("subtype") == "elicitation":
+            self._on_elicitation(s, proc, req_id, req)
+            return
         if req.get("subtype") != "can_use_tool":
             proc.respond_control(req_id, error=f"Unsupported control request: {req.get('subtype')}")
             return
         tool_name = str(req.get("tool_name") or "")
         tool_input = req.get("input") if isinstance(req.get("input"), dict) else {}
         tid = str(req.get("tool_use_id") or req_id)
+        own_plans = os.path.join(self.home(s.meta.get("owner") or "local"), "home", ".claude", "plans")
+        # planning only ever restricts, and the plan file is Claude Code's own note: neither needs asking
+        if tool_name == "EnterPlanMode" or ui.is_plan_file(tool_name, tool_input, own_plans):
+            proc.respond_control(req_id, {"behavior": "allow", "updatedInput": tool_input})
+            return
         parent = req.get("parent_tool_use_id") if isinstance(req.get("parent_tool_use_id"), str) else None
         tc = {"name": tool_name, "input": tool_input, "status": "in_progress", "parent": parent}
         if req.get("description"):
@@ -1077,7 +1161,57 @@ class ClaudeAdapter:
         intent = code_agents.normalize_claude({"tool_name": tool_name, "input": tool_input})
         rid = f"p{req_id}"
         s.perms[rid] = (req_id, tool_input, tool_name)
-        self._emit(s, {"type": "permission", "rid": rid, "tool": frame, "intent": intent})
+        asked = {"type": "permission", "rid": rid, "tool": frame, "intent": intent}
+        if tool_name == "ExitPlanMode":
+            intent.ask, intent.title = "plan", "Plan ready for review"
+            asked["ui"] = {"kind": "plan", "plan": frame.get("plan") or ""}
+        self._emit(s, asked)
+
+    def _on_elicitation(self, s, proc, req_id, req):
+        """An MCP server asks the user for something: a few fields, or a page to visit."""
+        server = str(req.get("mcp_server_name") or "An app")[:80]
+        message = str(req.get("message") or "")[:2000]
+        rid = f"p{req_id}"
+        if req.get("mode") == "url":
+            url = ui.safe_url(req.get("url"))
+            if not url:
+                proc.respond_control(req_id, {"action": "decline"})
+                return
+            what = {"kind": "url", "server": server, "message": message, "url": url,
+                    "id": str(req.get("elicitation_id") or "")}
+        else:
+            what = {"kind": "form", "server": server, "message": message,
+                    "fields": ui.form_fields(req.get("requested_schema"), req.get("property_order"))}
+        s.perms[rid] = (req_id, what, "elicitation")
+        intent = code_policy.Intent(ask=what["kind"], title=f"Input needed by {server}", tool="elicitation")
+        self._emit(s, {"type": "permission", "rid": rid, "intent": intent, "ui": what,
+                       "tool": {"type": "tool", "id": rid, "kind": "other", "name": "elicitation",
+                                "title": f"{server} asked for input", "status": "in_progress"}})
+
+    def _on_cancel_request(self, s, msg):
+        """Claude Code no longer needs an answer (a hook or another client gave one)."""
+        rid = f"p{msg.get('request_id')}"
+        if s.perms.pop(rid, None) is not None:
+            self._emit(s, {"type": "resolved", "rid": rid, "allowed": False})
+
+    def _on_reset(self, s):
+        """/clear: the same session goes on with an empty conversation."""
+        s.todos, s.user_uuids, s.resume_at, s.last_user_uuid, s.last_turn_uuid = [], [], None, None, None
+        s.ctx_used = s.ctx_prompt = 0
+        s.meta["user_uuids"], s.meta["resume_at"] = [], None
+        self.journal.update(s.sid, user_uuids=[], resume_at=None)
+        self._emit(s, {"type": "todos", "items": []})
+        self._emit(s, {"type": "notice", "text": "Conversation cleared. Claude Code no longer sees the messages above."})
+
+    def _on_rate_limit(self, s, msg):
+        info = msg.get("rate_limit_info") if isinstance(msg.get("rate_limit_info"), dict) else {}
+        if info.get("status") not in ("allowed_warning", "rejected"):
+            return
+        text = "Usage limit reached." if info.get("status") == "rejected" else "Close to the usage limit."
+        resets = info.get("resetsAt")
+        if isinstance(resets, (int, float)) and resets > time.time():
+            text += " Resets at " + time.strftime("%H:%M", time.localtime(resets)) + "."
+        self._emit(s, {"type": "notice", "text": text})
 
     def _on_stream_event(self, s, msg):
         ev = msg.get("event") if isinstance(msg.get("event"), dict) else {}
@@ -1086,6 +1220,13 @@ class ClaudeAdapter:
         mid = msg.get("api_message_id") or ""
         idx = ev.get("index")
         if et == "message_start":
+            if not parent and not s.prompting:
+                # a turn nobody typed: a scheduled prompt, a monitor event or a finished background task
+                s.prompting = True
+                s.stream_blocks.clear()
+                s.streamed_text.clear()
+                s.call_usage = False
+                self._emit(s, {"type": "turn_start"}, journal=False)
             m = ev.get("message") if isinstance(ev.get("message"), dict) else {}
             uf = code_agents.anthropic_usage_frame(m.get("usage"))
             if uf:
@@ -1130,7 +1271,15 @@ class ClaudeAdapter:
         m = msg.get("message") if isinstance(msg.get("message"), dict) else {}
         mid = m.get("id") or ""
         parent = msg.get("parent_tool_use_id") if isinstance(msg.get("parent_tool_use_id"), str) else None
-        if isinstance(msg.get("uuid"), str):
+        if msg.get("local_command_source") is not None and not parent:
+            # what a command like /context or /usage printed (the terminal shows it, not the model)
+            run = msg.get("local_command_run") if isinstance(msg.get("local_command_run"), dict) else {}
+            text = "\n".join(str(b.get("text") or "") for b in m.get("content") or []
+                             if isinstance(b, dict) and b.get("type") == "text").strip()
+            if text:
+                self._emit(s, {"type": "command_output", "command": str(run.get("command") or "")[:60], "text": text[:20000]})
+            return
+        if isinstance(msg.get("uuid"), str):      # where Fork and Rewind can cut: a reply, never a command's output
             s.last_turn_uuid = msg["uuid"]
         for idx, b in enumerate(m.get("content") or []):
             if not isinstance(b, dict):
@@ -1152,6 +1301,8 @@ class ClaudeAdapter:
                     tid,
                 )
                 s.tools[tid] = f
+                if not parent and isinstance(b.get("input"), dict):
+                    s.inputs[tid] = (str(b.get("name") or ""), b["input"])
                 self._emit(s, f)
 
     def _on_user(self, s, msg):
@@ -1179,6 +1330,7 @@ class ClaudeAdapter:
                 text = "\n".join(str(x.get("text") or "") for x in raw_c if isinstance(x, dict) and x.get("type") == "text")
             else:
                 text = str(raw_c or "")
+            self._tool_done(s, tid, is_err, msg.get("tool_use_result"))
             prev = dict(s.tools.get(tid) or {"type": "tool", "id": tid})
             f = {"type": "tool", "id": tid, "status": "failed" if is_err else "completed"}
             if parent:
@@ -1191,9 +1343,80 @@ class ClaudeAdapter:
                     f["blocked"] = why
             self._emit(s, f)
 
+    def _tool_done(self, s, tid, failed, result):
+        """Keeps the checklist and the scheduled prompts in step with the tools that change them."""
+        name, raw = s.inputs.pop(tid, ("", {}))
+        if failed:
+            return
+        if name in ui.TODO_TOOLS:
+            todos = ui.todos_after(self._todos(s), name, raw, result)
+            if todos is not None and todos != s.todos:
+                s.todos = todos
+                self._emit(s, {"type": "todos", "items": todos})
+        jobs = ui.schedules_after(s.jobs, name, raw, result, time.time())
+        if jobs is not None:
+            s.jobs = jobs
+
+    def _todos(self, s):
+        if s.todos is None:
+            s.todos = next((f.get("items") or [] for f in reversed(self.journal.frames(s.sid))
+                            if f.get("type") == "todos"), [])
+        return s.todos
+
     def _on_system(self, s, msg):
         sub = msg.get("subtype")
-        if sub == "init":
+        if sub == "status":
+            mode = msg.get("permissionMode")
+            # only the plan boundary is Claude Code's to move; Auto and Full access are Shiel's own
+            if mode == "plan" and s.mode != "plan":
+                s.mode = s.meta["mode"] = "plan"
+                self.journal.update(s.sid, mode="plan")
+                self._emit(s, {"type": "mode", "mode": "plan"}, journal=False)
+            elif mode and mode != "plan" and s.mode == "plan":
+                s.mode = s.meta["mode"] = "manual"
+                self.journal.update(s.sid, mode="manual")
+                self._emit(s, {"type": "mode", "mode": "manual"}, journal=False)
+            if msg.get("status") == "compacting":
+                self._emit(s, {"type": "status", "text": "Compacting the conversation…"}, journal=False)
+        elif sub == "api_retry":
+            n, top = msg.get("attempt"), msg.get("max_retries")
+            code = msg.get("error_status")
+            self._emit(s, {"type": "status", "text": f"The model didn't answer{f' ({code})' if code else ''}. "
+                                                     f"Retrying, attempt {n} of {top}…"}, journal=False)
+        elif sub == "task_notification":
+            tid = str(msg.get("task_id") or "")
+            if tid in s.background:
+                s.background.discard(tid)
+                if msg.get("summary"):
+                    # a finished task's summary says how it went; a stopped one's is only its name
+                    text, how = str(msg["summary"])[:300], str(msg.get("status") or "")
+                    if how in ("stopped", "killed", "failed") and how not in text:
+                        text = f"Background task {how}: {text}"
+                    self._emit(s, {"type": "notice", "text": text})
+        elif sub in ("model_fallback", "model_refusal_fallback", "model_consent_fallback"):
+            self._emit(s, {"type": "notice", "text": f"Switched model from {msg.get('original_model') or 'the chosen one'} "
+                                                     f"to {msg.get('fallback_model') or 'a fallback'}."})
+        elif sub in ("informational", "notification", "model_refusal_no_fallback", "instruction_size_warning"):
+            text = msg.get("content") or msg.get("message") or msg.get("text")
+            if isinstance(text, str) and text.strip() and msg.get("level") not in ("debug", "verbose"):
+                self._emit(s, {"type": "notice", "text": text.strip()[:600]})
+        elif sub == "permission_denied":
+            self._emit(s, {"type": "notice", "text": f"Claude Code blocked {msg.get('tool_name') or 'a tool'}: "
+                                                     f"{str(msg.get('message') or msg.get('decision_reason') or 'not allowed')[:300]}"})
+        elif sub == "memory_saved":
+            self._emit(s, {"type": "notice", "text": "Claude Code saved a memory."})
+        elif sub == "elicitation_complete":
+            eid = str(msg.get("elicitation_id") or "")
+            for rid, (req_id, what, name) in list(s.perms.items()):
+                if name == "elicitation" and eid and what.get("id") == eid and s.perms.pop(rid, None):
+                    s.proc.respond_control(req_id, {"action": "accept", "content": {}})
+                    self._emit(s, {"type": "tool", "id": rid, "status": "completed"})
+                    self._emit(s, {"type": "resolved", "rid": rid, "allowed": True})
+        elif sub == "commands_changed":
+            listed = ui.commands(msg.get("commands"))
+            if listed:
+                self._commands[s.meta.get("owner") or "local"] = listed
+        elif sub == "init":
             if isinstance(msg.get("session_id"), str) and msg["session_id"]:
                 s.agent_sid = msg["session_id"]
                 s.meta["agent_sid"] = s.agent_sid
@@ -1221,6 +1444,8 @@ class ClaudeAdapter:
             s.tasks = tasks
         elif sub == "task_started":
             tid = str(msg.get("task_id") or "")
+            if msg.get("is_backgrounded") and tid:
+                s.background.add(tid)
             command = (s.tools.get(str(msg.get("tool_use_id") or "")) or {}).get("command")
             if command and tid in s.tasks:
                 s.tasks = {**s.tasks, tid: {**s.tasks[tid], "command": command}}
@@ -1257,7 +1482,10 @@ class ClaudeAdapter:
                     self._emit(s, cf, journal=False)
 
         stop = msg.get("stop_reason")
-        if msg.get("is_error"):
+        stopped, s.stopping = s.stopping, False
+        if stopped:
+            f, stop = {"type": "turn_end", "reason": "cancelled"}, None
+        elif msg.get("is_error"):
             err = msg.get("result") or msg.get("subtype") or "Claude Code returned an error."
             f = {"type": "turn_end", "reason": "error", "error": str(err)}
         else:
@@ -1282,8 +1510,11 @@ class ClaudeAdapter:
         why = proc.why
         lost = list(s.perms)
         s.perms.clear()
+        jobs, s.jobs, s.tasks, s.background = len(s.jobs), {}, {}, set()
         if why in ("delete", "shutdown", "failed"):
             return
+        if jobs:
+            self._emit(s, {"type": "notice", "text": "Claude Code stopped, so its scheduled prompts ended with it."})
         for rid in lost:
             self._emit(s, {"type": "resolved", "rid": rid, "allowed": False})
         if why in ("idle", "reconfigure"):
@@ -1299,13 +1530,31 @@ class ClaudeAdapter:
         self._emit(s, {"type": "session_end", "error": msg}, journal=False)
 
     # -- lifecycle
+    def _give_up_one(self, owner):
+        """Frees the slot of a quiet session that is only held for its background work or scheduled prompts,
+        so keeping those alive never stops someone from starting another session."""
+        now = time.time()
+        with self.lock:
+            held = [s for s in self.sessions.values()
+                    if s.proc and (s.meta.get("owner") or "local") == owner and not s.prompting and not s.perms
+                    and (s.tasks or s.jobs) and now - s.last > self._idle_s]
+        if not held:
+            return False
+        s = min(held, key=lambda x: x.last)
+        s.proc.stop("idle")
+        self.pool.release((self.name, s.sid))
+        return True
+
     def reap(self, idle_s):
+        self._idle_s = idle_s
         now = time.time()
         with self.lock:
             sessions = list(self.sessions.values())
         for s in sessions:
             proc = s.proc
-            if proc and not s.prompting and not s.perms and now - s.last > idle_s:
+            self._drop_fired(s)
+            # background commands and scheduled prompts live in the process: idle isn't done
+            if proc and not s.prompting and not s.perms and not s.tasks and not s.jobs and now - s.last > idle_s:
                 proc.stop("idle")
 
     def shutdown(self):

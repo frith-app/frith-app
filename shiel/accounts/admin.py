@@ -59,6 +59,7 @@ ACTIONS = [
     ("DELETE", r"/api/code/repos", "code.repo_remove"),
     ("DELETE", r"/api/code/plugins/:name", "code.plugin_remove"),
     ("PUT", r"/api/code/projects", "code.projects"),
+    ("PUT", r"/api/code/projects/name", "code.project_rename"),
 ]
 _ACTIONS = [(m, re.compile("^" + p + "$"), k) for m, p, k in ACTIONS]
 

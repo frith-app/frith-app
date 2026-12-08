@@ -1055,6 +1055,7 @@
   function fillAssistant(wrap, m, isLast) {
     wrap.innerHTML = "";
     wrap._len = -1;
+    wrap._think = null;
     const parts = {
       thinking: el("div", "slot-thinking"), steps: el("div", "slot-steps"), results: el("div", "slot-results"),
       body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"),
@@ -1068,11 +1069,11 @@
   // Updates only what changed, so expanded sections, scroll positions and selections survive streaming.
   function updateAssistant(wrap, m, isLast, full = false) {
     const p = wrap._parts;
-    // thinking
+    // thinking: its row stands alone, or leads the run of steps that follows (renderSteps moves it there)
+    let d = wrap._think;
     if (m.reasoning) {
-      let d = p.thinking.firstChild;
       if (!d) {
-        d = el("details", "thinking");
+        d = wrap._think = el("details", "thinking");
         // one quiet row: the doorway (lit while thinking), what happened, a chevron
         d.innerHTML = `<summary><span class="door sm" aria-hidden="true"></span><span class="think-label"></span>${icon.chevron}</summary>`;
         d.append(el("div", "thoughts"));
@@ -1088,13 +1089,19 @@
       lab.textContent = m.thinkingLive ? "Thinking…" : secs ? `Thought for ${secs}s` : "Thoughts";
       const t = d.querySelector(".thoughts");
       if (t.textContent.length !== m.reasoning.trim().length) t.textContent = m.reasoning.trim();
-    } else p.thinking.innerHTML = "";
+    } else if (d) { d.remove(); d = wrap._think = null; }
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.proposals?.map((r) => r.decided)]));
+    const sig = JSON.stringify([d ? [!!m.thinkingLive, m.thinkMs] : 0, (m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.proposals?.map((r) => r.decided)])]);
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
-      p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
+      const scrolled = d?.querySelector(".thoughts").scrollTop;   // moving the row would lose the reader's place
+      const box = m.steps?.length ? renderSteps(m.steps, m, d, d?.parentNode === p.thinking) : null;
+      p.steps.replaceChildren(...(box ? [box] : []));
+      if (d) {
+        if (!box?.contains(d)) p.thinking.append(d);
+        d.querySelector(".thoughts").scrollTop = scrolled;
+      }
       p.results.replaceChildren(...renderResults(m.steps || []));
     }
 
@@ -1244,10 +1251,11 @@
   };
 
   const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
-  // Runs of ordinary steps fold into one row ("Searched the web 3 times, read 2 pages"); a chevron opens
-  // them. Image cards stand on their own and end a run.
+  // Runs of ordinary steps fold into one row ("Thought for 4s, searched the web 3 times, read 2 pages");
+  // a chevron opens them. Image cards stand on their own and end a run.
   const pl = (n, one, many) => window.StepGroup.plural(n, one, many);
   const STEP_CATS = {
+    think: (rs) => rs[0].label,
     search: (rs, a) => `${a ? "Searching" : "Searched"} the web${rs.length > 1 ? ` ${rs.length} times` : ""}`,
     page: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "page")}`,
     doc: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "document")}`,
@@ -1269,13 +1277,26 @@
     if (window.Connectors?.isStep(st.name)) return "connector";
     return "other";
   }
-  function renderSteps(steps, m) {
+  // think: the reply's thinking row, if it has one; thinkAlone: it stood on its own until now
+  function renderSteps(steps, m, think, thinkAlone) {
     const box = el("div", "steps");
     let run = [];
-    const flush = () => { if (run.length) box.append(...window.StepGroup.build(run, { key: run[0].id, cats: STEP_CATS, open: openSteps })); run = []; };
+    const flush = () => {
+      if (!run.length) return;
+      const key = run[0].id;
+      if (think) {
+        const secs = m.thinkMs ? Math.max(1, Math.round(m.thinkMs / 1000)) : 0;
+        if (think.open && thinkAlone) openSteps.add("g:" + key);   // someone is reading it: don't fold it away
+        run.unshift({ node: think, cat: "think", aside: true, running: !!m.thinkingLive,
+                      label: m.thinkingLive ? "Thinking" : secs ? `Thought for ${secs}s` : "Thought" });
+        think = null;
+      }
+      box.append(...window.StepGroup.build(run, { key, cats: STEP_CATS, open: openSteps }));
+      run = [];
+    };
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
-        try { const node = window.renderImageStep(st); if (node) { flush(); box.append(node); continue; } } catch (e) { console.error(e); }
+        try { const node = window.renderImageStep(st); if (node) { flush(); think = null; box.append(node); continue; } } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;

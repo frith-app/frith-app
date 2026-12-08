@@ -1,6 +1,6 @@
 // Subagents in Code mode: when the main agent hands work to subagents (the `agent` tool), each one is a
-// card in the thread (its role, task, state, time and steps, and its report), and subagents launched
-// together share one header. The steps of a subagent arrive as ordinary tool frames carrying `parent`
+// card (its role, task, state, time and steps, and its report), and cards fold into the run of actions
+// around them (steps.js). The steps of a subagent arrive as ordinary tool frames carrying `parent`
 // (the id of the tool call that started it) and its words as `sub_chunk` frames: code.js files them under
 // the card, and asks for this module only to draw it. See code_subagents.py and
 // docs/superpowers/specs/2026-12-06-code-subagents-design.md.
@@ -57,17 +57,13 @@
     return d;
   }
 
-  // the cards of subagents started together, under one header when there are several
-  function group(run, env) {
-    const wrap = env.h("div", { class: "sa-group" });
-    if (run.length > 1) {
-      const n = (f) => run.filter((t) => state(t) === f).length;
-      const bits = [n("running") + n("waiting") ? `${n("running") + n("waiting")} working` : "", n("done") ? `${n("done")} done` : "", n("failed") ? `${n("failed")} stopped` : ""].filter(Boolean);
-      wrap.append(env.h("p", { class: "sa-head", text: `${run.length} subagents` + (bits.length ? ` · ${bits.join(", ")}` : "") }));
-    }
-    wrap.append(...run.map((t) => card(t, env)));
-    return wrap;
+  // a card as one row of a step group (steps.js)
+  function row(t, env) {
+    const s = state(t);
+    const icon = s === "waiting" ? '<span class="code-wait-dot" aria-hidden="true"></span>' : `<span class="sa-dot ${s}" aria-hidden="true"></span>`;
+    return { node: card(t, env), cat: "agent", id: t.id, running: s === "running", waiting: s === "waiting", failed: s === "failed",
+             ask: "needs approval", what: task(t), icon };
   }
 
-  window.Subagents = { isAgent, group, who, running, state, managed };
+  window.Subagents = { isAgent, row, who, running, state, managed };
 })();

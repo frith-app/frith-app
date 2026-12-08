@@ -942,7 +942,9 @@
         if (s.status === "ok") for (const p of s.prompts) out.push({ name: `${s.id}:${p.name}`, desc: p.description || `${s.title} prompt`, kind: "Prompt", icon_p: s.icon_p, title: s.title,
           hint: p.arguments.map((a) => a.required ? a.name : `[${a.name}]`).join(" ") });
       }
-      return out.concat(BUILTIN);
+      // a page's own commands (Code mode: the coding agent's), where no skill or built-in has the name
+      const extra = (opts.extra?.() || []).filter((x) => !out.some((o) => o.name === x.name) && !BUILTIN.some((b) => b.name === x.name));
+      return out.concat(extra.map((x) => ({ icon: ICON.cmd, ...x })), BUILTIN);
     }
     function query() {
       if (opts.disabled?.()) return null;
@@ -960,7 +962,7 @@
       // grouped by kind, groups in the order their best match comes
       const ranked = starts.concat(has), order = [];
       for (const it of ranked) if (!order.includes(it.kind)) order.push(it.kind);
-      items = order.flatMap((k) => ranked.filter((i) => i.kind === k)).slice(0, 40);
+      items = order.flatMap((k) => ranked.filter((i) => i.kind === k)).slice(0, 80);
       active = Math.min(active, Math.max(items.length - 1, 0));
       paint();
     }

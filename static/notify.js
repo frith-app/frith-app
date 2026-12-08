@@ -193,7 +193,7 @@
     strong.textContent = title;
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    const said = LABEL[it.state] || "";
+    const said = it.state === "waiting" && ask.startsWith("Question: ") ? "needs an answer" : LABEL[it.state] || "";
     sub.append(said.charAt(0).toUpperCase() + said.slice(1));    // its own line, so a sentence
     if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; sub.append(s); }
     text.append(strong, " ", sub);

@@ -379,6 +379,7 @@
     "code.prompt": ["Sent a Code prompt"], "code.approval": ["Answered a Code approval"], "code.stop": ["Stopped Code"],
     "code.repo_clone": ["Cloned a repository"], "code.repo_remove": ["Removed a repository"],
     "code.plugin_remove": ["Removed a Code plugin"], "code.projects": ["Changed Code projects"],
+    "code.project_rename": ["Renamed a Code project"],
     "auth.login": ["Signed in", (d) => [d.method, d.ip].filter(Boolean).join(" · ")],
     "auth.logout": ["Signed out"],
     "auth.password_change": ["Changed password"],

@@ -1,5 +1,6 @@
 """Tests for codemode.py (Code mode routes).  Run:  venv/bin/python -m unittest discover tests"""
 import json
+import io
 import os
 import sys
 import tempfile
@@ -88,6 +89,29 @@ class DaemonDown(Base):
 
 
 class Streams(Base):
+    def test_stream_marks_initial_history_boundary(self):
+        s = code_bridge.Session("session123", self.root)
+        s.add({"type": "user_chunk", "text": "Hello"})
+        s.add({"type": "message_chunk", "text": "Hi"})
+        def wait(n, timeout):
+            s.closed = True
+            return s.since(n)
+        s.wait = wait
+
+        class Handler:
+            wfile = io.BytesIO()
+            def send_response(self, status): pass
+            def send_header(self, name, value): pass
+            def end_headers(self): pass
+
+        h = Handler()
+        codemode._events(h, s, 0)
+        events = h.wfile.getvalue().decode().split("\n\n")
+        state = json.loads(events[1].split("data: ", 1)[1])
+        frames = [json.loads(event.split("data: ", 1)[1]) for event in events[2:] if event.startswith("id: ")]
+        self.assertEqual(state["replay_until"], 2)
+        self.assertEqual([f["n"] for f in frames], [1, 2])
+
     def test_stream_start(self):
         class S:
             epoch, n = "e1", 10

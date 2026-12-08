@@ -11,6 +11,9 @@ pre-releases.
 ### Mobile session details
 - Keep the info button in the chat or Code title bar when a warning appears.
 
+### Code session loading
+- Show a loading placeholder immediately when opening a session, then display its history once it is ready.
+
 ### Mobile navigation
 - Push the page aside and dim it as the mobile sidebar opens, including during edge swipes.
 

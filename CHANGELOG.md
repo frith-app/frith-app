@@ -8,6 +8,14 @@ pre-releases.
 
 ## [Unreleased]
 
+### Added
+- Memory graph (the `shiel-graph` views, vendored into `static/graph/`): Settings → Memory graph draws
+  everything the profiles remember as a force graph, coloured by profile, with search, legend filtering,
+  an accessible list view and zoom/physics controls. The chat's session panel shows a live inline graph
+  of the open chat's profile under Memories, updating as memories are written, approved or forgotten.
+  Memories don't store links, so edges are computed from text similarity; profile colours persist across
+  sessions.
+
 ### Changed
 - The server's library modules now live in a `shiel/` package, grouped into `accounts`, `chat`, `code`,
   `image`, `importers`, `mcp` and `ops`. The entry points and the files the desktop wizard bundles

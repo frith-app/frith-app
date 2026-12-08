@@ -2620,6 +2620,11 @@
     const EDGE = 28;
     let g = null;   // the gesture in progress
     const width = () => els.drawer.getBoundingClientRect().width || 1;
+    const movingPage = [$(".topbar"), $(".main"), els.scrim];
+    const movePage = (shown, w) => {
+      movingPage.forEach((el) => { el.style.transform = `translateX(${shown * w}px)`; });
+      els.scrim.style.opacity = shown;
+    };
     const usable = () => narrow.matches && getComputedStyle(els.drawer).display !== "none"
       && !document.querySelector("dialog[open], .img-lightbox:not([hidden])");
     addEventListener("touchstart", (e) => {
@@ -2639,14 +2644,15 @@
         if (Math.abs(dy) > Math.abs(dx) || (g.open ? dx > 0 : dx < 0)) { g = null; return; }
         g.live = true; g.w = width();
         els.drawer.style.transition = "none";
-        els.scrim.hidden = false; els.scrim.style.transition = "none";
+        els.scrim.hidden = false;
+        movingPage.forEach((el) => { el.style.transition = "none"; });
       }
       e.preventDefault();
       g.dx = dx;
       const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, (dx + g.x0) / g.w));
       g.shown = shown;
       els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-      els.scrim.style.opacity = shown;
+      movePage(shown, g.w);
     }, { passive: false });
     const end = (e) => {
       if (!g) return;
@@ -2674,13 +2680,15 @@
         const p = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
         const shown = from + (to - from) * (1 - Math.pow(1 - p, 3));
         els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-        els.scrim.style.opacity = shown;
+        movePage(shown, width());
         if (p < 1) { settling = requestAnimationFrame(step); return; }
         settling = 0;
         open ? openDrawer() : closeDrawer();
         els.drawer.style.transform = ""; els.scrim.style.opacity = "";
+        movingPage.forEach((el) => { el.style.transform = ""; });
         els.drawer.getBoundingClientRect();   // land on the class's position with transitions still off
-        els.drawer.style.transition = els.scrim.style.transition = "";
+        els.drawer.style.transition = "";
+        movingPage.forEach((el) => { el.style.transition = ""; });
       };
       settling = requestAnimationFrame(step);
     }

@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### Mobile navigation
+- Push the page aside and dim it as the mobile sidebar opens, including during edge swipes.
+
 ### Add a local Code folder from the browser
 - **Add local folder…** in the Code mode where-menu no longer needs Shiel Desktop: on a browser on the Shiel computer it opens the same OS folder chooser as the Browse… buttons.
 

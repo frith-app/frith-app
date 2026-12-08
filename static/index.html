@@ -34,8 +34,6 @@
 <link rel="stylesheet" href="resize.css">
 <link rel="stylesheet" href="ctxmenu.css">
 <link rel="stylesheet" href="tooltip.css">
-<link rel="stylesheet" href="graph/graph-view.css">
-<link rel="stylesheet" href="graph/host.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
@@ -101,6 +99,10 @@
       <button type="button" class="drawer-item archive-btn" id="archiveBtn" aria-label="Archive: chats and sessions you put away">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>
         <span class="drawer-item-label">Archive</span>
+      </button>
+      <button type="button" class="drawer-item memory-btn" id="memoryBtn" aria-label="Memory graph: what your profiles remember">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="9" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.4 7.4l7.2 1.2M6.9 9.3l2.2 6.4M16.4 11l-4.8 5.3"/></svg>
+        <span class="drawer-item-label">Memory graph</span>
       </button>
       <a class="account" href="#settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
@@ -191,6 +193,8 @@
     <section class="view" data-view="archive" id="view-archive" hidden></section>
     <!-- the Connectors page: connectors.js builds it, the same way -->
     <section class="view" data-view="connectors" id="view-connectors" hidden></section>
+    <!-- the Memory graph page: memory-graph.js builds it, the same way -->
+    <section class="view" data-view="memory" id="view-memory" hidden></section>
 
     <section class="view" data-view="code" id="view-code" hidden></section>
 
@@ -241,6 +245,7 @@
 <script src="app.js"></script>
 <script src="connectors.js"></script>
 <script src="archive.js"></script>
+<script src="memory-graph.js"></script>
 <script src="image.js"></script>
 <script src="subagents.js"></script>
 <script src="code-cards.js"></script>
@@ -249,7 +254,5 @@
 <script src="panel-chat.js"></script>
 <script src="panel-code.js"></script>
 <script src="welcome.js"></script>
-<!-- memory graph: vendored shiel-graph component + Shiel integration (module: sets window.ShielGraph / window.ShielMemoryGraph) -->
-<script type="module" src="graph/shiel-graph.js"></script>
 </body>
 </html>

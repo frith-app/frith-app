@@ -21,7 +21,7 @@
   })();
 
   const visible = () => document.visibilityState === "visible";
-  const currentMode = () => ((document.body.dataset.page === "settings" || document.body.dataset.page === "archive") ? null : document.body.dataset.mode || "chat");
+  const currentMode = () => ((document.body.dataset.page === "settings" || document.body.dataset.page === "archive" || document.body.dataset.page === "memory") ? null : document.body.dataset.mode || "chat");
   const kindOf = (key) => String(key).split(":")[0];
 
   // "waiting" | "running" | "done" | "error" (finished, not seen yet) | null

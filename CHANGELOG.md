@@ -8,22 +8,35 @@ pre-releases.
 
 ## [Unreleased]
 
+### Mobile image gallery
+- Show images in chronological order across each row of the two-column gallery.
+- Keep image details collapsed on phones, swipe between images, and pinch to zoom in the viewer. Trackpad pinch also zooms the image.
+
+### Step previews are back in Image mode
+- Images rendered by Draw Things show the picture taking shape again instead of only a progress bar. The previews need the tiny decoders that come with the Draw Things app; without them images render as before, with no preview.
+
+### Queue the next message while Shiel is working
+- In Code mode the send button now turns into **queue** while a reply is running, with Stop beside it, so your next message is no longer blocked. It is held in a strip above the message box and goes on its own when the turn ends; each queued message can be edited or removed.
+
 ### Memory graph
-- Memory graph (the `shiel-graph` views, vendored into `static/graph/`): Settings → Memory graph draws
-  everything the profiles remember as a force graph, coloured by profile, with search, legend filtering,
-  an accessible list view and zoom/physics controls. The chat's session panel shows a live inline graph
-  of the open chat's profile under Memories, updating as memories are written, approved or forgotten.
-  Memories don't store links, so edges are computed from text similarity; profile colours persist across
-  sessions.
+- **Memory graph** in the sidebar shows what your profiles remember as a slowly turning cloud of connected dots,
+  colored by profile, with titles on the closest ones. Drag to turn it and scroll or pinch to zoom; point at or
+  tap a dot to read the whole memory.
 
 ### Mobile session details
 - Keep the info button in the chat or Code title bar when a warning appears.
 
 ### Code session loading
 - Show a loading placeholder immediately when opening a session, then display its history once it is ready.
+- Close the sidebar and switch sessions immediately when a session is selected.
 
 ### Mobile navigation
+- Swipe across the main view to open the sidebar, with a gentle settling motion.
 - Push the page aside and dim it as the mobile sidebar opens, including during edge swipes.
+- Keep edge swipes in the installed app from navigating back, and keep the sidebar above the Settings header.
+
+### Claude Code permissions
+- Turn the sandbox and restricted tool scope on or off with switches in the permissions menu.
 
 ### Add a local Code folder from the browser
 - **Add local folder…** in the Code mode where-menu no longer needs Shiel Desktop: on a browser on the Shiel computer it opens the same OS folder chooser as the Browse… buttons.

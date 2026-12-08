@@ -42,7 +42,12 @@ button, select, .topbar, .drawer-head, .mode-btn, .composer-bar, .controls { -we
 .view[hidden] { display: none !important; }
 body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, body[data-page="settings"] #view-code,
 body[data-page="archive"] #view-chat, body[data-page="archive"] #view-image, body[data-page="archive"] #view-code,
-body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-image, body[data-page="connectors"] #view-code { display: none !important; }
+body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-image, body[data-page="connectors"] #view-code,
+body[data-page="memory"] #view-chat, body[data-page="memory"] #view-image, body[data-page="memory"] #view-code { display: none !important; }
+/* the Memory graph page (memory-graph.js), in the Archive page's tile */
+#view-memory .mem-canvas { flex: 1 1 0; width: 100%; min-height: 0; color: var(--ink); touch-action: none; cursor: grab; }
+#view-memory .mem-canvas:active { cursor: grabbing; }
+#view-memory .mem-caption { min-height: 3em; }
 
 /* ------------------------------------------------------------------ strip */
 .topbar {
@@ -276,7 +281,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 }
 .drawer-item:hover, .account:hover { background: var(--fill-1); }
 .drawer-item:active, .account:active { background: var(--fill-2); }
-body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
+body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn, body[data-page="memory"] .memory-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
 .drawer-item svg, .account svg { width: 1.125rem; height: 1.125rem; color: var(--muted); }
 .drawer-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.3; font-size: var(--t-sm); font-weight: 500; }

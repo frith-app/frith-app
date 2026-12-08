@@ -280,7 +280,7 @@
   /* two levels. Menu: the grouped rows. Page: one section, with the header's back button going up. */
   #view-settings .set-layout { --set-pad: var(--s4); --set-head-h: 3.5rem; display: flex; flex-direction: column; align-items: stretch; padding-left: 0; padding-right: 0; }
   #view-settings .set-col { display: contents; }
-  #view-settings .set-head { order: 0; z-index: 100; top: 0; padding: var(--s2) var(--set-pad); background: var(--tile); box-shadow: none; }
+  #view-settings .set-head { order: 0; z-index: 10; top: 0; padding: var(--s2) var(--set-pad); background: var(--tile); box-shadow: none; }
   #view-settings .settings.scrolled .set-head { box-shadow: 0 1px 0 var(--line); }
   #view-settings .set-head h1 { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
   #view-settings .set-back { margin-left: -.375rem; width: 2.5rem; height: 2.5rem; }

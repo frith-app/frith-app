@@ -365,8 +365,18 @@
     if (on) { closeDrawer(); window.Connectors?.show(); } else window.Connectors?.hide();
   }
 
+  // the Memory graph page (memory-graph.js): the same kind of page again
+  function showMemory(on) {
+    if (on) document.body.dataset.page = "memory";
+    else if (document.body.dataset.page === "memory") document.body.dataset.page = "";
+    $("#view-memory").hidden = !on;
+    if (on) { closeDrawer(); window.MemoryGraph?.show(); } else window.MemoryGraph?.hide();
+  }
+
   function route() {
     const h = location.hash;
+    if (h === "#memory") { showSettings(false); showArchive(false); showConnectors(false); showMemory(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showMemory(false);
     if (h === "#connectors") { showSettings(false); showArchive(false); showConnectors(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
     showConnectors(false);
     if (h === "#archive") { showSettings(false); showArchive(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
@@ -2611,19 +2621,22 @@
   $("#closeDrawer").onclick = closeDrawer;
   els.scrim.onclick = closeDrawer;
 
-  // Installed app on a phone: a swipe in from the left edge pulls the sidebar out under the finger,
-  // and a swipe left on the open sidebar (or its scrim) puts it away. In a browser tab the edge swipe
-  // belongs to the browser's back gesture, so this is left off there.
-  (function edgeSwipe() {
-    if (!window.nav?.standalone) return;
+  // Swipe right on the main view to reveal the sidebar, or left on the sidebar or dimmed page
+  // to close it. Leave browser edge navigation and gestures on interactive controls alone.
+  (function sidebarSwipe() {
     const narrow = matchMedia("(max-width: 860px)");
     const EDGE = 28;
     let g = null;   // the gesture in progress
+    let dragFrame = 0;
     const width = () => els.drawer.getBoundingClientRect().width || 1;
     const movingPage = [$(".topbar"), $(".main"), els.scrim];
     const movePage = (shown, w) => {
-      movingPage.forEach((el) => { el.style.transform = `translateX(${shown * w}px)`; });
+      movingPage.forEach((el) => { el.style.transform = `translate3d(${shown * w}px, 0, 0)`; });
       els.scrim.style.opacity = shown;
+    };
+    const paint = (shown, w) => {
+      els.drawer.style.transform = `translate3d(${(shown - 1) * w}px, 0, 0)`;
+      movePage(shown, w);
     };
     const usable = () => narrow.matches && getComputedStyle(els.drawer).display !== "none"
       && !document.querySelector("dialog[open], .img-lightbox:not([hidden])");
@@ -2632,7 +2645,10 @@
       if (e.touches.length !== 1 || !usable()) return;
       const t = e.touches[0], open = els.drawer.classList.contains("open");
       if (settling) return;   // let it land first
-      if (!open && t.clientX > EDGE) return;
+      if (!open && (!$(".main").contains(e.target)
+          || e.target.closest("button, a, input, textarea, select, [contenteditable], [role=slider], .scroll-x, pre, table")
+          || (!window.nav?.standalone && t.clientX <= EDGE))) return;
+      if (open && !els.drawer.contains(e.target) && e.target !== els.scrim) return;
       g = { x0: t.clientX, y0: t.clientY, open, dx: 0, t0: e.timeStamp, live: false };
     }, { passive: true });
     addEventListener("touchmove", (e) => {
@@ -2649,18 +2665,22 @@
       }
       e.preventDefault();
       g.dx = dx;
-      const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, (dx + g.x0) / g.w));
+      const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, dx / g.w));
       g.shown = shown;
-      els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-      movePage(shown, g.w);
+      if (!dragFrame) dragFrame = requestAnimationFrame(() => {
+        dragFrame = 0;
+        if (g?.live) paint(g.shown, g.w);
+      });
     }, { passive: false });
     const end = (e) => {
       if (!g) return;
       const gg = g; g = null;
+      cancelAnimationFrame(dragFrame); dragFrame = 0;
       if (!gg.live) return;
       const v = gg.dx / Math.max(1, e.timeStamp - gg.t0);   // px per ms
-      const open = gg.open ? !(v < -0.4 || gg.shown < 0.6) : (v > 0.4 || gg.shown > 0.4);
-      settle(open, gg.shown ?? (gg.open ? 1 : 0));
+      const open = e.type === "touchcancel" ? gg.open
+        : gg.open ? !(v < -0.4 || gg.shown < 0.6) : (v > 0.4 || gg.shown > 0.4);
+      settle(open, gg.shown ?? (gg.open ? 1 : 0), gg.w);
       // put the keyboard away only once the sidebar has settled: dropping it mid-drag resizes the
       // whole app (see fitViewport) under the finger
       if (open && document.activeElement?.matches?.("input, textarea, [contenteditable]"))
@@ -2671,16 +2691,17 @@
     // and the sidebar only showed up once it was all the way out.
     let settling = 0;
     const still = matchMedia("(prefers-reduced-motion: reduce)");
-    function settle(open, from) {
+    function settle(open, from, w) {
       cancelAnimationFrame(settling);
       const to = open ? 1 : 0;
-      const dur = still.matches ? 0 : 80 + 160 * Math.abs(to - from);
+      const dur = still.matches ? 0 : 70 + 120 * Math.abs(to - from);
       const t0 = performance.now();
       const step = (now) => {
         const p = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
-        const shown = from + (to - from) * (1 - Math.pow(1 - p, 3));
-        els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-        movePage(shown, width());
+        // Move promptly, then ease into the final position.
+        const eased = 1 - Math.pow(1 - p, 3);
+        const shown = from + (to - from) * eased;
+        paint(shown, w);
         if (p < 1) { settling = requestAnimationFrame(step); return; }
         settling = 0;
         open ? openDrawer() : closeDrawer();

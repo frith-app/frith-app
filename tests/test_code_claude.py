@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -262,6 +263,28 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: bool(self.replies())))
         self.assertEqual(self.replies()[0]["behavior"], "deny")
         self.assertIn("skipped", self.replies()[0]["message"])
+
+    def test_sandbox_preference_is_applied_and_required_policy_wins(self):
+        modes = []
+        launch = code_sandbox.Box.launch
+
+        def record(box, *args, **kwargs):
+            modes.append(box.settings["mode"])
+            return launch(box, *args, **kwargs)
+
+        with mock.patch.object(code_sandbox.Box, "launch", record):
+            session = self.hub.open_new(self.P, owner="u1", prefs={"sandbox": False})
+            self.assertEqual(modes[-1], "off")
+            self.assertFalse(self.adapter.protection(session.id)["on"])
+            self.hub.set_prefs(session.id, {"sandbox": True})
+            self.turn(session, "hello")
+            self.assertEqual(modes[-1], "on")
+            self.assertTrue(self.adapter.journal.meta(session.id)["sandbox"])
+
+            self.adapter.sandbox.settings["mode"] = "required"
+            self.adapter.sandbox._have = None
+            with self.assertRaises(code_sandbox.Refused):
+                self.hub.open_new(self.P, owner="u1", prefs={"sandbox": False})
 
     def test_subagent_stream_rewind_fork_and_plan_mode(self):
         s = self.hub.open_new(self.P, owner="u1", prefs={"mode": "plan", "effort": "high", "restricted": True})

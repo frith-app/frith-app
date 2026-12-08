@@ -9,3 +9,7 @@ venv
 MAINTENANCE.md
 .shiel-ref
 .shiel-files
+
+# Private local research
+/reports/
+/research_notes/

@@ -262,7 +262,7 @@ Open any section to see what it covers.
 &nbsp;
 
 - A render queue fed by the Image tab and by the chat model's `generate_image` / `queue_images` tools, with a
-  live preview after every step and a gallery per account.
+  live preview while it samples and a gallery per account.
 - On macOS, [Draw Things](https://drawthings.ai) is the default engine: WAI-Illustrious (SDXL), FLUX.2 [klein]
   9B and Krea 2 Turbo render through `draw-things-cli`, one process per image, so nothing stays in memory
   between images. On an M1 Max beside the LLM that's faster than the other engines with the same or less memory
@@ -543,8 +543,9 @@ entry expects `WAI-Nsfw-Illustrious-17.safetensors`. You can change or add model
 **Draw Things** (macOS, the default): the setup wizard installs `draw-things-cli` for you. By hand, download it
 from the [draw-things-community releases](https://github.com/drawthingsai/draw-things-community/releases)
 (v26.1128 or later: older builds, including the Homebrew formula's at the time of writing, don't know Krea 2)
-into `~/.local/bin` and set `drawthings_cli` to it. The Draw Things app isn't needed to render. Then fetch the
-models:
+into `~/.local/bin` and set `drawthings_cli` to it. The Draw Things app isn't needed to render, but the live
+previews are: the release CLI lacks the tiny decoders (`*_tae.zip`) they use, and Shiel takes them from the app in
+`/Applications` (or from `drawthings_decoders`). Then fetch the models:
 
 ```bash
 draw-things-cli models ensure --model flux_2_klein_9b_q6p.ckpt   # FLUX.2 klein 9B, 15.8 GB with text encoder and VAE
@@ -557,7 +558,7 @@ prediction objective is epsilon, not v (a v import gives grey, washed-out images
 
 `imagegen.json` keys: `drawthings` (on/off), `drawthings_cli` (path), `drawthings_models` (folder),
 `drawthings_loras` (convert LoRAs, on by default), `drawthings_lora_converter` (path; empty finds the build
-below). Samplers without a faithful Draw Things match (SDXL only), LoRAs without a Draw Things copy and CLI
+below), `drawthings_decoders` (folder with the preview decoders; empty uses the Draw Things app's). Samplers without a faithful Draw Things match (SDXL only), LoRAs without a Draw Things copy and CLI
 start failures go to the model's own engine.
 
 <details>

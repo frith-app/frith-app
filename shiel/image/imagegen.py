@@ -5,7 +5,7 @@
   other SDXL or SD 1.5 checkpoint dropped into models/checkpoints shows up too. Each account picks one; its
   settings are kept per model.
 - A render queue (one image at a time) that both Image mode and the chat model's generate_image tool feed.
-  While an image renders, ComfyUI streams a TAESD preview after every step; the browser shows it.
+  While an image renders, the engine sends previews as it samples; the browser shows them.
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
@@ -24,6 +24,7 @@ overrides fields of the built-in ones (same shape as BUILTIN_MODELS); "default_m
 Civitai API key (optional, needed for some downloads): ~/.config/shiel/civitai-api-key, set in Settings
 """
 import base64
+import glob
 import hashlib
 import io
 import json
@@ -69,6 +70,7 @@ DEFAULT_CFG = {
     # LoRA jobs render there too. "" finds the build in ~/ComfyUI-Installs/draw-things-community.
     "drawthings_loras": True,
     "drawthings_lora_converter": "",                     # its path; empty: PATH, then Homebrew's bin folders
+    "drawthings_decoders": "",       # folder with its *_tae.zip preview decoders; empty: the Draw Things app's
     "drawthings_models": os.path.join(HOME, "Library/Containers/com.liuliu.draw-things/Data/Documents/Models"),
     "broker": "",                             # optional URL of Shiel Model Broker / api_proxy (or SHIEL_BROKER_URL)
     "yield_policy": "auto",                   # "auto" | "always" | "never"
@@ -528,6 +530,13 @@ DT_SAMPLERS = {("euler_ancestral", None): 1, ("dpmpp_2m", "karras"): 0, ("dpmpp_
 DT_JOB = "drawthings"
 DT_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 DT_STEP = re.compile(r"^Sampling\.\.\.\s+(\d+)\s*/\s*(\d+)")    # prompt_id of a job running in draw-things-cli (one process at a time; cancel kills it)
+# Its pictures arrive as iTerm2 inline-image escape sequences: one "preview.png" per step, then the finished PNG,
+# large ones split into MultipartFile / FilePart / FileEnd.
+DT_OSC = re.compile(r"\x1b\]1337;(\w+)(?:=([^\x07]*))?\x07")
+DT_PREVIEW_NAME = b"preview.png"
+DT_APP_RESOURCES = "/Applications/Draw Things.app/Contents/Resources"
+DT_CRASHES = (-4, -5, -6, -10, -11)   # SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGSEGV: a bug, not a kill from outside
+_dt_no_preview = set()                # (cli, checkpoint) pairs whose preview crashed since the server started
 _dt = {"proc": None, "lock": threading.Lock()}
 
 
@@ -553,6 +562,75 @@ def dt_cli():
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     return None
+
+
+_dt_help = {}
+
+
+def dt_live_preview(cli):
+    """Whether this draw-things-cli can send pictures to the terminal. Only then can it preview each step: it does so
+    when no -o is given, and the finished image comes the same way."""
+    try:
+        key = (cli, os.path.getmtime(cli))
+        if key not in _dt_help:
+            r = subprocess.run([cli, "generate", "--help"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            _dt_help[key] = b"--terminal-image-protocol" in r.stdout
+        return _dt_help[key]
+    except (OSError, subprocess.SubprocessError):
+        return False   # not remembered: asked again at the next image
+
+
+def dt_decoders(cli):
+    """The tiny decoders a preview needs, which draw-things-cli only looks for in its own folder (the release build
+    ships without them and crashes). [] when they are there, the files to put beside a link to it, or None."""
+    def find(folder):
+        return glob.glob(os.path.join(glob.escape(folder), "*_tae.zip"))
+    if find(os.path.dirname(os.path.realpath(cli))):
+        return []
+    return find(CFG.get("drawthings_decoders") or DT_APP_RESOURCES) or None
+
+
+def _dt_preview_jpeg(png):
+    """Draw Things previews are full-size PNGs of about 1 MB; the browser gets a small JPEG. None if unreadable."""
+    try:
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        im.thumbnail((768, 768))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=80)
+        return out.getvalue()
+    except (OSError, ValueError):
+        return None
+
+
+class _DTImages:
+    """Pulls the inline images out of draw-things-cli's output lines."""
+    def __init__(self):
+        self.head, self.parts = None, []
+
+    def feed(self, line):
+        """(the line's text without the image sequences, [(is_preview, png), ...])."""
+        out = []
+        for m in DT_OSC.finditer(line):
+            key, val = m.group(1), m.group(2) or ""
+            if key == "File":
+                head, _, data = val.partition(":")
+                out.append(self._image(head, data))
+            elif key == "MultipartFile":
+                self.head, self.parts = val, []
+            elif key == "FilePart":
+                self.parts.append(val)
+            elif key == "FileEnd" and self.head is not None:
+                out.append(self._image(self.head, "".join(self.parts)))
+                self.head, self.parts = None, []
+        return DT_OSC.sub("", line), [x for x in out if x]
+
+    @staticmethod
+    def _image(head, data):
+        args = dict(a.split("=", 1) for a in head.split(";") if "=" in a)
+        try:
+            return base64.b64decode(args.get("name", "")) == DT_PREVIEW_NAME, base64.b64decode(data, validate=True)
+        except ValueError:
+            return None
 
 
 def dt_ckpt(m):
@@ -1781,8 +1859,9 @@ class Service:
 
     def _render_dt(self, j, mid):
         """An SDXL or Krea 2 job in draw-things-cli, one process per image. It maps the weights through the page cache, so a
-        warm reload costs seconds and nothing stays resident between images. Steps and phases come from its
-        terminal output (it has no previews). Raises _DTLoadFailed if it fails before sampling starts."""
+        warm reload costs seconds and nothing stays resident between images. Steps, phases, the per-step previews and
+        the finished image all come from its terminal output; a CLI without terminal images writes the file instead and
+        has no previews, as does one with no preview decoders to be found. Raises _DTLoadFailed if it fails before sampling starts."""
         p, m = j.params, get_model(mid)
         if self.loaded and self.loaded_model == mid:   # ComfyUI still holds this model: give that memory back
             free_engine(mid)
@@ -1806,12 +1885,22 @@ class Service:
                 f.write(pos)
             with open(nf, "w") as f:    # always given, even empty: otherwise the CLI adds a recommended one
                 f.write(neg)
-            argv = [cli, "generate", "--offline", "--no-download-missing", "--disable-preview",
+            live = (cli, ckpt) not in _dt_no_preview and dt_live_preview(cli)
+            decoders = dt_decoders(cli) if live else None
+            live = decoders is not None
+            argv = [cli, "generate", "--offline", "--no-download-missing",
                     "--models-dir", CFG["drawthings_models"], "--model", ckpt,
                     "--prompt-file", pf, "--negative-prompt-file", nf,
                     "--width", str(p["width"]), "--height", str(p["height"]), "--steps", str(p["steps"]),
                     "--cfg", str(p["cfg"]), "--seed", str(p["seed"] % 2**32),   # its seeds are 32-bit
-                    "--config-json", json.dumps(conf), "-o", out]
+                    "--config-json", json.dumps(conf)]
+            if decoders:   # run it from here, where it finds them
+                for f in decoders:
+                    os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+                argv[0] = os.path.join(tmp, "draw-things-cli")
+                os.symlink(os.path.realpath(cli), argv[0])
+            # -o turns the live preview off, so a previewing run takes the finished image from the terminal too
+            argv += ["--terminal-image", "--terminal-image-protocol", "iterm2"] if live else ["--disable-preview", "-o", out]
             # On a pipe the CLI holds its progress back until it exits; a pseudo-terminal gets each step live.
             import pty   # POSIX only (Draw Things runs on macOS); a top-level import broke Windows
             master, slave = pty.openpty()
@@ -1827,7 +1916,7 @@ class Service:
             lines = []   # its output lines, read on a thread so a silent CLI can't hang this one
 
             def read():
-                buf = b""
+                pending = []   # pieces of the unfinished line; an image is one line of megabytes in small reads
                 while True:
                     try:
                         chunk = os.read(master, 65536)
@@ -1835,14 +1924,18 @@ class Service:
                         chunk = b""
                     if not chunk:
                         break
-                    parts = re.split(rb"[\r\n]", buf + chunk)
-                    buf = parts.pop()
-                    lines.extend(parts)
-                if buf:
-                    lines.append(buf)
+                    parts = re.split(rb"[\r\n]", chunk)
+                    if len(parts) > 1:
+                        lines.append(b"".join(pending) + parts[0])
+                        lines.extend(parts[1:-1])
+                        pending = []
+                    pending.append(parts[-1])
+                if any(pending):
+                    lines.append(b"".join(pending))
             reader = threading.Thread(target=read, daemon=True, name="drawthings-output")
             reader.start()
             t_steps, tail, seen, last = [], [], 0, time.time()
+            images, png = _DTImages(), None
             try:
                 while reader.is_alive() or seen < len(lines):
                     if seen >= len(lines):
@@ -1851,8 +1944,16 @@ class Service:
                             _dt_stop()
                             raise ImageError("Draw Things stopped responding.")
                         continue
-                    line = DT_ANSI.sub("", lines[seen].decode("utf-8", "replace")).strip()
+                    raw, pictures = images.feed(lines[seen].decode("utf-8", "replace"))
+                    lines[seen] = b""   # let the image data go
+                    line = DT_ANSI.sub("", raw).strip()
                     seen, last = seen + 1, time.time()
+                    for is_preview, data in pictures:
+                        if not is_preview:
+                            png = data
+                        elif not j.cancelled and (small := _dt_preview_jpeg(data)):
+                            j.preview, j.preview_n = small, j.preview_n + 1
+                            self._changed()
                     step = DT_STEP.match(line)
                     if step:
                         k = int(step.group(1))
@@ -1877,7 +1978,17 @@ class Service:
                 os.close(master)
             if j.cancelled:
                 return
-            if rc != 0 or not os.path.isfile(out):
+            if live and rc in DT_CRASHES and not j.preview_n:
+                print(f"imagegen: draw-things-cli crashed while previewing {ckpt} (exit {rc}); "
+                      "rendering without previews", flush=True)
+                _dt_no_preview.add((cli, ckpt))
+                j.step, j.phase = 0, "loading"
+                self._changed()
+                return self._render_dt(j, mid)
+            if not live and os.path.isfile(out):
+                with open(out, "rb") as f:
+                    png = f.read()
+            if rc != 0 or not png:
                 errs = [x for x in tail if "rror" in x] or tail or [f"exit status {rc}"]
                 msg = errs[-1][:300]
                 if not t_steps:
@@ -1885,8 +1996,6 @@ class Service:
                 if "memory" in msg.lower():
                     raise ImageError("Ran out of memory. Try a smaller size, or wait until Shiel is idle.")
                 raise ImageError(f"Draw Things failed: {msg}")
-            with open(out, "rb") as f:
-                png = f.read()
         self._learn_step(j, mid, t_steps, dt=True)
         j.phase = "saving"
         self._changed()

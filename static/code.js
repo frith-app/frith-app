@@ -86,11 +86,9 @@
                    ["high", "High", "Thorough thinking"],
                    ["xhigh", "Extra high", "Deep thinking"],
                    ["max", "Max", "Maximum thinking"]];
-  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false };
+  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false, sandbox: true };
   const ENVS = [["local", "Local", "Edits your project folder directly."],
                 ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
-  const RESTRICTED_OPTS = [["standard", "Standard", "Built-in tools and project settings stay available."],
-                           ["restricted", "Restricted", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -158,6 +156,11 @@
     els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, or type / for skills and apps", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
+    // a reply is running and there is a draft: stop moves out beside send, which becomes "queue"
+    els.stopSend = h("button", { type: "button", class: "icon-btn stop-inline", "aria-label": "Stop", "data-tooltip": "Stop", hidden: true,
+      html: '<svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
+    els.stopSend.onclick = () => stop();
+    els.queued = h("section", { class: "chat-queue", "aria-label": "Queued messages", hidden: true });
     // which repo a new session starts in; fixed once the session exists
     els.wherePill = h("button", { type: "button", class: "pill menu-pill code-where-pill", "aria-label": "Repository for this session", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
@@ -201,7 +204,7 @@
       svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
     els.modeMenu = window.appShell.pillMenu(els.modePill, {
       heading: "Permission mode",
-      top: restrictedPicker,
+      top: permissionsToggles,
       options: MODES.map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })),
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
@@ -231,8 +234,9 @@
       els.suggest,
       h("div", { class: "composer-bar" },
         h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.unf)),
-      h("div", { class: "box" }, els.files, els.attach, els.input, els.send));
-    root.replaceChildren(els.banner, els.thread, els.form);
+      h("div", { class: "box" }, els.files, els.attach, els.input,
+        h("div", { class: "box-actions" }, els.stopSend, els.send)));
+    root.replaceChildren(els.banner, els.thread, els.queued, els.form);
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) { e.preventDefault(); addFiles(files); }
@@ -247,7 +251,13 @@
     els.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
-    els.form.addEventListener("submit", (e) => { e.preventDefault(); st.sending ? null : st.busy ? stop() : send(); });
+    els.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (st.sending || st.loading) return;
+      // a reply is running: a draft queues for the next turn, an empty composer stops it
+      if (st.busy) { hasDraft() ? queueDraft() : stop(); }
+      else send();
+    });
     window.Connectors?.attachSlash?.(els.input, els.form, {
       idPrefix: "code-slash",
       newDesc: "Start a new session",
@@ -276,6 +286,11 @@
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
   let browseOk = false;   // whether the server can open the OS folder chooser (for "Add local folder…")
+  // messages drafted while a reply is running, per session; sent in order once the session goes idle
+  const queues = new Map();
+  let flushBusy = false;    // a queued send is in flight; don't re-enter
+  let flushFailedAt = 0;    // last failed flush; back off briefly so a rejected prompt isn't retried in a loop
+  let queuedSig = null;     // last painted queue signature; render() runs every frame, the strip must not rebuild needlessly
 
   function topSegmented(label, options, getVal, setVal) {
     const hint = h("div", { class: "pill-env-hint" });
@@ -306,11 +321,20 @@
     if (!canEnv()) return null;
     return topSegmented("Work in", ENVS, () => envChoice, setEnv);
   }
-  function restrictedPicker() {
-    if (!capsNow()?.restricted) return null;
-    return topSegmented("Tool scope", RESTRICTED_OPTS,
-      () => (st.prefs.restricted ? "restricted" : "standard"),
-      (v) => setPrefs({ restricted: v === "restricted" }));
+  function permissionsToggles() {
+    const caps = capsNow();
+    if (!caps?.restricted && !caps?.sandbox) return null;
+    const wrap = h("div", { class: "pill-env-wrap" });
+    function add(label, hint, key, checked) {
+      const input = h("input", { type: "checkbox", class: "switch", "data-pm-focus": "" });
+      input.checked = checked;
+      input.addEventListener("change", () => setPrefs({ [key]: input.checked }));
+      wrap.append(h("label", { class: "switch-row" },
+        h("span", { class: "switch-text" }, h("span", { text: label }), h("span", { class: "pill-env-hint", text: hint })), input));
+    }
+    if (caps.sandbox) add("Sandbox", "Limits access to files and the network. Changes apply on the next turn.", "sandbox", st.prefs.sandbox !== false);
+    if (caps.restricted) add("Restricted tool scope", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings.", "restricted", !!st.prefs.restricted);
+    return wrap;
   }
 
   // the branch picker: only for a new session in a git project
@@ -898,6 +922,13 @@
     const active = s.id === st.sid;
     const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") + (s.pinned ? " pinned" : ""), "data-id": s.id });
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
+    a.onclick = (e) => {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      window.appShell?.closeDrawer();
+      nav("code=" + s.id);
+      open(s.id);
+    };
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, "data-tooltip": "Delete" });
@@ -981,7 +1012,7 @@
     close();
     st.sid = null; st.loading = false; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
-    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
+    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintQueued(); paintSessions(); paintWhere();
     emitCode("close");
   }
 
@@ -1318,9 +1349,11 @@
     paintPending();
     paintSuggest();
     paintSend();
+    paintQueued();
     paintHead();
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;
     paintScrolled();
+    flushQueued();
   }
 
   // the checklist's own bookkeeping isn't a step to read, unless it went wrong
@@ -1845,13 +1878,25 @@
   }
 
   // ---------------------------------------------------------------- sending
+  const hasDraft = () => !!(els.input.value.trim() || st.files.some((a) => a.state !== "error"));
   function paintSend() {
-    els.send.classList.toggle("busy", st.busy);
-    els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
-    window.Tooltip?.set(els.send, st.busy ? "Stop" : "Send");
-    const files = st.files.filter((a) => a.state !== "error");
+    const busy = st.busy;
+    const draft = hasDraft();
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.loading || st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    const split = busy && draft;                    // a reply runs and there's a draft: send becomes "queue", stop moves beside it
+    els.stopSend.hidden = !split;
+    els.send.classList.toggle("busy", busy && !draft);
+    if (busy && !draft) {
+      els.send.setAttribute("aria-label", "Stop");
+      window.Tooltip?.set(els.send, "Stop");
+    } else if (split) {
+      els.send.setAttribute("aria-label", "Queue message");
+      window.Tooltip?.set(els.send, "Queue");
+    } else {
+      els.send.setAttribute("aria-label", "Send");
+      window.Tooltip?.set(els.send, "Send");
+    }
+    els.send.disabled = st.loading || st.sending || (busy ? draft && waiting : !draft || waiting || !st.project || (st.sid && st.final));
     els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
   }
   // until the model names the session: the first line, cut short at a word
@@ -1861,14 +1906,17 @@
     const cut = line.slice(0, 40);
     return (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut) + "…";
   }
-  async function send() {
-    const text = els.input.value.trim();
+  // from: a queued item ({ text }) sent when the session goes idle. Its files are already swapped into
+  // st.files by flushQueued(); the composer is left untouched. Returns whether the prompt was accepted.
+  async function send(from = null) {
+    const text = from ? String(from.text || "") : els.input.value.trim();
     st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
-    if ((!text && !st.files.length) || st.sending || st.loading) return;
+    if ((!text && !st.files.length) || st.sending || st.loading) return false;
     const isCompact = /^\s*\/(?:compact|compress)(?:\s|$)/i.test(text);
-    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return; }
+    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return false; }
     st.compacting = isCompact;
     st.sending = true; paintSend();
+    let ok = false;
     try {
       if (!st.sid) {
         const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}),
@@ -1889,18 +1937,138 @@
       st.files = []; paintFiles();
       // a command like /usage can be over before this returns: don't call it working again
       st.busy = st.turns === turns; st.alive = true; emitCode("state");
-      els.input.value = ""; autosize();
+      if (!from) { els.input.value = ""; autosize(); }
       if (!st.es) connect();
+      ok = true;
     } catch (e) { st.busy = false; st.compacting = false; emitCode("state"); toast(e.message, { error: true }); }
     finally { st.sending = false; render(); }
+    return ok;
   }
   async function stop() {
     try { await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/cancel`, {}); } catch (e) { toast(e.message, { error: true }); }
   }
 
+  // ---------------------------------------------------------------- queue (drafts made while a reply runs)
+  function filesSummary(files) {
+    if (!files?.length) return "";
+    if (files.length === 1) return files[0].name || "1 attachment";
+    return `${files.length} attachments`;
+  }
+  function queueDraft() {
+    if (st.files.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return; }
+    const text = els.input.value.trim();
+    const files = st.files.filter((a) => a.state !== "error");
+    if (!text && !files.length) return;
+    if (!st.sid) { send(); return; }   // no session yet: this is a first message, not a queue
+    const q = queues.get(st.sid) || [];
+    q.push({ id: Math.random().toString(36).slice(2), text, files });
+    queues.set(st.sid, q);
+    st.files = [];
+    els.input.value = "";
+    paintFiles(); autosize(); paintSend(); paintQueued();
+  }
+  function paintQueued() {
+    const q = st.sid ? queues.get(st.sid) || [] : [];
+    // queued items are immutable once added, so their ids are a sufficient change signature
+    const sig = st.sid + "|" + q.map((x) => x.id).join(",");
+    if (sig === queuedSig) return;
+    queuedSig = sig;
+    if (!q.length) {
+      els.queued.hidden = true;
+      els.queued.replaceChildren();
+      return;
+    }
+    els.queued.hidden = false;
+    const head = h("div", { class: "cq-head" },
+      h("div", { class: "cq-status" },
+        h("span", { class: "cq-dot", "aria-hidden": "true" }),
+        h("span", { text: q.length === 1 ? "Up next" : `Queued · ${q.length}` })));
+    const list = h("div", { class: "cq-list", role: "list" });
+    q.forEach((item, idx) => {
+      const clean = String(item.text || "").replace(/\s+/g, " ").trim();
+      const tx = h("div", { class: "cq-text" },
+        h("div", { class: "cq-preview", text: clean || filesSummary(item.files) || "Message" }));
+      if (clean && item.files?.length) tx.append(h("div", { class: "cq-meta", text: filesSummary(item.files) }));
+      const tools = h("div", { class: "cq-tools" },
+        h("button", { type: "button", class: "cq-btn", "aria-label": "Edit queued message", "data-tooltip": "Edit", html: ICON.edit, onclick: () => editQueued(item) }),
+        h("button", { type: "button", class: "cq-btn danger", "aria-label": "Remove queued message", "data-tooltip": "Remove", html: ICON.trash, onclick: () => removeQueued(item) }),
+        h("button", { type: "button", class: "cq-btn cq-more", "aria-label": "Queued message actions", "aria-haspopup": "menu", "data-tooltip": "Actions", html: ICON.more, onclick: (e) => openQueuedMenu(e, item) }));
+      list.append(h("div", { class: "cq-item", role: "listitem" },
+        h("span", { class: "cq-num", text: String(idx + 1) }), tx, tools));
+    });
+    els.queued.replaceChildren(head, list);
+  }
+  function openQueuedMenu(e, item) {
+    const r = e.currentTarget.getBoundingClientRect();
+    window.ContextMenu?.show?.({ x: r.right, y: r.bottom + 4 }, [
+      { label: "Edit", icon: ICON.edit, run: () => editQueued(item) },
+      { separator: true },
+      { label: "Remove", icon: ICON.trash, danger: true, run: () => removeQueued(item) },
+    ], { label: "Queued message" });
+  }
+  async function editQueued(item) {
+    if (hasDraft() && !await Dialog.confirm("Replace your current draft with this queued message?", { ok: "Replace" })) return;
+    const q = st.sid && queues.get(st.sid);
+    if (!q) return;
+    const i = q.indexOf(item);
+    if (i < 0) return;
+    q.splice(i, 1);
+    if (!q.length) queues.delete(st.sid);
+    restoreDraft(item);
+    paintQueued();
+  }
+  function removeQueued(item) {
+    const q = st.sid && queues.get(st.sid);
+    if (!q) return;
+    const i = q.indexOf(item);
+    if (i < 0) return;
+    q.splice(i, 1);
+    for (const a of item.files || []) if (a.preview) URL.revokeObjectURL(a.preview);
+    if (!q.length) queues.delete(st.sid);
+    paintQueued(); paintSend();
+  }
+  // put a queued message back in the composer to edit or send normally
+  function restoreDraft(item) {
+    for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
+    st.files = item.files || [];
+    els.input.value = item.text || "";
+    paintFiles(); autosize(); paintSend();
+    els.input.focus({ preventScroll: true });
+    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  }
+  // the session went idle: send the next queued message (its files travel with it; the composer is untouched)
+  async function flushQueued() {
+    if (flushBusy || !st.sid || st.busy || st.sending || st.loading || !st.alive || st.final) return;
+    if (Date.now() - flushFailedAt < 3000) return;
+    const q = queues.get(st.sid);
+    if (!q?.length) return;
+    flushBusy = true;
+    const sid = st.sid, item = q[0], saved = st.files;
+    st.files = (item.files || []).filter((a) => a.state !== "error");
+    paintFiles();
+    let ok = false;
+    try { ok = await send({ text: item.text }); }
+    finally { st.files = saved; flushBusy = false; }
+    if (sid === st.sid) {
+      if (ok) {
+        const i = q.indexOf(item);
+        if (i >= 0) q.splice(i, 1);
+        if (!q.length) queues.delete(sid);
+        paintQueued();
+      } else {
+        flushFailedAt = Date.now();
+      }
+    }
+    paintFiles(); paintSend();
+    if (ok && !st.busy && queues.get(sid)?.length) schedule();   // an instant command: keep draining the queue
+  }
+
   // ---------------------------------------------------------------- routing
   function route() {
     if (!location.hash.startsWith("#code")) { close(); return; }
+    const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
+    if (st.started && sid && st.list.some((s) => s.id === sid)) { open(sid); return; }
+    if (st.started && !sid) { if (st.sid) showEmpty(); return; }
     start().then(() => {
       const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
       if (sid && (sid !== st.sid || !st.es)) open(sid);

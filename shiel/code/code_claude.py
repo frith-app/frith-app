@@ -5,7 +5,7 @@ without an external Node ACP wrapper, while reusing code_acp.Pool, code_acp.Jour
 code_sandbox.Box, code_policy, and code_subagents.
 
 Features supported:
-- Per-session sandboxed processes (`seatbelt` on macOS, `bwrap` on Linux) with isolated HOME
+- Optional per-session sandboxed processes (`seatbelt` on macOS, `bwrap` on Linux) with isolated HOME
 - Shiel's policy gate (`plan`, `manual`, `auto`, `full`) via `--permission-prompt-tool stdio`
   and `permissions.ask` covering every built-in tool
 - Thinking effort (`--effort low|medium|high|xhigh|max`), live model switching, fallback model
@@ -312,6 +312,8 @@ class _Sess:
         self.effort = meta.get("effort") or "xhigh"
         self.mode = meta.get("mode") or "manual"
         self.restricted = bool(meta.get("restricted"))
+        self.sandbox_on = meta.get("sandbox", True) is not False
+        self.launch_sandbox = None
         self.last_user_uuid = None
         self.last_turn_uuid = None
         self.user_uuids = list(meta.get("user_uuids") or [])
@@ -361,6 +363,7 @@ class ClaudeAdapter:
         self.credentials = credentials      # owner -> {"anthropic_url", "api_key", "auth_token", "oauth_token", "model", "fallback_model", "max_budget_usd", ...}
         self.pool = pool or code_acp.Pool()
         self.sandbox = sandbox or code_sandbox.Box(code_sandbox.settings({}))
+        self.capabilities = dict(self.capabilities, sandbox=self.sandbox.settings["mode"] == "on")
         self.cfg_fn = cfg_fn or (lambda: {})
         self.connectors_fn = connectors_fn  # owner -> {"mcp_servers": {...}, "plugin_dirs": [...]}
         self.journal = code_acp.Journal(os.path.join(self.state_dir, "journal"))
@@ -528,7 +531,11 @@ class ClaudeAdapter:
         if not (creds.get("api_key") or creds.get("auth_token") or creds.get("oauth_token") or creds.get("use_oauth")):
             raise RuntimeError("Shiel couldn't get a model key for your account. Ask an admin to check Settings, Coding agents.")
         s.local = _is_local(creds)
-        self.sandbox.check()
+        box = self.sandbox
+        if not s.sandbox_on and box.settings["mode"] == "on":
+            box = copy.copy(box)
+            box.settings = dict(box.settings, mode="off")
+        box.check()
         key = (self.name, s.sid)
         try:
             self.pool.reserve(key, owner)
@@ -553,7 +560,7 @@ class ClaudeAdapter:
                 DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1",
             )
             if creds.get("anthropic_url"):
-                env["ANTHROPIC_BASE_URL"] = self.sandbox.model_url_inside(str(creds["anthropic_url"]))
+                env["ANTHROPIC_BASE_URL"] = box.model_url_inside(str(creds["anthropic_url"]))
             if creds.get("api_key"):
                 env["ANTHROPIC_API_KEY"] = str(creds["api_key"])
             if creds.get("auth_token"):
@@ -609,7 +616,6 @@ class ClaudeAdapter:
                 if isinstance(ad, str) and os.path.isdir(ad):
                     argv += ["--add-dir", ad]
 
-            box = self.sandbox
             if plugin_dirs and hasattr(box, "settings"):
                 box = copy.copy(box)
                 box.settings = dict(box.settings, read=list(box.settings.get("read") or []) + plugin_dirs)
@@ -618,6 +624,7 @@ class ClaudeAdapter:
                 exe=cmd, path_dirs=path.split(os.pathsep),
                 relay_dir=os.path.join(self.state_dir, "relay"),
             )
+            s.launch_sandbox = s.sandbox_on
             s.tasks, s.jobs, s.background = {}, {}, set()
             proc = _StreamProc(
                 argv, env, project,
@@ -689,7 +696,7 @@ class ClaudeAdapter:
     def protection(self, sid=None):
         s = self._sess(sid) if sid else None
         d = self.sandbox.describe()
-        if s and s.proc and s.proc.alive and s.plan is None:
+        if s and ((s.proc and s.proc.alive and s.plan is None) or (not s.sandbox_on and self.sandbox.settings["mode"] == "on" and not (s.proc and s.proc.alive))):
             d = dict(d, on=False, label="Not protected", detail="This session's agent started without the sandbox.")
         return d
 
@@ -707,6 +714,7 @@ class ClaudeAdapter:
             "mode": prefs.get("mode") or "manual",
             "effort": prefs.get("effort") or "xhigh",
             "restricted": bool(prefs.get("restricted")),
+            "sandbox": prefs.get("sandbox", True) is not False,
             "user_uuids": [],
             "resume_session": False,
         }
@@ -770,6 +778,8 @@ class ClaudeAdapter:
         return True
 
     def _ensure_proc(self, s):
+        if s.proc and s.proc.alive and s.launch_sandbox != s.sandbox_on:
+            s.proc.stop("reconfigure")
         if s.proc and s.proc.alive:
             return s.proc
         owner = s.meta.get("owner") or "local"
@@ -895,6 +905,14 @@ class ClaudeAdapter:
             if s.proc and s.proc.alive:
                 pmode = "plan" if value == "plan" else "default"
                 s.proc.control({"subtype": "set_permission_mode", "mode": pmode}, callback=lambda r, e: None)
+        elif key == "sandbox" and self.capabilities.get("sandbox") and isinstance(value, bool):
+            if s.sandbox_on == value:
+                return
+            s.sandbox_on = value
+            s.meta["sandbox"] = value
+            self.journal.update(sid, sandbox=value)
+            if s.proc and s.proc.alive and not s.prompting and not s.perms:
+                s.proc.stop("reconfigure")
         elif key == "restricted":
             val = bool(value)
             if s.restricted == val:
@@ -1058,7 +1076,7 @@ class ClaudeAdapter:
             "owner": src.meta.get("owner") or "local",
             "title": ((src.meta.get("title") or "Session") + " (fork)")[:80],
             "created": now, "updated": now,
-            "mode": src.mode, "effort": src.effort, "restricted": src.restricted,
+            "mode": src.mode, "effort": src.effort, "restricted": src.restricted, "sandbox": src.sandbox_on,
             "model": src.model,
             "user_uuids": kept_uuids,
             "resume_session": True,

@@ -2,6 +2,23 @@
 // All names and labels from the server go in with textContent, never innerHTML.
 (() => {
   "use strict";
+  // Claim a horizontal edge gesture before iOS can turn it into history navigation.
+  if (matchMedia("(display-mode: standalone)").matches || navigator.standalone === true) {
+    let edge = null;
+    addEventListener("touchstart", (e) => {
+      const t = e.touches[0];
+      edge = e.touches.length === 1 && t.clientX <= 28 ? { x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+    addEventListener("touchmove", (e) => {
+      if (!edge || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - edge.x, dy = e.touches[0].clientY - edge.y;
+      if (!dx && !dy) return;
+      if (dx <= 0 || Math.abs(dy) > Math.abs(dx)) { edge = null; return; }
+      e.preventDefault();
+    }, { passive: false });
+    addEventListener("touchend", () => { edge = null; });
+    addEventListener("touchcancel", () => { edge = null; });
+  }
   const $ = (id) => document.getElementById(id);
   const SVGNS = "http://www.w3.org/2000/svg";
   const TZ = -new Date().getTimezoneOffset() * 60;

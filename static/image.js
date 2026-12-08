@@ -846,6 +846,12 @@
         next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-btn lb-next", "Next") : null,
         iconBtn(ICON.x, "Close", () => closeViewer(), "lb-btn lb-close")),
       h("aside", { class: "lb-info", "aria-label": "Image details" },
+        h("button", { type: "button", class: "btn lb-details-toggle", "aria-expanded": "false", onclick: (e) => {
+          const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
+          e.currentTarget.setAttribute("aria-expanded", String(open));
+          e.currentTarget.closest(".lb-info").classList.toggle("is-open", open);
+        } }, "Image details"),
+        h("div", { class: "lb-details" },
         h("p", { class: "lb-prompt", text: it.prompt }),
         unfiltered ? h("p", { class: "lb-flags" }, h("span", { class: "tag", text: "Explicit filter off" })) : null,
         it.negative ? h("div", { class: "lb-block" }, h("p", { class: "label", text: "Negative prompt" }), h("p", { class: "lb-neg", text: it.negative })) : null,
@@ -861,10 +867,59 @@
             h("button", { type: "button", class: "btn", onclick: () => reuse(it, false) }, "Use prompt only"),
             copyBtn,
             h("a", { class: "btn", href: `/api/image/files/${it.id}.png?download=1`, download: `${it.id}.png` }, h("span", { html: ICON.down, class: "btn-ico", "aria-hidden": "true" }), "Download"),
-            h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete")))));
+            h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete"))))));
     lightbox.hidden = false;
+    setupViewerGestures($(".lb-figure", lightbox), prev, next);
     document.body.classList.add("img-lb-open");
     $(".lb-close", lightbox)?.focus({ preventScroll: true });
+  }
+  // Keep gesture state local to the displayed image so navigating resets its zoom.
+  function setupViewerGestures(figure, prev, next) {
+    const img = $("img", figure), pointers = new Map();
+    let scale = 1, x = 0, y = 0, start = null, pinch = null, multi = false;
+    function draw() {
+      const maxX = Math.max(0, (img.offsetWidth * scale - figure.clientWidth) / 2);
+      const maxY = Math.max(0, (img.offsetHeight * scale - figure.clientHeight) / 2);
+      x = Math.max(-maxX, Math.min(maxX, x)); y = Math.max(-maxY, Math.min(maxY, y));
+      img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    }
+    function zoom(value) { scale = Math.max(1, Math.min(5, value)); draw(); }
+    function distance() { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
+    figure.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse") return;
+      figure.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) { start = { x: e.clientX, y: e.clientY, panX: x, panY: y }; multi = false; }
+      if (pointers.size === 2) { pinch = { distance: distance(), scale }; multi = true; }
+    });
+    figure.addEventListener("pointermove", (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2 && pinch?.distance) zoom(pinch.scale * distance() / pinch.distance);
+      else if (pointers.size === 1 && start && scale > 1) { x = start.panX + e.clientX - start.x; y = start.panY + e.clientY - start.y; draw(); }
+    });
+    function end(e) {
+      if (!pointers.has(e.pointerId)) return;
+      const point = pointers.get(e.pointerId); pointers.delete(e.pointerId);
+      if (!pointers.size && !multi && start && scale === 1 && e.type === "pointerup") {
+        const dx = point.x - start.x, dy = point.y - start.y;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          const target = dx < 0 ? next : prev;
+          if (target) go("view", target.id);
+        }
+      }
+      if (pointers.size === 1) { const p = [...pointers.values()][0]; start = { ...p, panX: x, panY: y }; }
+      if (!pointers.size) { start = null; pinch = null; }
+    }
+    figure.addEventListener("pointerup", end); figure.addEventListener("pointercancel", end);
+    figure.addEventListener("wheel", (e) => {
+      if (e.ctrlKey) { e.preventDefault(); zoom(scale * Math.exp(-e.deltaY * .01)); }
+      else if (scale > 1) { e.preventDefault(); x -= e.deltaX; y -= e.deltaY; draw(); }
+    }, { passive: false });
+    // Safari exposes trackpad pinch through gesture events rather than ctrl-wheel.
+    let gestureScale = 1;
+    figure.addEventListener("gesturestart", (e) => { e.preventDefault(); gestureScale = scale; });
+    figure.addEventListener("gesturechange", (e) => { e.preventDefault(); zoom(gestureScale * e.scale); });
+    figure.addEventListener("gestureend", (e) => e.preventDefault());
   }
   function closeViewer(fromRoute) {
     if (lightbox.hidden) return;

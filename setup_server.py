@@ -9,6 +9,7 @@ live installation progress over Server-Sent Events (`/api/setup/events`).
 import argparse
 import hmac
 import http.cookies
+import ipaddress
 import json
 import mimetypes
 import os
@@ -31,6 +32,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import hwprobe  # noqa: E402
+import filepicker  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
 
@@ -313,6 +315,15 @@ def make_handler(state):
             except (ValueError, UnicodeDecodeError):
                 return {}
 
+        def _browse_ready(self):
+            peer = self.client_address[0] if getattr(self, "client_address", None) else ""
+            try:
+                local = ipaddress.ip_address(peer.split("%")[0]).is_loopback
+            except ValueError:
+                local = False
+            proxied = any(self.headers.get(h) for h in ("Cf-Connecting-Ip", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-Ip"))
+            return local and not proxied and filepicker.available()
+
         def _authed(self):
             hdr = self.headers.get("X-Setup-Token", "")
             if hdr and hmac.compare_digest(hdr, state.token):
@@ -376,6 +387,13 @@ def make_handler(state):
                 self._serve_static("setup.html")
                 return
 
+            if path == "/api/setup/browse":
+                if not self._authed():
+                    self._json(403, {"error": "Missing setup session token."})
+                    return
+                self._json(200, {"available": self._browse_ready()})
+                return
+
             if path == "/api/setup/state":
                 if not self._authed():
                     self._json(403, {"error": "Missing setup session token."})
@@ -400,6 +418,22 @@ def make_handler(state):
                 self._json(403, {"error": "Missing setup session token."})
                 return
             body = self._read_json()
+
+            if path == "/api/setup/browse":
+                # The chooser opens on this computer, so only a browser on it may ask for it.
+                if not self._browse_ready():
+                    self._json(403, {"error": "The file chooser is only available from this computer. Type the path instead."})
+                    return
+                try:
+                    picked = filepicker.pick(body.get("kind") or "folder", body.get("title"), body.get("start"))
+                except filepicker.PickerBusy as exc:
+                    self._json(409, {"error": str(exc)})
+                    return
+                except filepicker.PickerError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {"path": picked})
+                return
 
             if path == "/api/setup/recheck":
                 state.recheck()

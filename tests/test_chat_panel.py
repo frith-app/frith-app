@@ -86,7 +86,9 @@ class ChatPanel(unittest.TestCase):
         self.assertIs(b["settings"]["memory"], True)
         self.assertEqual(set(b["memories"]), {"enabled", "count", "chars", "items", "frozen_at", "stale"})
         self.assertEqual(b["memories"]["frozen_at"], None)
-        self.assertEqual((b["knowledge"], b["skills"]), ([], []))
+        self.assertEqual(b["knowledge"], [])
+        # the built-in skill ships with the app, so every new chat lists it
+        self.assertEqual(b["skills"], [{"name": "create-image", "kind": "skill"}])
         self.assertEqual(b["usage"], {"calls": 0, "prompt": 0, "cached": 0, "completion": 0, "last_prompt": 0,
                                       "context_window": 8192, "context_pct": 0.0})
 
@@ -169,7 +171,8 @@ class ChatPanel(unittest.TestCase):
                                            "description": "Write haiku."})
         self.save_chat()
         _, b = self.get("?chat=chat0001")
-        self.assertEqual(b["skills"], [{"name": "Haiku Helper", "kind": "skill"}])
+        self.assertEqual(b["skills"], [{"name": "create-image", "kind": "skill"},   # the app's built-in
+                                       {"name": "Haiku Helper", "kind": "skill"}])
 
     def test_loaded_skills_parser_reads_apps_and_skills(self):
         text = ("\n\nConnected apps (MCP servers the user added): Linear (mcp__abc__…), Notion, Inc (mcp__def__…). "

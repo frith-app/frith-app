@@ -161,7 +161,9 @@ This gets chat running by hand on one machine. Image, Code and the model API are
    Optional extras:
    - `--mmproj` for image input.
    - `--lora-scaled /path/adapter.gguf:0` loads an adapter switched off. The *Unfiltered* profile then turns
-     on adapter id 0 per request.
+     on adapter id 0 per request. The Setup Wizard downloads
+     [OpenUncensored's Qwen4 35B-A3B LoRA](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA)
+     and converts it to GGUF for you (`lora_gguf.py`); llama.cpp needs a build that supports it.
 
 2. **Install the web UI:**
 
@@ -347,6 +349,24 @@ Open any section to see what it covers.
 
 </details>
 
+## Obsidian vaults
+
+Open **Settings → Obsidian Vault** to create a private vault on the Shiel host or link a vault already there.
+For a private vault, copy the folder path shown in Settings and open it as a vault in Obsidian. Shiel creates
+one directory per account under `~/Shiel Vaults/` on the host, outside the app's installation folder.
+Back up that directory with your other vaults.
+
+When connecting an existing vault, enter the folders Shiel can read, or enter `.` to allow the whole vault.
+You can also designate a Markdown file in those folders as instructions. Shiel searches notes by keyword
+and asks before creating a knowledge note. Its new notes and saved memories live under `Shiel/Profiles/` in
+the vault, with a folder for each profile. Existing Shiel memories are copied into the vault when it is
+connected. Edits made in Obsidian are available on the next read or chat turn.
+
+For a server with sign-in enabled, the host operator can authorize an existing vault by setting
+`"obsidian_vault_paths": {"user@example.com": "/absolute/path/to/vault"}` in `webui.json` and restarting Shiel.
+The path must be available to the Shiel service. A server using a separate copy of the vault can rely on its
+existing bidirectional sync to move changes between devices.
+
 ## Architecture
 
 ```
@@ -379,6 +399,7 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `api-key` | server.py, api_proxy.py | llama-server's API key (first line). |
 | `webui.json` | server.py | Main config ([below](#webuijson)). `SHIEL_WEBUI_CONFIG` overrides the path. |
 | `api-proxy.json` | api_proxy.py | Listen address, upstream, model names → LoRA settings. `SHIEL_API_PROXY_CONFIG` overrides the path. |
+| `models.json` | shiel/runtime/registry.py, api_proxy.py, server.py | Optional multi-model registry, task aliases (`shiel:fast`, `shiel:code`, `shiel:vision`), and Model Broker swap/yield policy. `SHIEL_MODELS_CONFIG` overrides the path. |
 | `api-keys.json` | server.py, api_proxy.py | Per-account API keys, written by the server. `SHIEL_API_KEYS` overrides the path. |
 | `imagegen.json` | shiel/image/imagegen.py | Engine URLs, models folder, extra models, disk and idle limits. See `DEFAULT_CFG` in `shiel/image/imagegen.py`. |
 | `brave-api-key` | shiel/chat/tools.py | Brave Search API key. Used if SearXNG isn't running. |
@@ -421,7 +442,8 @@ All config and secrets live outside the repo, in `~/.config/shiel/` (on Linux `$
 | `api_public_url` | Public address of the model API, shown in Settings. |
 | `api_key_viewers` | Emails shown llama-server's own key. |
 | `api_users` | `"*"` or a list of emails. Matching accounts get a key of their own from Settings. **At startup, keys of accounts no longer listed are deleted.** |
-| `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names. |
+| `api_models_from` | Where Settings lists model names. Point it at `api_proxy.py` to include its extra names and enable Model Broker coordination. |
+| `broker`, `use_broker_for_chat` | Optional explicit Model Broker URL (defaults to `api_models_from` for status/control) and flag to route web chat turns through the Broker for multi-model hot-swapping. |
 | `model_id`, `model_name` | The model's name on llama-server (`--alias`) and the name the page shows. |
 | `code_daemon`, `code_home`, `code_service`, `code_models`, `code_containers` | Code mode overrides. See `shiel/code/codemode.py`. |
 | `connectors_stdio_users`, `connectors_local_users` | `"*"` or a list of emails, besides admins, that may add MCP servers that run on this machine, or that live at private-network addresses. |
@@ -816,7 +838,9 @@ mlx_engine.py      standalone MLX image engine (own venv)
 shielctl.py        the `shiel` command
 setup_plan.py, setup_apply.py, setup_server.py   the Setup Wizard: planning, installs, backend
 hostos.py          what differs between macOS and Linux (config dir, caches, service restarts)
+filepicker.py      the OS file/folder chooser behind the Browse… buttons
 hwprobe.py, gguf_header.py   hardware probe and model fit estimates
+lora_gguf.py        converts a PEFT LoRA adapter to the GGUF adapter llama-server loads
 version.py, VERSION   the version, written once
 catalog.json       downloadable runtimes and models for setup
 install.sh, install.ps1, Install Shiel.*   one-command and double-click installers
@@ -830,6 +854,7 @@ shiel/             the server's library, grouped by what it is for
   importers/       importer (core), import_hermes, import_openwebui
   mcp/             connectors (MCP servers, skills, plugins), mcp_client, mcp_oauth, directory
   ops/             telemetry, sysstats, notify (Web Push), updater, uninstaller
+  runtime/         dynamic multi-model registry, OS memory/swap controller, engine adapters, Model Broker
 
 static/            the web app (vendored highlight.js, KaTeX, Mermaid in static/vendor)
 desktop/           Shiel Desktop (Tauri v2)

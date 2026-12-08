@@ -9,6 +9,7 @@ Commands:
   shiel status    Show whether Shiel and its model server are running
   shiel open      Open Shiel in your default browser
   shiel setup     Open the interactive Setup Wizard to change models or add features
+  shiel bench     Benchmark eligible inference engines on Linux, keep the fastest and delete the rest
   shiel doctor    Print detected hardware, installed tools, and config paths
   shiel logs      Show recent Shiel server logs
   shiel update    Update to the newest release (--check only looks; --beta includes pre-releases;
@@ -35,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import engine_bench  # noqa: E402
 import hostos  # noqa: E402
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
@@ -123,11 +125,17 @@ def cmd_start(paths, stack):
     pids = {}
     if stack and stack.get("backend") == "managed" and stack.get("model_path"):
         logf = os.path.join(paths["logs_dir"], "llama-server.log")
+        srv_spec = setup_apply.engine_server_spec(stack, paths)
         with open(logf, "ab") as lf:
-            kw = {"cwd": paths["app_dir"], "stdout": lf, "stderr": lf, "env": env}
+            kw = {
+                "cwd": srv_spec.get("working_dir") or paths["app_dir"],
+                "stdout": lf,
+                "stderr": lf,
+                "env": {**env, **(srv_spec.get("env") or {})},
+            }
             if sys.platform != "win32":
                 kw["start_new_session"] = True
-            pids["server"] = subprocess.Popen(setup_apply.llama_server_args(stack, paths), **kw).pid
+            pids["server"] = subprocess.Popen(srv_spec["argv"], **kw).pid
     logf = os.path.join(paths["logs_dir"], "webui.log")
     with open(logf, "ab") as lf:
         kw = {"cwd": paths["app_dir"], "stdout": lf, "stderr": lf, "env": env}
@@ -181,6 +189,13 @@ def cmd_status(paths, stack):
     print(f"Model server  : {'running' if llm_ok else 'stopped'} ({upstream})")
     if stack:
         print(f"Model         : {stack.get('model_name') or stack.get('model_id')}")
+        eng = stack.get("engine") or {}
+        if eng.get("name"):
+            bench = stack.get("benchmark") or {}
+            win_row = next((r for r in (bench.get("results") or []) if r.get("id") == eng.get("id")), None)
+            perf = (f" ({win_row['decode_tok_s']:.1f} tok/s decode, {win_row['prefill_tok_s']:.1f} tok/s prompt)"
+                    if win_row and win_row.get("decode_tok_s") else "")
+            print(f"Engine        : {eng['name']}{perf}")
     print(f"Config folder : {paths['config_dir']}")
     return 0 if app_ok else 1
 
@@ -219,7 +234,77 @@ def cmd_doctor(paths):
         mark = "OK" if item.get("ok") else "--"
         print(f"  [{mark}] {item['t']} — {item['d']}")
     print(f"\nRecommended default model: {probe['defaults']['model']} (ctx {probe['defaults']['ctx']}K)")
+    cands = engine_bench.eligible_engines(probe, probe["defaults"]["model"], hwprobe.load_catalog())
+    if cands:
+        print("Eligible Linux engines   : " + ", ".join(e["name"] for e in cands))
+    libs = hostos.bundled_runtime_lib_dirs(paths["app_dir"])
+    if libs:
+        print("Bundled runtime libs     : " + ", ".join(libs))
     print(f"Config folder: {paths['config_dir']}")
+    return 0
+
+
+def cmd_bench(paths, stack, args, catalog=None, probe_fn=None, install_fn=None, bench_fn=None, prune_fn=None, out=print):
+    """Benchmark eligible inference engines on this computer, keep the fastest and delete the rest."""
+    if not stack or stack.get("backend") != "managed" or not stack.get("model_path"):
+        out("Shiel isn't configured with a managed local model yet. Run `shiel setup` first.")
+        return 1
+    cat = catalog or hwprobe.load_catalog()
+    probe = (probe_fn or (lambda: hwprobe.probe_machine(cat)))()
+    choices = {"radianceVulkan": bool(getattr(args, "radiance_vulkan", False))}
+    cands = engine_bench.eligible_engines(probe, stack.get("model_id", ""), cat, choices=choices)
+    if getattr(args, "engines", None):
+        want = [x.strip() for x in args.engines.split(",") if x.strip()]
+        cands = [e for e in cands if e["id"] in want]
+    if not cands:
+        out("No multi-engine benchmark candidates apply to this machine/model.")
+        return 0
+
+    profile = getattr(args, "profile", None) or ("code" if stack.get("code") else "balanced")
+    out(f"Benchmarking {len(cands)} inference engine(s) on {stack.get('model_name') or stack.get('model_id')} (profile={profile})…")
+    cmd_stop(paths, stack)
+    installed = []
+    installer = install_fn or engine_bench.install_engine
+    for eng in cands:
+        out(f"  preparing {eng['name']}…")
+        try:
+            meta = installer(
+                eng["id"], probe, cat, paths,
+                fetch_json=setup_apply._http_json,
+                downloader=setup_apply.download_file,
+                extract_archive=setup_apply.extract_archive,
+                log=out,
+                engine_params=eng,
+            )
+            installed.append(meta)
+        except Exception as e:
+            out(f"  skipping {eng['name']} (install failed: {e})")
+    if not installed:
+        out("Error: no candidate engines installed successfully.")
+        return 1
+
+    report = engine_bench.benchmark_engines(installed, stack, paths, profile=profile, log=out, bench_one=bench_fn)
+    winner = next(e for e in installed if e["id"] == report["winner"])
+    if not getattr(args, "keep_all", False):
+        pruner = prune_fn or engine_bench.prune_losing_engines
+        prune = pruner(winner["id"], installed, paths, keep_rocm_runtime=False, log=out)
+        report["pruned"] = prune["removed"]
+        report["freed_bytes"] = prune["freed_bytes"]
+
+    stack["engine"] = winner
+    stack["benchmark"] = report
+    if winner.get("family") == "llama":
+        stack["llama_bin"] = winner.get("bin", "")
+    setup_apply._write_json(os.path.join(paths["config_dir"], "stack.json"), stack)
+
+    out("\nResults:")
+    for r in report["results"]:
+        mark = "*" if r["id"] == winner["id"] else " "
+        if r.get("ok"):
+            out(f" {mark} {r['name']:<24} decode={r['decode_tok_s']:6.1f} tok/s  prompt={r['prefill_tok_s']:7.1f} tok/s  score={r['score']:.3f}")
+        else:
+            out(f"   {r['name']:<24} FAILED ({r.get('error', 'error')})")
+    out(f"\nKept fastest engine: {winner['name']}")
     return 0
 
 
@@ -387,12 +472,24 @@ def _sub_main(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv and argv[0] in ("update", "uninstall"):
+    if argv and argv[0] in ("update", "uninstall", "bench"):
+        if argv[0] == "bench":
+            ap = argparse.ArgumentParser(prog="shiel bench", description="Benchmark inference engines and keep the fastest.")
+            ap.add_argument("--config-dir", default=None, help="Override config directory")
+            ap.add_argument("--profile", default=None, choices=sorted(engine_bench.BENCH_PROFILES),
+                            help="Benchmark use-case profile (balanced, chat, code)")
+            ap.add_argument("--engines", default=None, help="Comma-separated subset of engine IDs to test")
+            ap.add_argument("--radiance-vulkan", action="store_true", help="Also benchmark Radiance Vulkan backend vs ROCm")
+            ap.add_argument("--keep-all", action="store_true", help="Keep losing engines instead of deleting them")
+            args = ap.parse_args(argv[1:])
+            paths = setup_apply.default_paths(config_dir=args.config_dir)
+            stack = _load_stack(paths)
+            return sys.exit(cmd_bench(paths, stack, args))
         return _sub_main(argv)
     ap = argparse.ArgumentParser(prog="shiel", description="Manage and launch Shiel")
     ap.add_argument("--version", action="version", version=f"shiel {_version()}")
     ap.add_argument("command", nargs="?", default="open",
-                    choices=["open", "start", "stop", "restart", "status", "setup", "doctor", "logs",
+                    choices=["open", "start", "stop", "restart", "status", "setup", "bench", "doctor", "logs",
                              "update", "uninstall"],
                     help="Action to run (default: open)")
     ap.add_argument("--listen", default="127.0.0.1", help="Bind address for `shiel setup`")

@@ -24,8 +24,6 @@
 .sp-chip.pc-ok { background: var(--ok-soft); color: var(--ok); }
 .sp-chip.pc-accent { background: var(--accent-soft); color: var(--accent-text); }
 .pc-chips { display: flex; flex-wrap: wrap; gap: var(--s1); }
-.pc-lead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
-.pc-lead .pc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font: 500 var(--t-base)/1.3 var(--font); }
 .pc-value-line { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--s1) var(--s2); }
 
 /* ---------------------------------------------------------------- lists */
@@ -38,13 +36,30 @@
 .pc-meter-line .pc-pct { color: var(--muted); }
 .pc-meter-line .pc-pct.pc-sig { color: var(--signal-text); }
 
-/* ---------------------------------------------------------------- environment path */
-.pc-path { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: var(--s2) 0 var(--s3); min-width: 0; }
-.pc-path .pc-mono { min-width: 0; flex: 1 1 auto; overflow: hidden; white-space: nowrap; color: var(--ink-2); }
+/* ---------------------------------------------------------------- environment: name and tags, path, facts */
+.pc-lead { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.pc-lead .pc-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font: 600 var(--t-base)/1.35 var(--font); }
+.pc-tags { flex: none; display: inline-flex; gap: var(--s1); }
+.pc-path { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.pc-path .pc-mono { min-width: 0; flex: 1 1 auto; overflow: hidden; white-space: nowrap; color: var(--muted); }
+.pc-copy { flex: none; width: 1.75rem; height: 1.75rem; margin-right: -.375rem; color: var(--muted); }
+.pc-copy svg { width: .875rem; height: .875rem; }
+@media (pointer: coarse) { .pc-copy { width: 2.5rem; height: 2.5rem; } }
+.pc-facts {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline;
+  gap: var(--s1) var(--s3); margin: var(--s1) 0 0;
+}
+.pc-facts dt { color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
+.pc-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); min-width: 0; margin: 0; color: var(--ink); font: 400 var(--t-sm)/1.4 var(--font); overflow-wrap: anywhere; }
+.pc-facts dd.pc-sig { color: var(--signal-text); }
 
-/* ---------------------------------------------------------------- file changes */
-.pc-stat { display: flex; align-items: baseline; gap: var(--s3); margin: 0 0 var(--s2); font: 400 var(--t-sm)/1.4 var(--font); font-variant-numeric: tabular-nums; }
-.pc-stat .pc-files { color: var(--ink-2); }
+/* ---------------------------------------------------------------- background tasks */
+.sp-item.pc-task { gap: 2px; padding-block: var(--s1); }
+.pc-task-top { display: flex; align-items: center; gap: var(--s2); }
+.pc-task-top .door { flex: none; }
+.pc-task-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.pc-task-time { flex: none; color: var(--muted); font-size: var(--t-xs); }
+.sp-item.pc-task > .pc-task-sub { font-weight: 400; }
 .sp-item.pc-file { padding: 0 var(--s2); list-style: none; }
 .pc-file-row {
   display: flex; align-items: baseline; gap: var(--s2); width: 100%; min-width: 0; padding: var(--s1) 0;
@@ -71,7 +86,7 @@ button.pc-file-row:focus-visible { outline: 2px solid var(--accent); outline-off
 
 /* ---------------------------------------------------------------- Flags (what the session header no longer shows) */
 /* panel closed: a dot on its button while the open session has a warning */
-#panelToggle { position: relative; }   /* (#panelInfo is already absolute) */
+#panelToggle { position: relative; }
 body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #panelInfo[aria-expanded="false"])::after {
   content: ""; position: absolute; top: .4rem; right: .4rem; width: .4rem; height: .4rem; border-radius: 50%; background: var(--ink-2);
 }
@@ -164,7 +179,7 @@ body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #
 
 /* ---------------------------------------------------------------- collapsible sections */
 .pc-coll-btn {
-  display: flex; align-items: baseline; gap: var(--s2); width: 100%; min-height: 1.5rem; margin: 0; padding: 0;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); width: 100%; min-height: 1.5rem; margin: 0; padding: 0;
   border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer;
 }
 .pc-coll-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -178,3 +193,13 @@ body[data-mode="code"][data-code-warn] :is(#panelToggle[aria-pressed="false"], #
 @media (prefers-reduced-motion: reduce) { .pc-chev, .pc-grid > i { transition: none; } }
 .pc-coll-btn > .pc-chev { margin-left: auto; }
 .pc-coll-btn > .sp-count + .pc-chev { margin-left: 0; }
+
+/* the small line under a heading: what a closed section holds */
+.pc-sum {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); margin: 0; color: var(--muted);
+  font: 400 var(--t-xs)/1.4 var(--font); font-variant-numeric: tabular-nums; letter-spacing: var(--track-body);
+}
+.pc-coll-btn > .pc-sum { flex: 0 0 100%; }
+.sp-section:is(.pc-line, .pc-coll) { padding-block: var(--s3); }
+.sp-section:is(.pc-line, .pc-coll):last-child { padding-bottom: 0; }
+.pc-line .sp-h { margin-bottom: 2px; }

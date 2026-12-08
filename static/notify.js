@@ -193,7 +193,7 @@
     strong.textContent = title;
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    const said = LABEL[it.state] || "";
+    const said = it.state === "waiting" && ask.startsWith("Question: ") ? "needs an answer" : LABEL[it.state] || "";
     sub.append(said.charAt(0).toUpperCase() + said.slice(1));    // its own line, so a sentence
     if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; sub.append(s); }
     text.append(strong, " ", sub);
@@ -202,6 +202,7 @@
     x.className = "notice-x";
     x.innerHTML = svg("M6 6l12 12M18 6L6 18");
     x.setAttribute("aria-label", "Close this notice");
+    x.dataset.tooltip = "Dismiss";
     let dragged = false;
     // opening it is dealing with it: the card doesn't come back (the dot on its row and tab stays
     // until it's answered)

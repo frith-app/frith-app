@@ -1,7 +1,8 @@
 """Connectors: MCP servers, skills and plugins, chosen per account.
 
 Each account (the Access email) keeps its own list. Nothing here is shared between accounts: the
-servers it connected, their tokens, its skills and the plugins it installed.
+servers it connected, their tokens, its skills and the plugins it installed. The exception is the
+built-in skills that ship with the app (shiel/mcp/skills/<id>/SKILL.md): every account gets them.
 
 - MCP servers: remote ones (Streamable HTTP or SSE) for everyone; stdio ones and private-network
   addresses only for admins (they run code on, or reach into, this machine). Sign-in is OAuth with
@@ -9,9 +10,10 @@ servers it connected, their tokens, its skills and the plugins it installed.
 - Tools: each enabled server's tools go to the model as mcp__<server>__<tool>. Read-only tools run on
   their own; others wait for the user's OK in the reply (once / always / deny). Past MAX_DIRECT tools
   the model gets find_tools + call_tool instead, so a large server doesn't fill the context.
-- Skills: SKILL.md folders from GitHub (or pasted). The system prompt lists the enabled ones; use_skill
-  loads one, read_skill_file reads its other files. Plugin commands (commands/*.md) are skills that only
-  run from the slash menu.
+- Skills: SKILL.md folders from GitHub (or pasted), plus the built-in ones under shiel/mcp/skills/. The
+  system prompt lists the enabled ones; use_skill loads one, read_skill_file reads its other files.
+  Plugin commands (commands/*.md) are skills that only run from the slash menu. Built-in skills are
+  always on and can't be switched, edited or removed.
 - Slash commands: a user message starting with /name is expanded on the server when the reply starts
   (a skill's instructions, a command's text, an MCP prompt, or "use this connector"), and the expansion is
   kept per message so later turns rebuild the same prompt.
@@ -42,6 +44,7 @@ API (JSON, per account):
   GET    /api/connectors/directory/plugins?q=     {results, marketplaces}
 """
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -54,6 +57,7 @@ import time
 import urllib.parse
 import zipfile
 
+from shiel.chat import profiles
 from shiel.mcp import directory
 from shiel.mcp import mcp_client
 from shiel.mcp import mcp_oauth
@@ -74,6 +78,7 @@ READ_VERBS = ("get", "list", "search", "read", "fetch", "find", "query", "resolv
               "lookup", "retrieve", "ask", "explain", "check", "count", "browse", "summarize")
 SKILL_NAME_CHARS = 64           # the agentskills SKILL.md limits
 SKILL_DESC_CHARS = 1024
+BUILTIN_SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 # "Save as a skill": what the model sees of a chat, and how long it may take
 DRAFT_DIGEST_CHARS = 12000      # the whole digest
 DRAFT_USER_CHARS = 1200         # one user message
@@ -341,8 +346,8 @@ class Connectors:
         self.oauth_pending = {}       # state -> {...}
         self.drafts = {}              # draft id -> {owner, key, done (Event), result, error, at}: "Save as a skill"
         self.drafts_lock = threading.Lock()
-        self.llm = None               # (owner, messages, max_tokens) -> text; server.py's quick_completion if unset
-        # where a draft can come from: body key -> loader(owner, value) -> (title, messages)
+        self.llm = None               # (owner, messages, max_tokens[, lora]) -> text; server.py's quick_completion if unset
+        # where a draft can come from: body key -> loader(owner, value) -> (title, messages[, lora])
         self.draft_sources = {"chat_id": self._chat_source}
         with self.lock:
             self.db.executescript("""
@@ -439,10 +444,39 @@ class Connectors:
                             "ON CONFLICT(owner, id) DO UPDATE SET doc=excluded.doc, secret=excluded.secret, "
                             "updated=excluded.updated", (owner, doc["id"], json.dumps(doc), json.dumps(secret), now, now))
 
+    def _builtin_skills(self):
+        """The skills that ship with the app (shiel/mcp/skills/<id>/SKILL.md): every account gets them, always
+        on, and they can't be switched, edited or removed. Docs have the shape of stored skill docs, plus builtin."""
+        out = []
+        try:
+            kids = sorted(os.listdir(BUILTIN_SKILLS_DIR))
+        except OSError:
+            return out
+        for kid in kids:
+            try:
+                with open(os.path.join(BUILTIN_SKILLS_DIR, kid, "SKILL.md"), "rb") as f:
+                    text = f.read(SKILL_FILE_BYTES).decode("utf-8", "replace")
+            except OSError:
+                continue
+            fields, body = frontmatter(text)
+            if not body.strip():
+                continue
+            try:
+                files = sorted(n for n in os.listdir(os.path.join(BUILTIN_SKILLS_DIR, kid))
+                               if n != "SKILL.md" and SAFE_PATH.match(n))[:SKILL_FILES]
+            except OSError:
+                files = []
+            out.append({"id": kid, "name": slug(fields.get("name") or kid, "skill"),
+                        "description": str(fields.get("description") or "").strip()[:SKILL_DESC_CHARS],
+                        "kind": "skill", "enabled": True, "source": {"builtin": True}, "plugin": None,
+                        "files": files, "installed": 0, "builtin": True,
+                        "argument_hint": str(fields.get("argument-hint") or "")[:120] or None})
+        return out
+
     def _skills(self, owner):
         with self.lock:
             rows = self.db.execute("SELECT doc FROM connector_skills WHERE owner=? ORDER BY created", (owner,)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+        return self._builtin_skills() + [json.loads(r[0]) for r in rows]
 
     def _skill(self, owner, kid):
         with self.lock:
@@ -465,6 +499,7 @@ class Connectors:
         base = slug(base)[:40]
         with self.lock:
             taken = {r[0] for r in self.db.execute(f"SELECT id FROM {table} WHERE owner=?", (owner,))}
+        taken |= {s["id"] for s in self._builtin_skills()}
         if base not in taken:
             return base
         for i in range(2, 200):
@@ -492,7 +527,7 @@ class Connectors:
 
     def public_skill(self, doc):
         return {k: doc.get(k) for k in ("id", "name", "description", "kind", "enabled", "source", "plugin", "files",
-                                        "argument_hint", "installed")}
+                                        "argument_hint", "installed", "builtin")}
 
     def listing(self, owner, email):
         servers = []
@@ -793,7 +828,7 @@ class Connectors:
         name = slug(meta.get("name") or fields.get("name") or "skill", "skill")
         if kind == "skill" and not body.strip():
             raise ConnectorError("This SKILL.md has no instructions.")
-        if not replace_id and len(self._skills(owner)) >= MAX_SKILLS:
+        if not replace_id and len([s for s in self._skills(owner) if not s.get("builtin")]) >= MAX_SKILLS:
             raise ConnectorError(f"You can install up to {MAX_SKILLS} skills.")
         kid = replace_id or self._free_id(owner, name, "connector_skills")
         d = self._skill_dir(owner, kid)
@@ -886,6 +921,8 @@ class Connectors:
         return out
 
     def set_skill(self, owner, kid, patch):
+        if any(s["id"] == kid for s in self._builtin_skills()):
+            raise ConnectorError("Built-in skills are always on; they can't be switched or edited.")
         doc = self._skill(owner, kid)
         if not doc:
             raise ConnectorError("No such skill.")
@@ -895,19 +932,26 @@ class Connectors:
         return doc
 
     def remove_skill(self, owner, kid):
+        if any(s["id"] == kid for s in self._builtin_skills()):
+            raise ConnectorError("Built-in skills ship with the app; they can't be removed.")
         with self.lock:
             self.db.execute("DELETE FROM connector_skills WHERE owner=? AND id=?", (owner, kid))
         shutil.rmtree(self._skill_dir(owner, kid), ignore_errors=True)
 
     def skill_text(self, owner, kid, rel=None):
-        doc = self._skill(owner, kid)
+        builtin = next((s for s in self._builtin_skills() if s["id"] == kid), None)
+        if builtin:
+            doc, root = builtin, os.path.join(BUILTIN_SKILLS_DIR, kid)
+        else:
+            doc = self._skill(owner, kid)
+            root = self._skill_dir(owner, kid)
         if not doc:
             return None, None
         main = "SKILL.md" if doc.get("kind") != "command" else "COMMAND.md"
         rel = rel or main
         if not SAFE_PATH.match(rel) or ".." in rel.split("/"):
             return doc, None
-        path = os.path.join(self._skill_dir(owner, kid), rel)
+        path = os.path.join(root, rel)
         try:
             with open(path, "rb") as f:
                 return doc, f.read(SKILL_FILE_BYTES).decode("utf-8", "replace")
@@ -948,21 +992,31 @@ class Connectors:
 
     # ------------------------------------------------------------ "Save as a skill": a draft from a chat
     def _chat_source(self, owner, chat_id):
-        """(title, messages) of one of the account's chats: only its last DRAFT_MESSAGES messages are used."""
+        """(title, messages, lora) of one of the account's chats: only its last DRAFT_MESSAGES messages are used."""
         chat = self.store.get_chat(owner, chat_id) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat_id) else None
         if not chat:
             raise ConnectorError("No such chat.")
         msgs = chat.get("messages") if isinstance(chat.get("messages"), list) else []
-        return str(chat.get("title") or "")[:200], msgs[-DRAFT_MESSAGES:]
+        prof = profiles.for_chat(self.store.get_settings(owner), chat)
+        return str(chat.get("title") or "")[:200], msgs[-DRAFT_MESSAGES:], float(prof.get("lora") or 0)
 
-    def _complete(self, owner, messages, max_tokens):
+    def _complete(self, owner, messages, max_tokens, lora=0.0):
         """One model call without thinking: self.llm if set, else server.py's quick_completion."""
+        lora_req = [{"id": 0, "scale": lora}] if lora and lora > 0 else None
         if self.llm:
+            params = inspect.signature(self.llm).parameters
+            if "lora" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                return self.llm(owner, messages, max_tokens, lora=lora_req)
             return self.llm(owner, messages, max_tokens)
         for mod in (sys.modules.get("__main__"), sys.modules.get("server")):
             fn = getattr(mod, "quick_completion", None)
             if callable(fn):
-                return fn(messages, max_tokens, temperature=0.3, timeout=300, account=owner)
+                use_lora = lora_req
+                if use_lora:
+                    probe = getattr(mod, "lora_loaded", None)
+                    if callable(probe) and not probe():
+                        use_lora = None
+                return fn(messages, max_tokens, lora=use_lora, temperature=0.3, timeout=300, account=owner)
         raise ConnectorError("the model isn't reachable from here")
 
     def _prune_drafts(self):
@@ -978,7 +1032,9 @@ class Connectors:
         src = next(((k, body[k]) for k in self.draft_sources if isinstance(body.get(k), str) and body[k]), None)
         if not src:
             raise ConnectorError("Say which chat to learn from.")
-        title, messages = self.draft_sources[src[0]](owner, src[1])
+        loaded = self.draft_sources[src[0]](owner, src[1])
+        title, messages = loaded[0], loaded[1]
+        lora = float(loaded[2]) if len(loaded) > 2 and loaded[2] else 0.0
         asked = any(isinstance(m, dict) and m.get("role") == "user" and str(m.get("text") or m.get("content") or "").strip()
                     for m in messages)
         answered = any(isinstance(m, dict) and m.get("role") == "assistant" and (m.get("content") or m.get("steps"))
@@ -996,7 +1052,7 @@ class Connectors:
                 did = secrets.token_urlsafe(12)
                 self.drafts[did] = {"owner": owner, "src": src, "done": threading.Event(), "result": None,
                                     "error": None, "at": time.time()}
-                threading.Thread(target=self._run_draft, args=(self.drafts[did], owner, title, digest, used, src),
+                threading.Thread(target=self._run_draft, args=(self.drafts[did], owner, title, digest, used, src, lora),
                                  daemon=True, name="skill-draft").start()
             d = self.drafts[did]
         d["done"].wait(wait)
@@ -1018,9 +1074,9 @@ class Connectors:
             d["done"].set()
         return len(ds)
 
-    def _run_draft(self, d, owner, title, digest, used, src):
+    def _run_draft(self, d, owner, title, digest, used, src, lora=0.0):
         try:
-            raw = self._complete(owner, draft_prompt(title, digest), DRAFT_TOKENS)
+            raw = self._complete(owner, draft_prompt(title, digest), DRAFT_TOKENS, lora=lora)
             if d.get("cancelled"):
                 return
             if not str(raw or "").strip():
@@ -1176,6 +1232,49 @@ class Connectors:
             self.db.execute("DELETE FROM connector_plugins WHERE owner=? AND id=?", (owner, pid))
 
     # ------------------------------------------------------------ for the model
+    def code_exports(self, owner):
+        """MCP servers and skill/plugin directories for Code mode agents (such as ClaudeAdapter)."""
+        if not owner:
+            return {"mcp_servers": {}, "plugin_dirs": []}
+        mcp_servers = {}
+        for s in self._servers(owner):
+            if not s.get("enabled"):
+                continue
+            _, secret = self._server(owner, s["id"], with_secret=True)
+            spec = self._spec(s, secret or {})
+            sid = str(s.get("id") or s.get("title") or "").strip()
+            if not sid:
+                continue
+            if spec.get("transport") == "stdio" and spec.get("command"):
+                mcp_servers[sid] = {
+                    "type": "stdio",
+                    "command": spec["command"],
+                    "args": list(spec.get("args") or []),
+                    "env": dict(spec.get("env") or {}),
+                }
+            elif spec.get("url"):
+                mcp_servers[sid] = {
+                    "type": "sse" if spec.get("transport") == "sse" else "http",
+                    "url": spec["url"],
+                    "headers": dict(spec.get("headers") or {}),
+                }
+        plugin_dirs = []
+        skills = []
+        for sk in self._skills(owner):
+            if sk.get("enabled") and sk.get("id"):
+                d = self._skill_dir(owner, sk["id"])
+                if os.path.isdir(d):
+                    plugin_dirs.append(d)
+                    skills.append({
+                        "id": sk["id"],
+                        "name": sk.get("name") or sk["id"],
+                        "description": sk.get("description") or "",
+                        "kind": sk.get("kind") or "skill",
+                        "dir": d,
+                        "files": list(sk.get("files") or []),
+                    })
+        return {"mcp_servers": mcp_servers, "plugin_dirs": plugin_dirs, "skills": skills}
+
     def system_prompt(self, owner):
         """Stays the same from turn to turn until the account changes its connectors (prompt cache)."""
         p = ""
@@ -1338,7 +1437,11 @@ class Connectors:
         return f"{doc['name']}/{rel}:\n\n{part}{more}", {"ok": True, "summary": f"{doc['name']}/{rel}"}
 
     # ------------------------------------------------------------ slash commands
-    def resolve_slash(self, owner, email, text):
+    def resolve_code_slash(self, owner, email, text):
+        """Code mode expansion for a message starting with /name, or None."""
+        return self.resolve_slash(owner, email, text, for_code=True)
+
+    def resolve_slash(self, owner, email, text, for_code=False):
         """The expansion for a message that starts with /name, or None."""
         m = re.match(r"^/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$", (text or "").strip())
         if not m:
@@ -1359,8 +1462,27 @@ class Connectors:
                         "The user ran the command above. Do what it says"
                         + (" with what they wrote after it." if rest else ".")}
             files = s.get("files") or []
+            body_text = body.strip()[:SKILL_PROMPT_CHARS]
+            if for_code:
+                extra, left = [], max(0, SKILL_PROMPT_CHARS - len(body_text))
+                skipped = []
+                for rel in files[:30]:
+                    _, ft = self.skill_text(owner, s["id"], rel)
+                    if ft is None:
+                        continue
+                    block = f'<skill_file path="{rel}">\n{ft.strip()}\n</skill_file>'
+                    if len(block) <= left:
+                        extra.append(block)
+                        left -= len(block) + 1
+                    else:
+                        skipped.append(rel)
+                tail = ("\n" + "\n".join(extra) if extra else "") + (
+                    f"\nOther bundled files (omitted for size): {', '.join(skipped)}." if skipped else "")
+                return {"kind": "skill", "name": s["name"], "content":
+                        f'<skill name="{s["name"]}">\n{body_text}\n</skill>\n'
+                        f"The user invoked the {s['name']} skill: follow its instructions for this request.{tail}"}
             return {"kind": "skill", "name": s["name"], "content":
-                    f'<skill name="{s["name"]}">\n{body.strip()[:SKILL_PROMPT_CHARS]}\n</skill>\n'
+                    f'<skill name="{s["name"]}">\n{body_text}\n</skill>\n'
                     f"The user invoked the {s['name']} skill: follow its instructions for this request."
                     + (f" Its other files ({', '.join(files[:30])}) open with read_skill_file." if files else "")}
         server_tok, _, prompt_tok = token.partition(":")
@@ -1368,8 +1490,9 @@ class Connectors:
             if s["id"] != server_tok or not s.get("enabled"):
                 continue
             if not prompt_tok:
+                hint = "use its tools." if for_code else f"use its tools (mcp__{s['id']}__…)."
                 return {"kind": "server", "name": s["id"], "content":
-                        f"[The user picked the {s['title']} app for this message: use its tools (mcp__{s['id']}__…).]"}
+                        f"[The user picked the {s['title']} app for this message: {hint}]"}
             p = next((x for x in s.get("prompts") or [] if x["name"].lower() == prompt_tok), None)
             if not p:
                 return None

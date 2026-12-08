@@ -59,7 +59,7 @@
     const t = el("h2", "title", "Connectors"); t.id = "cxTitle";
     h.append(t, el("p", "cx-sub", "Apps, skills, and plugins Shiel can use in your chats. Private to your account."));
     const back = el("a", "icon-btn cx-back-page"); back.href = "#"; back.innerHTML = ICON.back;
-    back.setAttribute("aria-label", "Back"); back.addEventListener("click", (e) => { e.preventDefault(); close(); });
+    back.setAttribute("aria-label", "Back"); back.dataset.tooltip = "Back"; back.addEventListener("click", (e) => { e.preventDefault(); close(); });
     head.append(back, h);
     tabs = el("nav", "cx-tabs segmented scroll-x"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Connectors");
     for (const [id, label] of TABS) {
@@ -125,7 +125,7 @@
     if (!shown) return;
     shown = false; detailId = null;
     dlg?.classList.remove("in-detail");
-    slash.close();
+    for (const s of slashMenus) s.close();
   }
 
   function setTab(id) {
@@ -286,7 +286,7 @@
     const row = el("div", "cx-row cx-item is-link");
     const warn = needsYou(s);
     const more = el("button", "icon-btn cx-more"); more.type = "button"; more.innerHTML = ICON.chev;
-    more.setAttribute("aria-label", `Details for ${s.title}`); more.dataset.fk = `more-${s.id}`;
+    more.setAttribute("aria-label", `Details for ${s.title}`); more.dataset.tooltip = "Details"; more.dataset.fk = `more-${s.id}`;
     more.onclick = () => showDetail(s.id);
     const meta = [`/${s.id}`, !s.enabled ? s.description : s.status === "ok" ? statusText(s) : warn ? s.error : s.description].filter(Boolean).join(" · ");
     const canSignIn = s.enabled && s.status === "needs_auth" && s.auth === "oauth";
@@ -311,7 +311,7 @@
     if (k.kind === "skill") {
       // a .zip of the skill's folder, to unzip into ~/.claude/skills (or another app's skills folder)
       const ex = el("button", "icon-btn cx-export"); ex.type = "button"; ex.innerHTML = ICON.down;
-      ex.setAttribute("aria-label", `Export ${k.name}`); ex.title = "Export as a .zip for Claude Code and other apps";
+      ex.setAttribute("aria-label", `Export ${k.name}`); ex.dataset.tooltip = "Export";
       ex.dataset.fk = `exk-${k.id}`;
       ex.onclick = async () => {
         if (ex.disabled) return;
@@ -321,7 +321,7 @@
       };
       row.append(ex);
     }
-    const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`);
+    const rm = el("button", "icon-btn cx-rm"); rm.type = "button"; rm.innerHTML = ICON.x; rm.setAttribute("aria-label", `Remove ${k.name}`); rm.dataset.tooltip = "Remove";
     rm.dataset.fk = `rmk-${k.id}`;
     rm.onclick = async () => {
       if (!await Dialog.confirm(`Remove ${k.name}?`, { ok: "Remove", danger: true })) return;
@@ -509,7 +509,7 @@
   function copyRow(text, label) {
     const row = el("div", "copy-row cx-copy");
     const v = el("code", "copy-value", text);
-    const b = el("button", "icon-btn"); b.type = "button"; b.innerHTML = ICON.copy; b.setAttribute("aria-label", label); b.title = label;
+    const b = el("button", "icon-btn"); b.type = "button"; b.innerHTML = ICON.copy; b.setAttribute("aria-label", label); b.dataset.tooltip = "Copy";
     b.onclick = async () => {
       try { await navigator.clipboard.writeText(text); }
       catch { const ta = el("textarea"); ta.value = text; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
@@ -872,7 +872,10 @@
     // a local (stdio) server, admins only
     if (data.can?.stdio) {
       const f = el("form", "cx-form"); f.noValidate = true;
-      const cmd = input("Command", "text", "npx", true);
+      const cmd = input("Command", "text", "npx", true, "A command name, or the path to a program.");
+      const cmdRow = el("div", "browse-row");
+      cmd.input.replaceWith(cmdRow);
+      cmdRow.append(cmd.input, window.Browse.attach(cmd.input, { kind: "file", title: "Choose the program to run" }));
       const args = input("Arguments", "text", "-y @modelcontextprotocol/server-everything");
       const env = input("Environment (one NAME=value a line)", "textarea", "");
       env.input.rows = 3;
@@ -910,13 +913,14 @@
   }
 
   // ------------------------------------------------------------ slash menu
-  const slash = (() => {
-    const input = document.getElementById("input");
-    const form = document.getElementById("composer");
+  const slashMenus = new Set();
+  function attachSlash(input, form, opts = {}) {
     const box = form?.querySelector(".box");
-    if (!input || !box) return { close() {} };
+    if (!input || !box) return { close() {}, update() {} };
+    const idPrefix = opts.idPrefix || "slash";
+    const menuId = `${idPrefix}Menu`;
     const menu = el("div", "slash-menu pop"); menu.setAttribute("role", "listbox"); menu.setAttribute("aria-label", "Skills and apps");
-    menu.id = "slashMenu"; menu.hidden = true;
+    menu.id = menuId; menu.hidden = true;
     box.prepend(menu);
     let items = [], active = 0, shown = false, q = "";
 
@@ -924,7 +928,8 @@
       { name: "connectors", desc: "Add or remove apps, skills, and plugins", kind: "Built-in", icon: ICON.plug, run: () => open() },
       { name: "skills", desc: "Browse skills", kind: "Built-in", icon: ICON.book, run: () => open("skills") },
       { name: "plugins", desc: "Browse plugins", kind: "Built-in", icon: ICON.box, run: () => open("plugins") },
-      { name: "new", desc: "Start a new chat", kind: "Built-in", icon: ICON.new, run: () => document.getElementById("newChatSide")?.click() },
+      { name: "new", desc: opts.newDesc || "Start a new chat", kind: "Built-in", icon: ICON.new,
+        run: () => (opts.onNew ? opts.onNew() : document.getElementById("newChatSide")?.click()) },
       { name: "compact", desc: "Summarize the conversation so far to free up context", kind: "Built-in", icon: ICON.book, hint: "[what to keep]" },
     ];
     const GROUP = { Skill: "Skills", Command: "Commands", App: "Apps", Prompt: "Prompts", "Built-in": "Built-in" };
@@ -937,9 +942,12 @@
         if (s.status === "ok") for (const p of s.prompts) out.push({ name: `${s.id}:${p.name}`, desc: p.description || `${s.title} prompt`, kind: "Prompt", icon_p: s.icon_p, title: s.title,
           hint: p.arguments.map((a) => a.required ? a.name : `[${a.name}]`).join(" ") });
       }
-      return out.concat(BUILTIN);
+      // a page's own commands (Code mode: the coding agent's), where no skill or built-in has the name
+      const extra = (opts.extra?.() || []).filter((x) => !out.some((o) => o.name === x.name) && !BUILTIN.some((b) => b.name === x.name));
+      return out.concat(extra.map((x) => ({ icon: ICON.cmd, ...x })), BUILTIN);
     }
     function query() {
+      if (opts.disabled?.()) return null;
       const caret = input.selectionStart ?? input.value.length;
       const m = /^\/([\w.:-]*)$/.exec(input.value.slice(0, caret));
       return m ? m[1].toLowerCase() : null;
@@ -954,7 +962,7 @@
       // grouped by kind, groups in the order their best match comes
       const ranked = starts.concat(has), order = [];
       for (const it of ranked) if (!order.includes(it.kind)) order.push(it.kind);
-      items = order.flatMap((k) => ranked.filter((i) => i.kind === k)).slice(0, 40);
+      items = order.flatMap((k) => ranked.filter((i) => i.kind === k)).slice(0, 80);
       active = Math.min(active, Math.max(items.length - 1, 0));
       paint();
     }
@@ -982,7 +990,7 @@
             g.append(lab); groups.push(g);
           }
           const o = el("div", "slash-item" + (i === active ? " active" : ""));
-          o.id = `slash-${i}`; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(i === active));
+          o.id = `${idPrefix}-${i}`; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(i === active));
           const ic = it.icon_p ? avatar(it.icon_p, it.title || it.name, "slash-ico") : el("span", "slash-ico glyph");
           if (!it.icon_p) ic.innerHTML = it.icon || ICON.tool;
           const tx = el("span", "slash-text");
@@ -994,19 +1002,19 @@
           g.append(o);
         });
         menu.replaceChildren(...groups);
-        input.setAttribute("aria-activedescendant", `slash-${active}`);
+        input.setAttribute("aria-activedescendant", `${idPrefix}-${active}`);
       }
       menu.hidden = false; shown = true;
-      input.setAttribute("aria-controls", "slashMenu");
-      document.getElementById(`slash-${active}`)?.scrollIntoView({ block: "nearest" });
+      input.setAttribute("aria-controls", menuId);
+      document.getElementById(`${idPrefix}-${active}`)?.scrollIntoView({ block: "nearest" });
     }
     function setActive(i) {
-      document.getElementById(`slash-${active}`)?.classList.remove("active");
-      document.getElementById(`slash-${active}`)?.setAttribute("aria-selected", "false");
+      document.getElementById(`${idPrefix}-${active}`)?.classList.remove("active");
+      document.getElementById(`${idPrefix}-${active}`)?.setAttribute("aria-selected", "false");
       active = i;
-      const o = document.getElementById(`slash-${active}`);
+      const o = document.getElementById(`${idPrefix}-${active}`);
       o?.classList.add("active"); o?.setAttribute("aria-selected", "true");
-      input.setAttribute("aria-activedescendant", `slash-${active}`);
+      input.setAttribute("aria-activedescendant", `${idPrefix}-${active}`);
       o?.scrollIntoView({ block: "nearest" });
     }
     function close() {
@@ -1029,7 +1037,7 @@
         input.setSelectionRange(at, at);
       }
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      if (!it.run || !shown) input.focus();
+      if (!it.run) input.focus();
     }
     input.addEventListener("input", () => { if (!loaded && input.value.startsWith("/")) load().then(update); update(); });
     input.addEventListener("click", update);
@@ -1048,12 +1056,15 @@
         e.preventDefault(); e.stopPropagation(); choose(active);
       }
     }, true);
+    const api = { close, update };
+    slashMenus.add(api);
     listeners.add(() => { if (shown) update(); });
-    return { close, update };
-  })();
+    return api;
+  }
+  attachSlash(document.getElementById("input"), document.getElementById("composer"));
 
   // ------------------------------------------------------------ steps in replies
-  const isStep = (name) => /^mcp__/.test(name) || ["use_skill", "read_skill_file", "find_tools", "call_tool"].includes(name);
+  const isStep = (name) => /^mcp__/.test(name) || ["use_skill", "read_skill_file", "find_tools", "call_tool", "save_vault_note"].includes(name);
   const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   function appOf(st) {
     const name = st.name === "call_tool" ? String(st.args?.name || "") : st.name;
@@ -1062,6 +1073,7 @@
     return { app: st.app || s?.title || (m ? m[1] : "an app"), tool: st.tool || (m ? m[2] : name), icon_p: st.icon_p || s?.icon_p, known: !!(st.app || s || m) };
   }
   function stepLabel(st) {
+    if (st.name === "save_vault_note") return { label: st.approval ? "Approve Obsidian note" : st.running ? "Saving Obsidian note" : st.ok === false ? "Obsidian note wasn't saved" : "Saved Obsidian note", icon: ICON.book };
     if (st.name === "use_skill") return { label: st.running ? `Loading the ${st.args?.name || ""} skill` : st.ok === false ? "Couldn't load the skill" : `Used the ${st.summary || st.args?.name || ""} skill`, icon: ICON.book };
     if (st.name === "read_skill_file") return { label: st.running ? "Reading a skill file" : `Read ${st.summary || st.args?.path || "a skill file"}`, icon: ICON.book };
     if (st.name === "find_tools") return { label: st.running ? `Looking for app tools: ${st.args?.query || ""}` : `Looked for app tools: ${st.args?.query || ""}`, icon: ICON.search };
@@ -1090,7 +1102,7 @@
     return wrap;
   }
   function stepBody(st, m) {
-    if (!/^mcp__/.test(st.name) && st.name !== "call_tool") return null;
+    if (!/^mcp__/.test(st.name) && st.name !== "call_tool" && st.name !== "save_vault_note") return null;
     const d = el("div", "step-app-body");
     if (st.approval) {
       // the "needs your OK" moment: the reply waits here until you answer
@@ -1102,7 +1114,7 @@
       const who = el("span", "approve-app");
       who.append(avatar(a.icon_p, st.approval.app || a.app, "approve-ico"), el("span", null, st.approval.app || a.app));
       head.append(who);
-      card.append(head, el("p", "approve-q", `Allow ${st.approval.app} to use ${st.approval.tool}?`));
+      card.append(head, el("p", "approve-q", st.name === "save_vault_note" ? "Save this note to your Obsidian vault?" : `Allow ${st.approval.app} to use ${st.approval.tool}?`));
       if (st.approval.args && st.approval.args !== "{}") card.append(argsBlock(pretty(st.approval.args)));
       const row = el("div", "btn-row approve-acts");
       const said = { once: "Allowed once.", always: "Always allowed.", deny: "Denied." };
@@ -1118,7 +1130,9 @@
         if (decision === "deny") b.classList.add("approve-deny");
         return b;
       };
-      row.append(send("once"), send("always"), send("deny"));
+      row.append(send("once"));
+      if (!st.approval.once_only) row.append(send("always"));
+      row.append(send("deny"));
       card.append(row);
       d.classList.add("asking");
       d.append(card);
@@ -1149,7 +1163,7 @@
     const t = el("h2", "title", "Save as a skill"); t.id = "cxSkTitle";
     h.append(t, el("p", "cx-sub", "Turn this chat's workflow into a reusable skill. Nothing is saved until you click Save."));
     const close = el("button", "icon-btn cx-close"); close.type = "button"; close.innerHTML = ICON.x;
-    close.setAttribute("aria-label", "Close"); close.onclick = () => closeDraft();
+    close.setAttribute("aria-label", "Close"); close.dataset.tooltip = "Close"; close.onclick = () => closeDraft();
     head.append(h, close);
     sk.body = el("div", "cx-sk-body");
     sk.body.setAttribute("aria-live", "polite");
@@ -1294,5 +1308,5 @@
   if (location.hash === "#connectors") show();    // loaded straight onto the page: the router ran before this file did
   addEventListener("focus", () => { if (shown) load(); });
 
-  window.Connectors = { open, close, show, hide, load, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
+  window.Connectors = { open, close, show, hide, load, attachSlash, isStep, stepLabel, stepBody, draftSkillFromChat, get data() { return data; } };
 })();

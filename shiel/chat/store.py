@@ -15,6 +15,9 @@ import secrets
 import sqlite3
 import threading
 import time
+from pathlib import Path
+
+from shiel.chat import vault as obsidian
 
 CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
 FILE_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
@@ -168,8 +171,9 @@ def _archived_at(doc):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, vault_root=None):
         self.root = root
+        self.vault_root = Path(vault_root) if vault_root else Path(root) / "vaults"
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.umask(0o077)  # chats and uploads are private to this user account
         self.files_dir = os.path.join(root, "files")
@@ -194,6 +198,8 @@ class Store:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, profile TEXT NOT NULL,
                 text TEXT NOT NULL, created REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS memories_owner ON memories(owner, profile);
+            CREATE TABLE IF NOT EXISTS vaults (
+                owner TEXT PRIMARY KEY, doc TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS code_installs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, at REAL NOT NULL,
                 session TEXT, command TEXT, target TEXT, outcome TEXT);
@@ -597,15 +603,85 @@ class Store:
                 "gist": doc.get("gist") if isinstance(doc.get("gist"), str) else None,
                 "text": "\n".join(picked), "more_before": lo > 0, "more_after": hi < len(entries) - 1}
 
+    # ------------------------------------------------------------ Obsidian vault connections
+    def vault(self, owner):
+        with self.lock:
+            row = self.db.execute("SELECT doc FROM vaults WHERE owner=?", (owner,)).fetchone()
+        return obsidian.Vault(json.loads(row[0])) if row else None
+
+    def connect_vault(self, owner, *, mode, path=None, folders=None, instructions=""):
+        """Bind one host directory to this account. Import existing memories before activating it."""
+        if mode not in ("managed", "existing"):
+            raise obsidian.VaultError("Choose whether to create or connect an Obsidian vault.")
+        if not isinstance(folders, list) or len(folders) > 32:
+            raise obsidian.VaultError("Choose up to 32 read folders.")
+        folders = list(dict.fromkeys(obsidian.relative(p, root=True).as_posix() for p in folders))
+        if instructions:
+            instructions = obsidian.relative(instructions).as_posix()
+        with self.lock:
+            current = self.vault(owner)
+            if current and current.doc["mode"] != mode:
+                raise obsidian.VaultError("This account already has a vault. You can update its read access here.")
+            try:
+                base = Path(self.root).resolve()
+                parent = self.vault_root.parent.resolve() / self.vault_root.name
+                if mode == "managed":
+                    root = parent / hashlib.sha256(owner.encode()).hexdigest()[:32]
+                    if not current:
+                        if (parent / ".obsidian").exists():
+                            raise obsidian.VaultError("The private vault location is already an Obsidian vault.")
+                        for directory in (parent, root, root / ".obsidian"):
+                            if directory.resolve() != directory:
+                                raise obsidian.VaultError("The private vault directory has been redirected.")
+                            directory.mkdir(mode=0o700, exist_ok=True)
+                    folders = ["."]
+                else:
+                    if not isinstance(path, str) or not path.strip() or len(path) > 4096 or "\x00" in path:
+                        raise obsidian.VaultError("Enter the existing vault folder on the Shiel host.")
+                    root = Path(path).expanduser()
+                    if not root.is_absolute():
+                        raise obsidian.VaultError("Enter an absolute path on the Shiel host.")
+                    root = root.resolve(strict=True)
+                    if not root.is_dir() or obsidian.overlaps(root, base) or obsidian.overlaps(root, parent):
+                        raise obsidian.VaultError("Select an existing vault outside Shiel's data and private vault folders.")
+                if current:
+                    if current.root != root:
+                        raise obsidian.VaultError("This account already has a vault. You can update its read access here.")
+                    current.check_available()
+                for (raw,) in self.db.execute("SELECT doc FROM vaults WHERE owner<>?", (owner,)):
+                    if obsidian.overlaps(root, Path(json.loads(raw)["path"])):
+                        raise obsidian.VaultError("This directory overlaps another account's vault.")
+                doc = {"mode": mode, "path": str(root), "folders": folders, "instructions": instructions}
+                opened = obsidian.Vault(doc)
+                opened.validate()
+                if not current:
+                    for pid, mid, words, created in self.db.execute(
+                            "SELECT profile, id, text, created FROM memories WHERE owner=?", (owner,)):
+                        try:
+                            opened.save_memory(pid, {"id": mid, "text": words, "created": created})
+                        except FileExistsError:
+                            if not any(m["id"] == mid and m["text"] == words for m in opened.memories(pid)):
+                                raise obsidian.VaultError("A vault memory conflicts with an existing Shiel memory.") from None
+                self.db.execute("INSERT INTO vaults(owner, doc) VALUES(?, ?) ON CONFLICT(owner) "
+                                "DO UPDATE SET doc=excluded.doc", (owner, json.dumps(doc)))
+            except (OSError, RuntimeError, UnicodeError) as exc:
+                raise obsidian.VaultError("Shiel could not open or create this vault on the host.") from exc
+        return opened
+
     # ------------------------------------------------------------ memories (per account and profile)
     def list_memories(self, owner, profile):
         with self.lock:
+            vault = self.vault(owner)
+            if vault:
+                return vault.memories(profile)[:MAX_MEMORIES]
             rows = self.db.execute("SELECT id, text, created FROM memories WHERE owner=? AND profile=? ORDER BY id",
                                    (owner, profile)).fetchall()
         return [{"id": r[0], "text": r[1], "created": r[2]} for r in rows]
 
     def get_memory(self, owner, profile, mid):
         with self.lock:
+            if self.vault(owner):
+                return next((m for m in self.list_memories(owner, profile) if m["id"] == mid), None)
             r = self.db.execute("SELECT id, text, created FROM memories WHERE owner=? AND profile=? AND id=?",
                                 (owner, profile, mid)).fetchone()
         return {"id": r[0], "text": r[1], "created": r[2]} if r else None
@@ -624,17 +700,31 @@ class Store:
             if len(mems) >= MAX_MEMORIES:
                 raise ValueError(f"memory is full ({MAX_MEMORIES} notes); forget something first")
             now = time.time()
+            vault = self.vault(owner)
+            if vault:
+                memory = {"id": (1 << 48) + secrets.randbits(48), "text": text, "created": now}
+                try:
+                    vault.save_memory(profile, memory)
+                except FileExistsError:
+                    raise obsidian.VaultError("A conflicting memory was saved. Please try again.") from None
+                return memory
             cur = self.db.execute("INSERT INTO memories(owner, profile, text, created) VALUES(?,?,?,?)",
                                   (owner, profile, text, now))
         return {"id": cur.lastrowid, "text": text, "created": now}
 
     def delete_memory(self, owner, profile, mid):
         with self.lock:
+            vault = self.vault(owner)
+            removed = vault.remove_memory(profile, mid) if vault else False
             cur = self.db.execute("DELETE FROM memories WHERE owner=? AND profile=? AND id=?", (owner, profile, mid))
-        return cur.rowcount > 0
+            return removed or cur.rowcount > 0
 
     def clear_memories(self, owner, profile):
         with self.lock:
+            vault = self.vault(owner)
+            if vault:
+                for memory in vault.memories(profile):
+                    vault.remove_memory(profile, memory["id"])
             self.db.execute("DELETE FROM memories WHERE owner=? AND profile=?", (owner, profile))
 
     # ------------------------------------------------------------ proposals (waiting for the user's OK)
@@ -672,6 +762,11 @@ class Store:
             for p in self.list_proposals(owner, profile):
                 if p["kind"] == kind and (p["target_id"] == target if kind == "forget"
                                           else (p["text"] or "").lower() == (payload.get("text") or "").lower()):
+                    # a real suggestion to forget replaces one that was only there to be checked
+                    if kind == "forget" and p["payload"].get("suggest") and not payload.get("suggest"):
+                        del p["payload"]["suggest"]
+                        self.db.execute("UPDATE proposals SET payload=? WHERE id=?",
+                                        (json.dumps(p["payload"], ensure_ascii=False), p["id"]))
                     if flagged and not p["flagged"]:
                         self.db.execute("UPDATE proposals SET flagged=1 WHERE id=?", (p["id"],))
                         p["flagged"] = True
@@ -744,6 +839,36 @@ class Store:
             self._decide(owner, pid, "approved")
             p["status"] = "approved"
             return p, result
+
+    def decide_proposals(self, owner, decisions):
+        """Answers many remember/forget suggestions at once. decisions: [(id, keep, edited text or None)],
+        keep meaning the note is in memory afterwards. Deletions run first, to make room. Returns
+        (done, failed, gone): done is [(proposal, "approved"|"dismissed", approve result or None)],
+        failed [{"id", "error"}] (still waiting), gone the ids that weren't waiting."""
+        done, failed, gone, todo, seen = [], [], [], [], set()
+        with self.lock:
+            for pid, keep, text in decisions:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                p = self.get_proposal(owner, pid)
+                if not p or p["status"] != "pending" or p["kind"] not in ("memory", "forget"):
+                    gone.append(pid)
+                    continue
+                todo.append((p, bool(keep) == (p["kind"] == "memory"), text))
+            for p, approve, text in sorted(todo, key=lambda t: not (t[1] and t[0]["kind"] == "forget")):
+                try:
+                    if approve:
+                        p, result = self.approve_proposal(owner, p["id"], text)
+                        done.append((p, "approved", result))
+                    else:
+                        self.dismiss_proposal(owner, p["id"])
+                        done.append((p, "dismissed", None))
+                except ValueError as e:   # too long, empty, memory full, vault unavailable
+                    failed.append({"id": p["id"], "error": str(e)})
+        order = {pid: i for i, (pid, _, _) in enumerate(decisions)}
+        done.sort(key=lambda d: order[d[0]["id"]])
+        return done, failed, gone
 
     def dismiss_proposal(self, owner, pid):
         """Sets a waiting proposal aside. False if there's no such waiting proposal."""

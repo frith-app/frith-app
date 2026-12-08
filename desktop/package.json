@@ -1,6 +1,6 @@
 {
   "name": "shiel-desktop",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "private": true,
   "description": "Shiel Desktop — lightweight Tauri v2 client with offline chat and work history",
   "scripts": {

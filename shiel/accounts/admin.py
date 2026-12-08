@@ -9,6 +9,12 @@ Everyone else gets 404, so other accounts don't learn the dashboard exists.
   GET /api/admin/telemetry?days=N    requests over time, per-route counts, errors and timing
   GET /api/admin/system?window=S     this computer: CPU, GPU, memory, network, disks, and S s of history
   GET /api/admin/export?table=usage|activity|sessions|requests&days=N   CSV download
+  GET /api/admin/accounts            accounts, roles & wildcard policies (Cloudflare Access / config mode)
+  POST /api/admin/accounts           pre-assign roles to an email address
+  PUT /api/admin/accounts/:email     update an account's roles (is_admin, can_code, can_api)
+  DELETE /api/admin/accounts/:email  clear an account's configured roles & revoke its API key
+  POST /api/admin/accounts/:email/revoke-api-key   revoke an account's personal API key
+  PUT /api/admin/policy              update wildcard Code/API access policies
 """
 import csv
 import io
@@ -17,8 +23,10 @@ import os
 import re
 import shutil
 import time
+import urllib.parse
 import urllib.request
 
+from shiel.accounts import api_keys
 from shiel.accounts import auth
 from shiel.ops import sysstats
 from shiel.ops import telemetry
@@ -27,6 +35,7 @@ from shiel.ops import telemetry
 # Replies, uploads and queued images are recorded where they happen, with more detail.
 ACTIONS = [
     ("POST", r"/api/jobs/:id/cancel", "chat.stop"),
+    ("POST", r"/api/jobs/:id/steer", "chat.steer"),
     ("DELETE", r"/api/chats/:id", "chat.delete"),
     ("DELETE", r"/api/chats", "chat.delete_all"),
     ("GET", r"/api/export", "data.export"),
@@ -50,6 +59,7 @@ ACTIONS = [
     ("DELETE", r"/api/code/repos", "code.repo_remove"),
     ("DELETE", r"/api/code/plugins/:name", "code.plugin_remove"),
     ("PUT", r"/api/code/projects", "code.projects"),
+    ("PUT", r"/api/code/projects/name", "code.project_rename"),
 ]
 _ACTIONS = [(m, re.compile("^" + p + "$"), k) for m, p, k in ACTIONS]
 
@@ -181,6 +191,334 @@ def _q1(q, k):
     return v.strip().lower() if isinstance(v, str) and v.strip() else None
 
 
+def _is_wildcard(val):
+    if isinstance(val, str):
+        return val.strip() == "*"
+    if isinstance(val, list):
+        return any(isinstance(x, str) and x.strip() == "*" for x in val)
+    return False
+
+
+def _email_list(val):
+    if not isinstance(val, list):
+        return []
+    out, seen = [], set()
+    for x in val:
+        if not isinstance(x, str):
+            continue
+        s = x.strip().lower()
+        if s and s != "*" and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _store_emails(app_store):
+    if not app_store:
+        return set()
+    try:
+        with app_store.lock:
+            rows = app_store.db.execute(
+                "SELECT DISTINCT owner FROM settings UNION SELECT DISTINCT owner FROM chats"
+            ).fetchall()
+        return {e for (e,) in rows if isinstance(e, str) and auth.normalize_email(e)}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _persist_cfg(ctx, updates):
+    save = ctx.get("save_config")
+    if callable(save):
+        save(updates)
+    else:
+        ctx["cfg"].update(updates)
+        cm = ctx.get("codemode")
+        if cm and hasattr(cm, "sync_config"):
+            cm.sync_config(updates)
+
+
+def _accounts_snapshot(ctx, actor_email, now):
+    cfg = ctx["cfg"]
+    mode = auth.auth_mode(cfg)
+    self_email = auth.normalize_email(actor_email) if actor_email else None
+    code_all = _is_wildcard(cfg.get("code_users"))
+    api_all = _is_wildcard(cfg.get("api_users"))
+    if mode == "local":
+        return {"auth_mode": mode, "self_email": None, "policy": {"code_all": True, "api_all": True}, "users": []}
+
+    admins = set(_email_list(cfg.get("admins")))
+    code_set = set(_email_list(cfg.get("code_users")))
+    api_set = set(_email_list(cfg.get("api_users")))
+    viewers = set(_email_list(cfg.get("api_key_viewers")))
+    key_file = ctx.get("api_keys")
+    key_map = key_file.accounts() if key_file else {}
+    tele_rows = {r["owner"].strip().lower(): r for r in ctx["tele"].users(0, now)
+                 if isinstance(r.get("owner"), str) and r["owner"].strip().lower() != "local"}
+    store_set = _store_emails(ctx.get("store"))
+
+    all_emails = admins | code_set | api_set | viewers | set(key_map.keys()) | set(tele_rows.keys()) | store_set
+    if self_email:
+        all_emails.add(self_email)
+
+    users = []
+    for e in all_emails:
+        if not e or e == "local":
+            continue
+        tr = tele_rows.get(e) or {}
+        configured = (e in admins) or (e in code_set) or (e in api_set) or (e in viewers)
+        users.append({
+            "email": e,
+            "is_admin": e in admins,
+            "can_code": code_all or (e in code_set),
+            "can_api": api_all or (e in api_set),
+            "code_explicit": e in code_set,
+            "api_explicit": e in api_set,
+            "shared_api_key": e in viewers,
+            "has_api_key": e in key_map,
+            "api_key_created": key_map.get(e),
+            "online": bool(tr.get("online")),
+            "last_seen": tr.get("last_seen"),
+            "first_seen": tr.get("first_seen"),
+            "sessions": int(tr.get("sessions") or 0),
+            "configured": configured,
+        })
+    users.sort(key=lambda u: (not u["is_admin"], -(u["last_seen"] or 0), u["email"]))
+    return {
+        "auth_mode": mode,
+        "self_email": self_email,
+        "policy": {"code_all": code_all, "api_all": api_all},
+        "users": users,
+    }
+
+
+def _apply_account_roles(ctx, actor_email, target_email, patch, *, require_role_if_new=False):
+    cfg = ctx["cfg"]
+    target = auth.normalize_email(target_email)
+    if not target:
+        raise ValueError("Enter a valid email address.")
+    actor = auth.normalize_email(actor_email) if actor_email else None
+    code_all = _is_wildcard(cfg.get("code_users"))
+    api_all = _is_wildcard(cfg.get("api_users"))
+
+    if "can_code" in patch and code_all:
+        if not require_role_if_new:
+            raise ValueError("Code access is enabled for everyone. Switch to selected accounts under Access policy first.")
+    if "can_api" in patch and api_all:
+        if not require_role_if_new:
+            raise ValueError("API access is enabled for everyone. Switch to selected accounts under Access policy first.")
+
+    admins = _email_list(cfg.get("admins"))
+    code_list = _email_list(cfg.get("code_users"))
+    api_list = _email_list(cfg.get("api_users"))
+
+    if require_role_if_new:
+        snap = _accounts_snapshot(ctx, actor_email, time.time())
+        known = {u["email"] for u in snap["users"]}
+        wants_any = bool(patch.get("is_admin")) or (bool(patch.get("can_code")) and not code_all) or (bool(patch.get("can_api")) and not api_all)
+        if target not in known and not wants_any:
+            raise ValueError("Select at least one role to assign.")
+
+    updates = {}
+    changes = {}
+
+    if "is_admin" in patch:
+        want_admin = bool(patch["is_admin"])
+        was_admin = target in admins
+        if actor and actor == target and was_admin and not want_admin:
+            raise ValueError("You can't remove your own admin access.")
+        if was_admin and not want_admin and len(admins) <= 1:
+            raise ValueError("Keep at least one admin account.")
+        new_admins = [a for a in admins if a != target]
+        if want_admin:
+            new_admins.append(target)
+        updates["admins"] = sorted(new_admins)
+        changes["is_admin"] = want_admin
+
+    if "can_code" in patch and not code_all:
+        want_code = bool(patch["can_code"])
+        new_code = [u for u in code_list if u != target]
+        if want_code:
+            new_code.append(target)
+        updates["code_users"] = sorted(new_code)
+        changes["can_code"] = want_code
+
+    revoke_key = False
+    if "can_api" in patch and not api_all:
+        want_api = bool(patch["can_api"])
+        new_api = [u for u in api_list if u != target]
+        if want_api:
+            new_api.append(target)
+        else:
+            revoke_key = True
+        updates["api_users"] = sorted(new_api)
+        changes["can_api"] = want_api
+
+    if updates:
+        _persist_cfg(ctx, updates)
+    if revoke_key and ctx.get("api_keys"):
+        ctx["api_keys"].revoke(target)
+    if changes:
+        ctx["tele"].activity(actor or actor_email, "admin.user_update", {"target": target, "changes": changes})
+    snap = _accounts_snapshot(ctx, actor_email, time.time())
+    return next((u for u in snap["users"] if u["email"] == target), {"email": target, **changes})
+
+
+def _handle_user_mgmt(h, method, sub, email, ctx, now):
+    """Handle /api/admin/accounts* and /api/admin/policy routes. Returns True if matched."""
+    mode = auth.auth_mode(ctx["cfg"])
+
+    if sub == "accounts":
+        if method == "GET":
+            h._json(200, _accounts_snapshot(ctx, email, now))
+            return True
+        if method == "POST":
+            if mode != "cloudflare":
+                h._json(400, {"error": "This endpoint is only used in Cloudflare Access mode."})
+                return True
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            try:
+                patch = {}
+                for k in ("is_admin", "can_code", "can_api"):
+                    if k in body:
+                        patch[k] = bool(body[k])
+                rec = _apply_account_roles(ctx, email, body.get("email"), patch, require_role_if_new=True)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            h._json(201, rec)
+            return True
+        h._json(405, {"error": "Method not allowed."})
+        return True
+
+    m_rev = re.match(r"^accounts/([^/]+)/revoke-api-key$", sub)
+    if m_rev:
+        if method != "POST":
+            h._json(405, {"error": "Method not allowed."})
+            return True
+        target = auth.normalize_email(urllib.parse.unquote(m_rev.group(1)))
+        if not target:
+            h._json(400, {"error": "Invalid email address."})
+            return True
+        key_file = ctx.get("api_keys")
+        revoked = bool(key_file.revoke(target)) if key_file else False
+        if revoked:
+            ctx["tele"].activity(auth.normalize_email(email) or email, "admin.api_key_revoke", {"target": target})
+        h._json(200, {"ok": True, "revoked": revoked})
+        return True
+
+    m_acc = re.match(r"^accounts/([^/]+)$", sub)
+    if m_acc:
+        target_raw = urllib.parse.unquote(m_acc.group(1))
+        if mode != "cloudflare":
+            h._json(400, {"error": "This endpoint is only used in Cloudflare Access mode."})
+            return True
+        if method == "PUT":
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            patch = {k: bool(body[k]) for k in ("is_admin", "can_code", "can_api") if k in body}
+            if not patch:
+                h._json(400, {"error": "No role changes provided."})
+                return True
+            try:
+                rec = _apply_account_roles(ctx, email, target_raw, patch)
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            h._json(200, rec)
+            return True
+        if method == "DELETE":
+            target = auth.normalize_email(target_raw)
+            if not target:
+                h._json(400, {"error": "Invalid email address."})
+                return True
+            actor = auth.normalize_email(email) if email else None
+            cfg = ctx["cfg"]
+            admins = _email_list(cfg.get("admins"))
+            if actor and actor == target and target in admins:
+                h._json(400, {"error": "You can't remove your own admin access."})
+                return True
+            if target in admins and len(admins) <= 1:
+                h._json(400, {"error": "Keep at least one admin account."})
+                return True
+            updates = {}
+            if target in admins:
+                updates["admins"] = sorted(a for a in admins if a != target)
+            if not _is_wildcard(cfg.get("code_users")):
+                code_list = _email_list(cfg.get("code_users"))
+                if target in code_list:
+                    updates["code_users"] = sorted(u for u in code_list if u != target)
+            if not _is_wildcard(cfg.get("api_users")):
+                api_list = _email_list(cfg.get("api_users"))
+                if target in api_list:
+                    updates["api_users"] = sorted(u for u in api_list if u != target)
+            viewers = _email_list(cfg.get("api_key_viewers"))
+            if target in viewers:
+                updates["api_key_viewers"] = sorted(u for u in viewers if u != target)
+            if updates:
+                _persist_cfg(ctx, updates)
+            if ctx.get("api_keys"):
+                ctx["api_keys"].revoke(target)
+            ctx["tele"].activity(actor or email, "admin.user_remove", {"target": target})
+            h._json(200, {"ok": True})
+            return True
+        h._json(405, {"error": "Method not allowed."})
+        return True
+
+    if sub == "policy":
+        if method != "PUT":
+            h._json(405, {"error": "Method not allowed."})
+            return True
+        if mode != "cloudflare":
+            h._json(400, {"error": "This endpoint is only used in Cloudflare Access mode."})
+            return True
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return True
+        cfg = ctx["cfg"]
+        admins = sorted(_email_list(cfg.get("admins")))
+        updates = {}
+        changes = {}
+        if "code_all" in body:
+            want = bool(body["code_all"])
+            if want:
+                updates["code_users"] = ["*"]
+            elif _is_wildcard(cfg.get("code_users")):
+                updates["code_users"] = admins
+            changes["code_all"] = want
+        prune_keys = False
+        if "api_all" in body:
+            want = bool(body["api_all"])
+            if want:
+                updates["api_users"] = "*"
+            elif _is_wildcard(cfg.get("api_users")):
+                updates["api_users"] = admins
+                prune_keys = True
+            changes["api_all"] = want
+        if updates:
+            _persist_cfg(ctx, updates)
+        revoked_keys = 0
+        if prune_keys and ctx.get("api_keys"):
+            viewers = set(_email_list(cfg.get("api_key_viewers")))
+            gone = ctx["api_keys"].prune(lambda e: e not in viewers and api_keys.allowed(e, cfg))
+            revoked_keys = len(gone)
+        if changes:
+            ctx["tele"].activity(auth.normalize_email(email) or email, "admin.policy_update", changes)
+        h._json(200, {
+            "ok": True,
+            "policy": {
+                "code_all": _is_wildcard(cfg.get("code_users")),
+                "api_all": _is_wildcard(cfg.get("api_users")),
+            },
+            "revoked_keys": revoked_keys,
+        })
+        return True
+
+    return False
+
+
 def handle(h, method, path, q, email, ctx):
     """ctx: dict with tele, cfg, api_key(), jobs, jobs_lock, imagegen, codemode, data_dir, html(path).
     Returns True when the request was an admin route (answered, or refused with 404)."""
@@ -192,19 +530,24 @@ def handle(h, method, path, q, email, ctx):
         else:
             h._json(404, {"error": "Not found."})
         return True
-    if method != "GET":
-        h._json(405, {"error": "Read only."})
-        return True
     if h.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
         h._json(403, {"error": "Cross-site request refused."})
         return True
     if path == "/admin":
+        if method != "GET":
+            h._json(405, {"error": "Read only."})
+            return True
         ctx["html"]("/admin.html")
         return True
     tele = ctx["tele"]
     tele.flush(1)
     now = time.time()
     sub = path[len("/api/admin/"):]
+    if _handle_user_mgmt(h, method, sub, email, ctx, now):
+        return True
+    if method != "GET":
+        h._json(405, {"error": "Read only."})
+        return True
     days = _days(q)
     since = now - days * 86400
     tz = _tz(q)

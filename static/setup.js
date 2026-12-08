@@ -159,6 +159,16 @@
       desc: "Photoreal people and scenes. Prompted in plain sentences.",
       variants: { mac: { engine: "drawthings", label: "Draw Things, 4-bit", dl: 12.4, peak: 2 } }, none: "Runs on Apple Silicon only, for now." },
   ];
+  let INFERENCE_ENGINES = {
+    "llama-cuda": { name: "llama.cpp (CUDA 12)", family: "llama", backend: "cuda", accel: "cuda", mb: 612, desc: "Universal GGUF engine with bundled CUDA 12 runtime." },
+    "llama-cuda13": { name: "llama.cpp (CUDA 13)", family: "llama", backend: "cuda", accel: "cuda", mb: 640, desc: "Universal GGUF engine with bundled CUDA 13 runtime." },
+    "llama-vulkan": { name: "llama.cpp (Vulkan)", family: "llama", backend: "vulkan", accel: "rocm", mb: 41, desc: "GGUF engine using Mesa RADV Vulkan cooperative matrices." },
+    "llama-rocm": { name: "llama.cpp (ROCm/HIP)", family: "llama", backend: "rocm", accel: "rocm", mb: 140, desc: "GGUF engine using AMD ROCm/HIP (with bundled user-space ROCm libs when needed)." },
+    strata: { name: "Strata", family: "strata", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 700, desc: "High-throughput MoE engine with bundled CUDA runtime and tiered expert caching." },
+    basalt: { name: "Basalt", family: "basalt", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 115, desc: "Blackwell-optimized (RTX 50-series / DGX Spark) CUDA 13 engine with speculative drafting." },
+    "radiance-rocm": { name: "Radiance (ROCm)", family: "radiance", backend: "rocm", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Native AMD C++/HIP engine with bundled ROCm runtime." },
+    "radiance-vulkan": { name: "Radiance (Vulkan)", family: "radiance", backend: "vulkan", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Radiance Vulkan backend (benchmarked alongside ROCm)." },
+  };
 
   const STEPS = [
     { id: "machine", title: "This computer" }, { id: "access", title: "Who can use it" }, { id: "chat", title: "Chat model" },
@@ -167,6 +177,7 @@
 
   // ------------------------------------------------------------------ mode & state
   let LIVE = false;
+  let CAN_BROWSE = false;   // the setup service can show the OS file chooser (this browser is on the computer)
   let EMBEDDED = false;
   let LIVE_EXPRESS = null;
   let LIVE_EXPRESS_OLLAMA = null;
@@ -180,14 +191,18 @@
     S = {
       machine, step: 0, maxStep: 0, fixed: new Set(), checking: "", openHowto: new Set(), reveal: null,
       access: "local", cfDomain: "", cfAud: "", cfAdmin: "", cfTested: false, cfMsg: "", cfErr: "",
-      backend: "managed", model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
+      backend: "managed", engine: "auto", autoBench: mc.osKind === "linux" && (mc.accel === "cuda" || mc.accel === "rocm"),
+      benchProfile: "balanced", radianceVulkan: false,
+      model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
       customRepo: "", customTested: false, customMsg: "", customErr: "", customModel: null, useLocal: true,
       ollamaTag: oTags[0]?.tag || "", serverUrl: "", serverKey: "", serverModel: "", serverTested: false, serverMsg: "", serverErr: "",
-      wantImages: d.images.length > 0, images: new Set(d.images), comfy: mc.accel === "rocm" && !mc.has.rocm ? "" : d.comfy,
+      wantImages: d.images.length > 0, images: new Set(d.images), comfy: d.comfy || "install",
       dt: mc.has.drawthings ? "existing" : "install", dtPath: mc.details?.drawthings_bin || "", dtPathTested: false, dtMsg: "", dtErr: "", dtLoras: false,
       comfyDir: mc.details?.comfy_dir || "", comfyDirTested: false, comfyDirMsg: "", comfyDirErr: "",
       comfyUrl: "", comfyTested: false, comfyMsg: "", comfyErr: "", licenses: new Set(), hfToken: "",
-      code: false, search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
+      code: false, codeHarness: "claude", claudeProvider: "proxy", claudeApiKey: "",
+      customAgentId: "my-agent", customAgentLabel: "My Coding Agent", customAgentCmd: "", customAgentArgs: "--acp",
+      search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null, accessUrl: "http://127.0.0.1:8090", installErr: "",
     };
     fitContext(d.ctx, d.parallel);
@@ -196,9 +211,12 @@
 
   function applyChoices(c) {
     if (!c || typeof c !== "object") return;
-    const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "model", "quant", "ctx", "parallel", "vision", "lora",
+    const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "engine", "autoBench", "benchProfile", "radianceVulkan",
+      "model", "quant", "ctx", "parallel", "vision", "lora",
       "ollamaTag", "serverUrl", "serverKey", "serverModel", "wantImages", "comfy", "dt", "dtPath", "dtLoras",
-      "comfyDir", "comfyUrl", "hfToken", "code", "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
+      "comfyDir", "comfyUrl", "hfToken", "code", "codeHarness", "claudeProvider", "claudeApiKey",
+      "customAgentId", "customAgentLabel", "customAgentCmd", "customAgentArgs",
+      "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
     for (const k of keys) {
       if (k in c && c[k] !== undefined) S[k] = c[k];
     }
@@ -210,13 +228,17 @@
   function exportChoices() {
     return {
       access: S.access, cfDomain: S.cfDomain, cfAud: S.cfAud, cfAdmin: S.cfAdmin,
-      backend: S.backend, model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel,
+      backend: S.backend, engine: S.engine, autoBench: S.autoBench, benchProfile: S.benchProfile, radianceVulkan: S.radianceVulkan,
+      model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel,
       vision: S.vision, lora: S.lora, customModel: S.customModel, useLocal: S.useLocal,
       ollamaTag: S.ollamaTag, serverUrl: S.serverUrl, serverKey: S.serverKey, serverModel: S.serverModel,
       wantImages: S.wantImages, images: Array.from(S.images), comfy: S.comfy,
       dt: S.dt, dtPath: S.dtPath, dtLoras: S.dtLoras,
       comfyDir: S.comfyDir, comfyUrl: S.comfyUrl, hfToken: S.hfToken, licenses: Array.from(S.licenses),
-      code: S.code, search: S.search, braveKey: S.braveKey, searxUrl: S.searxUrl,
+      code: S.code, codeHarness: S.codeHarness, claudeProvider: S.claudeProvider, claudeApiKey: S.claudeApiKey,
+      customAgentId: S.customAgentId, customAgentLabel: S.customAgentLabel,
+      customAgentCmd: S.customAgentCmd, customAgentArgs: S.customAgentArgs,
+      search: S.search, braveKey: S.braveKey, searxUrl: S.searxUrl,
       api: S.api, autostart: S.autostart,
     };
   }
@@ -236,6 +258,59 @@
   const needsHf = (im) => im.gated && variant(im).engine !== "drawthings";
   const imagePeak = () => Math.max(0, ...selectedImages().map((im) => variant(im).peak));
   const loraOn = () => S.backend === "managed" && S.lora && chatModel().lora;
+  function engineModelPlan(family, m) {
+    if (!family || family === "llama" || !m) return { family: "llama", format: "gguf", strategy: "gguf", includes_vision: false, gb: 0 };
+    const ef = m.engine_formats?.[family];
+    const fmt = { strata: "strata", basalt: "basalt", radiance: "rad" }[family] || "gguf";
+    if (!ef) return { family, format: fmt, strategy: "convert_gguf", includes_vision: family === "basalt" || family === "radiance", gb: 0, label: `Convert GGUF to .${fmt}` };
+    const mc = M(), pools = mc.pools || [];
+    const vram = pools.find((p) => p.id === "vram")?.gb || 0;
+    const ram = pools.find((p) => p.id === "ram")?.gb || 0;
+    const main = pools.find((p) => p.id === "main")?.gb || 0;
+    const totalMem = main > 0 ? main : (vram + ram);
+    const wantVision = !!(S.vision && m.vision);
+    for (const pack of ef.packs || []) {
+      const extraGb = (wantVision && ef.vision_file && !ef.includes_vision ? (ef.vision_gb || 0) : 0) + (ef.mtp_file ? (ef.mtp_gb || 0) : 0);
+      const gb = (pack.gb || 0) + extraGb;
+      if (vram > 0 && (pack.min_vram_gb || 0) > vram) continue;
+      if (totalMem > 0 && (pack.min_total_mem_gb || 0) > totalMem) continue;
+      if (mc.disk > 0 && gb > Math.max(0, mc.disk - 5)) continue;
+      return { family, format: ef.format || fmt, strategy: "native_download", repo: ef.repo, label: pack.label || `${family} native pack`, includes_vision: !!(ef.includes_vision || ef.vision_file), gb };
+    }
+    return { family, format: ef.format || fmt, strategy: "convert_gguf", includes_vision: !!ef.includes_vision, gb: 0, label: `Convert GGUF to .${ef.format || fmt}` };
+  }
+  function eligibleEngines() {
+    const mc = M();
+    if (mc.osKind !== "linux" || (mc.accel !== "cuda" && mc.accel !== "rocm")) return [];
+    const gpu = mc.gpuInfo || {}, mid = chatModel().id, out = [];
+    const filterLora = loraOn() && (!S.engine || S.engine === "auto");
+    const push = (id) => { if (INFERENCE_ENGINES[id]) out.push({ id, ...INFERENCE_ENGINES[id] }); };
+    if (mc.accel === "cuda") {
+      const cuda13 = !!gpu.supports_cuda13 || (gpu.driver_major || 0) >= 580;
+      const blackwell = !!gpu.is_blackwell || (gpu.compute_cap != null && gpu.compute_cap >= 12.0);
+      push(cuda13 ? "llama-cuda13" : "llama-cuda");
+      if (!filterLora && (!INFERENCE_ENGINES.strata?.models || INFERENCE_ENGINES.strata.models.includes(mid))) push("strata");
+      if (!filterLora && blackwell && cuda13 && (!INFERENCE_ENGINES.basalt?.models || INFERENCE_ENGINES.basalt.models.includes(mid))) push("basalt");
+      return out;
+    }
+    push("llama-vulkan");
+    if (gpu.kfd_ok !== false || has("rocm")) push("llama-rocm");
+    if (has("docker") && (!INFERENCE_ENGINES["radiance-rocm"]?.models || INFERENCE_ENGINES["radiance-rocm"].models.includes(mid))) {
+      push("radiance-rocm");
+      if (S.radianceVulkan) push("radiance-vulkan");
+    }
+    return out;
+  }
+  function selectedEngines() {
+    const cands = eligibleEngines();
+    if (!cands.length) return { list: [], autoBench: false };
+    if (S.engine && S.engine !== "auto") {
+      const hit = cands.find((e) => e.id === S.engine);
+      return { list: hit ? [hit] : cands.slice(0, 1), autoBench: false };
+    }
+    if (S.autoBench && cands.length >= 2) return { list: cands, autoBench: true };
+    return { list: cands.slice(0, 1), autoBench: false };
+  }
 
   // ------------------------------------------------------------------ GGUF files already on this computer
   // Mirrors setup_plan.match_local_gguf: the probe lists them as M().localGguf (missing -> none).
@@ -326,7 +401,7 @@
     let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : ((m.sizeParams || m.params) * Q.bpw / 8);
     let w = file;
     if (S.vision && m.vision) w += 0.9;
-    if (S.lora && m.lora) w += 0.35;
+    if (S.lora && m.lora) w += m.lora_adapter?.gb || 0.35;
     return { w, file, ctx: kvGb(m), local };
   }
 
@@ -434,15 +509,41 @@
   function actions() {
     const mc = M(), a = [];
     if (S.backend === "managed") {
-      const m = chatModel(), p = llmParts(S.quant);
-      a.push({ id: "llama", what: "Download llama.cpp", detail: `${mc.llama.build} build from ggml-org/llama.cpp`, gb: mc.llama.mb / 1024 });
-      if (p.local) a.push({ id: "model", what: `Use your existing ${m.name}, ${S.quant}`, detail: `${p.local.path} (from ${SRC_LABEL[p.local.source] || "this computer"}), nothing to download`, gb: 0 });
-      else a.push({ id: "model", what: `Download ${m.name}, ${S.quant}`, detail: `From ${m.repo} on Hugging Face`, gb: p.file });
-      if (S.vision && m.vision) a.push(p.local?.mmproj
+      const m = chatModel(), p = llmParts(S.quant), engPlan = selectedEngines();
+      const famPlans = new Map();
+      if (engPlan.list.length) {
+        if (mc.accel === "rocm" && !has("rocm") && engPlan.list.some((e) => e.family === "llama" && e.backend === "rocm")) {
+          a.push({ id: "rocm-runtime", what: "Bundle ROCm user-space runtime", detail: "Installs pip ROCm libraries into Shiel's private runtime (no sudo)", gb: 0.9 });
+        }
+        for (const eng of engPlan.list) {
+          a.push({ id: "engine-" + eng.id, what: `Bundle ${eng.name}`, detail: eng.desc, gb: (eng.mb || 0) / 1024 });
+          if (!famPlans.has(eng.family)) famPlans.set(eng.family, engineModelPlan(eng.family, m));
+        }
+      } else {
+        a.push({ id: "llama", what: "Download llama.cpp", detail: `${mc.llama.build} build from ggml-org/llama.cpp`, gb: mc.llama.mb / 1024 });
+        famPlans.set("llama", { family: "llama", format: "gguf", strategy: "gguf", includes_vision: false, gb: 0 });
+      }
+      const needsGguf = [...famPlans.values()].some((fp) => fp.strategy === "gguf" || fp.strategy === "convert_gguf");
+      if (needsGguf) {
+        if (p.local) a.push({ id: "model", what: `Use your existing ${m.name}, ${S.quant}`, detail: `${p.local.path} (from ${SRC_LABEL[p.local.source] || "this computer"}), nothing to download`, gb: 0 });
+        else a.push({ id: "model", what: `Download ${m.name}, ${S.quant}`, detail: `From ${m.repo} on Hugging Face (GGUF)`, gb: p.file });
+      }
+      for (const [fam, fp] of famPlans.entries()) {
+        if (fam === "llama") continue;
+        if (fp.strategy === "native_download") {
+          a.push({ id: "model-" + fam, what: `Download ${m.name} (${fp.label})`, detail: `Native .${fp.format} format from ${fp.repo} on Hugging Face`, gb: fp.gb });
+        } else {
+          a.push({ id: "model-" + fam, what: `Convert ${m.name} to .${fp.format}`, detail: `Packs the downloaded GGUF into ${fam}'s native format` });
+        }
+      }
+      if (needsGguf && S.vision && m.vision) a.push(p.local?.mmproj
         ? { id: "mmproj", what: "Use your existing image reader", detail: p.local.mmproj.path, gb: 0 }
         : { id: "mmproj", what: "Download the image reader", detail: "mmproj GGUF, lets the model see pictures you upload", gb: 0.9 });
-      if (S.lora && m.lora) a.push({ id: "lora", what: "Download the Unfiltered adapter", detail: "Loaded switched off; profiles turn it on per chat", gb: 0.35 });
+      if (S.lora && m.lora) a.push({ id: "lora", what: "Download & prepare the Unfiltered adapter", detail: "Prepared for your selected engine(s); profiles turn it on per chat", gb: m.lora_adapter?.gb || 0.35 });
       a.push({ id: "key", what: "Create a local model key", detail: "Generated on this computer and kept in ~/.config/shiel/api-key" });
+      if (engPlan.autoBench && engPlan.list.length >= 2) {
+        a.push({ id: "bench", what: "Benchmark inference engines & keep fastest", detail: `Measures ${engPlan.list.map((e) => e.name).join(", ")} (${S.benchProfile || "balanced"} profile), keeps the fastest and deletes the rest` });
+      }
     } else if (S.backend === "ollama") {
       a.push({ id: "ollama", what: "Connect to Ollama", detail: `Model ${S.ollamaTag} on http://127.0.0.1:11434` });
     } else {
@@ -467,9 +568,27 @@
         else a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, via draw-things-cli models ensure` : `${v.label}, into ~/ComfyUI-Shared/models`, gb: v.dl });
       }
     }
-    if (S.code) a.push({ id: "code", what: "Install Qwen Code", detail: "Into ~/.local/share/qwen-code, pointed at your model", gb: 0.25 });
+    const needsClaude = S.code && (S.codeHarness === "claude" || S.codeHarness === "both");
+    const needsQwen = S.code && (S.codeHarness === "qwen" || S.codeHarness === "both");
+    const needsCustom = S.code && S.codeHarness === "custom";
+    const wantsApi = S.api || (needsClaude && S.claudeProvider === "proxy");
+    if (needsClaude) {
+      if (has("claude")) {
+        a.push({ id: "claude", what: "Configure Claude Code", detail: `Uses existing ${mc.details?.claude_bin || "claude"} as Shiel's default coding harness` });
+      } else {
+        a.push({ id: "claude", what: "Install Claude Code", detail: "Native Claude Code CLI into ~/.local/bin (no sudo), set as default harness", gb: 0.12 });
+      }
+    }
+    if (needsQwen) {
+      if (!has("node") && mc.osKind !== "windows") a.push({ id: "node", what: "Bundle Node.js 22", detail: "Standalone Node.js runtime into ~/.local/share/shiel-app/node (no sudo)", gb: 0.026 });
+      a.push({ id: "code", what: "Install Qwen Code", detail: "Into ~/.local/share/qwen-code, pointed at your model", gb: 0.25 });
+    }
+    if (needsCustom) {
+      a.push({ id: "custom-agent", what: `Configure ${S.customAgentLabel || S.customAgentId || "custom agent"}`,
+        detail: `Runs ${S.customAgentCmd || "ACP command"} over Agent Client Protocol` });
+    }
     if (S.search === "searxng" && has("docker") && !S.searxUrl) a.push({ id: "searx", what: "Run SearXNG in Docker", detail: "Port 8888 on 127.0.0.1, JSON results enabled", gb: 0.2 });
-    if (S.api) a.push({ id: "api", what: "Turn on the model API proxy", detail: "Port 8081, with per-account keys from Settings" });
+    if (wantsApi) a.push({ id: "api", what: "Turn on the model API proxy", detail: "Port 8081, with per-account keys from Settings" });
     if (S.access === "cloudflare") a.push({ id: "cf", what: "Enable Cloudflare Access verification", detail: S.cfDomain });
     if (S.access === "tailscale") a.push({ id: "ts", what: "Turn on tailscale serve", detail: `HTTPS at https://${mc.tailscaleDns || mc.host + ".tailnet.ts.net"}` });
     a.push({ id: "save", what: "Save your Shiel configuration", detail: "~/.config/shiel/webui.json and stack.json" });
@@ -521,10 +640,14 @@
       </label>${why ? `<p class="why">${ico("alert")}<span>${why}</span></p>` : ""}
       ${more ? `<div class="choice-more">${more}</div>` : ""}
     </div>`;
-  const field = (k, label, { type = "text", hint = "", ph = "", value = "" } = {}) => `
+  // `browse` ("folder" | "file") adds a Browse… button that opens the OS chooser, when this browser can use it
+  const field = (k, label, { type = "text", hint = "", ph = "", value = "", browse = "" } = {}) => {
+    const input = `<input type="${type}" id="f-${k}" data-text="${k}" placeholder="${esc(ph)}" value="${esc(value)}" autocomplete="off" spellcheck="false">`;
+    return `
     <label class="field"><span class="field-label">${label}</span>
-      <input type="${type}" id="f-${k}" data-text="${k}" placeholder="${esc(ph)}" value="${esc(value)}" autocomplete="off" spellcheck="false">
+      ${browse && CAN_BROWSE ? `<span class="browse-row">${input}<button type="button" class="btn-quiet" data-act="browse" data-k="${k}" data-kind="${browse}" aria-label="Browse for ${esc(label.toLowerCase())}">Browse…</button></span>` : input}
       ${hint ? `<span class="field-hint">${hint}</span>` : ""}</label>`;
+  };
   const sw = (k, title, desc, { disabled, why, more = "" } = {}) => `
     <div class="switch-block"><label class="switch-row"><span class="switch-text"><span class="switch-title">${title}</span><span class="switch-desc">${desc}</span>${why ? `<span class="why">${ico("alert")}<span>${why}</span></span>` : ""}</span>
       <input type="checkbox" class="switch" data-k="${k}" ${S[k] ? "checked" : ""} ${disabled ? "disabled" : ""}></label>${more ? `<div class="switch-more">${more}</div>` : ""}</div>`;
@@ -595,10 +718,10 @@
         </div>
       </section>`;
       const warn = mc.accel === "rocm" && !hasRocm()
-        ? `<div class="notice">${ico("alert")}<div><p><b>ROCm isn't installed.</b> Chat doesn't need it: llama.cpp runs on Vulkan. Image generation through ComfyUI does.</p>
-            <p class="muted">Setup never installs drivers or runs sudo, so this one is yours to do. You can also skip it and turn images off.</p>
-            ${howto("rocm", { open: true, after: `<p>${recheck("rocm")}</p>` })}</div></div>`
-        : mc.accel === "rocm" ? `<div class="notice ok">${ico("found")}<div><p><b>ROCm found.</b> Image generation can use the GPU.</p></div></div>`
+        ? `<div class="notice">${ico("alert")}<div><p><b>No system ROCm found — Shiel bundles ROCm libraries automatically.</b> Setup bundles user-space ROCm libraries via pip for ROCm inference and ComfyUI, and benchmarks ROCm vs Vulkan to keep whichever is faster.</p>
+            <p class="muted">Make sure your user is in the <code>render</code> and <code>video</code> groups so the GPU device is accessible without sudo.</p>
+            ${howto("rocm", { open: false, after: `<p>${recheck("rocm")}</p>` })}</div></div>`
+        : mc.accel === "rocm" ? `<div class="notice ok">${ico("found")}<div><p><b>ROCm ready.</b> Setup can benchmark ROCm vs Vulkan engines (including Radiance) and run ComfyUI on the GPU.</p></div></div>`
           : mc.accel === "cpu" ? `<div class="notice">${ico("alert")}<div><p><b>No GPU found.</b> Small models still answer at a few words a second.
             Images are off by default here, because one picture would take many minutes.</p></div></div>` : "";
       return head("Let's set up", "Here's what setup found on this computer. Nothing has been installed or changed yet.", "this computer") + expressCard + warn + `
@@ -670,11 +793,30 @@
       const lpNow = S.backend === "managed" ? matchLocal(m, S.quant) : null;
       const reuse = lpNow && !m.localPath ? `<div class="panel reuse">${sw("useLocal", `Use the file you already have <span class="tag ok">0 GB download</span>`,
         `${esc(lpNow.name || baseName(lpNow.path))}, from ${SRC_LABEL[lpNow.source] || "this computer"}. <span class="path">${esc(lpNow.path)}</span>`)}</div>` : "";
+      const engCands = eligibleEngines();
+      const engineSection = engCands.length >= 2 ? `<fieldset class="group"><legend class="group-title">Inference engine</legend>
+        <p class="group-hint">Shiel can benchmark eligible engines on your exact model during setup, keep the fastest one, and delete the rest.</p>
+        <div class="choices">
+          ${choice("engine", "auto", "Auto-benchmark &amp; keep fastest",
+            `Tests ${engCands.map((e) => esc(e.name)).join(", ")} and deletes the slower ones automatically.`,
+            {
+              checked: S.engine === "auto",
+              tag: "Recommended",
+              tagCls: "accent",
+              more: S.engine === "auto" ? `<div class="segmented" role="radiogroup" aria-label="Benchmark use case">
+                ${[["balanced", "Balanced"], ["chat", "Interactive chat"], ["code", "Coding / long context"]].map(([v, lbl]) =>
+                  `<label><input type="radio" name="benchProfile" value="${v}" data-k="benchProfile" ${S.benchProfile === v ? "checked" : ""}><span>${lbl}</span></label>`).join("")}
+                </div>
+                ${mc.accel === "rocm" && has("docker") ? `<div class="panel" style="margin-top:8px">${sw("radianceVulkan", "Also benchmark Radiance Vulkan vs ROCm", "Includes Radiance's Vulkan backend alongside ROCm when supported by the build.")}</div>` : ""}` : "",
+            })}
+          ${engCands.map((e) => choice("engine", e.id, esc(e.name), `${esc(e.desc)} (${e.mb} MB)`, { checked: S.engine === e.id })).join("")}
+        </div></fieldset>` : "";
       return head("Chat model", lead + " The memory plan shows what fits.") + backends + `
         <fieldset class="group"><legend class="group-title">Model</legend><div class="choices">
           ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
           ${choice("model", "custom", "Another model from Hugging Face", "Paste any GGUF repository. Setup reads its files and sizes before anything downloads.", { checked: S.model === "custom", disabled: !LIVE, why: LIVE ? "" : "Available in live setup.", more: customMore })}
         </div></fieldset>
+        ${engineSection}
         <section class="group"><h3 class="group-title">Quantization</h3>
           <p class="group-hint">Smaller files fit in less memory and answer faster, and lose a little quality. Sizes are for ${esc(m.name)}.</p>
           <div class="quants" role="radiogroup" aria-label="Quantization">
@@ -722,11 +864,11 @@
           <div class="choices">
           ${mc.has.comfy ? choice("comfy", "existing", "Use the ComfyUI that's running", "Port 8188. Setup shares ~/ComfyUI-Shared/models so checkpoints and LoRAs show up in both.", { checked: S.comfy === "existing", tag: "Found", tagCls: "ok" }) : ""}
           ${choice("comfy", "folder", "Use my ComfyUI folder", "Point setup at the folder ComfyUI is installed in. Setup links its models folder.", {
-            checked: S.comfy === "folder", more: S.comfy === "folder" ? `<div class="field-row">${field("comfyDir", "ComfyUI folder", { value: S.comfyDir, ph: mc.osKind === "mac" ? "~/ComfyUI or /Applications/ComfyUI" : "~/ComfyUI" })}
+            checked: S.comfy === "folder", more: S.comfy === "folder" ? `<div class="field-row">${field("comfyDir", "ComfyUI folder", { browse: "folder", value: S.comfyDir, ph: mc.osKind === "mac" ? "~/ComfyUI or /Applications/ComfyUI" : "~/ComfyUI" })}
               <button type="button" class="btn-quiet" data-act="comfydir">Check</button></div>
               ${S.comfyDirTested ? ok(S.comfyDirMsg || "ComfyUI folder verified") : S.comfyDirErr ? errMsg(S.comfyDirErr) : ""}${howto("comfy")}` : "" })}
-          ${choice("comfy", "install", "Install ComfyUI for me", `Clones ComfyUI into ~/ComfyUI with its own Python environment and ${esc(mc.torch)}. About 4.6 GB.`, {
-            checked: S.comfy === "install", disabled: noRocm, why: noRocm ? 'Needs ROCm first. <button type="button" class="link" data-goto="0">How to install it, on This computer</button>' : "" })}
+          ${choice("comfy", "install", "Install ComfyUI for me", `Clones ComfyUI into ~/ComfyUI with its own Python environment and ${esc(mc.torch)}${noRocm ? " (bundles user-space ROCm libs, no /opt/rocm needed)" : ""}. About 4.6 GB.`, {
+            checked: S.comfy === "install" })}
           ${choice("comfy", "url", "Use a ComfyUI on another computer", "Somewhere on your network, by its address.", {
             checked: S.comfy === "url", more: S.comfy === "url" ? `<div class="field-row">${field("comfyUrl", "Address", { value: S.comfyUrl, ph: "http://192.168.1.60:8188" })}<button type="button" class="btn-quiet" data-act="comfytest">Test</button></div>
               ${S.comfyTested ? ok(S.comfyMsg || "ComfyUI answered") : S.comfyErr ? errMsg(S.comfyErr) : ""}` : "" })}
@@ -739,7 +881,7 @@
           ${mc.has.drawthings ? choice("dt", "existing", "Use the draw-things-cli that's installed", `Found at ${esc(mc.details?.drawthings_bin || "~/.local/bin/draw-things-cli")}.`, { checked: S.dt === "existing", tag: "Found", tagCls: "ok" }) : ""}
           ${choice("dt", "install", "Install draw-things-cli for me", "The release build from Draw Things' GitHub into ~/.local/bin. About 280 MB. No sudo.", { checked: S.dt === "install", tag: mc.has.drawthings ? "" : "Recommended", tagCls: "accent" })}
           ${choice("dt", "path", "Use a copy I installed", "Homebrew's, or one you downloaded yourself.", {
-            checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
+            checked: S.dt === "path", more: S.dt === "path" ? `<div class="field-row">${field("dtPath", "Path to draw-things-cli", { browse: "file", value: S.dtPath, ph: "/opt/homebrew/bin/draw-things-cli" })}
               <button type="button" class="btn-quiet" data-act="dtpath">Check</button></div>
               ${S.dtPathTested ? ok(S.dtMsg || "draw-things-cli ready") : S.dtErr ? errMsg(S.dtErr) : ""}${howto("drawthings")}` : "" })}
           </div>
@@ -759,7 +901,33 @@
 
     extras() {
       const mc = M();
-      const codeMore = has("node") ? "" : howto("node", { after: `<p>${recheck("node")}</p>` });
+      const claudeFound = has("claude");
+      const claudeMore = (S.codeHarness !== "claude" && S.codeHarness !== "both") ? "" : `
+        <p class="field-hint">${claudeFound
+          ? `Found Claude Code${mc.details?.claude_version ? ` (${esc(mc.details.claude_version)})` : ""} at <code>${esc(mc.details?.claude_bin || "~/.local/bin/claude")}</code>.`
+          : "Setup installs the native Claude Code CLI into <code>~/.local/bin</code> (no Node.js required)."}</p>
+        <div class="choices" style="margin-top: var(--s2)">
+          ${choice("claudeProvider", "proxy", "Use Shiel's local model", "Runs Claude Code against your local model via Shiel's API proxy (port 8081).", { checked: S.claudeProvider === "proxy", tag: "Private", tagCls: "ok" })}
+          ${choice("claudeProvider", "anthropic", "Use Anthropic API or Claude account", "Uses Anthropic's hosted Claude models with an API key or existing Claude login.", {
+            checked: S.claudeProvider === "anthropic",
+            more: S.claudeProvider === "anthropic" ? field("claudeApiKey", "Anthropic API key (optional if signed in)", { type: "password", value: S.claudeApiKey, ph: "sk-ant-…", hint: "Leave empty to use an existing Claude login, or paste an API key." }) : "" })}
+        </div>`;
+      const qwenMore = has("node") || mc.osKind === "windows" ? "" : `<p class="field-hint">Setup bundles standalone Node.js 22 automatically into <code>~/.local/share/shiel-app/node</code> (no sudo, works inside the sandbox).</p>`;
+      const customMore = S.codeHarness !== "custom" ? "" : `
+        ${field("customAgentId", "Harness ID", { value: S.customAgentId, ph: "opencode", hint: "Lowercase letters, numbers, or hyphens." })}
+        ${field("customAgentLabel", "Display name", { value: S.customAgentLabel, ph: "OpenCode" })}
+        ${field("customAgentCmd", "Command", { browse: "file", value: S.customAgentCmd, ph: "opencode", hint: "Binary name on PATH or full executable path." })}
+        ${field("customAgentArgs", "Arguments", { value: S.customAgentArgs, ph: "--acp", hint: "Space-separated flags to launch the agent in ACP mode." })}`;
+      const harnessGroup = !S.code ? "" : `
+        <fieldset class="group"><legend class="group-title">Coding harness</legend>
+          <p class="group-hint">Claude Code is Shiel's default sandboxed coding harness. You can also run Qwen Code alongside it or bring any Agent Client Protocol (ACP) harness.</p>
+          <div class="choices">
+            ${choice("codeHarness", "claude", "Claude Code", "Dedicated per-session sandboxed agent with Plan mode, subagents, rewind, fork, and Connectors.", { checked: S.codeHarness === "claude", tag: "Recommended", tagCls: "accent", more: claudeMore })}
+            ${choice("codeHarness", "both", "Claude Code + Qwen Code", "Claude Code as the default, with Qwen Code available in the session agent picker.", { checked: S.codeHarness === "both", more: S.codeHarness === "both" ? claudeMore + qwenMore : "" })}
+            ${choice("codeHarness", "qwen", "Qwen Code", "Shared Qwen Code daemon (port 4170) pointed at your local model.", { checked: S.codeHarness === "qwen", more: S.codeHarness === "qwen" ? qwenMore : "" })}
+            ${choice("codeHarness", "custom", "Bring your own harness (ACP)", "Connect any coding agent that speaks the Agent Client Protocol.", { checked: S.codeHarness === "custom", more: customMore })}
+          </div>
+        </fieldset>`;
       const searxRec = loraOn();
       const searxMore = S.search !== "searxng" ? "" : has("docker")
         ? `<p class="field-hint">Docker is here, so setup runs SearXNG for you on port 8888. Already run one? Enter its address instead.</p>
@@ -769,10 +937,11 @@
            ${howto("docker", { after: `<p>${recheck("docker")}</p>` })}${howto("searxng")}`;
       return head("Extras", "Optional parts. Each one can be turned on later.") + `
         <section class="group"><div class="panel">
-          ${sw("code", "Code mode", "Lets the model work in folders you pick: file edits go ahead, commands wait for your OK.", { disabled: !has("node") || mc.osKind === "windows", why: mc.osKind === "windows" ? "Code mode daemon currently supports macOS and Linux." : (has("node") ? "" : "Needs Node.js 20 or newer."), more: mc.osKind === "windows" ? "" : codeMore })}
-          ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI API.")}
+          ${sw("code", "Code mode", "Lets a coding harness work in folders you pick: edits inside the project proceed while commands ask for approval.", { disabled: mc.osKind === "windows", why: mc.osKind === "windows" ? "Code mode currently supports macOS and Linux." : "" })}
+          ${sw("api", "Model API", "Gives each account a key for coding agents and other apps that speak the OpenAI or Anthropic API.")}
           ${sw("autostart", "Start with the computer", `Adds a ${esc(mc.svc)} so Shiel starts automatically. Without it, run <code>shiel start</code> whenever you want.`)}
         </div></section>
+        ${harnessGroup}
         <fieldset class="group"><legend class="group-title">Web search</legend>
           ${searxRec ? `<p class="group-hint">You turned on the Unfiltered adapter, so SearXNG is recommended: it asks many engines at once and filters nothing itself.</p>` : ""}
           <div class="choices">
@@ -789,11 +958,16 @@
       if (S.install) return installView();
       const acts = actions(), dl = downloadGb(), m = chatModel();
       const accessText = { local: "Only this computer", cloudflare: `Cloudflare Access, ${esc(S.cfDomain)}`, tailscale: "My Tailscale network" }[S.access] || "Only this computer";
-      const chatText = S.backend === "managed" ? `${esc(m.name)}, ${esc(S.quant)}<small>llama.cpp, ${S.ctx}K context, ${S.parallel} at once${S.vision && m.vision ? ", reads images" : ""}${S.lora && m.lora ? ", Unfiltered adapter" : ""}</small>`
+      const engPlan = selectedEngines();
+      const engLabel = engPlan.autoBench ? `auto-benchmark (${engPlan.list.map((e) => e.name).join(" vs ")})`
+        : engPlan.list[0] ? engPlan.list[0].name : "llama.cpp";
+      const chatText = S.backend === "managed" ? `${esc(m.name)}, ${esc(S.quant)}<small>${esc(engLabel)}, ${S.ctx}K context, ${S.parallel} at once${S.vision && m.vision ? ", reads images" : ""}${S.lora && m.lora ? ", Unfiltered adapter" : ""}</small>`
         : S.backend === "ollama" ? `${esc(S.ollamaTag)}<small>Ollama</small>` : `Your server<small>${esc(S.serverUrl)}</small>`;
       const comfyText = { existing: "your ComfyUI", folder: "your ComfyUI folder", install: "a new ComfyUI", url: "ComfyUI at " + esc(S.comfyUrl) }[S.comfy];
       const imgText = selectedImages().length ? selectedImages().map((im) => esc(im.name)).join(", ") + `<small>${[usesDt() && "Draw Things", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
-      let extras = [S.code && "Code mode", S.api && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
+      const hLabel = S.code && ({ claude: "Claude Code", qwen: "Qwen Code", both: "Claude Code + Qwen Code", custom: S.customAgentLabel || S.customAgentId || "Custom ACP" }[S.codeHarness] || "Code mode");
+      const wantsApi = S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy");
+      let extras = [hLabel, wantsApi && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
       const errBanner = S.installErr ? `<div class="notice bad">${ico("fail")}<div><p><b>Could not start install.</b> ${esc(S.installErr)}</p></div></div>` : "";
@@ -819,7 +993,10 @@
         ["Web app", "port 8090"],
         usesComfy() && ["ComfyUI", S.comfy === "url" ? S.comfyUrl : "port 8188"],
         usesDt() && ["Draw Things", "draw-things-cli, started per picture"],
-        S.code && ["Qwen Code", "port 4170"], S.api && ["Model API", "port 8081"],
+        S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && ["Claude Code", "sandboxed per session"],
+        S.code && (S.codeHarness === "qwen" || S.codeHarness === "both") && ["Qwen Code", "port 4170"],
+        S.code && S.codeHarness === "custom" && [S.customAgentLabel || S.customAgentId || "Custom agent", "ACP"],
+        (S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy")) && ["Model API", "port 8081"],
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
       return `<div class="done-hero">
@@ -1097,6 +1274,12 @@
       if (usesComfy() && S.comfy === "url" && !S.comfyTested) return "Enter ComfyUI's address and press Test.";
     }
     if (id === "extras") {
+      if (S.code && S.codeHarness === "custom") {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test((S.customAgentId || "").trim()) || ["qwen", "claude"].includes((S.customAgentId || "").trim())) {
+          return "Enter a lowercase id for your custom harness (letters, numbers, hyphens).";
+        }
+        if (!(S.customAgentCmd || "").trim()) return "Enter the command to launch your custom ACP harness.";
+      }
       if (S.search === "brave" && S.braveKey.length < 8) return "Paste your Brave Search API key, or pick another search.";
       if (S.search === "searxng" && !has("docker") && !/^https?:\/\//.test(S.searxUrl)) return "Install Docker, or enter the address of a SearXNG you run.";
     }
@@ -1252,6 +1435,17 @@
       startInstall();
       return;
     }
+    if (name === "browse") {
+      const k = el.dataset.k, kind = el.dataset.kind;
+      el.disabled = true;
+      try {
+        const picked = await Browse.pick({ kind, title: kind === "file" ? "Choose a file" : "Choose a folder", start: S[k] || "" });
+        const inp = $("#f-" + k);
+        if (picked && inp) { inp.value = picked; inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); }
+      } catch (e) { $("#navNote").textContent = e.message || "Couldn't open the file chooser."; }
+      finally { el.disabled = false; }
+      return;
+    }
     if (name === "recheck") {
       const k = el.dataset.what;
       S.checking = k; render();
@@ -1365,6 +1559,7 @@
       document.body.classList.add("embedded");
       if (/Mac/i.test(navigator.platform || navigator.userAgent)) document.body.classList.add("platform-macos");
       const top = $(".top");
+      if (top) top.setAttribute("data-tauri-drag-region", "deep");
       if (top && !$("#backToApp")) {
         const backBtn = document.createElement("button");
         backBtn.id = "backToApp";
@@ -1392,12 +1587,17 @@
           const data = await r.json();
           if (data.live && data.probe) {
             LIVE = true;
+            if (window.Browse) {
+              Browse.useBase("/api/setup/browse");
+              Browse.available().then((ok) => { if (ok) { CAN_BROWSE = true; render(); } });
+            }
             MACHINES.live = data.probe;
             // the Unfiltered switch needs a downloadable adapter (catalog "lora_adapter"; setup_plan.lora_adapter)
             if (data.catalog?.chat_models) CHAT_MODELS = data.catalog.chat_models.map((m) => ({ ...m, lora: !!(m.lora && m.lora_adapter?.repo && m.lora_adapter?.file) }));
             if (data.catalog?.quants) QUANTS = data.catalog.quants;
             if (data.catalog?.context_sizes) CTX = data.catalog.context_sizes;
             if (data.catalog?.image_models) IMAGE_MODELS = data.catalog.image_models;
+            if (data.catalog?.inference_engines) INFERENCE_ENGINES = data.catalog.inference_engines;
             LIVE_EXPRESS = data.express || null;
             LIVE_EXPRESS_OLLAMA = data.expressOllama || null;
             fresh("live");

@@ -692,6 +692,28 @@ class QwenFrames(unittest.TestCase):
         self.assertEqual(self.conv(res("proceed_always"))[-1]["allowed"], True)   # options not seen: by the id
         self.assertEqual(self.conv(res(None))[-1]["allowed"], False)
 
+    def test_qwen_question_tool_is_a_user_question_and_returns_answers(self):
+        raw = {"questions": [{"question": "Which package manager?", "header": "Package manager",
+                              "options": [{"label": "Bun", "description": "Fast"}, {"label": "npm"}]}]}
+        tc = {"kind": "other", "title": "ask_user_question", "rawInput": raw,
+              "_meta": {"toolName": "ask_user_question"}}
+        intent = code_agents.normalize_qwen(tc)
+        self.assertEqual(intent.questions[0]["question"], "Which package manager?")
+
+        class Http:
+            def __init__(self): self.calls = []
+            def call(self, *args, **kwargs): self.calls.append((args, kwargs)); return 200, {}
+
+        a = code_agents.QwenAdapter("http://127.0.0.1:9", TOKEN)
+        a.http = Http()
+        live = a._begin("s1", "c1")
+        live.options["r1"] = OPTS
+        live.requests["r1"] = {"toolCall": tc}
+        self.assertTrue(a.answer("s1", "r1", True, answers={"Which package manager?": "Bun"}))
+        body = a.http.calls[0][0][2]
+        self.assertEqual(body["updatedInput"]["answers"], {"0": "Bun"})
+        self.assertEqual(body["outcome"]["optionId"], "proceed_once")
+
     def test_tool_frames(self):
         up = {"sessionUpdate": "tool_call_update", "toolCallId": "t", "kind": "execute", "title": "ls",
               "rawInput": {"command": "ls", "description": "list"},
@@ -716,6 +738,30 @@ class QwenFrames(unittest.TestCase):
                                {"type": "turn_end", "reason": "complete", "stop_reason": "max_tokens"},
                                {"type": "turn_start"}, {"type": "session_end"},
                                {"type": "user_chunk", "text": "", "file": {"name": "p.png", "image": True}}])
+
+
+    def test_a_background_turn_cancelled_by_a_new_prompt_does_not_end_it(self):
+        """A finished background task starts a turn of the daemon's own; sending a message cancels it, and its
+        turn_complete arrives after the message's. It ended the reply: no working indicator, Stop or Rewind guard."""
+        bg = "s1########notification-1"
+
+        def said(pid, text, n):
+            return {"type": "session_update", "id": n, "promptId": pid,
+                    "data": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}}}
+
+        def done(pid, reason, n, background=False):
+            data = {"stopReason": reason, "promptId": pid}
+            if background:
+                data["backgroundTurn"] = {"turnId": pid}
+            return {"type": "turn_complete", "id": n, "promptId": pid, "data": data}
+
+        def ends(*envs):
+            return [f["stop_reason"] for f in self.conv(*envs) if f["type"] == "turn_end"]
+
+        self.assertEqual(ends(said("p1", "go", 1), done(bg, "cancelled", 2, True), done("p1", "end_turn", 3)), ["end_turn"])
+        # With no message waiting, its end still counts (it may have marked the session busy by asking for approval).
+        self.assertEqual(ends(said("p1", "go", 1), done("p1", "end_turn", 2), done(bg, "end_turn", 3, True)),
+                         ["end_turn", "end_turn"])
 
 
 if __name__ == "__main__":

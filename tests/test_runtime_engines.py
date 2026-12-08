@@ -1,0 +1,573 @@
+import configparser
+import importlib.util
+import os
+import subprocess
+import tempfile
+import types
+import unittest
+
+try:
+    from shiel.runtime.engines import (
+        ExternalEndpointWorker,
+        LlamaRouterWorker,
+        StandaloneProcessWorker,
+        WorkerFactory,
+        build_llama_preset_ini,
+        create_worker_for_spec,
+        pick_free_port,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "shiel.runtime.registry":
+        raise
+    import shiel  # noqa: F401 - ensures repo root is on sys.path
+
+    _engines_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "shiel",
+        "runtime",
+        "engines.py",
+    )
+    _spec = importlib.util.spec_from_file_location("shiel_runtime_engines", _engines_path)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    ExternalEndpointWorker = _mod.ExternalEndpointWorker
+    LlamaRouterWorker = _mod.LlamaRouterWorker
+    StandaloneProcessWorker = _mod.StandaloneProcessWorker
+    WorkerFactory = _mod.WorkerFactory
+    build_llama_preset_ini = _mod.build_llama_preset_ini
+    create_worker_for_spec = _mod.create_worker_for_spec
+    pick_free_port = _mod.pick_free_port
+
+
+class _FakeProc:
+    def __init__(self, pid=12345, exit_after_terminate=True):
+        self.pid = pid
+        self._returncode = None
+        self.exit_after_terminate = exit_after_terminate
+        self.terminated = False
+        self.killed = False
+        self.wait_timeouts = []
+
+    def poll(self):
+        return self._returncode
+
+    def terminate(self):
+        self.terminated = True
+        if self.exit_after_terminate:
+            self._returncode = 0
+
+    def kill(self):
+        self.killed = True
+        self._returncode = -9
+
+    def wait(self, timeout=None):
+        self.wait_timeouts.append(timeout)
+        if self._returncode is None:
+            raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
+        return self._returncode
+
+
+def _make_spec(**overrides):
+    base = {
+        "id": "qwen3-8b",
+        "name": "Qwen3 8B",
+        "engine": "llama",
+        "path": "/models/qwen3-8b.gguf",
+        "mmproj": "",
+        "lora": {},
+        "ctx": 32768,
+        "parallel": 2,
+        "load_mode": "mmap",
+        "est_vram_gb": 6.0,
+        "est_ram_gb": 0.0,
+        "est_total_gb": 6.0,
+        "pinned": False,
+        "vision": False,
+        "hybrid_ssm": False,
+        "slot_save": True,
+        "extra_args": [],
+        "upstream_url": "",
+        "api_key": "",
+        "pack_meta": {},
+    }
+    base.update(overrides)
+    return base
+
+
+class TestHelpers(unittest.TestCase):
+    def test_pick_free_port(self):
+        port = pick_free_port("127.0.0.1")
+        self.assertIsInstance(port, int)
+        self.assertGreater(port, 0)
+        self.assertLessEqual(port, 65535)
+
+    def test_build_llama_preset_ini_fields_and_sanitization(self):
+        full_attn = types.SimpleNamespace(**_make_spec(
+            id="qwen-full",
+            path="/models/full.gguf",
+            mmproj="/models/full-mmproj.gguf",
+            lora={"path": "/loras/style.gguf", "scale": 0.75},
+            ctx=8192,
+            parallel=2,
+            load_mode="mlock",  # must NEVER be emitted!
+            hybrid_ssm=False,
+            slot_save=True,
+        ))
+        ssm_model = _make_spec(
+            id="qwen-ssm",
+            path="/models/ssm.gguf",
+            ctx=16384,
+            parallel=1,
+            load_mode="dio",
+            hybrid_ssm=True,
+            slot_save=True,  # must still omit slot-save-path!
+        )
+        non_llama = _make_spec(id="strata-only", engine="strata", path="/models/m.strata")
+
+        ini = build_llama_preset_ini(
+            [full_attn, ssm_model, non_llama],
+            slot_save_dir="/var/lib/shiel/slots",
+            sleep_idle_s=300,
+        )
+        self.assertNotIn("mlock", ini)
+        self.assertIn("sleep-idle-seconds = 300", ini)
+
+        cp = configparser.ConfigParser()
+        cp.read_string(ini)
+        self.assertIn("global", cp)
+        self.assertIn("qwen-full", cp)
+        self.assertIn("qwen-ssm", cp)
+        self.assertNotIn("strata-only", cp)
+
+        s_full = cp["qwen-full"]
+        self.assertEqual(s_full["model"], "/models/full.gguf")
+        self.assertEqual(s_full["mmproj"], "/models/full-mmproj.gguf")
+        self.assertEqual(s_full["ctx-size"], "16384")
+        self.assertEqual(s_full["parallel"], "2")
+        self.assertEqual(s_full["load-mode"], "mmap")
+        self.assertEqual(s_full["flash-attn"], "on")
+        self.assertEqual(s_full["jinja"], "true")
+        self.assertEqual(s_full["kv-unified"], "true")
+        self.assertEqual(s_full["lora-scaled"], "/loras/style.gguf:0.75")
+        self.assertEqual(s_full["slot-save-path"], "/var/lib/shiel/slots")
+
+        s_ssm = cp["qwen-ssm"]
+        self.assertEqual(s_ssm["load-mode"], "dio")
+        self.assertNotIn("slot-save-path", s_ssm)
+
+
+class TestLlamaRouterWorker(unittest.TestCase):
+    def test_router_lifecycle_load_unload_and_slots(self):
+        spawned = []
+        http_calls = []
+        model_polls = {"qwen-full": 0}
+
+        def fake_popen(argv, env=None, cwd=None):
+            proc = _FakeProc(pid=4242)
+            spawned.append({"argv": argv, "env": env, "cwd": cwd, "proc": proc})
+            return proc
+
+        def fake_http(method, url, payload, headers, timeout):
+            http_calls.append((method, url, payload, headers))
+            if url.endswith("/health"):
+                return 200, {"status": "ok"}
+            if method == "POST" and url.endswith("/models/load"):
+                return 200, {"success": True}
+            if method == "GET" and url.endswith("/models"):
+                model_polls["qwen-full"] += 1
+                state = "loading" if model_polls["qwen-full"] == 1 else "loaded"
+                return 200, {"data": [{"id": "qwen-full", "status": {"value": state}}]}
+            if method == "POST" and url.endswith("/models/unload"):
+                return 200, {"success": True}
+            if method == "POST" and "/slots/" in url:
+                return 200, {"ok": True}
+            return 404, {}
+
+        with tempfile.TemporaryDirectory() as td:
+            ini_path = os.path.join(td, "preset.ini")
+            key_file = os.path.join(td, "api-key")
+            with open(key_file, "w", encoding="utf-8") as f:
+                f.write("secret-token\n")
+
+            worker = LlamaRouterWorker(
+                llama_bin="/opt/llama/llama-server",
+                host="127.0.0.1",
+                port=18080,
+                ini_path=ini_path,
+                models_max=3,
+                api_key_file=key_file,
+                slot_save_dir="/tmp/slots",
+                sleep_idle_s=600,
+                popen_fn=fake_popen,
+                http_fn=fake_http,
+                sleep_fn=lambda _: None,
+                poll_interval_s=0.0,
+            )
+
+            full_spec = _make_spec(id="qwen-full", hybrid_ssm=False, slot_save=True)
+            ssm_spec = _make_spec(id="qwen-ssm", hybrid_ssm=True, slot_save=True)
+
+            base_url = worker.ensure_running([full_spec, ssm_spec])
+            self.assertEqual(base_url, "http://127.0.0.1:18080")
+            self.assertEqual(len(spawned), 1)
+            argv = spawned[0]["argv"]
+            self.assertIn("--no-models-autoload", argv)
+            self.assertIn("--models-preset", argv)
+            self.assertIn(ini_path, argv)
+            self.assertIn("--models-max", argv)
+            self.assertIn("3", argv)
+            self.assertIn("--api-key-file", argv)
+            self.assertIn(key_file, argv)
+            self.assertIn("--slot-save-path", argv)
+            self.assertIn("--sleep-idle-seconds", argv)
+            self.assertTrue(os.path.isfile(ini_path))
+
+            # Load full-attention model -> polls until "loaded"
+            url = worker.load_model(full_spec, timeout_s=5.0)
+            self.assertEqual(url, "http://127.0.0.1:18080")
+            self.assertEqual(worker.endpoint_url("qwen-full"), "http://127.0.0.1:18080")
+            self.assertEqual(worker.pid("qwen-full"), 4242)
+            self.assertTrue(worker.health("qwen-full"))
+
+            load_calls = [c for c in http_calls if c[1].endswith("/models/load")]
+            self.assertEqual(len(load_calls), 1)
+            self.assertEqual(load_calls[0][2], {"model": "qwen-full"})
+            self.assertEqual(load_calls[0][3].get("Authorization"), "Bearer secret-token")
+
+            # Slot save / restore allowed on full-attention model
+            self.assertTrue(worker.save_slot("qwen-full", 0, "slot0.bin"))
+            self.assertTrue(worker.restore_slot("qwen-full", 0, "slot0.bin"))
+            slot_calls = [c for c in http_calls if "/slots/0" in c[1]]
+            self.assertEqual(len(slot_calls), 2)
+            self.assertIn("action=save", slot_calls[0][1])
+            self.assertEqual(slot_calls[0][2], {"filename": "slot0.bin", "model": "qwen-full"})
+            self.assertEqual(slot_calls[0][3].get("Authorization"), "Bearer secret-token")
+            self.assertIn("action=restore", slot_calls[1][1])
+
+            # Slot save / restore strictly refused on hybrid_ssm=True model
+            before_count = len(http_calls)
+            self.assertFalse(worker.save_slot("qwen-ssm", 0, "ssm.bin"))
+            self.assertFalse(worker.restore_slot("qwen-ssm", 0, "ssm.bin"))
+            self.assertEqual(len(http_calls), before_count)
+
+            # Unload
+            self.assertTrue(worker.unload_model("qwen-full"))
+            self.assertIsNone(worker.endpoint_url("qwen-full"))
+            unload_calls = [c for c in http_calls if c[1].endswith("/models/unload")]
+            self.assertEqual(len(unload_calls), 1)
+            self.assertEqual(unload_calls[0][2], {"model": "qwen-full"})
+
+            # Sleep / wake round-trip via router unload/load
+            model_polls["qwen-full"] = 0
+            woken_url = worker.wake_model("qwen-full")
+            self.assertEqual(woken_url, "http://127.0.0.1:18080")
+            self.assertTrue(worker.sleep_model("qwen-full"))
+            self.assertIsNone(worker.endpoint_url("qwen-full"))
+
+            # Stop all
+            worker.stop_all()
+            self.assertTrue(spawned[0]["proc"].terminated)
+            self.assertIsNone(worker.pid("qwen-full"))
+
+    def test_router_load_error_raises(self):
+        def fake_popen(argv, env=None, cwd=None):
+            return _FakeProc(pid=4343)
+
+        def fake_http(method, url, payload, headers, timeout):
+            if url.endswith("/health"):
+                return 200, {"status": "ok"}
+            if url.endswith("/models/load"):
+                return 200, {"ok": True}
+            if url.endswith("/models"):
+                return 200, {"data": [{"id": "bad-model", "status": {"value": "failed"}}]}
+            return 404, {}
+
+        with tempfile.TemporaryDirectory() as td:
+            worker = LlamaRouterWorker(
+                ini_path=os.path.join(td, "p.ini"),
+                port=18081,
+                popen_fn=fake_popen,
+                http_fn=fake_http,
+                sleep_fn=lambda _: None,
+                poll_interval_s=0.0,
+            )
+            with self.assertRaises(RuntimeError):
+                worker.load_model(_make_spec(id="bad-model"), timeout_s=2.0)
+            worker.stop_all()
+
+
+class TestStandaloneProcessWorker(unittest.TestCase):
+    def test_multi_engine_argv_and_ephemeral_ports(self):
+        spawned = []
+        ports_iter = iter([21001, 21002, 21003, 21004])
+
+        def fake_popen(argv, env=None, cwd=None):
+            proc = _FakeProc(pid=5000 + len(spawned))
+            spawned.append({"argv": argv, "env": env, "cwd": cwd, "proc": proc})
+            return proc
+
+        def fake_http(method, url, payload, headers, timeout):
+            return 200, {"status": "ok"}
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = {
+                "app_dir": td,
+                "bin_dir": os.path.join(td, "bin"),
+                "config_dir": os.path.join(td, "config"),
+                "models_dir": os.path.join(td, "models"),
+            }
+            worker = StandaloneProcessWorker(
+                llama_bin="/opt/bin/llama-server",
+                strata_bin="/opt/bin/strata-server",
+                basalt_bin="/opt/bin/basalt",
+                radiance_bin="/opt/bin/radiance",
+                paths=paths,
+                slot_save_dir="/tmp/slots",
+                sleep_idle_s=120,
+                popen_fn=fake_popen,
+                http_fn=fake_http,
+                port_fn=lambda host: next(ports_iter),
+                sleep_fn=lambda _: None,
+                poll_interval_s=0.0,
+            )
+
+            # 1. llama (with mlock sanitized -> mmap, and hybrid_ssm=True suppressing slot-save-path)
+            llama_spec = _make_spec(
+                id="m-llama",
+                engine="llama",
+                path="/models/m.gguf",
+                mmproj="/models/mm.gguf",
+                lora={"path": "/loras/l.gguf", "scale": 1.0},
+                ctx=4096,
+                parallel=2,
+                load_mode="mlock",
+                hybrid_ssm=True,
+                slot_save=True,
+                extra_args=["--threads", "8"],
+            )
+            u_llama = worker.load_model(llama_spec)
+            self.assertEqual(u_llama, "http://127.0.0.1:21001")
+            argv_llama = spawned[0]["argv"]
+            self.assertEqual(argv_llama[0], "/opt/bin/llama-server")
+            self.assertIn("-c", argv_llama)
+            self.assertEqual(argv_llama[argv_llama.index("-c") + 1], "8192")
+            self.assertEqual(argv_llama[argv_llama.index("--load-mode") + 1], "mmap")
+            self.assertNotIn("mlock", argv_llama)
+            self.assertNotIn("--slot-save-path", argv_llama)
+            self.assertIn("--mmproj", argv_llama)
+            self.assertIn("--lora-scaled", argv_llama)
+            self.assertIn("/loras/l.gguf:1.0", argv_llama)
+            self.assertIn("--sleep-idle-seconds", argv_llama)
+            self.assertIn("--threads", argv_llama)
+            # Slot save refused because hybrid_ssm=True
+            self.assertFalse(worker.save_slot("m-llama", 0, "a.bin"))
+
+            # 2. strata
+            strata_spec = _make_spec(
+                id="m-strata",
+                engine="strata",
+                path="/models/qwen.strata",
+                ctx=32768,
+                parallel=2,
+                pack_meta={"ple_path": "/models/ple.gguf"},
+            )
+            u_strata = worker.load_model(strata_spec)
+            self.assertEqual(u_strata, "http://127.0.0.1:21002")
+            argv_strata = spawned[1]["argv"]
+            self.assertEqual(argv_strata[0], "/opt/bin/strata-server")
+            self.assertIn("--pack", argv_strata)
+            self.assertIn("21002", argv_strata)
+            self.assertIn("--ple-gguf", argv_strata)
+            self.assertFalse(worker.save_slot("m-strata", 0, "strata.bin"))
+
+            # 3. basalt
+            basalt_spec = _make_spec(
+                id="m-basalt",
+                engine="basalt",
+                path="/models/qwen.basalt",
+                ctx=16384,
+                parallel=1,
+            )
+            u_basalt = worker.load_model(basalt_spec)
+            self.assertEqual(u_basalt, "http://127.0.0.1:21003")
+            argv_basalt = spawned[2]["argv"]
+            self.assertEqual(argv_basalt[0], "/opt/bin/basalt")
+            self.assertEqual(argv_basalt[1], "serve")
+            self.assertIn("--config", argv_basalt)
+            self.assertTrue(os.path.isfile(argv_basalt[argv_basalt.index("--config") + 1]))
+
+            # 4. radiance (vulkan backend)
+            rad_spec = _make_spec(
+                id="m-rad",
+                engine="radiance",
+                path="/models/qwen.rad",
+                ctx=16384,
+                parallel=2,
+                pack_meta={"backend": "vulkan"},
+            )
+            u_rad = worker.load_model(rad_spec)
+            self.assertEqual(u_rad, "http://127.0.0.1:21004")
+            argv_rad = spawned[3]["argv"]
+            self.assertEqual(argv_rad[0], "/opt/bin/radiance")
+            self.assertEqual(argv_rad[1], "--config")
+            self.assertTrue(os.path.isfile(argv_rad[2]))
+            self.assertEqual(spawned[3]["env"].get("RADIANCE_BACKEND"), "vulkan")
+
+            worker.stop_all()
+            self.assertTrue(all(item["proc"].terminated for item in spawned))
+            self.assertEqual(worker.procs, {})
+
+    def test_sleep_wake_cuda_checkpoint_and_fallback(self):
+        mem_events = []
+
+        class FakeMemctl:
+            def __init__(self, available=True):
+                self.available = available
+
+            def cuda_checkpoint_available(self):
+                return self.available
+
+            def cuda_checkpoint_suspend(self, pid):
+                mem_events.append(("suspend", pid))
+                return True
+
+            def prepare_sleep_reclaim(self, pid):
+                mem_events.append(("reclaim", pid))
+
+            def cuda_checkpoint_resume(self, pid):
+                mem_events.append(("resume", pid))
+                return True
+
+        spawned = []
+        ports = iter([22001, 22002, 22003])
+
+        def fake_popen(argv, env=None, cwd=None):
+            # second process tests SIGKILL fallback if terminate doesn't exit
+            exit_on_term = len(spawned) != 1
+            proc = _FakeProc(pid=7000 + len(spawned), exit_after_terminate=exit_on_term)
+            spawned.append(proc)
+            return proc
+
+        def fake_http(method, url, payload, headers, timeout):
+            return 200, {"status": "ok"}
+
+        # Case A: cuda-checkpoint available -> suspend + reclaim + resume
+        memctl = FakeMemctl(available=True)
+        worker = StandaloneProcessWorker(
+            memctl=memctl,
+            popen_fn=fake_popen,
+            http_fn=fake_http,
+            port_fn=lambda _: next(ports),
+            sleep_fn=lambda _: None,
+            poll_interval_s=0.0,
+        )
+        spec = _make_spec(id="m1", engine="llama", slot_save=True, hybrid_ssm=False)
+        url = worker.load_model(spec)
+        self.assertEqual(url, "http://127.0.0.1:22001")
+        self.assertTrue(worker.save_slot("m1", 1, "s1.bin"))
+        self.assertTrue(worker.restore_slot("m1", 1, "s1.bin"))
+
+        self.assertTrue(worker.sleep_model("m1"))
+        self.assertTrue(worker.procs["m1"]["checkpointed"])
+        self.assertFalse(spawned[0].terminated)
+        self.assertIsNone(worker.endpoint_url("m1"))
+        self.assertEqual(mem_events, [("suspend", 7000), ("reclaim", 7000)])
+
+        resumed_url = worker.wake_model("m1")
+        self.assertEqual(resumed_url, "http://127.0.0.1:22001")
+        self.assertFalse(worker.procs["m1"]["checkpointed"])
+        self.assertEqual(worker.endpoint_url("m1"), "http://127.0.0.1:22001")
+        self.assertEqual(
+            mem_events,
+            [("suspend", 7000), ("reclaim", 7000), ("resume", 7000)],
+        )
+
+        # Case B: cuda-checkpoint unavailable -> unload fallback (terminate -> wait -> kill)
+        memctl.available = False
+        spec2 = _make_spec(id="m2", engine="llama")
+        worker.load_model(spec2)
+        self.assertTrue(worker.sleep_model("m2"))
+        self.assertNotIn("m2", worker.procs)
+        self.assertTrue(spawned[1].terminated)
+        self.assertTrue(spawned[1].killed)
+
+        # Waking unloaded model cold-loads it on a fresh port
+        woken_url = worker.wake_model("m2")
+        self.assertEqual(woken_url, "http://127.0.0.1:22003")
+
+        # Case C: ActionResult(ok=False) from cuda_checkpoint_suspend falls back to unload
+        memctl.available = True
+        memctl.cuda_checkpoint_suspend = lambda pid: types.SimpleNamespace(ok=False, detail="unsupported")
+        self.assertTrue(worker.sleep_model("m2"))
+        self.assertNotIn("m2", worker.procs)
+        worker.stop_all()
+
+
+class TestExternalEndpointWorker(unittest.TestCase):
+    def test_external_worker_non_destructive(self):
+        calls = []
+
+        def fake_http(method, url, payload, headers, timeout):
+            calls.append((method, url, headers))
+            if url.endswith("/health"):
+                return 404, {}
+            if url.endswith("/v1/models"):
+                return 200, {"data": [{"id": "ollama-qwen"}]}
+            return 500, {}
+
+        worker = ExternalEndpointWorker(http_fn=fake_http)
+        spec = _make_spec(
+            id="ollama-qwen",
+            engine="external",
+            upstream_url="http://127.0.0.1:11434/",
+            api_key="ext-key",
+        )
+        url = worker.load_model(spec)
+        self.assertEqual(url, "http://127.0.0.1:11434")
+        self.assertEqual(worker.endpoint_url("ollama-qwen"), "http://127.0.0.1:11434")
+        self.assertIsNone(worker.pid("ollama-qwen"))
+        self.assertTrue(worker.health("ollama-qwen"))
+        self.assertEqual(calls[-1][2].get("Authorization"), "Bearer ext-key")
+
+        before = len(calls)
+        self.assertTrue(worker.unload_model("ollama-qwen"))
+        self.assertIsNone(worker.endpoint_url("ollama-qwen"))
+        worker.stop_all()
+        self.assertEqual(len(calls), before)
+
+
+class TestWorkerFactory(unittest.TestCase):
+    def test_create_worker_for_spec_and_factory(self):
+        ext_spec = _make_spec(id="ext", engine="external", upstream_url="http://127.0.0.1:9999")
+        llama_spec = _make_spec(id="ll", engine="llama")
+        strata_spec = _make_spec(id="st", engine="strata")
+
+        self.assertIsInstance(
+            create_worker_for_spec(ext_spec, use_llama_router=True),
+            ExternalEndpointWorker,
+        )
+        self.assertIsInstance(
+            create_worker_for_spec(llama_spec, use_llama_router=True),
+            LlamaRouterWorker,
+        )
+        self.assertIsInstance(
+            create_worker_for_spec(llama_spec, use_llama_router=False),
+            StandaloneProcessWorker,
+        )
+        self.assertIsInstance(
+            create_worker_for_spec(strata_spec, use_llama_router=True),
+            StandaloneProcessWorker,
+        )
+
+        factory = WorkerFactory(use_llama_router=True)
+        w1 = factory.worker_for_spec(llama_spec)
+        w2 = factory.worker_for_spec(_make_spec(id="ll2", engine="llama"))
+        self.assertIs(w1, w2)
+        self.assertIsInstance(w1, LlamaRouterWorker)
+        self.assertIsInstance(factory.worker_for_spec(strata_spec), StandaloneProcessWorker)
+        self.assertIsInstance(factory.worker_for_spec(ext_spec), ExternalEndpointWorker)
+        factory.stop_all()
+
+
+if __name__ == "__main__":
+    unittest.main()

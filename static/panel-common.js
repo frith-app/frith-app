@@ -69,8 +69,8 @@
   }
 
   // ---------------------------------------------------------------- collapsible sections
-  // The heading is a disclosure button ("Memories 12 ›"); the content stays hidden until opened. The
-  // user's choice is remembered in localStorage (shiel.panel.open.<key>); the default applies until they choose.
+  // The heading is a disclosure button ("Memories 12 ›"), optionally with a small summary line under it
+  // ("5 tools · 18 calls"); the content stays hidden until opened. The user's choice is remembered in localStorage (shiel.panel.open.<key>); the default applies until they choose.
   const OPEN_PREFIX = "shiel.panel.open.";
   const openMem = new Map();      // fallback when localStorage is unavailable
   function readOpen(key, dflt) {
@@ -86,11 +86,12 @@
     try { localStorage.setItem(OPEN_PREFIX + key, on ? "1" : "0"); } catch { /* private mode */ }
   }
   const CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>';
-  function collapsible(key, headingText, count, content, { open = false } = {}) {
+  let collN = 0;                  // both panes are in the document, so ids can't be the key alone
+  function collapsible(key, headingText, count, content, { open = false, summary } = {}) {
     const isOpen = readOpen(key, open);
     const s = el("section", "sp-section pc-coll");
     s.dataset.open = isOpen ? "1" : "0";
-    const bodyId = "pc-coll-" + key;
+    const bodyId = `pc-coll-${key}-${++collN}`;
     const h = el("div", "sp-h");
     h.setAttribute("role", "heading"); h.setAttribute("aria-level", "3");
     const b = el("button", "pc-coll-btn");
@@ -101,6 +102,7 @@
     if (count != null && count !== "") b.append(el("span", "sp-count", String(count)));
     const ch = el("span", "pc-chev"); ch.innerHTML = CHEVRON;
     b.append(ch);
+    if (summary) { const line = el("span", "pc-sum"); line.append(...kidsOf([summary])); b.append(line); }
     h.append(b);
     const body = el("div", "pc-coll-body");
     body.id = bodyId;
@@ -116,6 +118,15 @@
     s.append(h, body);
     return s;
   }
+
+  // a section with nothing to open: its heading and one small line
+  function line(title, text) {
+    const s = section(title, null, el("p", "pc-sum", text));
+    s.classList.add("pc-line");
+    return s;
+  }
+  const plural = (n, word) => `${fmtN(n)} ${word}${n === 1 ? "" : "s"}`;
+  const callsOf = (list) => list.reduce((a, x) => a + (isNum(x.calls) ? x.calls : 0), 0);
 
   // ---------------------------------------------------------------- context window diagram
   const CELLS = 100, COLS = 20;
@@ -218,17 +229,20 @@
     return wrap;
   }
 
-  // ---------------------------------------------------------------- token bar: fresh prompt | cached | completion
+  // ---------------------------------------------------------------- token bar: new prompt | cached | completion
+  // "prompt" counts everything sent, cached tokens included. The bar and the rows under it both split it, so
+  // each row's number is exactly its segment and the three add up to the whole bar.
+  function split(u) {
+    const cached = isNum(u.cached) && u.cached > 0 ? Math.min(u.cached, u.prompt) : 0;
+    return { fresh: Math.max(0, u.prompt - cached), cached, comp: isNum(u.completion) && u.completion > 0 ? u.completion : 0 };
+  }
   function stackBar(u) {
     if (!u || !isNum(u.prompt)) return null;
-    const cached = isNum(u.cached) && u.cached > 0 ? u.cached : 0;
-    const fresh = Math.max(0, cached <= u.prompt ? u.prompt - cached : u.prompt);
-    const comp = isNum(u.completion) && u.completion > 0 ? u.completion : 0;
-    const total = fresh + cached + comp;
-    if (total <= 0) return null;
+    const { fresh, cached, comp } = split(u);
+    if (fresh + cached + comp <= 0) return null;
     const bar = el("div", "pc-stack");
     bar.setAttribute("aria-hidden", "true");
-    bar.title = `Fresh prompt ${full(fresh)} · Cached ${full(cached)} · Completion ${full(comp)}`;
+    bar.title = `New prompt ${full(fresh)} · Cached prompt ${full(cached)} · Completion ${full(comp)}`;
     for (const [n, c] of [[fresh, "--pc-c1"], [cached, "--pc-c3"], [comp, "--pc-c2"]]) {
       if (n <= 0) continue;
       const i = el("i"); i.style.setProperty("--c", `var(${c})`); i.style.flexGrow = String(n);
@@ -239,11 +253,19 @@
   // the three rows (+ calls) with swatches matching stackBar
   function usageRows(u, callsLabel) {
     const rows = el("div", "sp-rows");
-    rows.append(
-      row("Prompt", num(u.prompt), { swatch: "var(--pc-c1)", title: "Prompt tokens (the bar shows the part that was not cached)" }),
-      row("Cached", num(u.cached), { swatch: "var(--pc-c3)" }),
-      row("Completion", num(u.completion), { swatch: "var(--pc-c2)" }),
-      row(callsLabel || "Calls", num(u.calls)));
+    const { fresh, cached } = isNum(u.prompt) ? split(u) : { fresh: u.prompt, cached: u.cached };
+    const add = (label, n, swatch, title) => {
+      const r = row(label, num(n), { swatch });
+      if (title) r.title = title;
+      rows.append(r);
+    };
+    add("New prompt", fresh, "var(--pc-c1)", isNum(u.prompt) ? `Not from the cache. ${full(u.prompt)} prompt tokens in all.` : "");
+    add("Cached prompt", cached, "var(--pc-c3)", "Prompt tokens reused from the cache");
+    add("Completion", u.completion, "var(--pc-c2)");
+    rows.append(row(callsLabel || "Calls", num(u.calls)));
+    if (isNum(u.cost_usd) && u.cost_usd > 0) {
+      rows.append(row("Cost", "$" + u.cost_usd.toFixed(u.cost_usd < 0.1 ? 4 : 2)));
+    }
     return rows;
   }
 
@@ -278,7 +300,7 @@
   function toolsSection(tools, title = "Tools used") {
     if (!Array.isArray(tools)) return null;
     const list = tools.filter((t) => t && (t.label || t.name));
-    if (!list.length) return section(title, 0, empty("No tools used yet."));
+    if (!list.length) return line(title, "None yet");
     const most = Math.max(0, ...list.map((t) => (isNum(t.tokens) ? t.tokens : 0)));
     const sumTok = list.reduce((a, t) => a + (isNum(t.tokens) ? t.tokens : 0), 0);
     const build = (t) => {
@@ -309,7 +331,10 @@
       }
       return li;
     };
-    return section(title, list.length, ...limited("tools", list, 6, build));
+    const failed = list.reduce((a, t) => a + (isNum(t.errors) ? t.errors : 0), 0);
+    const summary = [`${plural(list.length, "tool")} · ${plural(callsOf(list), "call")}`,
+      failed > 0 && el("span", "pc-del", `${fmtN(failed)} failed`)];
+    return collapsible("tools", title, null, limited("tools", list, 6, build), { summary });
   }
 
   const KIND_LABEL = { mcp: "MCP", app: "App", connector: "Connector", builtin: "Built-in" };
@@ -317,7 +342,7 @@
   function connectorsSection(conns, title = "Connectors used") {
     if (!Array.isArray(conns)) return null;
     const list = conns.filter((c) => c && c.name);
-    if (!list.length) return section(title, 0, empty("None used in this session."));
+    if (!list.length) return line(title, "None yet");
     const ul = el("ul", "sp-list");
     for (const c of list) {
       const li = el("li", "sp-item");
@@ -331,12 +356,13 @@
       if (bits.length) li.append(el("span", null, bits.join(" · ")));
       ul.append(li);
     }
-    return section(title, list.length, ul);
+    return collapsible("connectors", title, null, ul,
+      { summary: `${plural(list.length, "connector")} · ${plural(callsOf(list), "call")}` });
   }
 
   window.PanelCommon = {
     el, isNum, fmtN, full, fmtChars, clampPct, fmtPct, cap,
-    section, row, num, chip, empty, meter, collapsible, readOpen,
+    section, row, num, chip, empty, meter, collapsible, readOpen, line, plural,
     contextDiagram, stackBar, usageRows, toolsSection, connectorsSection,
   };
 })();

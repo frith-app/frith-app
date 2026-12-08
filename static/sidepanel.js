@@ -202,6 +202,9 @@
   // ------------------------------------------------------------------ sync: make the DOM and the provider match the state
   function sync() {
     const avail = availableMode();
+    // Keep the phone control in the active sticky header, below any banner above the thread.
+    const infoHost = avail === "code" ? $("#view-code .code-session-in") : avail === "chat" ? $("#chatTitle .chat-title-in") : null;
+    if (infoHost && els.info.parentElement !== infoHost) infoHost.append(els.info);
     const w = wide.matches;
     if (w || cardMode !== avail) cardMode = null;   // the card is a phone thing, and only for the mode it was opened in
     const forced = w && avail === "image";          // the generation controls are not optional
@@ -249,21 +252,21 @@
       pb.setAttribute("aria-hidden", "true");
       pb.removeAttribute("aria-disabled");
       pb.setAttribute("aria-pressed", "false");
-      pb.title = "Show panel";
+      window.Tooltip?.set(pb, "Show panel");
     } else if (forced) {                // Image Create: always open
       pb.removeAttribute("aria-hidden");
       pb.setAttribute("aria-disabled", "true");
       pb.setAttribute("aria-pressed", "true");
-      pb.title = "Generation controls";
+      window.Tooltip?.set(pb, "Generation controls");
     } else {
       pb.removeAttribute("aria-hidden");
       pb.removeAttribute("aria-disabled");
       pb.setAttribute("aria-pressed", String(!!want));
-      pb.title = `${want ? "Hide" : "Show"} session panel (${MOD}.)`;
+      window.Tooltip?.set(pb, want ? "Hide panel" : "Show panel");
     }
     const sb = els.sidebarBtn;
     sb.setAttribute("aria-pressed", String(sidebarShown));
-    sb.title = `${sidebarShown ? "Hide" : "Show"} sidebar (${MOD}B)`;
+    window.Tooltip?.set(sb, sidebarShown ? "Hide sidebar" : "Show sidebar");
     if (w && body.dataset.mode === "image" && body.dataset.page === "settings") sb.setAttribute("aria-hidden", "true");
     else sb.removeAttribute("aria-hidden");
     root.dataset.sidebar = sidebarShown ? "shown" : "hidden";

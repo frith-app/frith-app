@@ -27,9 +27,12 @@ Adapter ids are the ones llama-server lists on GET /lora-adapters.
 """
 import copy
 import http.client
+import ipaddress
 import json
 import os
+import secrets
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +41,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
 from shiel.accounts import api_keys  # noqa: E402  (per-account keys)
 import hostos  # noqa: E402  (config dir per OS)
 from shiel.ops import telemetry  # noqa: E402  (token usage for the admin dashboard)
+from shiel.runtime import (  # noqa: E402  (multi-model broker & registry)
+    BrokerError,
+    LeaseTimeoutError,
+    MemoryLimitError,
+    ModelBroker,
+    ModelNotFoundError,
+    RegistryStore,
+    discover_local_models,
+)
 
 CONFIG_PATH = hostos.env("API_PROXY_CONFIG") or hostos.config_path("api-proxy.json")
 MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
@@ -45,6 +57,13 @@ MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
 SKIP_REQUEST = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer",
                 "upgrade", "expect", "host", "content-length"}
 SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
+MODEL_ENDPOINTS = {
+    "/v1/chat/completions", "/chat/completions",
+    "/v1/completions", "/completions",
+    "/v1/messages", "/v1/messages/count_tokens",
+    "/v1/responses",
+    "/v1/embeddings",
+}
 
 
 def load_config(path=CONFIG_PATH):
@@ -126,6 +145,77 @@ def add_aliases(listing, models):
     return listing
 
 
+def _stat_sig(path):
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _try_read_master_key(cfg):
+    key_path = (cfg or {}).get("api_key_path")
+    if not key_path:
+        return None
+    try:
+        val = read_master_key(key_path)
+        return val or None
+    except OSError:
+        return None
+
+
+def _constant_time_eq(a, b):
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def _is_loopback_addr(addr):
+    if not addr:
+        return False
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            ip = mapped
+        return ip.is_loopback
+    except ValueError:
+        return str(addr).strip().lower() in ("127.0.0.1", "::1", "localhost")
+
+
+def _validate_loopback_url(url):
+    """Validate that `url` is an http://127.0.0.1, http://localhost, or http://[::1] URL."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "http":
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    return parsed
+
+
+def _open_http_connection(url, timeout=10):
+    up = urllib.parse.urlsplit(url)
+    if up.scheme.lower() == "https":
+        conn = http.client.HTTPSConnection(up.hostname, up.port or 443, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=timeout)
+    base_path = up.path.rstrip("/") if up.path and up.path != "/" else ""
+    return conn, base_path
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "shiel-api-proxy"
@@ -156,7 +246,44 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def _json_response(self, status, obj):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _maybe_reload(self):
+        srv = self.server
+        cfg_path = getattr(srv, "_cfg_path", None)
+        if cfg_path:
+            sig = _stat_sig(cfg_path)
+            if sig != getattr(srv, "_cfg_sig", None):
+                lock = getattr(srv, "_cfg_lock", None)
+                if lock is not None:
+                    lock.acquire()
+                try:
+                    sig = _stat_sig(cfg_path)
+                    if sig != getattr(srv, "_cfg_sig", None):
+                        try:
+                            srv.cfg = load_config(cfg_path)
+                            srv._cfg_sig = sig
+                        except (OSError, ValueError):
+                            pass
+                finally:
+                    if lock is not None:
+                        lock.release()
+        broker = getattr(srv, "broker", None)
+        if broker is not None:
+            try:
+                broker.registry.reload()
+            except Exception:
+                pass
+
     def _proxy(self):
+        self._maybe_reload()
         cfg = self.server.cfg
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -171,6 +298,12 @@ class Handler(BaseHTTPRequestHandler):
         self._account = None
         keys = getattr(self.server, "keys", None)
         key = caller_key(self.headers)
+        master = _try_read_master_key(cfg)
+        broker = getattr(self.server, "broker", None)
+
+        if path == "/api/runtime" or path.startswith("/api/runtime/"):
+            return self._handle_runtime(path, body, key, keys, master, cfg, broker)
+
         if keys and key and key.startswith(api_keys.PREFIX):
             self._account = keys.lookup(key)
             if not self._account:
@@ -179,12 +312,13 @@ class Handler(BaseHTTPRequestHandler):
             if not api_keys.account_route(self.command, path):
                 return self._error(403, "This API key can only reach the model endpoints.",
                                    anthropic=anthropic, kind="permission_error")
-            try:
-                master = read_master_key(cfg["api_key_path"])
-            except OSError:
+            if master is None and broker is None:
                 return self._error(502, "The model server's key is missing on the host.", anthropic=anthropic)
+
         if self.command == "POST" and getattr(self.server, "tele", None) and path.startswith("/v1/"):
             self._meter = {"t0": time.time(), "model": None, "path": path, "tokens": None}
+
+        doc = None
         if body and self.command == "POST":
             try:
                 doc = json.loads(body)
@@ -192,6 +326,11 @@ class Handler(BaseHTTPRequestHandler):
                 doc = None
             if self._meter and isinstance(doc, dict) and isinstance(doc.get("model"), str):
                 self._meter["model"] = doc["model"][:100]
+
+        if broker is not None:
+            return self._proxy_with_broker(path, body, doc, cfg, key, master, broker, anthropic)
+
+        if body and self.command == "POST":
             new, err = rewrite_request(doc, cfg["models"], lora_mode(path))
             if err:
                 return self._error(400, err, anthropic=anthropic)
@@ -204,21 +343,24 @@ class Handler(BaseHTTPRequestHandler):
             headers["Authorization"] = f"Bearer {master}"
         if body or self.command in ("POST", "PUT", "PATCH"):
             headers["Content-Length"] = str(len(body))
-        up = urllib.parse.urlsplit(cfg["upstream"])
-        conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=10)
+        self._forward_http(cfg["upstream"], self.path, path, body, headers)
+
+    def _forward_http(self, endpoint_url, req_path, clean_path, body, headers):
+        conn, base_path = _open_http_connection(endpoint_url, timeout=10)
+        target_path = (base_path + req_path) if base_path else req_path
         try:
             conn.connect()
             conn.sock.settimeout(None)  # replies can take minutes; the client hanging up ends them
-            conn.request(self.command, self.path, body=body or None, headers=headers)
+            conn.request(self.command, target_path, body=body or None, headers=headers)
             resp = conn.getresponse()
         except OSError as e:
             conn.close()
             return self._error(502, f"The model server isn't answering ({e.__class__.__name__}).")
         try:
-            if self.command == "GET" and path == "/v1/models" and resp.status == 200:
+            if self.command == "GET" and clean_path == "/v1/models" and resp.status == 200:
                 data = resp.read()
                 try:
-                    data = json.dumps(add_aliases(json.loads(data), cfg["models"])).encode()
+                    data = json.dumps(add_aliases(json.loads(data), self.server.cfg["models"])).encode()
                 except ValueError:
                     pass
                 self._start(resp, length=len(data))
@@ -230,6 +372,501 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
             self._record_usage()
+
+    def _proxy_with_broker(self, path, body, doc, cfg, key, master, broker, anthropic):
+        if self.command in ("GET", "HEAD") and path in ("/health", "/v1/health"):
+            return self._json_response(200, {"status": "ok"})
+
+        if self.command in ("GET", "HEAD") and path == "/v1/models":
+            if master is not None and not self._account and not _constant_time_eq(key, master):
+                return self._error(401, "Invalid API Key.", anthropic=anthropic, kind="authentication_error")
+            return self._handle_v1_models(broker, cfg, master)
+
+        if self.command == "POST" and path in MODEL_ENDPOINTS:
+            if master is not None and not self._account and not _constant_time_eq(key, master):
+                return self._error(401, "Invalid API Key.", anthropic=anthropic, kind="authentication_error")
+            if not isinstance(doc, dict):
+                return self._error(400, "Request body must be a JSON object.", anthropic=anthropic)
+            return self._handle_broker_model_post(path, doc, cfg, master, broker, anthropic)
+
+        # Other endpoints (e.g. /slots, /props, /metrics) route to a loaded worker or fallback upstream.
+        endpoint = cfg["upstream"]
+        try:
+            st = broker.status()
+            loaded_ep = next(
+                (m.get("endpoint_url") for m in st.get("models", [])
+                 if m.get("state") == "loaded" and m.get("endpoint_url")),
+                None,
+            )
+            if loaded_ep:
+                endpoint = loaded_ep
+        except Exception:
+            pass
+
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+        if self._account and master:
+            headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
+            headers["Authorization"] = f"Bearer {master}"
+        if body or self.command in ("POST", "PUT", "PATCH"):
+            headers["Content-Length"] = str(len(body))
+        self._forward_http(endpoint, self.path, path, body, headers)
+
+    def _handle_v1_models(self, broker, cfg, master):
+        st = broker.status()
+        status_map = {m["model_id"]: m.get("state", "unloaded") for m in st.get("models", []) if m.get("model_id")}
+        listing = broker.registry.openai_models_list(status_map=status_map)
+        data_items = listing.get("data")
+        if not isinstance(data_items, list):
+            data_items = []
+            listing["data"] = data_items
+        seen_ids = {item.get("id") for item in data_items if isinstance(item, dict) and item.get("id")}
+
+        # Merge live upstream /v1/models entries from currently loaded workers.
+        seen_eps = set()
+        for m in st.get("models", []):
+            ep = m.get("endpoint_url")
+            if m.get("state") != "loaded" or not ep or ep in seen_eps:
+                continue
+            seen_eps.add(ep)
+            spec = broker.registry.get_model(m.get("model_id"))
+            ep_key = (spec.api_key if spec and spec.api_key else master)
+            try:
+                conn, base_path = _open_http_connection(ep, timeout=2)
+                try:
+                    hdrs = {}
+                    if ep_key:
+                        hdrs["Authorization"] = f"Bearer {ep_key}"
+                    conn.request("GET", f"{base_path}/v1/models", headers=hdrs)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    if resp.status == 200:
+                        up_doc = json.loads(raw)
+                        if isinstance(up_doc, dict):
+                            for item in up_doc.get("data") or []:
+                                if isinstance(item, dict) and item.get("id") and item["id"] not in seen_ids:
+                                    seen_ids.add(item["id"])
+                                    data_items.append(item)
+                            if isinstance(up_doc.get("models"), list):
+                                native = listing.setdefault("models", [])
+                                known_native = {n.get("name") for n in native if isinstance(n, dict)}
+                                for item in up_doc["models"]:
+                                    if isinstance(item, dict) and item.get("name") and item["name"] not in known_native:
+                                        known_native.add(item["name"])
+                                        native.append(item)
+                finally:
+                    conn.close()
+            except (OSError, ValueError):
+                continue
+
+        add_aliases(listing, cfg.get("models") or {})
+        return self._json_response(200, listing)
+
+    def _write_sse_error_and_close(self, message, code=503):
+        payload = ("data: " + json.dumps({"error": {"message": message, "code": code}}, ensure_ascii=False)
+                   + "\n\n").encode("utf-8")
+        try:
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(payload), payload))
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
+    def _handle_broker_model_post(self, path, doc, cfg, master, broker, anthropic):
+        mode = lora_mode(path)
+        new_doc, err = rewrite_request(doc, cfg.get("models") or {}, mode)
+        if err:
+            return self._error(400, err, anthropic=anthropic)
+
+        requested_model = new_doc.get("model") if isinstance(new_doc.get("model"), str) else ""
+        spec_pre, lora_pre, resolved_pre = broker.registry.resolve(requested_model)
+        if mode == "refuse" and "lora" not in new_doc and lora_pre:
+            if any(isinstance(a, dict) and a.get("scale") for a in lora_pre):
+                return self._error(
+                    400,
+                    (f"{requested_model} needs a LoRA adapter, which this server can't apply on the Anthropic API "
+                     f"(/v1/messages). Use the OpenAI API (/v1/chat/completions) for {requested_model}, "
+                     f"or {resolved_pre} here."),
+                    anthropic=anthropic,
+                )
+
+        # Single-upstream fallback when main() runs without models.json.
+        preserve_client_model = False
+        turn_target = requested_model
+        if (
+            getattr(self.server, "_single_upstream_fallback", False)
+            and not os.path.exists(broker.registry.config_path)
+            and spec_pre is None
+        ):
+            fallback_id = broker.registry.default_model_id()
+            if fallback_id:
+                turn_target = fallback_id
+                preserve_client_model = True
+            else:
+                fwd_body = json.dumps(new_doc, ensure_ascii=False).encode("utf-8")
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+                if self._account and master:
+                    headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
+                    headers["Authorization"] = f"Bearer {master}"
+                headers["Content-Length"] = str(len(fwd_body))
+                return self._forward_http(cfg["upstream"], self.path, path, fwd_body, headers)
+
+        chat_key = (
+            self.headers.get("X-Shiel-Chat-Id")
+            or self.headers.get("X-Shiel-Session-Id")
+            or ""
+        ).strip() or None
+
+        policy = broker.registry.policy()
+        turn_timeout_s = float(cfg.get("acquire_timeout_s") or policy.get("acquire_timeout_s") or 300.0)
+        keepalive_s = max(0.01, float(policy.get("keepalive_s", 5.0) or 5.0))
+        is_stream = bool(new_doc.get("stream"))
+
+        lease = None
+        sse_started = False
+        cancel_event = threading.Event()
+
+        try:
+            if is_stream:
+                sse_lock = threading.Lock()
+                last_ka = [time.monotonic()]
+                done_event = threading.Event()
+                box = {"lease": None, "exc": None}
+
+                def _emit_keepalive(msg, *, force=False):
+                    nonlocal sse_started
+                    with sse_lock:
+                        if cancel_event.is_set() or done_event.is_set():
+                            return
+                        now_t = time.monotonic()
+                        if sse_started and not force and (now_t - last_ka[0]) < (keepalive_s * 0.8):
+                            return
+                        try:
+                            if not sse_started:
+                                self.send_response(200)
+                                self.send_header("Content-Type", "text/event-stream")
+                                self.send_header("Cache-Control", "no-cache")
+                                self.send_header("Transfer-Encoding", "chunked")
+                                self.end_headers()
+                                sse_started = True
+                            payload = f": {msg}\n\n".encode("utf-8")
+                            self.wfile.write(b"%x\r\n%s\r\n" % (len(payload), payload))
+                            self.wfile.flush()
+                            last_ka[0] = now_t
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            cancel_event.set()
+                            self.close_connection = True
+
+                def _acquire_worker():
+                    try:
+                        box["lease"] = broker.acquire_turn(
+                            turn_target,
+                            timeout_s=turn_timeout_s,
+                            on_wait=lambda m: _emit_keepalive(m, force=True),
+                            chat_key=chat_key,
+                            cancel_event=cancel_event,
+                        )
+                    except Exception as exc:
+                        box["exc"] = exc
+                    finally:
+                        done_event.set()
+
+                acq_thread = threading.Thread(target=_acquire_worker, name="shiel-turn-acquire", daemon=True)
+                acq_thread.start()
+                while not done_event.wait(timeout=keepalive_s):
+                    _emit_keepalive(f"loading {requested_model or turn_target}")
+                acq_thread.join()
+
+                lease = box["lease"]
+                if box["exc"] is not None:
+                    raise box["exc"]
+                if cancel_event.is_set():
+                    return
+            else:
+                lease = broker.acquire_turn(
+                    turn_target,
+                    timeout_s=turn_timeout_s,
+                    chat_key=chat_key,
+                )
+        except ModelNotFoundError as exc:
+            if sse_started:
+                self._write_sse_error_and_close(str(exc), 404)
+                return
+            return self._error(404, str(exc), anthropic=anthropic)
+        except (LeaseTimeoutError, MemoryLimitError, BrokerError) as exc:
+            if sse_started:
+                self._write_sse_error_and_close(str(exc), 503)
+                return
+            return self._error(503, str(exc), anthropic=anthropic, kind="overloaded_error" if anthropic else "server_error")
+
+        try:
+            fwd_doc = dict(new_doc)
+            if not preserve_client_model and lease.resolved_model:
+                fwd_doc["model"] = lease.resolved_model
+            if mode == "send" and "lora" not in doc and "lora" not in fwd_doc:
+                if lease.lora is not None:
+                    fwd_doc["lora"] = lease.lora
+                elif isinstance(getattr(lease.spec, "lora", None), dict) and lease.spec.lora.get("default_lora") is not None:
+                    fwd_doc["lora"] = lease.spec.lora["default_lora"]
+            fwd_body = json.dumps(fwd_doc, ensure_ascii=False).encode("utf-8")
+
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+            headers.setdefault("Content-Type", "application/json")
+            if self._account:
+                headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
+                up_key = lease.api_key or master
+                if up_key:
+                    headers["Authorization"] = f"Bearer {up_key}"
+            elif lease.api_key:
+                headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
+                headers["Authorization"] = f"Bearer {lease.api_key}"
+            headers["Content-Length"] = str(len(fwd_body))
+
+            endpoint = lease.endpoint_url or cfg["upstream"]
+            conn, base_path = _open_http_connection(endpoint, timeout=10)
+            target_path = (base_path + self.path) if base_path else self.path
+            try:
+                conn.connect()
+                conn.sock.settimeout(None)
+                conn.request(self.command, target_path, body=fwd_body, headers=headers)
+                resp = conn.getresponse()
+            except OSError as e:
+                conn.close()
+                msg = f"The model server isn't answering ({e.__class__.__name__})."
+                if sse_started:
+                    self._write_sse_error_and_close(msg, 502)
+                    return
+                return self._error(502, msg, anthropic=anthropic)
+
+            try:
+                if sse_started:
+                    if resp.status != 200:
+                        raw_err = resp.read()
+                        err_msg = f"Upstream returned HTTP {resp.status}."
+                        try:
+                            parsed_err = json.loads(raw_err)
+                            if isinstance(parsed_err, dict):
+                                eobj = parsed_err.get("error")
+                                if isinstance(eobj, dict) and eobj.get("message"):
+                                    err_msg = str(eobj["message"])
+                                elif isinstance(eobj, str):
+                                    err_msg = eobj
+                        except ValueError:
+                            pass
+                        self._write_sse_error_and_close(err_msg, resp.status)
+                        return
+                    while chunk := resp.read1(65536):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                        self.wfile.flush()
+                        self._watch(chunk)
+                    self._watch(b"", done=True)
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                else:
+                    self._relay(resp)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+            finally:
+                conn.close()
+                self._record_usage()
+        finally:
+            if lease is not None:
+                lease.release()
+
+    def _handle_runtime(self, path, body, key, keys, master, cfg, broker):
+        # Strictly refuse per-account qk- keys on all /api/runtime/* endpoints.
+        if key and key.startswith(api_keys.PREFIX):
+            return self._error(403, "Runtime control endpoints require the master API key.", kind="permission_error")
+
+        if master is not None:
+            if not _constant_time_eq(key, master):
+                return self._error(401, "Invalid or missing master API key.", kind="authentication_error")
+        else:
+            # Test mode without master key: allow direct loopback connections only (never via Cloudflare).
+            client_ip = self.client_address[0] if getattr(self, "client_address", None) else ""
+            if (
+                not _is_loopback_addr(client_ip)
+                or self.headers.get("Cf-Ray")
+                or self.headers.get("Cf-Connecting-Ip")
+            ):
+                return self._error(403, "Runtime control endpoints are loopback-only when no master key is set.",
+                                   kind="permission_error")
+
+        if broker is None:
+            return self._error(503, "Model broker is not enabled.")
+
+        doc = None
+        if body:
+            try:
+                doc = json.loads(body)
+            except ValueError:
+                return self._error(400, "Invalid JSON body.")
+
+        if self.command in ("GET", "HEAD") and path == "/api/runtime/status":
+            return self._json_response(200, broker.status())
+
+        if self.command in ("GET", "HEAD") and path == "/api/runtime/models":
+            st = broker.status()
+            specs = broker.registry.list_models()
+            rt_by_id = {m["model_id"]: m for m in st.get("models", []) if m.get("model_id")}
+            models_out = []
+            for spec in specs:
+                item = spec.to_dict()
+                rt = rt_by_id.get(spec.id)
+                if rt:
+                    item["state"] = rt.get("state", "unloaded")
+                    item["active_turns"] = rt.get("active_turns", 0)
+                    item["endpoint_url"] = rt.get("endpoint_url", "")
+                    item["runtime"] = rt
+                else:
+                    item["state"] = "unloaded"
+                    item["active_turns"] = 0
+                    item["endpoint_url"] = ""
+                models_out.append(item)
+            return self._json_response(200, {
+                "models": models_out,
+                "aliases": st.get("aliases", {}),
+                "default": broker.registry.default_model_id(),
+                "policy": st.get("policy", {}),
+            })
+
+        if self.command == "PUT" and path == "/api/runtime/models":
+            if not isinstance(doc, dict):
+                return self._error(400, "Expected JSON object.")
+            payload = dict(doc)
+            if "models" not in payload:
+                payload["models"] = {s.id: s.to_dict() for s in broker.registry.list_models()}
+            if "aliases" not in payload:
+                payload["aliases"] = broker.registry.aliases()
+            if "policy" not in payload:
+                payload["policy"] = broker.registry.policy()
+            try:
+                broker.registry.save(payload)
+            except (ValueError, TypeError) as exc:
+                return self._error(400, f"Invalid models configuration: {exc}")
+            except OSError as exc:
+                return self._error(500, f"Failed to save models configuration: {exc}")
+            return self._json_response(200, broker.status())
+
+        if self.command == "POST" and path == "/api/runtime/models/load":
+            if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():
+                return self._error(400, "Missing 'model' field.")
+            try:
+                timeout_s = float(doc.get("timeout_s", 120.0))
+                res = broker.load_model(doc["model"].strip(), timeout_s=timeout_s)
+                return self._json_response(200, res)
+            except ModelNotFoundError as exc:
+                return self._error(404, str(exc))
+            except (LeaseTimeoutError, MemoryLimitError, BrokerError) as exc:
+                return self._error(503, str(exc))
+
+        if self.command == "POST" and path == "/api/runtime/models/unload":
+            if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():
+                return self._error(400, "Missing 'model' field.")
+            try:
+                wait_drain_s = float(doc.get("wait_drain_s", 30.0))
+                ok = broker.unload_model(doc["model"].strip(), wait_drain_s=wait_drain_s)
+                return self._json_response(200, {"ok": bool(ok)})
+            except ModelNotFoundError as exc:
+                return self._error(404, str(exc))
+            except BrokerError as exc:
+                return self._error(503, str(exc))
+
+        if self.command == "POST" and path == "/api/runtime/models/sleep":
+            if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():
+                return self._error(400, "Missing 'model' field.")
+            try:
+                wait_drain_s = float(doc.get("wait_drain_s", 30.0))
+                ok = broker.sleep_model(doc["model"].strip(), wait_drain_s=wait_drain_s)
+                return self._json_response(200, {"ok": bool(ok)})
+            except ModelNotFoundError as exc:
+                return self._error(404, str(exc))
+            except BrokerError as exc:
+                return self._error(503, str(exc))
+
+        if self.command == "POST" and path == "/api/runtime/models/discover":
+            extra_dirs = doc.get("extra_dirs") if isinstance(doc, dict) else None
+            if extra_dirs is not None and not isinstance(extra_dirs, list):
+                return self._error(400, "'extra_dirs' must be a list.")
+            specs = discover_local_models(extra_dirs=extra_dirs)
+            return self._json_response(200, {"models": [s.to_dict() for s in specs]})
+
+        if self.command == "POST" and path == "/api/runtime/gpu/acquire":
+            if doc is None:
+                doc = {}
+            if not isinstance(doc, dict):
+                return self._error(400, "Expected JSON object.")
+            try:
+                requester = str(doc.get("requester") or "external")
+                peak_gb = float(doc.get("peak_gb") or 0.0)
+                engine = str(doc.get("engine") or "comfy")
+                timeout_s = float(doc.get("timeout_s") or 300.0)
+                yield_policy = doc.get("yield_policy")
+            except (TypeError, ValueError):
+                return self._error(400, "Invalid GPU acquire parameters.")
+            try:
+                lease = broker.acquire_gpu(
+                    requester,
+                    peak_gb,
+                    engine=engine,
+                    timeout_s=timeout_s,
+                    yield_policy=yield_policy,
+                )
+            except (LeaseTimeoutError, BrokerError) as exc:
+                return self._error(503, str(exc))
+            with self.server._gpu_leases_lock:
+                self.server._gpu_leases[lease.lease_id] = lease
+            return self._json_response(200, {
+                "lease_id": lease.lease_id,
+                "exclusive": lease.exclusive,
+                "yielded_models": list(lease.yielded_models),
+                "waited_s": lease.waited_s,
+            })
+
+        if self.command == "POST" and path == "/api/runtime/gpu/release":
+            if not isinstance(doc, dict) or not isinstance(doc.get("lease_id"), str) or not doc["lease_id"].strip():
+                return self._error(400, "Missing 'lease_id' field.")
+            lease_id = doc["lease_id"].strip()
+            still_resident = bool(doc.get("still_resident", False))
+            reclaim_url = doc.get("reclaim_url")
+
+            parsed_reclaim = None
+            if reclaim_url is not None and str(reclaim_url).strip():
+                parsed_reclaim = _validate_loopback_url(str(reclaim_url))
+                if parsed_reclaim is None:
+                    return self._error(400, "reclaim_url must be a loopback http://127.0.0.1 or http://localhost URL.")
+
+            with self.server._gpu_leases_lock:
+                lease = self.server._gpu_leases.pop(lease_id, None)
+            if lease is None:
+                return self._error(404, f"Unknown GPU lease {lease_id!r}.")
+
+            reclaim_cb = None
+            if still_resident and parsed_reclaim is not None:
+                reclaim_str = parsed_reclaim.geturl()
+
+                def _reclaim_cb():
+                    u = urllib.parse.urlsplit(reclaim_str)
+                    cur_master = _try_read_master_key(cfg)
+                    hdrs = {"Content-Type": "application/json", "Content-Length": "2"}
+                    if cur_master:
+                        hdrs["Authorization"] = f"Bearer {cur_master}"
+                    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=10)
+                    try:
+                        target = u.path or "/"
+                        if u.query:
+                            target += "?" + u.query
+                        conn.request("POST", target, body=b"{}", headers=hdrs)
+                        resp = conn.getresponse()
+                        resp.read()
+                    finally:
+                        conn.close()
+
+                reclaim_cb = _reclaim_cb
+
+            res = lease.release(still_resident=still_resident, reclaim_cb=reclaim_cb)
+            return self._json_response(200, res)
+
+        return self._error(404, f"Unknown runtime route: {self.command} {path}")
 
     # -- token usage
     def _watch(self, chunk, done=False):
@@ -309,17 +946,25 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
 
 
-def make_server(host, port, cfg):
+def make_server(host, port, cfg, broker=None, cfg_path=None):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     httpd.cfg = {"models": {}, **cfg}
     httpd.tele = None   # main() turns token recording on
     httpd.keys = None   # main() turns account keys on
+    httpd.broker = broker
+    httpd._cfg_path = cfg_path
+    httpd._cfg_sig = _stat_sig(cfg_path) if cfg_path else None
+    httpd._cfg_lock = threading.RLock()
+    httpd._gpu_leases = {}
+    httpd._gpu_leases_lock = threading.Lock()
+    httpd._single_upstream_fallback = False
     return httpd
 
 
 def main():
-    cfg = load_config()
+    cfg_path = CONFIG_PATH
+    cfg = load_config(cfg_path)
     key_path = os.path.expanduser(cfg["api_key_path"])
     try:
         read_master_key(key_path)
@@ -327,12 +972,19 @@ def main():
         d = os.path.dirname(key_path) or "~/.config/shiel"
         sys.exit(f"Missing llama-server API key at {key_path}. "
                  f"Create one with: mkdir -p {d} && openssl rand -hex 32 > {key_path} && chmod 600 {key_path}")
-    httpd = make_server(cfg["listen"], cfg["port"], cfg)
+    reg = RegistryStore(api_proxy_path=cfg_path)
+    broker = ModelBroker(reg, start_reaper=True)
+    httpd = make_server(cfg["listen"], cfg["port"], cfg, broker=broker, cfg_path=cfg_path)
+    httpd._single_upstream_fallback = not os.path.exists(reg.config_path)
     httpd.tele = telemetry.get(cfg.get("telemetry_db"))
     httpd.keys = api_keys.KeyFile(os.path.expanduser(cfg["keys_path"]) if cfg.get("keys_path") else api_keys.PATH)
+    models_desc = ", ".join(m.id for m in reg.list_models()) or ", ".join(cfg["models"]) or "no model names"
     print(f"shiel-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "
-          f"[{', '.join(cfg['models']) or 'no model names'}]", flush=True)
-    httpd.serve_forever()
+          f"[{models_desc}]", flush=True)
+    try:
+        httpd.serve_forever()
+    finally:
+        broker.shutdown()
 
 
 if __name__ == "__main__":

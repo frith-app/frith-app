@@ -365,6 +365,74 @@ class BuiltinAuthServerTests(unittest.TestCase):
         self.assertIn("alice@example.com", self.disabled_emails)
         self.assertEqual(self.req("GET", "/api/config", cookies=alice_new_cookies)[0], 401)
 
+    def test_direct_user_creation_role_promotion_and_cfg_demotion(self):
+        self.cfg["admins"] = ["bob@example.com"]
+        admin_cookies = self._complete_setup(email="admin@example.com", access_mode="whitelist")
+
+        # Password required when no SSO provider is enabled
+        st, _, _, _ = self.req("POST", "/api/auth/admin/users", {
+            "email": "bob@example.com", "name": "Bob",
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 400)
+
+        # Create Bob directly with password & can_api
+        st, _, bob, _ = self.req("POST", "/api/auth/admin/users", {
+            "email": "bob@example.com", "name": "Bob", "password": "bobpassword123",
+            "is_admin": False, "can_code": True, "can_api": True,
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 201, bob)
+        bob_id = bob["id"]
+        # Seeded admin from cfg["admins"]
+        self.assertTrue(bob["is_admin"])
+
+        # Duplicate rejected with 409
+        st, _, _, _ = self.req("POST", "/api/auth/admin/users", {
+            "email": "bob@example.com", "password": "bobpassword123",
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 409)
+
+        # Bob signs in and can access admin overview
+        st, _, _, bob_cookies = self.req("POST", "/api/auth/login", {
+            "email": "bob@example.com", "password": "bobpassword123",
+        })
+        self.assertEqual(st, 200)
+        self.assertEqual(self.req("GET", "/api/auth/admin/overview", cookies=bob_cookies)[0], 200)
+
+        # Demoting Bob in auth.db revokes admin even though cfg["admins"] still lists him
+        st, _, updated, _ = self.req("PUT", f"/api/auth/admin/users/{bob_id}", {
+            "is_admin": False, "name": "Robert",
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 200, updated)
+        self.assertFalse(updated["is_admin"])
+        self.assertEqual(updated["name"], "Robert")
+        self.assertEqual(self.req("GET", "/api/auth/admin/overview", cookies=bob_cookies)[0], 404)
+
+        # Re-promoting Bob restores admin access immediately
+        st, _, updated, _ = self.req("PUT", f"/api/auth/admin/users/{bob_id}", {
+            "is_admin": True,
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 200, updated)
+        self.assertTrue(updated["is_admin"])
+        self.assertEqual(self.req("GET", "/api/auth/admin/overview", cookies=bob_cookies)[0], 200)
+
+        # Removing can_api immediately triggers API key revocation hook
+        self.disabled_emails.clear()
+        st, _, _, _ = self.req("PUT", f"/api/auth/admin/users/{bob_id}", {"can_api": False}, cookies=admin_cookies)
+        self.assertEqual(st, 200)
+        self.assertIn("bob@example.com", self.disabled_emails)
+
+        # When SSO is active, creating a passwordless SSO user succeeds
+        st, _, _, _ = self.req("PUT", "/api/auth/admin/config", {
+            "sso": {"github": {"enabled": True, "client_id": "cid", "client_secret": "csec"}},
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 200)
+        st, _, sso_user, _ = self.req("POST", "/api/auth/admin/users", {
+            "email": "sso-user@example.com", "is_admin": True,
+        }, cookies=admin_cookies)
+        self.assertEqual(st, 201, sso_user)
+        self.assertFalse(sso_user["has_password"])
+        self.assertTrue(sso_user["is_admin"])
+
     def test_github_and_discord_sso_login_invite_and_linking(self):
         admin_cookies = self._complete_setup(email="owner@example.com", access_mode="whitelist")
 

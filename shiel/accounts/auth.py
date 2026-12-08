@@ -720,34 +720,28 @@ class AuthStore:
         if not e:
             return False
         u = self.get_user_by_email(e)
-        if u and u["disabled"]:
-            return False
-        if u and u["is_admin"]:
-            return True
+        if u is not None:
+            return (not u["disabled"]) and bool(u["is_admin"])
         return e in {a.strip().lower() for a in self.cfg.get("admins") or [] if isinstance(a, str)}
 
     def role_can_code(self, email):
         e = normalize_email(email)
         if not e:
             return False
-        u = self.get_user_by_email(e)
-        if u and u["disabled"]:
-            return False
-        if u and u["can_code"]:
-            return True
         users = {a.strip().lower() for a in self.cfg.get("code_users") or [] if isinstance(a, str)}
+        u = self.get_user_by_email(e)
+        if u is not None:
+            return (not u["disabled"]) and (bool(u["can_code"]) or "*" in users)
         return "*" in users or e in users
 
     def role_can_api(self, email):
         e = normalize_email(email)
         if not e:
             return False
-        u = self.get_user_by_email(e)
-        if u and u["disabled"]:
-            return False
-        if u and u["can_api"]:
-            return True
         api_u = self.cfg.get("api_users")
+        u = self.get_user_by_email(e)
+        if u is not None:
+            return (not u["disabled"]) and (bool(u["can_api"]) or api_u == "*")
         if api_u == "*":
             return True
         return isinstance(api_u, list) and e in {a.strip().lower() for a in api_u if isinstance(a, str)}
@@ -1660,6 +1654,35 @@ class AuthController:
             h._json(200, {"ok": True})
             return True
 
+        if method == "POST" and sub == "users":
+            body = h._json_body(4096)
+            if body is None or not isinstance(body, dict):
+                return True
+            email = normalize_email(body.get("email"))
+            if not email:
+                h._json(400, {"error": "Enter a valid email address."})
+                return True
+            if self.store.get_user_by_email(email):
+                h._json(409, {"error": "An account with that email already exists."})
+                return True
+            raw_pw = body.get("password")
+            pw = str(raw_pw) if isinstance(raw_pw, str) and raw_pw else None
+            if pw is None and not self.store.enabled_providers():
+                h._json(400, {"error": f"Enter a password (at least {MIN_PASSWORD_LEN} characters)."})
+                return True
+            try:
+                created = self.store.create_user(
+                    email, name=body.get("name") or "", password=pw,
+                    is_admin=bool(body.get("is_admin")), can_code=bool(body.get("can_code")),
+                    can_api=bool(body.get("can_api")))
+            except ValueError as e:
+                h._json(400, {"error": str(e)})
+                return True
+            if self.tele:
+                self.tele.activity(user["email"], "auth.user_create", {"target": created["email"]}, sess["id"] if sess else None)
+            h._json(201, created)
+            return True
+
         m = re.match(r"^users/([A-Za-z0-9_-]+)$", sub)
         if m:
             uid = m.group(1)
@@ -1675,10 +1698,12 @@ class AuthController:
                 except ValueError as e:
                     h._json(400, {"error": str(e)})
                     return True
-                if updated["disabled"] and self.on_disable:
+                if (updated["disabled"] or ("can_api" in body and not updated["can_api"])) and self.on_disable:
                     self.on_disable(updated["email"])
                 if self.tele:
-                    self.tele.activity(user["email"], "auth.user_update", {"target": updated["email"]}, sess["id"] if sess else None)
+                    changes = {k: updated[k] for k in ("name", "is_admin", "can_code", "can_api", "disabled") if k in body}
+                    self.tele.activity(user["email"], "auth.user_update",
+                                       {"target": updated["email"], "changes": changes}, sess["id"] if sess else None)
                 h._json(200, updated)
                 return True
             if method == "DELETE":

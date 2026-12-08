@@ -6,6 +6,7 @@
 #
 # Flags:
 #   --bootstrap-only   Install uv/Python/repo/venv and the `shiel` command, then exit (used by Shiel Desktop)
+#   --skip-node        Skip bundling standalone Node.js 22 LTS on Linux
 #   --no-open          Start the Setup Wizard without auto-opening a browser
 #   --listen <addr>    Bind address for the Setup Wizard (e.g. 0.0.0.0 on a headless server)
 #   --port <num>       Port for the Setup Wizard (default 8099)
@@ -22,6 +23,7 @@ APP_DIR="${SHIEL_APP_DIR:-$HOME/.local/share/shiel-app}"
 LOCAL_BIN="$HOME/.local/bin"
 
 BOOTSTRAP_ONLY=0
+SKIP_NODE=0
 NO_OPEN=0
 LISTEN="127.0.0.1"
 PORT="8099"
@@ -29,6 +31,7 @@ PORT="8099"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bootstrap-only) BOOTSTRAP_ONLY=1; shift ;;
+    --skip-node)      SKIP_NODE=1; shift ;;
     --no-open)        NO_OPEN=1; shift ;;
     --listen)         LISTEN="${2:?missing value for --listen}"; shift 2 ;;
     --port)           PORT="${2:?missing value for --port}"; shift 2 ;;
@@ -134,10 +137,11 @@ if [[ "$WAITED_FOR_OTHER" == "1" && "$BOOTSTRAP_ONLY" == "1" && "$PREV_STATUS" =
 fi
 
 # Top-level entries of $APP_DIR that hold what Shiel made at run time, never replaced by an update:
-# the Python environment, downloaded models and llama.cpp binaries, chat data and jobs.
+# the Python environment, bundled Node.js, GPU runtimes, inference engines, downloaded models,
+# llama.cpp binaries, chat data and jobs.
 is_runtime_entry() {
   case "$1" in
-    ""|.|..|*/*|venv|.venv|models|bin|data|jobs|logs|node_modules|.shiel-ref|.shiel-files) return 0 ;;
+    ""|.|..|*/*|venv|.venv|models|bin|data|jobs|logs|node_modules|node|runtimes|engines|.shiel-ref|.shiel-files) return 0 ;;
   esac
   return 1
 }
@@ -280,6 +284,87 @@ else
   "$VENV_PY" -m pip install --upgrade pip >/dev/null 2>&1 || true
   "$VENV_PY" -m pip install -r "$APP_DIR/requirements.txt"
 fi
+
+# 3b. On Linux, bundle standalone Node.js 22 LTS into $APP_DIR/node (no sudo, works inside bwrap)
+#     if no Node.js 20+ is already available. Mirrors how Comfy Desktop bundles its Node runtime
+#     and avoids Ubuntu 24.04's older apt Node 18 and Snap's sandbox restrictions.
+node_version_ok() {
+  local nbin="$1" ver major
+  [[ -x "$nbin" ]] || return 1
+  ver="$("$nbin" -v 2>/dev/null || true)"
+  major="${ver#v}"
+  major="${major%%.*}"
+  [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 20 ))
+}
+
+bundle_linux_node() {
+  local node_ver="${SHIEL_NODE_VERSION:-22.14.0}"
+  local arch node_arch ext archive url sums_url expected actual tmp_node extracted
+  [[ "$(uname -s)" == "Linux" ]] || return 0
+  [[ "$SKIP_NODE" == "0" ]] || return 0
+  if node_version_ok "$APP_DIR/node/bin/node"; then
+    return 0
+  fi
+  if command -v node >/dev/null 2>&1 && node_version_ok "$(command -v node)"; then
+    return 0
+  fi
+  command -v curl >/dev/null 2>&1 || return 0
+  command -v tar >/dev/null 2>&1 || return 0
+
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64)  node_arch="x64" ;;
+    aarch64|arm64) node_arch="arm64" ;;
+    *) return 0 ;;
+  esac
+  if command -v xz >/dev/null 2>&1; then
+    ext="tar.xz"
+  else
+    ext="tar.gz"
+  fi
+  archive="node-v${node_ver}-linux-${node_arch}.${ext}"
+  url="https://nodejs.org/dist/v${node_ver}/${archive}"
+  sums_url="https://nodejs.org/dist/v${node_ver}/SHASUMS256.txt"
+
+  say "Bundling standalone Node.js v${node_ver} into $APP_DIR/node (no sudo)"
+  tmp_node="$(mktemp -d)"
+  if ! curl -fsSL "$sums_url" -o "$tmp_node/SHASUMS256.txt"; then
+    note "Could not fetch Node.js checksums; skipping bundled Node.js (Code mode can install it later)."
+    rm -rf "$tmp_node"
+    return 0
+  fi
+  expected="$(awk -v f="$archive" '$2 == f {print $1; exit}' "$tmp_node/SHASUMS256.txt")"
+  if [[ -z "$expected" ]] || ! curl -fsSL "$url" -o "$tmp_node/$archive"; then
+    note "Could not download Node.js v${node_ver}; skipping bundled Node.js."
+    rm -rf "$tmp_node"
+    return 0
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$tmp_node/$archive" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+      note "Node.js checksum mismatch; skipping bundled Node.js."
+      rm -rf "$tmp_node"
+      return 0
+    fi
+  fi
+  mkdir -p "$tmp_node/out"
+  if [[ "$ext" == "tar.xz" ]]; then
+    tar -xJf "$tmp_node/$archive" -C "$tmp_node/out"
+  else
+    tar -xzf "$tmp_node/$archive" -C "$tmp_node/out"
+  fi
+  extracted="$(find "$tmp_node/out" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [[ -n "$extracted" && -x "$extracted/bin/node" ]]; then
+    rm -rf "$APP_DIR/node"
+    mv "$extracted" "$APP_DIR/node"
+    note "Bundled Node.js v${node_ver} ready at $APP_DIR/node/bin/node"
+  else
+    note "Downloaded Node.js archive was incomplete; skipping."
+  fi
+  rm -rf "$tmp_node"
+}
+
+bundle_linux_node
 
 # 4. Install the friendly `shiel` command into ~/.local/bin
 say "Installing the 'shiel' command in $LOCAL_BIN/shiel"

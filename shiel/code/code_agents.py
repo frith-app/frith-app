@@ -270,9 +270,9 @@ def normalize_acp(tc, spec=QWEN_SPEC):
 def normalize_qwen(tc):
     """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
     intent = normalize_acp(tc, QWEN_SPEC)
+    raw = _dict(_dict(tc).get("rawInput"))
     if intent.tool == "agent":
         # starting a subagent: code_policy approves Shiel's own roles and asks about any other
-        raw = _dict(_dict(tc).get("rawInput"))
         kind = str(raw.get("subagent_type") or "general-purpose")
         intent.subagent = kind
         what = str(raw.get("description") or "").strip()[:120]
@@ -280,6 +280,9 @@ def normalize_qwen(tc):
             intent.title = f"Start a {kind} subagent: {what}" if what else f"Start a {kind} subagent"
         else:
             intent.title = f"Start a {kind} subagent (it edits without asking you each time): {what}"
+    if intent.tool == "ask_user_question":
+        intent.questions = _claude_questions(raw)
+        intent.title = "Answer a question from Qwen Code"
     return intent
 
 
@@ -327,7 +330,8 @@ def _claude_questions(raw):
         options = [{"label": o["label"], "description": str(o.get("description") or "")}
                    for o in (q.get("options") if isinstance(q.get("options"), list) else [])
                    if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"]]
-        out.append({"question": q["question"], "multiSelect": q.get("multiSelect") is True, "options": options})
+        out.append({"question": q["question"], "header": str(q.get("header") or "")[:80],
+                    "multiSelect": q.get("multiSelect") is True, "options": options})
     return out
 
 
@@ -540,6 +544,7 @@ class _Live:
         self.client_id = client_id
         self.last_id = 0          # daemon event id, for Last-Event-ID
         self.options = {}         # requestId -> the request's permission options
+        self.requests = {}        # requestId -> toolCall, for answer_user_question updates
         self.asked = None         # prompt id of a user message still being answered
 
 
@@ -688,13 +693,33 @@ class QwenAdapter:
         if st != 200:
             raise RuntimeError(_err(r, st))
 
-    def answer(self, sid, rid, allow):
+    def answer(self, sid, rid, allow, answers=None):
         live = self._st(sid)
         opt = code_policy.pick_option(live.options.get(rid) if live else None, allow)
         if not opt:
             return False
+        body = {"outcome": {"outcome": "selected", "optionId": opt}}
+        if allow and isinstance(answers, dict) and answers:
+            # Qwen's ask_user_question tool expects answers by question index; the shared UI
+            # keeps them keyed by the question text so it can also serve Claude Code.
+            raw = (live.requests.get(rid) if live else None) or {}
+            questions = _dict(_dict(raw).get("toolCall")).get("rawInput")
+            questions = _dict(questions).get("questions") if isinstance(questions, dict) else None
+            if not isinstance(questions, list):
+                return False
+            keyed = {}
+            for i, q in enumerate(questions):
+                q = _dict(q)
+                question = q.get("question")
+                if not isinstance(question, str):
+                    return False
+                answer = answers.get(question)
+                if not isinstance(answer, str) or not answer.strip():
+                    return False
+                keyed[str(i)] = answer.strip()[:4000]
+            body["updatedInput"] = dict(_dict(_dict(raw).get("toolCall")).get("rawInput") or {}, answers=keyed)
         st, _ = self.http.call("POST", f"/session/{sid}/permission/{rid}",
-                               {"outcome": {"outcome": "selected", "optionId": opt}}, headers=self._hdr(sid))
+                               body, headers=self._hdr(sid))
         return st == 200
 
     # -- events
@@ -785,6 +810,7 @@ class QwenAdapter:
         if t == "permission_request":
             rid, tc = d.get("requestId"), _dict(d.get("toolCall"))
             live.options[rid] = d.get("options") if isinstance(d.get("options"), list) else []
+            live.requests[rid] = {"toolCall": tc}
             f = {"type": "permission", "rid": rid, "tool": qwen_tool(tc, tc.get("toolCallId") or rid),
                  "intent": normalize_qwen(tc)}
             if rid in settled:
@@ -794,6 +820,7 @@ class QwenAdapter:
             rid = d.get("requestId")
             opt = _dict(d.get("outcome")).get("optionId")
             opts = live.options.pop(rid, None)
+            live.requests.pop(rid, None)
             if opts is not None:
                 kinds = {o.get("optionId"): str(o.get("kind") or "") for o in opts if isinstance(o, dict)}
                 allowed = kinds.get(opt, "").startswith("allow")

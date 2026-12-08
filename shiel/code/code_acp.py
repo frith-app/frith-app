@@ -10,14 +10,15 @@ to read its tool calls (load_definitions documents the fields).
 Shiel's policy is the only gate
 -------------------------------
 - initialize declares no fs and no terminal capability, so the agent uses its own tools, and
-  those ask through session/request_permission. fs/* and terminal/* calls get an error.
+  those ask through session/request_permission. It advertises elicitation.form so ACP apps can
+  ask for structured user input; fs/* and terminal/* calls get an error.
 - A definition's launch flags and settings put the agent in its ask-for-everything mode ("mode");
   when the agent reports another mode (session/new's modes, current_mode_update) Shiel sets it
   back, and ends the session if it can't.
 - Every permission request becomes a permission frame with a code_policy.Intent (the definition's
   "normalize" spec; tool calls are merged with what the agent already said about them), and the
-  Hub decides. Answers are a one-time allow or reject; a request that offers no one-time allow is
-  turned down at once (reject_once, else "cancelled") with a notice. "Always" is never chosen.
+  Hub decides. Permission answers are a one-time allow or reject; a request that offers no one-time
+  allow is turned down at once (reject_once, else "cancelled") with a notice. "Always" is never chosen.
 
 Lifecycle
 ---------
@@ -56,6 +57,7 @@ import weakref
 
 from shiel.chat import compaction
 from shiel.code import code_agents
+from shiel.code import code_claude_ui
 from shiel.code import code_policy
 from shiel.code import code_sandbox
 import hostos
@@ -786,7 +788,8 @@ class AcpAdapter:
             rpc.start()
             init = rpc.request("initialize", {"protocolVersion": PROTOCOL_VERSION,
                                               "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
-                                                                     "terminal": False},
+                                                                     "terminal": False,
+                                                                     "elicitation": {"form": {}}},
                                               "clientInfo": {"name": "shiel", "title": "Shiel", "version": "1"}}, timeout=60)
             if init.get("protocolVersion") != PROTOCOL_VERSION:
                 raise RuntimeError(f"{self.label} speaks a different version of the agent protocol.")
@@ -1079,7 +1082,10 @@ class AcpAdapter:
         for rid in list(s.perms):          # ACP: the client answers what was waiting with "cancelled"
             entry = s.perms.pop(rid, None)
             if entry:
-                rpc.respond(entry[0], {"outcome": {"outcome": "cancelled"}})
+                if isinstance(entry, dict) and entry.get("type") == "elicitation":
+                    rpc.respond(entry["jid"], {"action": "cancel"})
+                else:
+                    rpc.respond(entry[0], {"outcome": {"outcome": "cancelled"}})
                 self._emit(s, {"type": "resolved", "rid": rid, "allowed": False})
         return True
 
@@ -1117,13 +1123,33 @@ class AcpAdapter:
     def set_option(self, sid, key, value):
         pass
 
-    def answer(self, sid, rid, allow):
+    def answer(self, sid, rid, allow, reply=None):
         s = self._sess(sid)
         if not s or not s.rpc:
             return False
         entry = s.perms.pop(rid, None)
         if not entry:
             return False
+        if isinstance(entry, dict) and entry.get("type") == "elicitation":
+            if allow:
+                if entry["ui"]["kind"] == "url":
+                    response = {"action": "accept"}
+                else:
+                    try:
+                        content = code_claude_ui.form_content(entry["ui"].get("fields") or [],
+                                                              (reply or {}).get("content"))
+                    except (TypeError, ValueError):
+                        s.perms[rid] = entry
+                        raise
+                    response = {"action": "accept", "content": content}
+            else:
+                response = {"action": "decline"}
+            if not s.rpc.respond(entry["jid"], response):
+                s.perms[rid] = entry
+                return False
+            s.last = time.time()
+            self._emit(s, {"type": "resolved", "rid": rid, "allowed": bool(allow)})
+            return True
         jid, options = entry
         opt = code_policy.pick_option(options, allow)
         if allow and not opt:
@@ -1211,6 +1237,32 @@ class AcpAdapter:
         rpc.stop("mode")
 
     def _request(self, s, rpc, method, jid, p):
+        if method == "elicitation/create":
+            if s.rpc is not rpc or p.get("sessionId") != s.agent_sid:
+                rpc.respond(jid, {"action": "cancel"})
+                return
+            mode = p.get("mode")
+            server = str(p.get("mcp_server_name") or "OpenCode")[:100]
+            message = str(p.get("message") or "")[:2000]
+            if mode == "form":
+                ui = {"kind": "form", "server": server, "message": message,
+                      "fields": code_claude_ui.form_fields(p.get("requestedSchema"), p.get("propertyOrder"))}
+            elif mode == "url":
+                url = code_claude_ui.safe_url(p.get("url"))
+                if not url:
+                    rpc.respond(jid, {"action": "decline"})
+                    return
+                ui = {"kind": "url", "server": server, "message": message, "url": url}
+            else:
+                rpc.respond(jid, {"action": "decline"})
+                return
+            rid = f"e{jid}"
+            s.perms[rid] = {"type": "elicitation", "jid": jid, "ui": ui}
+            intent = code_policy.Intent(ask=ui["kind"], title=f"Input needed by {server}", tool="elicitation")
+            self._emit(s, {"type": "permission", "rid": rid, "intent": intent, "ui": ui,
+                           "tool": {"type": "tool", "id": rid, "kind": "other", "name": "elicitation",
+                                    "title": intent.title, "status": "pending"}})
+            return
         if method != "session/request_permission":
             what = "file or terminal access" if method.startswith(("fs/", "terminal/")) else method
             rpc.respond(jid, error={"code": -32601, "message": f"Shiel doesn't offer {what}; use your own tools."})

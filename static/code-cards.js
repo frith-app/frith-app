@@ -1,5 +1,4 @@
-// The components Claude Code's terminal draws that a headless agent only describes: the plan to approve,
-// a form or page an app asks you for, the task checklist, review findings and command output. code.js owns
+// Interactive Code cards shared by agents: plans, forms, questions, task lists and findings. code.js owns
 // the session and the server; everything here takes what to show and calls back with what was chosen.
 (() => {
   "use strict";

@@ -195,7 +195,7 @@ Categorical charts, the side-panel context grid, and resource bars share one hue
 - **Phone (`≤ 860px`):**
   - `.shell` collapses to one column (`minmax(0, 1fr)`). `.topbar` centers `.modes` between `#openDrawer` and `.model` + `#newChatTop`, hiding `.brand` and model labels.
   - **Split tiles in Chat & Code:** `:is(#view-chat, #view-code)` drops its tile fill (`background: none; border-radius: 0; gap: var(--gap)`), turning `.thread` into its own `--tile` and `.composer` into a separate `--raised` `--r-tile` tile beneath it separated by `--gap`.
-  - **Slide-out drawer & safe areas:** `.drawer` becomes `position: absolute` (`width: min(88vw, 21rem)`) inset by safe areas with a transparent `--gap` border so `translateX(-100%)` slides it completely off-screen over `.scrim` (note `.scrim` uses `position: absolute`, never `fixed`, to avoid iOS Safari status-bar tinting). Safe areas always expose `--ground`; when `.kb-open` is active on `.shell`, bottom padding collapses to `var(--gap)`.
+  - **Slide-out drawer & safe areas:** `.drawer` becomes `position: absolute` (`width: min(88vw, 21rem)`) inset by safe areas with a transparent `--gap` border so `translateX(-100%)` slides it completely off-screen while the top strip and main view move right by the same width. The `.scrim` moves with the page and dims it in step with the drawer (note `.scrim` uses `position: absolute`, never `fixed`, to avoid iOS Safari status-bar tinting). Safe areas always expose `--ground`; when `.kb-open` is active on `.shell`, bottom padding collapses to `var(--gap)`.
 
 ### Z-Index Ladder
 

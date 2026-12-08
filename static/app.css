@@ -322,11 +322,14 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 
 /* ------------------------------------------------------------------ phone */
 @media (max-width: 860px) {
-  .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
+  .shell { --phone-drawer-width: min(88vw, 21rem); grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
+  .shell > :is(.topbar, .main, #scrim) { transition: transform var(--dur-3) var(--ease); }
+  .shell:has(.drawer.open) > :is(.topbar, .main, #scrim) { transform: translateX(var(--phone-drawer-width)); }
   .scrim { display: block; }
+  #scrim { transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease); }
   @supports (transition-behavior: allow-discrete) {
     #scrim {
-      transition: opacity var(--dur-3) var(--ease), display var(--dur-3) allow-discrete;
+      transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease), display var(--dur-3) allow-discrete;
     }
     #scrim[hidden] { opacity: 0; pointer-events: none; }
   }
@@ -343,12 +346,12 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .topbar .model { display: none; }
   #newChatTop { grid-column: 3; justify-self: end; }
 
-  /* the drawer: a tile inset by the gutter, sliding in over the scrim. Its gutter is a transparent
+  /* The drawer and page move together. Its gutter is a transparent
      border, so translateX(-100%) (app.js's swipe uses the same scale) puts it fully away. */
   .drawer {
     grid-area: auto; position: absolute; z-index: 40;
     top: env(safe-area-inset-top); bottom: env(safe-area-inset-bottom); left: 0;
-    width: min(88vw, 21rem);
+    width: var(--phone-drawer-width);
     border: var(--gap) solid transparent; border-left-width: calc(var(--gap) + env(safe-area-inset-left));
     border-radius: calc(var(--r-tile) + var(--gap)); background-clip: padding-box;
     transform: translateX(-100%);
@@ -373,7 +376,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .kb-open .shell { padding-bottom: var(--gap); }
 }
 @media (min-width: 861px) { .scrim { display: none; } }
-@media (prefers-reduced-motion: reduce) { .drawer, .shell { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .drawer, .shell, .shell > :is(.topbar, .main, #scrim) { transition: none; } }
 
 /* ------------------------------------------------- activity marks
    What's running (a lit doorway), needs your OK (signal), finished and not seen yet (cobalt),

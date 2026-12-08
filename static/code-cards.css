@@ -1,0 +1,80 @@
+/* Claude Code's components in Code mode (code-cards.js): the plan to approve, an app's form, the task
+   checklist, review findings and command output. Tokens and base controls come from shiel.css; the
+   "waiting for you" card itself is code.css's .code-card. */
+
+.cc-card .cc-plan { font-size: var(--t-sm); background: var(--sunk); border-radius: var(--r-ctl); padding: var(--s3); }
+.cc-card .cc-plan > :first-child { margin-top: 0; }
+.cc-card .cc-plan > :last-child { margin-bottom: 0; }
+.cc-card .cc-feedback { flex: none; width: 100%; resize: vertical; min-height: 3.25rem; }
+.cc-card .cc-field { display: flex; flex-direction: column; gap: var(--s1); }
+.cc-card .cc-field label { color: var(--ink); font: 500 var(--t-sm)/1.4 var(--font); }
+.cc-card .cc-field .input { width: 100%; }
+.cc-help { display: block; color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+.cc-card .code-card-actions { flex-wrap: wrap; }
+.cc-card .code-card-actions a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+
+/* a tool's own words in an approval card or an open step */
+.cc-args {
+  margin: 0; padding: var(--s3); max-height: 14rem; overflow: auto; flex: none;
+  background: var(--sunk); border-radius: var(--r-ctl); color: var(--ink-2);
+  font-family: var(--mono); font-size: var(--t-xs); line-height: 1.6; font-variant-ligatures: none;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* blocks in the thread */
+.cc-block { margin: 0; min-width: 0; padding: var(--s3) var(--s4); border-radius: var(--r-card); background: var(--raised); box-shadow: var(--shadow-raise); }
+.cc-block-head, .cc-planblock summary { display: flex; align-items: center; gap: var(--s2); margin: 0; }
+.cc-block-head + * { margin-top: var(--s2); }
+.cc-block-title { color: var(--ink); font: 500 var(--t-sm)/1.4 var(--font); letter-spacing: var(--track-body); }
+.cc-mono { font-family: var(--mono); font-variant-ligatures: none; }
+.cc-planblock summary { cursor: pointer; list-style: none; min-height: 1.75rem; }
+.cc-planblock summary::-webkit-details-marker { display: none; }
+.cc-planblock summary::after { content: ""; margin-left: auto; width: .4rem; height: .4rem; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate var(--dur-2) var(--ease); }
+.cc-planblock[open] summary::after { rotate: 45deg; }
+.cc-planblock .cc-plan { margin-top: var(--s2); font-size: var(--t-sm); }
+.cc-planblock[open] > .cc-plan { animation: cc-plan-in var(--dur-1) var(--ease) both; }
+@keyframes cc-plan-in { from { opacity: 0; translate: 0 .25rem; } }
+
+.cc-findings ol { list-style: none; margin: 0; padding: 0; }
+.cc-findings li { padding: var(--s2) 0; }
+.cc-findings li + li { border-top: 1px solid var(--line); }
+.cc-findings li p { margin: 0; overflow-wrap: anywhere; }
+.cc-find-sum { color: var(--ink); font: 500 var(--t-sm)/1.45 var(--font); }
+.cc-find-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s1) !important; }
+.cc-find-meta:empty { display: none; }
+.cc-find-meta code { color: var(--muted); font-size: var(--t-xs); }
+.cc-find-detail { margin-top: var(--s1) !important; color: var(--ink-2); font: 400 var(--t-sm)/1.5 var(--font); }
+
+.cc-output pre { margin: 0; overflow-x: auto; color: var(--ink-2); font-family: var(--mono); font-size: var(--t-xs); line-height: 1.6; font-variant-ligatures: none; }
+.cc-output .body { font-size: var(--t-sm); overflow-x: auto; }
+
+/* the task checklist, above the message box */
+.code-todos { max-width: calc(var(--col) + 2rem); width: 100%; margin: 0 auto var(--s2); }
+.cc-todos { border-radius: var(--r-card); background: var(--raised); box-shadow: var(--shadow-raise); color: var(--ink); }
+.cc-todos summary { display: flex; align-items: center; gap: var(--s2); min-height: 2.5rem; padding: 0 var(--s4); cursor: pointer; list-style: none; font: 500 var(--t-sm)/1.4 var(--font); letter-spacing: var(--track-body); }
+.cc-todos summary::-webkit-details-marker { display: none; }
+.cc-todos summary::after { content: ""; width: .4rem; height: .4rem; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate var(--dur-2) var(--ease); }
+.cc-todos[open] summary::after { rotate: 45deg; }
+.cc-todos-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-todos-count { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 400; }
+.cc-todos ul { list-style: none; margin: 0; padding: var(--s1) var(--s4) var(--s3); max-height: min(14rem, 30vh); overflow-y: auto; }
+.cc-todo { display: flex; align-items: baseline; gap: var(--s3); padding: .1875rem 0; font: 400 var(--t-sm)/1.45 var(--font); }
+.cc-todo-mark { flex: none; width: .625rem; height: .625rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.cc-todo.in_progress .cc-todo-mark { box-shadow: inset 0 0 0 1.5px var(--accent), inset 0 0 0 3px var(--raised); background: var(--accent); }
+.cc-todo.in_progress .cc-todo-text { font-weight: 500; }
+.cc-todo.completed .cc-todo-mark { background: var(--ok-dot); box-shadow: none; }
+.cc-todo.completed .cc-todo-text { color: var(--muted); text-decoration: line-through; }
+.cc-todo-text { overflow-wrap: anywhere; }
+
+@media (max-width: 700px) {
+  .code-todos { max-width: none; margin: 0 0 .5rem; }
+}
+@media (pointer: coarse) {
+  .cc-todos summary { min-height: 2.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cc-todos summary::after, .cc-planblock summary::after { transition: none; }
+}
+
+/* side panel: stop one background task */
+.pc-task-top .pc-task-stop { flex: none; width: auto; margin: 0; }

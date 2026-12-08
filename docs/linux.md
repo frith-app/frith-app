@@ -14,6 +14,26 @@ paths and service manager by itself (`hostos.py`), so no Python edits are needed
 The example machine throughout is an Ubuntu 24.04 desktop with an i7-12700K, 32 GB RAM and a
 Radeon AI PRO R9700 (RDNA4, gfx1201, 32 GB VRAM); NVIDIA/CUDA notes are included where they differ.
 
+## One-click install (bundled runtimes & auto-benchmarking)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.sh | bash
+```
+
+Like ComfyUI's Linux packaging (`uv` + pip GPU wheels + bundled runtimes), Shiel's Linux one-click
+installer bundles its user-space dependencies into `~/.local/share/shiel-app` with **no `sudo`**:
+
+- **Python 3.12 (`uv`):** isolated venv in `~/.local/share/shiel-app/venv`.
+- **Node.js 22 LTS:** standalone official tarball verified against `SHASUMS256.txt` in `~/.local/share/shiel-app/node` (avoids Ubuntu 24.04's older apt Node 18 and Snap's `bwrap` sandbox restrictions; picked up automatically by `shiel-code.sh`, `qwen-acp`, and MCP `npx` servers).
+- **CUDA runtime (`cudart`):** bundled automatically alongside `llama.cpp` (CUDA 12.8 or CUDA 13.5 matching your NVIDIA driver) into `~/.local/share/shiel-app/runtimes/cuda/lib` — only the host NVIDIA display driver is needed, not `nvidia-cuda-toolkit`.
+- **ROCm user-space libraries:** on AMD GPUs without `/opt/rocm`, Shiel bundles `rocm[libraries]` via `uv` from AMD's wheel index (`https://repo.amd.com/rocm/whl-multi-arch/`) for both ROCm LLM inference and ComfyUI. Only the Linux kernel `amdgpu` driver and `render`/`video` group membership are needed on the host.
+- **Multi-engine bundling & auto-benchmarking:** during setup, Shiel bundles the eligible inference engines for your GPU, benchmarks them sequentially on your chosen model and use-case profile (`balanced`, `chat`, or `code`), keeps the fastest engine, and deletes the rest:
+  - **NVIDIA Linux:** `llama.cpp` (CUDA 12/13), **Strata** (`Niko1221/Strata`, bundles its own CUDA runtime), and **Basalt** (`jesdga95/basalt`, on Blackwell `sm_120`/`sm_121` cards with driver 580+ and glibc 2.38+).
+  - **AMD Linux:** benchmarks **ROCm vs Vulkan** head-to-head across `llama.cpp` (Vulkan via Mesa RADV), `llama.cpp` (ROCm/HIP), and **Radiance** (`StillDeadcode/radiance`, via `stilldeadcode/radiance` Docker image or local `radiance` binary; plus Radiance's Vulkan backend when exposed by the build).
+  - You can re-run benchmarking anytime with `shiel bench --profile code` (or `--profile chat` / `--profile balanced`, and `--radiance-vulkan` on AMD).
+
+The manual sections below are still available if you prefer to build or manage components yourself.
+
 ## 1. GPU drivers
 
 - **NVIDIA (CUDA):** install the proprietary NVIDIA driver and the CUDA toolkit (`nvidia-smi` should show your
@@ -171,14 +191,17 @@ These work the same as on macOS.
 
 - **SearXNG** runs well in Docker on port 8888, with `formats: [html, json]` in its settings.
 - **The API proxy** needs `~/.config/shiel/api-proxy.json` (the example is at the top of `api_proxy.py`).
+- **The API proxy** (`api_proxy.py`) also hosts Shiel's **Model Broker** (`shiel/runtime/broker.py`). With an optional `~/.config/shiel/models.json`, it dynamically loads, sleeps, and hot-swaps multiple local LLM models across `llama-server`, `Strata`, `Basalt`, and `Radiance` using turn-level leases so concurrent coding agents and chats never break mid-turn.
+- **Linux swap & VRAM hot-swapping tips:**
+  - Keep `load_mode: "mmap"` (the default; never `mlock` on switchable models) so evicted GGUF weights stay warm in Linux's file page cache (`~1–3 s` reload into VRAM over PCIe) with zero swap write amplification. Avoid `dio` (DirectIO) when you have plenty of host RAM.
+  - **NVIDIA drivers R570+ (`cuda-checkpoint`):** When `cuda-checkpoint` is installed on `PATH`, sleeping workers (`llama`, `Strata`, `Basalt`) automatically evacuate VRAM to host RAM and restore without losing in-RAM KV / hybrid-SSM checkpoints.
+  - **cgroup v2 + `zram`:** Configure `zram` (25–50% of RAM) alongside disk swap for anonymous state (KV caches, Python/ComfyUI heaps, checkpointed CUDA contexts). When host RAM is tight during a handoff, `shiel/runtime/memctl.py` proactively triggers cgroup v2 `memory.reclaim` (or anonymous-only `process_madvise(MADV_PAGEOUT)`, never touching `.gguf` mappings).
 - **Cloudflare:** install `cloudflared` from Cloudflare's apt repository. `cloudflared service install`
   sets it up as a system service.
 
 ## 6. Image generation
 
-There's one GPU, so the LLM and the image model share 32 GB of VRAM. llama-server keeps its memory the
-whole time. The web UI unloads image models after `idle_free_minutes`, but only that frees VRAM. Plan for
-the LLM plus one image model fitting together.
+There's one GPU, so the LLM and the image model share VRAM. When `api_proxy.py` is running, `shiel/image/imagegen.py` coordinates GPU leases with the Model Broker: if an image model fits alongside the LLM it runs co-resident; if VRAM is tight (`yield_policy: "auto"`), the Broker drains in-flight LLM turns, sleeps/unloads the LLM, renders the queued image batch in one lease, and immediately frees ComfyUI (`POST /free`) when an LLM request is waiting (or leaves ComfyUI warm with on-demand reclamation via `/api/internal/image/reclaim`). Without the Broker, ComfyUI still unloads image models after `idle_free_minutes`.
 
 **ComfyUI.** Clone ComfyUI into `~/ComfyUI`, create a venv at `~/ComfyUI/venv`, install PyTorch for your GPU
 (CUDA on NVIDIA, or follow AMD's guide for ROCm: [ComfyUI on Radeon RX 9000](https://rocm.blogs.amd.com/artificial-intelligence/comfyui-radeon-9000/README.html)

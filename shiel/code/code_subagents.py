@@ -20,6 +20,8 @@ import os
 import re
 import urllib.request
 
+import hostos
+
 MARK = "# shiel-managed: edit code_subagents.py, not this file"
 MAX_CAP = 3                # slots beyond this only add KV pressure and queueing on one Mac
 DEFAULT_SLOTS = 2
@@ -103,10 +105,19 @@ def _int(v, lo, hi):
     return min(max(v, lo), hi) if isinstance(v, int) and not isinstance(v, bool) else None
 
 
-def probe_slots(url, timeout=1.5):
+def probe_slots(url, timeout=1.5, api_key=None):
     """The model server's parallel slots from llama-server's /props, or None (it needs a key on most installs)."""
+    if api_key is None:
+        try:
+            with open(hostos.config_path("api-key")) as f:
+                api_key = f.readline().strip() or None
+        except OSError:
+            api_key = None
+    headers = {"Authorization": f"Bearer {api_key.strip()}"} if isinstance(api_key, str) and api_key.strip() else {}
+    req = urllib.request.Request(url.rstrip("/") + "/props", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/props", timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             n = json.loads(r.read()).get("total_slots")
     except (OSError, ValueError, AttributeError):
         return None
@@ -124,10 +135,12 @@ def max_parallel(cfg, upstream=None):
 
 
 # ---------------------------------------------------------------- role files
-def role_file(name, limit):
+def role_file(name, limit, model=None):
     r = ROLES[name]
     lines = ["---", MARK, f"name: {name}", "description: " + json.dumps(r["description"].format(max=limit)),
              "approvalMode: bubble", "background: false", f"maxTurns: {r['turns']}", f"color: {r['color']}"]
+    if isinstance(model, str) and model.strip():
+        lines.append("model: " + model.strip().splitlines()[0].strip())
     if r["tools"]:
         lines.append("tools: " + json.dumps(r["tools"]))
     else:
@@ -160,13 +173,15 @@ def install(home, cfg, upstream=None, models=None):
                     pass
         return {"roles": [], "max_parallel": None, "skipped": []}
     limit = max_parallel(cfg, upstream)
+    role_models = settings(cfg).get("role_models")
+    role_models = role_models if isinstance(role_models, dict) else {}
     os.makedirs(d, exist_ok=True)
     for n in ROLE_NAMES:
         p = os.path.join(d, n + ".md")
         if os.path.exists(p) and not _ours(p):
             skipped.append(n)
             continue
-        text = role_file(n, limit)
+        text = role_file(n, limit, model=role_models.get(n))
         try:
             with open(p) as f:
                 if f.read() == text:
@@ -214,12 +229,62 @@ def apply_budget(path, limit, models):
 _PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
+_CLAUDE_TOOLS = {
+    "read_file": "Read",
+    "glob": "Glob",
+    "grep_search": "Grep",
+    "web_fetch": "WebFetch",
+    "run_shell_command": "Bash",
+}
+_CLAUDE_NO_NEST = ["Agent", "Task", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion",
+                   "CronCreate", "CronDelete", "ScheduleWakeup", "Monitor"]
+
+
+def claude_roles(cfg, upstream=None):
+    """Shiel's scout/builder/checker subagent definitions formatted for `claude --agents`."""
+    limit = max_parallel(cfg, upstream)
+    role_models = settings(cfg).get("role_models")
+    role_models = role_models if isinstance(role_models, dict) else {}
+    out = {}
+    for name in ROLE_NAMES:
+        r = ROLES[name]
+        entry = {
+            "description": r["description"].format(max=limit),
+            "prompt": r["prompt"],
+            "permissionMode": "default",
+            "maxTurns": r["turns"],
+        }
+        m = role_models.get(name)
+        if isinstance(m, str) and m.strip():
+            entry["model"] = m.strip().splitlines()[0].strip()
+        if r["tools"]:
+            entry["tools"] = [_CLAUDE_TOOLS[t] for t in r["tools"] if t in _CLAUDE_TOOLS]
+        else:
+            entry["disallowedTools"] = list(_CLAUDE_NO_NEST)
+        out[name] = entry
+    return out
+
+
+def install_claude(path, cfg, upstream=None):
+    """Writes or removes Shiel's `--agents` JSON file for Claude Code at `path`."""
+    if not enabled(cfg):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write(path, json.dumps(claude_roles(cfg, upstream), indent=2) + "\n")
+    return True
+
+
 def shadowed(role, *folders):
     """True when a project defines its own agent of this name; it could declare any approval mode."""
     for root in folders:
-        for ext in (".md", ".yaml", ".yml"):
-            if root and os.path.exists(os.path.join(root, ".qwen", "agents", role + ext)):
-                return True
+        for agent_dir in (".qwen", ".claude"):
+            for ext in (".md", ".yaml", ".yml"):
+                if root and os.path.exists(os.path.join(root, agent_dir, "agents", role + ext)):
+                    return True
     return False
 
 
@@ -241,14 +306,18 @@ def _real(path):
 
 
 def worktree_of(path, project):
-    """The root of the subagent worktree (<project>/.qwen/worktrees/<name>) that path lies in, or None. The
-    folder must hold a git worktree's .git file, so one an agent merely made there doesn't count."""
-    base = os.path.join(os.path.realpath(project), ".qwen", "worktrees")
+    """The root of the subagent worktree (<project>/.(qwen|claude)/worktrees/<name>) that path lies in, or None.
+    The folder must hold a git worktree's .git file, so one an agent merely made there doesn't count."""
     real = _real(path)
-    if not real.startswith(base + os.sep):
-        return None
-    name = real[len(base) + 1:].split(os.sep)[0]
-    if not _PLAIN.fullmatch(name):
-        return None
-    wt = os.path.join(base, name)
-    return wt if os.path.isfile(os.path.join(wt, ".git")) else None
+    proj_real = os.path.realpath(project)
+    for agent_dir in (".qwen", ".claude"):
+        base = os.path.join(proj_real, agent_dir, "worktrees")
+        if not real.startswith(base + os.sep):
+            continue
+        name = real[len(base) + 1:].split(os.sep)[0]
+        if not _PLAIN.fullmatch(name):
+            continue
+        wt = os.path.join(base, name)
+        if os.path.isfile(os.path.join(wt, ".git")):
+            return wt
+    return None

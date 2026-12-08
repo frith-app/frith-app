@@ -12,6 +12,11 @@ import os
 import re
 import urllib.parse
 
+try:
+    import engine_bench
+except ImportError:
+    engine_bench = None
+
 
 def check_allowed_url(url, catalog):
     """Ensure a download URL uses HTTPS and points to an allowlisted host."""
@@ -263,7 +268,9 @@ def fit_context(probe, choices, catalog):
 def lora_adapter(model):
     """The model's Unfiltered adapter, or None. A catalog chat model may carry
     "lora_adapter": {"repo": "<hf repo>", "file": "<path in repo>", "sha256": "<hex, optional>", "gb": 0.35}
-    alongside "lora": true. No public adapter exists yet, so no catalog entry has one and setup offers none."""
+    alongside "lora": true; a model without one gets no adapter step. A GGUF file is used as it is. A PEFT
+    adapter_model.safetensors is converted to GGUF after the download (lora_gguf.py), which also needs
+    "config": "<adapter_config.json in the repo>" and "gguf": {the model facts lora_gguf.convert records}."""
     a = model.get("lora_adapter") if model.get("lora") else None
     if isinstance(a, dict) and str(a.get("repo") or "").strip() and str(a.get("file") or "").strip():
         return a
@@ -461,6 +468,9 @@ def express_choices(probe, catalog, use_ollama=False):
     choices = {
         "access": "local",
         "backend": "ollama" if (use_ollama and ollama_tags) else "managed",
+        "engine": "auto",
+        "autoBench": probe.get("osKind") == "linux" and probe.get("accel") in ("cuda", "rocm"),
+        "benchProfile": "",
         "model": model_id,
         "quant": None,
         "ctx": ctx,
@@ -481,6 +491,9 @@ def express_choices(probe, catalog, use_ollama=False):
         "hfToken": "",
         "licenses": [],
         "code": False,
+        "codeHarness": "claude",
+        "claudeProvider": "proxy",
+        "claudeApiKey": "",
         "search": "builtin",
         "braveKey": "",
         "searxUrl": "",
@@ -645,6 +658,17 @@ def validate_choices(probe, choices, catalog):
         if uses_dt and choices.get("dt") == "path" and not (choices.get("dtPath") or "").strip():
             return "Enter the path to draw-things-cli."
 
+    if choices.get("code"):
+        harness = choices.get("codeHarness") or "qwen"
+        if harness not in ("claude", "qwen", "both", "custom"):
+            return "Choose a coding harness."
+        if harness == "custom":
+            cid = (choices.get("customAgentId") or "").strip()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", cid) or cid in ("qwen", "claude"):
+                return "Enter a lowercase id for your custom harness (letters, numbers, hyphens)."
+            if not (choices.get("customAgentCmd") or "").strip():
+                return "Enter the command to launch your custom ACP harness."
+
     search = choices.get("search", "builtin")
     if search == "brave" and len((choices.get("braveKey") or "").strip()) < 8:
         return "Paste your Brave Search API key, or choose Built-in search."
@@ -663,6 +687,14 @@ def build_plan(probe, choices, catalog):
     has = probe.get("has") or {}
     actions = []
 
+    imgs = selected_images(probe, c, catalog)
+    dt_imgs = [im for im in imgs if _image_variant(im, accel)["engine"] == "drawthings"]
+    comfy_imgs = [im for im in imgs if _image_variant(im, accel)["engine"] == "comfy"]
+    selected_engines = []
+    auto_bench = False
+    bench_profile = engine_bench.default_bench_profile(c) if engine_bench else "balanced"
+    rocm_runtime_planned = False
+
     backend = c.get("backend", "managed")
     if backend == "managed":
         model = _find_model(c.get("model", "qwen4-35b-a3b"), c, catalog)
@@ -680,43 +712,146 @@ def build_plan(probe, choices, catalog):
         n_cpu_moe = (int(lay.get("nCpuMoe", 12)) if lay["mode"] == "offload" else 0)
         ngl = 0 if accel == "cpu" else (30 if lay["mode"] == "slow" else 999)
 
-        actions.append({
-            "id": "llama",
-            "kind": "llama_download",
-            "what": "Download llama.cpp",
-            "detail": f"{llama_info['build']} build from ggml-org/llama.cpp",
-            "gb": round(float(llama_info["mb"]) / 1024.0, 3),
-            "params": {"target": probe.get("llamaTarget", "linux-cpu")},
-        })
-        model_params = {
-            "model_id": model["id"],
-            "repo": model["repo"],
-            "fallback_repos": model.get("fallback_repos") or [],
-            "quant": quant,
-            "hf_token": c.get("hfToken", ""),
-        }
-        if local:
-            model_params["local_path"] = local["path"]
-            src = {"ollama": "Ollama", "lmstudio": "LM Studio", "hf": "Hugging Face cache"}.get(local.get("source"), "this computer")
-            actions.append({
-                "id": "model",
-                "kind": "model_download",
-                "what": f"Use your existing {model['name']}, {quant}",
-                "detail": f"{local['path']} (from {src}), nothing to download",
-                "gb": 0.0,
-                "params": model_params,
-            })
+        # On Linux NVIDIA/AMD GPUs, bundle eligible multi-engine candidates and auto-benchmark.
+        if engine_bench and os_kind == "linux" and accel in ("cuda", "rocm"):
+            cands = engine_bench.eligible_engines(probe, model["id"], catalog, choices=c)
+            req_eng = str(c.get("engine") or "auto").strip()
+            if req_eng and req_eng != "auto":
+                chosen = [e for e in cands if e["id"] == req_eng]
+                if not chosen:
+                    spec = (catalog.get("inference_engines") or {}).get(req_eng)
+                    if spec:
+                        chosen = [{
+                            "id": req_eng, "name": spec.get("name", req_eng),
+                            "family": spec.get("family", "llama"), "backend": spec.get("backend", accel),
+                            "mb": int(spec.get("mb") or 0), "desc": spec.get("desc", ""),
+                            "llama_target": spec.get("llama_target", probe.get("llamaTarget", "linux-cpu")),
+                        }]
+                selected_engines = chosen
+                auto_bench = False
+            else:
+                want_bench = bool(c.get("autoBench", True))
+                if want_bench and len(cands) >= 2:
+                    selected_engines = cands
+                    auto_bench = True
+                elif cands:
+                    selected_engines = cands[:1]
+                    auto_bench = False
+
+        if selected_engines:
+            needs_rocm_rt = (
+                accel == "rocm"
+                and not has.get("rocm")
+                and any(e.get("family") == "llama" and e.get("backend") == "rocm" for e in selected_engines)
+            )
+            if needs_rocm_rt:
+                rocm_runtime_planned = True
+                actions.append({
+                    "id": "rocm-runtime",
+                    "kind": "rocm_runtime_install",
+                    "what": "Bundle ROCm user-space runtime",
+                    "detail": "Installs pip ROCm libraries into Shiel's private runtime (no sudo, no /opt/rocm needed)",
+                    "gb": 0.9,
+                    "params": {"gfx_target": (probe.get("gpuInfo") or {}).get("gfx_target", "")},
+                })
+            for eng in selected_engines:
+                actions.append({
+                    "id": f"engine-{eng['id']}",
+                    "kind": "engine_install",
+                    "what": f"Bundle {eng['name']}",
+                    "detail": eng.get("desc") or f"{eng['name']} inference engine",
+                    "gb": round(float(eng.get("mb") or 0) / 1024.0, 3),
+                    "params": {"engine_id": eng["id"], "engine": eng},
+                })
         else:
             actions.append({
-                "id": "model",
-                "kind": "model_download",
-                "what": f"Download {model['name']}, {quant}",
-                "detail": f"From {model['repo']} on Hugging Face",
-                "gb": parts["file"],
-                "params": model_params,
+                "id": "llama",
+                "kind": "llama_download",
+                "what": "Download llama.cpp",
+                "detail": f"{llama_info['build']} build from ggml-org/llama.cpp",
+                "gb": round(float(llama_info["mb"]) / 1024.0, 3),
+                "params": {"target": probe.get("llamaTarget", "linux-cpu")},
             })
+        # Plan optimal model format(s) per selected engine family:
+        # - llama.* uses GGUF (+ mmproj)
+        # - strata / basalt / radiance use their native HF pack when available & fitting,
+        #   else convert the downloaded GGUF with the engine's own converter.
+        family_plans = {}
+        if selected_engines and engine_bench:
+            for eng in selected_engines:
+                fam = eng.get("family", "llama")
+                if fam not in family_plans:
+                    family_plans[fam] = engine_bench.resolve_engine_model_plan(fam, model, probe, choices=c, catalog=catalog)
+        else:
+            family_plans["llama"] = {"family": "llama", "format": "gguf", "strategy": "gguf", "includes_vision": False, "gb": 0.0}
+
+        needs_gguf = any(fp.get("strategy") in ("gguf", "convert_gguf") for fp in family_plans.values())
+        needs_gguf_mmproj = needs_gguf and vision and (model["repo"] or (local or {}).get("mmproj"))
+
+        if needs_gguf:
+            model_params = {
+                "model_id": model["id"],
+                "repo": model["repo"],
+                "fallback_repos": model.get("fallback_repos") or [],
+                "quant": quant,
+                "hf_token": c.get("hfToken", ""),
+            }
+            if local:
+                model_params["local_path"] = local["path"]
+                src = {"ollama": "Ollama", "lmstudio": "LM Studio", "hf": "Hugging Face cache"}.get(local.get("source"), "this computer")
+                actions.append({
+                    "id": "model",
+                    "kind": "model_download",
+                    "what": f"Use your existing {model['name']}, {quant}",
+                    "detail": f"{local['path']} (from {src}), nothing to download",
+                    "gb": 0.0,
+                    "params": model_params,
+                })
+            else:
+                actions.append({
+                    "id": "model",
+                    "kind": "model_download",
+                    "what": f"Download {model['name']}, {quant}",
+                    "detail": f"From {model['repo']} on Hugging Face (GGUF)",
+                    "gb": parts["file"],
+                    "params": model_params,
+                })
+
+        # Emit per-engine native model download / GGUF conversion steps for non-llama engines.
+        for fam, fp in family_plans.items():
+            if fam == "llama":
+                continue
+            if fp.get("strategy") == "native_download":
+                actions.append({
+                    "id": f"model-{fam}",
+                    "kind": "engine_model_prep",
+                    "what": f"Download {model['name']} ({fp.get('label', fam)})",
+                    "detail": f"Native .{fp.get('format', fam)} format from {fp['repo']} on Hugging Face",
+                    "gb": float(fp.get("gb") or 0.0),
+                    "params": {
+                        "model_id": model["id"],
+                        "family": fam,
+                        "model_plan": fp,
+                        "hf_token": c.get("hfToken", ""),
+                    },
+                })
+            else:
+                actions.append({
+                    "id": f"model-{fam}",
+                    "kind": "engine_model_prep",
+                    "what": f"Convert {model['name']} to .{fp.get('format', fam)}",
+                    "detail": f"Packs the downloaded GGUF into {fam}'s native format",
+                    "gb": 0.0,
+                    "params": {
+                        "model_id": model["id"],
+                        "family": fam,
+                        "model_plan": fp,
+                        "hf_token": c.get("hfToken", ""),
+                    },
+                })
+
         local_mm = (local or {}).get("mmproj")
-        if vision and (model["repo"] or local_mm):
+        if needs_gguf_mmproj:
             mm_params = {
                 "model_id": model["id"],
                 "repo": model["repo"],
@@ -734,14 +869,19 @@ def build_plan(probe, choices, catalog):
                 "params": mm_params,
             })
         if lora:
+            target_fams = sorted({e.get("family", "llama") for e in selected_engines}) if selected_engines else ["llama"]
+            lora_params = {"model_id": model["id"], "repo": adapter["repo"], "file": adapter["file"],
+                           "sha256": adapter.get("sha256") or "", "hf_token": c.get("hfToken", ""),
+                           **{k: adapter[k] for k in ("config", "gguf") if adapter.get(k)}}
+            if target_fams != ["llama"]:
+                lora_params["engine_families"] = target_fams
             actions.append({
                 "id": "lora",
                 "kind": "lora_download",
-                "what": "Download the Unfiltered adapter",
-                "detail": "Loaded switched off; profiles turn it on per chat",
+                "what": "Download & prepare the Unfiltered adapter",
+                "detail": "Prepared for your selected engine(s); profiles turn it on per chat",
                 "gb": float(adapter.get("gb") or 0.35),
-                "params": {"model_id": model["id"], "repo": adapter["repo"], "file": adapter["file"],
-                           "sha256": adapter.get("sha256") or "", "hf_token": c.get("hfToken", "")},
+                "params": lora_params,
             })
         actions.append({
             "id": "key",
@@ -755,6 +895,22 @@ def build_plan(probe, choices, catalog):
         model_name = model.get("display_name") or model["name"]
         upstream = "http://127.0.0.1:8080"
         llama_run = {"ctx": llama_ctx_tokens(ctx, parallel), "parallel": parallel, "ngl": ngl, "n_cpu_moe": n_cpu_moe, "vision": vision, "lora": lora}
+        if auto_bench and len(selected_engines) >= 2:
+            names = ", ".join(e["name"] for e in selected_engines)
+            actions.append({
+                "id": "bench",
+                "kind": "engine_benchmark",
+                "what": "Benchmark inference engines & keep fastest",
+                "detail": f"Measures {names} ({bench_profile} profile), keeps the fastest and deletes the rest",
+                "gb": 0.0,
+                "params": {
+                    "engines": [e["id"] for e in selected_engines],
+                    "profile": bench_profile,
+                    "model_id": model_id,
+                    "llama_run": llama_run,
+                    "keep_rocm_runtime": bool(comfy_imgs and accel == "rocm"),
+                },
+            })
     elif backend == "ollama":
         tag = c.get("ollamaTag") or ((probe.get("ollamaTags") or [{}])[0].get("tag") or "qwen3:8b")
         actions.append({
@@ -800,10 +956,7 @@ def build_plan(probe, choices, catalog):
         upstream = url
         llama_run = None
 
-    # Images
-    imgs = selected_images(probe, c, catalog)
-    dt_imgs = [im for im in imgs if _image_variant(im, accel)["engine"] == "drawthings"]
-    comfy_imgs = [im for im in imgs if _image_variant(im, accel)["engine"] == "comfy"]
+    # Images (selected_images already resolved above)
 
     if dt_imgs:
         dt_mode = c.get("dt", "existing" if has.get("drawthings") else "install")
@@ -855,9 +1008,14 @@ def build_plan(probe, choices, catalog):
                 "id": "comfy",
                 "kind": "comfy_install",
                 "what": "Install ComfyUI",
-                "detail": f"In ~/ComfyUI with its own Python environment and {probe.get('torch', 'PyTorch')}",
+                "detail": f"In ~/ComfyUI with its own Python environment and {probe.get('torch', 'PyTorch')}"
+                          + (" (bundles ROCm libs)" if accel == "rocm" and not has.get("rocm") else ""),
                 "gb": round(float((catalog.get("comfyui") or {}).get("mb", 4600)) / 1024.0, 1),
-                "params": {"accel": accel},
+                "params": {
+                    "accel": accel,
+                    "rocm_found": bool(has.get("rocm")),
+                    "gfx_target": (probe.get("gpuInfo") or {}).get("gfx_target", ""),
+                },
             })
         elif cmode == "existing":
             actions.append({
@@ -920,7 +1078,49 @@ def build_plan(probe, choices, catalog):
             })
 
     # Extras
-    if c.get("code"):
+    code_harness = c.get("codeHarness") or "qwen"
+    needs_claude = bool(c.get("code")) and code_harness in ("claude", "both")
+    needs_qwen = bool(c.get("code")) and code_harness in ("qwen", "both")
+    needs_custom = bool(c.get("code")) and code_harness == "custom"
+    wants_api = bool(c.get("api")) or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+
+    if needs_claude:
+        cprov = c.get("claudeProvider", "proxy")
+        ckey = c.get("claudeApiKey", "")
+        if has.get("claude"):
+            cbin = (probe.get("details") or {}).get("claude_bin") or "claude"
+            actions.append({
+                "id": "claude",
+                "kind": "claude_setup",
+                "what": "Configure Claude Code",
+                "detail": f"Uses existing {cbin} as Shiel's default coding harness",
+                "gb": 0.0,
+                "params": {"model_id": model_id, "upstream": upstream, "provider": cprov, "api_key": ckey},
+            })
+        else:
+            cc_cat = catalog.get("claude_code") or {}
+            actions.append({
+                "id": "claude",
+                "kind": "claude_install",
+                "what": "Install Claude Code",
+                "detail": "Native Claude Code CLI into ~/.local/bin (no sudo), set as default harness",
+                "gb": round(float(cc_cat.get("mb", 120)) / 1024.0, 2),
+                "params": {"os_kind": os_kind, "model_id": model_id, "upstream": upstream,
+                           "provider": cprov, "api_key": ckey},
+            })
+
+    if needs_qwen:
+        if not has.get("node") and os_kind in ("linux", "mac"):
+            node_cat = catalog.get("node") or {}
+            nver = node_cat.get("version", "22.14.0")
+            actions.append({
+                "id": "node",
+                "kind": "node_install",
+                "what": f"Bundle Node.js {nver}",
+                "detail": "Standalone Node.js runtime into ~/.local/share/shiel-app/node (no sudo)",
+                "gb": round(float(node_cat.get("mb", 26)) / 1024.0, 3),
+                "params": {"os_kind": os_kind, "arch": probe.get("arch", "x64")},
+            })
         actions.append({
             "id": "code",
             "kind": "code_install",
@@ -928,6 +1128,19 @@ def build_plan(probe, choices, catalog):
             "detail": "Into ~/.local/share/qwen-code (no global npm install), pointed at your model",
             "gb": round(float((catalog.get("qwen_code") or {}).get("mb", 250)) / 1024.0, 2),
             "params": {"model_id": model_id, "upstream": upstream},
+        })
+
+    if needs_custom:
+        cid = (c.get("customAgentId") or "custom-agent").strip()
+        clabel = (c.get("customAgentLabel") or cid).strip()
+        ccmd = (c.get("customAgentCmd") or "").strip()
+        actions.append({
+            "id": "custom-agent",
+            "kind": "noop",
+            "what": f"Configure {clabel}",
+            "detail": f"Runs {ccmd} over Agent Client Protocol as Shiel's coding harness",
+            "gb": 0.0,
+            "params": {"id": cid, "label": clabel, "command": ccmd},
         })
 
     if c.get("search") == "searxng" and has.get("docker") and not (c.get("searxUrl") or "").strip():
@@ -940,7 +1153,7 @@ def build_plan(probe, choices, catalog):
             "params": {"port": 8888},
         })
 
-    if c.get("api"):
+    if wants_api:
         actions.append({
             "id": "api",
             "kind": "noop",
@@ -1001,7 +1214,8 @@ def build_plan(probe, choices, catalog):
             "what": f"Set up {probe.get('svc', 'background service')}",
             "detail": f"{probe.get('svcPath', '')}, so Shiel starts with your computer",
             "gb": 0.0,
-            "params": {"autostart": True, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
+            "params": {"autostart": True, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")),
+                       "code_qwen": needs_qwen, "api": wants_api},
         })
     else:
         actions.append({
@@ -1010,7 +1224,8 @@ def build_plan(probe, choices, catalog):
             "what": "Start Shiel in the background",
             "detail": "Run `shiel start` or `shiel stop` anytime from a terminal",
             "gb": 0.0,
-            "params": {"autostart": False, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")), "api": bool(c.get("api"))},
+            "params": {"autostart": False, "os_kind": os_kind, "backend": backend, "code": bool(c.get("code")),
+                       "code_qwen": needs_qwen, "api": wants_api},
         })
 
     actions.append({
@@ -1033,4 +1248,7 @@ def build_plan(probe, choices, catalog):
         "model_name": model_name,
         "upstream": upstream,
         "access_url": access_url,
+        "engines": [e["id"] for e in selected_engines],
+        "auto_bench": auto_bench,
+        "bench_profile": bench_profile,
     }

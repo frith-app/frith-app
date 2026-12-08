@@ -12,9 +12,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import hwprobe  # noqa: E402
+import lora_gguf  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
 from shiel.chat import tools  # noqa: E402
+import test_lora_gguf as lg  # noqa: E402
 
 CATALOG = hwprobe.load_catalog()
 ADAPTER = {"repo": "someone/qwen4-unfiltered-lora", "file": "gguf/unfiltered.gguf", "sha256": "ab" * 32, "gb": 0.4}
@@ -53,9 +55,10 @@ class Base(unittest.TestCase):
         d = self.td.name
         self.paths = setup_apply.default_paths(app_dir=d, config_dir=os.path.join(d, "cfg"), home=d)
 
-    def job(self, choices, catalog=CATALOG, downloader=None, run_cmd=None):
-        plan = setup_plan.build_plan(_probe(), choices, catalog)
-        return setup_apply.InstallJob(plan, _probe(), catalog, paths=self.paths, downloader=downloader,
+    def job(self, choices, catalog=CATALOG, downloader=None, run_cmd=None, probe=None):
+        pr = probe or _probe()
+        plan = setup_plan.build_plan(pr, choices, catalog)
+        return setup_apply.InstallJob(plan, pr, catalog, paths=self.paths, downloader=downloader,
                                       run_cmd=run_cmd), plan
 
     def write_config(self, job, plan):
@@ -171,9 +174,26 @@ class QwenCodeSettings(Base):
 
 
 class UnfilteredAdapter(Base):
-    def test_no_adapter_no_step(self):
-        self.assertIsNone(setup_plan.lora_adapter(next(m for m in CATALOG["chat_models"] if m["id"] == "qwen4-35b-a3b")))
+    def test_catalog_points_at_openuncensored(self):
+        a = setup_plan.lora_adapter(next(m for m in CATALOG["chat_models"] if m["id"] == "qwen4-35b-a3b"))
+        self.assertEqual(a["repo"], "OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA")
+        self.assertEqual((a["file"], a["config"]), ("adapter_model.safetensors", "adapter_config.json"))
+        self.assertEqual(len(a["sha256"]), 64)
+        self.assertEqual(a["gguf"]["architecture"], "qwen4exp")
+        self.assertEqual(a["gguf"]["ssm_heads"], {"k_heads": 16, "v_heads": 32, "head_dim": 128})
+        for host in ("huggingface.co", "cdn-lfs.hf.co"):
+            self.assertIn(host, CATALOG["allowed_hosts"])
         plan = setup_plan.build_plan(_probe(), _choices(lora=True), CATALOG)
+        step = next(x for x in plan["actions"] if x["kind"] == "lora_download")
+        self.assertEqual(step["params"]["config"], "adapter_config.json")
+        self.assertEqual(step["params"]["gguf"], a["gguf"])
+        wc = next(x["params"] for x in plan["actions"] if x["kind"] == "write_config")
+        self.assertTrue(wc["llama_run"]["lora"])
+
+    def test_no_adapter_no_step(self):
+        model = next(m for m in CATALOG["chat_models"] if m["id"] == "qwen3-30b-a3b")
+        self.assertIsNone(setup_plan.lora_adapter(model))
+        plan = setup_plan.build_plan(_probe(), _choices(model="qwen3-30b-a3b", lora=True), CATALOG)
         self.assertNotIn("lora_download", [a["kind"] for a in plan["actions"]])
         wc = next(a["params"] for a in plan["actions"] if a["kind"] == "write_config")
         self.assertFalse(wc["llama_run"]["lora"])
@@ -216,10 +236,102 @@ class UnfilteredAdapter(Base):
         with open(os.path.join(self.paths["config_dir"], "llama-server.env")) as f:
             self.assertIn(f"--lora-scaled {dest}:0", f.read())
 
+    def test_peft_adapter_is_converted_to_gguf(self):
+        """The shipped catalog entry: download the safetensors and its config, convert, drop the sources."""
+        got = []
+
+        def downloader(url, dest, expected_sha256=None, token="", on_progress=None, catalog=None):
+            got.append((url.rsplit("/", 1)[1], expected_sha256, token))
+            self.assertTrue(setup_plan.check_allowed_url(url, catalog))
+            if url.endswith("adapter_model.safetensors"):
+                lg.write_safetensors(dest, lg.adapter_tensors())
+            else:
+                with open(dest, "w") as f:
+                    json.dump({"r": 2, "lora_alpha": 2}, f)
+            on_progress(1.0)
+
+        cat = copy.deepcopy(CATALOG)
+        m = next(x for x in cat["chat_models"] if x["id"] == "qwen4-35b-a3b")
+        m["lora_adapter"]["gguf"]["ssm_heads"] = lg.META["ssm_heads"]  # the test adapter is tiny
+        job, plan = self.job(_choices(lora=True, hfToken="hf_x"), catalog=cat, downloader=downloader)
+        idx = next(i for i, it in enumerate(job.items) if it["kind"] == "lora_download")
+        job._do_lora_download(idx, job.items[idx]["params"])
+        folder = os.path.join(self.paths["models_dir"], "qwen4-35b-a3b")
+        dest = os.path.join(folder, "unfiltered.gguf")
+        self.assertEqual(got, [("adapter_model.safetensors", m["lora_adapter"]["sha256"], "hf_x"),
+                               ("adapter_config.json", None, "hf_x")])
+        self.assertEqual(job.state_ctx["lora_path"], dest)
+        self.assertEqual(os.listdir(folder), ["unfiltered.gguf"])
+        kv, tensors, _ = lg.read_gguf(dest)
+        self.assertEqual((kv["general.architecture"], kv["general.type"]), ("qwen4exp", "adapter"))
+        self.assertEqual(len(tensors), 8)
+        self.assertEqual(job.items[idx]["p"], 1.0)
+
+        job.state_ctx.update(llama_bin="/bin/llama-server", model_path="/m/model.gguf")
+        self.write_config(job, plan)
+        with open(os.path.join(self.paths["config_dir"], "stack.json")) as f:
+            self.assertEqual(json.load(f)["lora_path"], dest)
+
+    def test_unconvertible_adapter_fails_the_step_cleanly(self):
+        def downloader(url, dest, expected_sha256=None, token="", on_progress=None, catalog=None):
+            with open(dest, "wb") as f:
+                f.write(b"<html>not a safetensors file</html>" if url.endswith(".safetensors") else b"{\"r\": 2}")
+
+        job, _ = self.job(_choices(lora=True), downloader=downloader)
+        idx = next(i for i, it in enumerate(job.items) if it["kind"] == "lora_download")
+        with self.assertRaisesRegex(RuntimeError, "Could not convert"):
+            job._do_lora_download(idx, job.items[idx]["params"])
+        self.assertNotIn("lora_path", job.state_ctx)
+        self.assertEqual(os.listdir(os.path.join(self.paths["models_dir"], "qwen4-35b-a3b")), [])
+
+    def test_peft_adapter_needs_conversion_facts(self):
+        job, _ = self.job(_choices())
+        with self.assertRaisesRegex(RuntimeError, "does not say how to convert"):
+            job._do_lora_download(0, {"model_id": "m", "repo": "a/b", "file": "adapter_model.safetensors"})
+
     def test_refuses_path_escape(self):
         job, _ = self.job(_choices())
         with self.assertRaises(RuntimeError):
             job._do_lora_download(0, {"model_id": "m", "repo": "a/b", "file": "../../x.gguf"})
+
+
+class CodeHarnessSetupTests(Base):
+    def test_claude_harness_is_default_in_express_and_writes_config(self):
+        ex = setup_plan.express_choices(_probe(), CATALOG)
+        self.assertEqual(ex["codeHarness"], "claude")
+
+        probe = dict(_probe(), has={"claude": True}, details={"claude_bin": "/usr/local/bin/claude"})
+        c = _choices(code=True, codeHarness="claude", claudeProvider="proxy")
+        job, plan = self.job(c, probe=probe)
+        kinds = [a["kind"] for a in plan["actions"]]
+        self.assertIn("claude_setup", kinds)
+        self.assertNotIn("code_install", kinds)
+        self.assertIn("api", [a["id"] for a in plan["actions"]])
+        svc_params = next(a["params"] for a in plan["actions"] if a["kind"] == "install_services")
+        self.assertFalse(svc_params["code_qwen"])
+        self.assertTrue(svc_params["api"])
+
+        webui = self.write_config(job, plan)
+        self.assertEqual(webui["code_agents"], {"enabled": ["claude"], "default": "claude"})
+        self.assertEqual(webui["claude"]["provider"], "proxy")
+        self.assertTrue(os.path.exists(os.path.join(self.paths["config_dir"], "api-proxy.json")))
+
+    def test_both_and_custom_harnesses(self):
+        c_both = _choices(code=True, codeHarness="both", claudeProvider="anthropic", claudeApiKey="sk-ant-123")
+        job_b, plan_b = self.job(c_both)
+        kinds_b = [a["kind"] for a in plan_b["actions"]]
+        self.assertIn("claude_install", kinds_b)
+        self.assertIn("code_install", kinds_b)
+        wb = self.write_config(job_b, plan_b)
+        self.assertEqual(wb["code_agents"], {"enabled": ["claude", "qwen"], "default": "claude"})
+        self.assertEqual(wb["claude"], {"provider": "anthropic", "api_key": "sk-ant-123"})
+
+        c_custom = _choices(code=True, codeHarness="custom", customAgentId="opencode",
+                            customAgentLabel="OpenCode", customAgentCmd="opencode", customAgentArgs="acp")
+        job_c, plan_c = self.job(c_custom)
+        wc = self.write_config(job_c, plan_c)
+        self.assertEqual(wc["code_agents"]["default"], "opencode")
+        self.assertEqual(wc["code_agents"]["definitions"][0]["command"], "opencode")
 
 
 if __name__ == "__main__":

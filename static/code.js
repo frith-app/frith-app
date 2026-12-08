@@ -76,13 +76,21 @@
     fork: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2"/><circle cx="18" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M6 7.5v1a3 3 0 003 3h6a3 3 0 003-3v-1M12 11.5v5"/></svg>',
     chev: '<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   };
-  const MODES = [["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
+  const MODES = [["plan", "Plan", "Read-only exploration and planning; no file edits or commands run"],
+                 ["manual", "Manual", "Edits inside the project go ahead; commands and everything else ask you first"],
                  ["auto", "Auto", "Also runs commands that stay inside the project; installs, pushes, and anything outside it ask"],
                  ["full", "Full access", "Runs every command, install, and edit inside the project without asking; only files outside it ask"]];
-  const EFFORTS = [["none", "Off", "Fastest, no thinking"], ["low", "Low", "Brief thinking"], ["medium", "Medium", "Balanced thinking"], ["xhigh", "Max", "Deepest thinking"]];
-  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false };
+  const EFFORTS = [["none", "Off", "Fastest, no thinking"],
+                   ["low", "Low", "Brief thinking"],
+                   ["medium", "Medium", "Balanced thinking"],
+                   ["high", "High", "Thorough thinking"],
+                   ["xhigh", "Extra high", "Deep thinking"],
+                   ["max", "Max", "Maximum thinking"]];
+  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false };
   const ENVS = [["local", "Local", "Edits your project folder directly."],
                 ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
+  const RESTRICTED_OPTS = [["standard", "Standard", "Built-in tools and project settings stay available."],
+                           ["restricted", "Restricted", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -134,18 +142,21 @@
         h("div", { class: "code-session-where" }, els.headRepo, els.headBranch, els.headPath),
         h("div", { class: "code-session-state" }, els.headBusy, els.headEnded, els.headProt, els.headAgent, els.headEnv, els.headMode, els.headUnf)),
       els.headProtWhy);
-    els.emptyWhere = h("span", { class: "dim" });
+    els.emptyTitle = h("h1", {}, "What are you working on?");
     els.emptyText = h("p");
     els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
       h("img", { class: "empty-mark brand-light", src: "shiel-mark-light.svg", alt: "", width: "216", height: "216" }),
       h("img", { class: "empty-mark brand-dark", src: "shiel-mark-dark.svg", alt: "", width: "216", height: "216" }),
-      h("h1", {}, "Code", els.emptyWhere), els.emptyText, els.emptyAgent);
+      els.emptyTitle, els.emptyText, els.emptyAgent);
+    paintGreeting();
+    window.addEventListener("shiel:greeting", (e) => paintGreeting(e.detail));
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
-    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel", enterkeyhint: "send", "aria-label": "Message" });
-    els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", disabled: true,
+    els.todos = h("div", { class: "code-todos", hidden: true });
+    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, or type / for skills and apps", enterkeyhint: "send", "aria-label": "Message" });
+    els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // which repo a new session starts in; fixed once the session exists
     els.wherePill = h("button", { type: "button", class: "pill menu-pill code-where-pill", "aria-label": "Repository for this session", "aria-haspopup": "listbox", "aria-expanded": "false" },
@@ -184,18 +195,18 @@
     // attachments, permission mode, thinking effort, unfiltered adapter
     els.file = h("input", { type: "file", multiple: true, hidden: true });
     els.file.onchange = () => { addFiles([...els.file.files]); els.file.value = ""; };
-    els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", title: "Attach photos or files (up to 8 MB each)", html: ICON.clip }, els.file);
+    els.attach = h("label", { class: "icon-btn attach", "aria-label": "Attach files", "data-tooltip": "Attach files", html: ICON.clip }, els.file);
     els.files = h("div", { class: "attachments", hidden: true });
     els.modePill = h("button", { type: "button", class: "pill menu-pill code-mode-pill", "aria-label": "Permission mode", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
     els.modeMenu = window.appShell.pillMenu(els.modePill, {
       heading: "Permission mode",
+      top: restrictedPicker,
       options: MODES.map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })),
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
     });
-    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false",
-      title: "How much Shiel thinks before acting" },
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
       heading: "Thinking",
@@ -203,14 +214,24 @@
       value: DEFAULT_PREFS.effort,
       onSelect: (v) => setPrefs({ effort: v }),
     });
-    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true,
-      title: "Use the unfiltered adapter for this session" }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
+    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
     els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
+    els.modelPill = h("button", { type: "button", class: "pill menu-pill code-model-pill", "aria-label": "Model", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      h("span", { class: "menu-val", text: "Model" }), svg(ICON.chev));
+    els.modelMenu = window.appShell.pillMenu(els.modelPill, {
+      heading: "Model",
+      options: [],
+      value: "",
+      onSelect: (v) => setPrefs({ model: v }),
+    });
+    els.suggest = h("div", { class: "code-suggest", hidden: true });
     els.form = h("form", { class: "composer", autocomplete: "off" },
+      els.todos,
       els.pending,
-      h("div", { class: "box" }, els.files, els.input, h("div", { class: "controls" },
-        h("div", { class: "tools" }, els.attach, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.unf),
-        els.send)));
+      els.suggest,
+      h("div", { class: "composer-bar" },
+        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.unf)),
+      h("div", { class: "box" }, els.files, els.attach, els.input, els.send));
     root.replaceChildren(els.banner, els.thread, els.form);
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
@@ -227,6 +248,13 @@
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
     els.form.addEventListener("submit", (e) => { e.preventDefault(); st.sending ? null : st.busy ? stop() : send(); });
+    window.Connectors?.attachSlash?.(els.input, els.form, {
+      idPrefix: "code-slash",
+      newDesc: "Start a new session",
+      onNew: () => newSession(),
+      disabled: () => !!(st.sid && st.final),
+      extra: agentCommands,
+    });
   }
   // the pill row's fade (app.js keeps it in step while it scrolls): set it again whenever a pill changes width
   function paintRowEnd() {
@@ -242,10 +270,32 @@
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
   const st = { prefs: savedPrefs(), base: {}, branches: {}, files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
-               epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
-               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, openSteps: new Set(), openOut: new Set(), sending: false,
+               epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0, loading: false,
+               items: [], tools: new Map(), busy: false, alive: true, trimmed: false, compacting: false, openSteps: new Set(), openOut: new Set(), sending: false,
+               todos: [], status: "", todosOpen: false, turns: 0,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
+  let browseOk = false;   // whether the server can open the OS folder chooser (for "Add local folder…")
+
+  function topSegmented(label, options, getVal, setVal) {
+    const hint = h("div", { class: "pill-env-hint" });
+    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": label },
+      ...options.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setVal(v); paint(); } })));
+    const paint = () => {
+      const cur = getVal();
+      for (const b of seg.children) { const on = b.dataset.v === cur; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      hint.textContent = (options.find(([v]) => v === cur) || options[0])[2];
+    };
+    seg.addEventListener("keydown", (e) => {
+      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
+      e.preventDefault(); e.stopPropagation();
+      const idx = options.findIndex(([v]) => v === getVal());
+      const next = options[(idx + (e.key === "ArrowRight" ? 1 : options.length - 1)) % options.length][0];
+      setVal(next); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
+    });
+    paint();
+    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: label }), seg, hint);
+  }
 
   // Local | Worktree for a new session, offered at the top of the repository menu; remembered in this browser,
   // for git projects only
@@ -254,19 +304,13 @@
   function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintBranch(); }
   function envPicker() {
     if (!canEnv()) return null;
-    const hint = h("div", { class: "pill-env-hint" });
-    const seg = h("div", { class: "segmented pill-env", role: "radiogroup", "aria-label": "Work in" },
-      ...ENVS.map(([v, t]) => h("button", { type: "button", role: "radio", "data-v": v, "data-pm-focus": "", text: t, onclick: () => { setEnv(v); paint(); } })));
-    const paint = () => {
-      for (const b of seg.children) { const on = b.dataset.v === envChoice; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
-      hint.textContent = ENVS.find(([v]) => v === envChoice)[2];
-    };
-    seg.addEventListener("keydown", (e) => {
-      if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
-      e.preventDefault(); e.stopPropagation(); setEnv(envChoice === "local" ? "worktree" : "local"); paint(); seg.querySelector('[aria-checked="true"]')?.focus();
-    });
-    paint();
-    return h("div", { class: "pill-env-wrap" }, h("div", { class: "pill-env-label", text: "Work in" }), seg, hint);
+    return topSegmented("Work in", ENVS, () => envChoice, setEnv);
+  }
+  function restrictedPicker() {
+    if (!capsNow()?.restricted) return null;
+    return topSegmented("Tool scope", RESTRICTED_OPTS,
+      () => (st.prefs.restricted ? "restricted" : "standard"),
+      (v) => setPrefs({ restricted: v === "restricted" }));
   }
 
   // the branch picker: only for a new session in a git project
@@ -292,7 +336,6 @@
       // a fork glyph while a worktree is chosen: its own branch is cut from this one
       if (els.branchPill.dataset.env !== envChoice) els.branchPill.firstChild.replaceWith(svg(envChoice === "worktree" ? ICON.fork : ICON.branch));
       els.branchPill.dataset.env = envChoice;
-      els.branchPill.title = !sel ? "" : envChoice === "worktree" ? `New worktree branch from ${sel}` : `Branch ${sel}`;
     }
     paintRowEnd();
   }
@@ -308,7 +351,10 @@
   }
 
   async function start() {
-    if (!st.started) { st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions()); }
+    if (!st.started) {
+      st.started = true; build(); paintPrefs(); window.Activity?.on(() => paintSessions());
+      window.Browse?.available?.().then((v) => { browseOk = !!v; if (!st.sid) paintWhere(); }).catch(() => {});
+    }
     await refreshStatus();
   }
 
@@ -328,7 +374,7 @@
         st.project = st.projects.find((p) => p.path === saved)?.path || st.projects[0]?.path || null;
       paintGroup(); paintWhere();
       banner(st.up ? null : "Code mode isn't running right now. It may still be starting.", "warn");
-      if (st.up) await loadSessions();
+      if (st.up) await loadSessions(); else paintSessions();   // offline: the projects still show
     } catch (e) {
       if (e.status === 403) banner("Code mode isn't available for this account.", "warn");
       else banner(e.message);
@@ -342,7 +388,6 @@
     els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: a.description || "" })));
     els.agentMenu.setValue(st.agent || "");
     els.agentPill.hidden = !many || !!st.sid;
-    els.agentPill.title = agentOf(st.agent)?.description || "";
     const a = agentOf(st.agent);
     els.emptyAgent.hidden = !many || !a?.description;
     els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
@@ -364,8 +409,10 @@
   addEventListener("load", () => { if (window.ShielDesktop?.pickFolder && els.whereMenu) paintWhere(); });
   const projectOf = (path) => st.projects.find((p) => p.path === path);
   // the pill has little room: the name without its owner; the menu and the tooltip carry the whole thing
-  const shortRepo = (p) => p.self ? p.name : (p.repo || p.name).split("/").pop();
-  const repoLabel = (p) => p ? (p.self ? `${p.name} (this app)` : (p.repo || p.name)) : "";
+  // a name someone gave the project (p.label) wins; ownName is what it is called without one
+  const shortRepo = (p) => p.label || (p.self ? p.name : (p.repo || p.name).split("/").pop());
+  const ownName = (p) => p.self ? `${p.name} (this app)` : (p.repo || p.name);
+  const repoLabel = (p) => p ? (p.label || ownName(p)) : "";
   function paintGroup() {
     els.group.replaceChildren(...[["repo", "Repos"], ["recent", "Recent"]].map(([v, t]) => {
       const on = st.groupBy === v;
@@ -378,25 +425,30 @@
     st.groupBy = v; localStorage.setItem("code.groupBy", v);
     paintGroup(); paintSessions();
   }
+  function paintGreeting(detail) {
+    if (!els.emptyTitle) return;
+    const g = detail || window.appShell?.greeting?.() || { title: "What are you working on?", sub: "" };
+    els.emptyTitle.textContent = g.title || "What are you working on?";
+    els.emptyText.textContent = st.up && !st.projects.length
+      ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
+      : (g.sub || "");
+    els.emptyText.hidden = !els.emptyText.textContent;
+  }
   function paintWhere() {
     const opts = st.projects.length
       ? st.projects.map((p) => ({ value: p.path, label: repoLabel(p), shortLabel: shortRepo(p), desc: tidyPath(p.path), title: p.path }))
       : [{ value: "", label: "No repository", disabled: true }];
     if (!st.sid) {
       opts.push({ separator: true }, { value: ADD_REPO, label: "Add GitHub repo…", action: true });
-      if (window.ShielDesktop?.pickFolder) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
+      if (window.ShielDesktop?.pickFolder || browseOk) opts.push({ value: ADD_FOLDER, label: "Add local folder…", action: true });
     }
     els.whereMenu.setOptions(opts);
     els.whereMenu.setValue(st.project || "");
     els.whereMenu.setDisabled(!!st.sid);   // a session stays in the repo it started in
     const p = projectOf(st.project);
-    els.wherePill.title = p ? repoLabel(p) + (st.sid ? "" : "\nChange repository or where it works") : "Repository for the new session";
     paintBranch();
     if (!st.sid && p?.git === true && !st.branches[p.path]) loadBranches(p.path);
-    els.emptyWhere.textContent = p ? " in " + repoLabel(p) : "";
-    els.emptyText.textContent = st.up && !st.projects.length
-      ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
-      : "Shiel works in a local project folder or a GitHub repo cloned into a temporary container. Choose a permission mode below (Manual, Auto, or Full access).";
+    paintGreeting();
     paintHead();
   }
   function paintHead() {
@@ -426,7 +478,6 @@
     if (pr) {
       els.headProt.textContent = pr.on ? "Protected" : "Not protected";
       els.headProt.classList.toggle("ok", !!pr.on); els.headProt.classList.toggle("signal", !pr.on);
-      els.headProt.title = pr.label;
       els.headProtWhy.textContent = pr.detail;
     } else els.headProtWhy.hidden = true;
     if (st.sid) emitCode("state");   // the side panel shows the warnings the header no longer does
@@ -435,22 +486,55 @@
   // ---------------------------------------------------------------- session settings
   // modes above the account's highest one (set by an admin) aren't offered; the server holds to it too
   const rank = (m) => Math.max(0, MODES.findIndex(([v]) => v === m));
+  function paintSuggest() {
+    if (!els.suggest) return;
+    const text = st.suggestion;
+    const show = !!(text && !st.busy && !els.pending?.childNodes?.length && capsNow()?.suggestions);
+    els.suggest.hidden = !show;
+    if (!show) { els.suggest.replaceChildren(); return; }
+    const btn = h("button", { type: "button", class: "code-suggest-btn", text: text });
+    btn.onclick = () => {
+      st.suggestion = null;
+      paintSuggest();
+      els.input.value = text;
+      autosize();
+      paintSend();
+      els.input.focus();
+    };
+    els.suggest.replaceChildren(btn);
+  }
   function paintPrefs() {
     const p = st.prefs;
-    if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
-    els.modeMenu.setOptions(MODES.filter(([v]) => rank(v) <= rank(st.maxMode))
-      .map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })));
-    els.modeMenu.setValue(p.mode); els.effortMenu.setValue(p.effort);
-    els.modePill.classList.toggle("spicy", p.mode === "full");
-    els.modePill.title = MODES.find(([v]) => v === p.mode)?.[2] || "";
-    if (st.maxMode !== "full") els.modePill.title += `${els.modePill.title ? "\n" : ""}An admin set ${MODES[rank(st.maxMode)][1]} as the most you can choose.`;
-    // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
     const caps = capsNow();
+    if (rank(p.mode) > rank(st.maxMode)) p.mode = st.maxMode;
+    if (p.mode === "plan" && caps && !caps.plan) p.mode = "manual";
+    els.modeMenu.setOptions(MODES.filter(([v]) => rank(v) <= rank(st.maxMode) && (v !== "plan" || !!caps?.plan))
+      .map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })));
+    const effAllowed = caps?.options?.effort;
+    const effOpts = effAllowed ? EFFORTS.filter(([v]) => effAllowed.includes(v)) : EFFORTS;
+    els.effortMenu.setOptions(effOpts.map(([v, t, d]) => ({ value: v, label: t, desc: d })));
+    const effVal = effOpts.some(([v]) => v === p.effort) ? p.effort : (effOpts[effOpts.length - 1]?.[0] || p.effort);
+    els.modeMenu.setValue(p.mode); els.effortMenu.setValue(effVal);
+    if (caps?.restricted && p.restricted) {
+      const m = MODES.find(([v]) => v === p.mode);
+      const val = els.modePill.querySelector(".menu-val");
+      if (m && val) val.textContent = `${m[1]} · Restricted`;
+    }
+    els.modePill.classList.toggle("spicy", p.mode === "full");
+    // what the agent can't do isn't offered (no attachments, thinking levels or model switch)
     els.attach.hidden = !!caps && !caps.images;
-    els.effortPill.hidden = !!caps && !caps.options?.effort;
-    els.unf.hidden = (!st.lora && !p.unfiltered) || (!!caps && !caps.models);
+    els.effortPill.hidden = !!caps && !effAllowed;
+    const curAgent = agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent);
+    const models = curAgent?.models || [];
+    els.modelPill.hidden = !(caps?.models && models.length > 1);
+    if (!els.modelPill.hidden) {
+      els.modelMenu.setOptions(models.map((m) => ({ value: m, label: m })));
+      els.modelMenu.setValue(p.model && models.includes(p.model) ? p.model : models[0]);
+    }
+    const supportsUnf = caps ? (caps.models && caps.unfiltered !== false) : true;
+    els.unf.hidden = (!st.lora && !p.unfiltered) || !supportsUnf;
     els.unf.setAttribute("aria-pressed", String(!!p.unfiltered));
-    paintHead(); paintRowEnd();
+    paintHead(); paintSuggest(); paintRowEnd();
   }
   async function setPrefs(patch) {
     const before = st.prefs;
@@ -548,17 +632,24 @@
     } catch (e) { toast(e.message, { error: true }); }
   }
 
-  // Shiel Desktop only: choose a folder on this computer for Code mode to work in.
+  // Choose a folder on this computer for Code mode to work in. Uses the Shiel Desktop picker when
+  // available; otherwise falls back to the server's OS file chooser (Browse).
   async function addFolder() {
     let pick;
-    try { pick = await window.ShielDesktop.pickFolder(); }
-    catch (e) { toast(e.message, { error: true }); return; }
-    if (!pick) return;
-    const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
-    if (!pick.loopback && st.host && pick.hostname && host(st.host) !== host(pick.hostname)) {
-      const ok = await Dialog.confirm(`Code mode runs on ${st.host}, not on this computer, so it can't open ${pick.path} unless that folder exists there too. Add it anyway?`,
-        { title: "Folder is on this computer", ok: "Add anyway" });
-      if (!ok) return;
+    if (window.ShielDesktop?.pickFolder) {
+      try { pick = await window.ShielDesktop.pickFolder(); }
+      catch (e) { toast(e.message, { error: true }); return; }
+      if (!pick) return;
+      const host = (s) => String(s || "").toLowerCase().replace(/\.local$/, "").split(".")[0];
+      if (!pick.loopback && st.host && pick.hostname && host(st.host) !== host(pick.hostname)) {
+        const ok = await Dialog.confirm(`Code mode runs on ${st.host}, not on this computer, so it can't open ${pick.path} unless that folder exists there too. Add it anyway?`,
+          { title: "Folder is on this computer", ok: "Add anyway" });
+        if (!ok) return;
+      }
+    } else {
+      try { pick = { path: await window.Browse.pick({ kind: "folder", title: "Choose a folder for Code mode" }) }; }
+      catch (e) { toast(e.message, { error: true }); return; }
+      if (!pick?.path) return;
     }
     const cur = st.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
     if (cur.includes(pick.path)) { st.project = pick.path; localStorage.setItem("code.project", pick.path); paintWhere(); toast("That folder is already added."); return; }
@@ -658,12 +749,14 @@
     paintSessions();
   }
 
+  const OFFLINE_NONE = "Sessions will show when Code mode is running.";
   function paintSessions() {
     const q = els.search.value.trim().toLowerCase();
-    const shown = st.list.filter((s) => !(s.archived > 0)).filter((s) => !q || (s.title || "").toLowerCase().includes(q) || repoLabel(projectOf(s.project)).toLowerCase().includes(q));
+    const shown = st.list.filter((s) => !(s.archived > 0)).filter((s) => !q || (s.title || "").toLowerCase().includes(q) || [repoLabel(projectOf(s.project)), projectOf(s.project)?.repo || ""].some((n) => n.toLowerCase().includes(q)));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
     if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match."
       : !st.projects.length ? "No projects yet. Add a folder in Settings, under Code, or a GitHub repo from the repository menu. Projects others share with you appear here too."
+      : st.up === false ? OFFLINE_NONE
       : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
     sel?.paint();
@@ -681,7 +774,7 @@
       const items = shown.filter((s) => s.project === p.path).sort((a, b) => !!b.pinned - !!a.pinned);
       if (q && !items.length) continue;
       const closed = st.collapsed.has(p.path) && !q;
-      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed), title: p.path });
+      const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed) });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
       if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
       // who can use it: a lock when it's only yours, people when others can too
@@ -689,30 +782,52 @@
       toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
         h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
-      if (p.container) toggle.title = `GitHub repo in a temporary container: ${p.path}`;
       toggle.onclick = () => {
         if (st.collapsed.has(p.path)) st.collapsed.delete(p.path); else st.collapsed.add(p.path);
         localStorage.setItem("code.collapsed", JSON.stringify([...st.collapsed]));
         paintSessions();
       };
-      const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, title: `New session in ${repoLabel(p)}` });
+      const add = h("button", { type: "button", class: "code-repo-add", html: ICON.plus, "aria-label": `New session in ${repoLabel(p)}`, "data-tooltip": "New session" });
       add.onclick = () => newSession(p.path);
       const row = h("div", { class: "code-repo" + (closed ? " closed" : "") }, toggle);
-      if (p.manage) {
-        const open = st.sharing === p.path;
-        const share = h("button", { type: "button", class: "code-repo-add code-repo-share", html: ICON.people,
-          "aria-label": `Share ${repoLabel(p)} (now: ${p.who})`, title: `Share: ${p.who}`, "aria-expanded": String(open) });
-        share.onclick = () => { st.sharing = open ? null : p.path; paintSessions(); if (!open) els.list.querySelector(".code-share [aria-checked=\"true\"]")?.focus(); };
-        row.append(share);
+      if (p.rename || p.manage) {
+        const more = h("button", { type: "button", class: "code-repo-add", html: ICON.more,
+          "aria-label": `More for ${repoLabel(p)}`, "data-tooltip": "More", "aria-haspopup": "menu" });
+        more.onclick = (e) => { const r = more.getBoundingClientRect(); projectMenu(p, { x: r.right - 200, y: r.bottom + 4, keyboard: !e.detail }); };
+        row.addEventListener("contextmenu", (e) => { e.preventDefault(); projectMenu(p, { x: e.clientX, y: e.clientY }); });
+        row.append(more);
       }
       row.append(add);
       out.push(row);
       if (st.sharing === p.path && p.manage) out.push(sharePanel(p));
       if (closed) continue;
-      if (!items.length) out.push(h("p", { class: "chat-none code-repo-none", text: "No sessions yet." }));
+      if (!items.length) out.push(h("p", { class: "chat-none code-repo-none", text: st.up === false ? OFFLINE_NONE : "No sessions yet." }));
       for (const s of items) out.push(sessionRow(s, false));
     }
     return out;
+  }
+  function projectMenu(p, at) {
+    window.ContextMenu.show(at, [
+      p.rename ? { label: "Rename", key: "R", icon: ICON.rename, run: () => renameProject(p) } : null,
+      p.manage ? { label: st.sharing === p.path ? "Close sharing" : "Share", key: "S", icon: ICON.people, run: () => {
+        const open = st.sharing !== p.path;
+        st.sharing = open ? p.path : null; paintSessions();
+        if (open) els.list.querySelector(".code-share [aria-checked=\"true\"]")?.focus();
+      } } : null,
+    ], { label: repoLabel(p) });
+  }
+  // only how Shiel shows it: the folder and the GitHub repo keep their names
+  async function renameProject(p) {
+    const name = await Dialog.prompt({ title: "Rename project", label: "Display name", ok: "Rename", value: p.label || "",
+                                       placeholder: ownName(p), hint: `Leave blank to use ${ownName(p)}. The folder isn't renamed.`,
+                                       validate: (v) => v.length > 80 ? "Use 80 characters or fewer." : "" });
+    if (name == null || name === (p.label || "")) return;
+    try {
+      const r = await api("PUT", "/api/code/projects/name", { path: p.path, name });
+      const cur = projectOf(p.path);
+      if (cur) cur.label = r.label;
+      paintWhere(); paintSessions();
+    } catch (e) { toast(e.message, { error: true }); }
   }
   // who may use a project: only me, everyone, or people I pick (inline, under the project's row)
   function sharePanel(p) {
@@ -785,14 +900,14 @@
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
-    const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, title: "Delete" });
+    const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, "data-tooltip": "Delete" });
     del.onclick = () => deleteSessions([s.id]);
     // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
     const more = h("button", { type: "button", class: "chat-more", html: ICON.more,
-      "aria-label": `More for "${s.title || "New session"}"` });
+      "aria-label": `More for "${s.title || "New session"}"`, "data-tooltip": "More" });
     more.setAttribute("aria-haspopup", "menu");
     more.onclick = () => { const r = more.getBoundingClientRect(); sessionMenu([s.id], { x: r.right - 200, y: r.bottom + 4 }); };
-    const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, title: "Archive" });
+    const arc = h("button", { type: "button", html: ICON.archive, "aria-label": `Archive "${s.title || "New session"}"`, "data-tooltip": "Archive" });
     arc.onclick = (e) => { e.preventDefault(); archiveSessions([s.id], true); };
     row.append(a, h("span", { class: "chat-tools" }, arc, del, more));
     const m = window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null);
@@ -864,7 +979,7 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.prefs = savedPrefs();
+    st.sid = null; st.loading = false; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
     emitCode("close");
@@ -900,7 +1015,7 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, editing: null });
+    Object.assign(st, { sid, epoch: "", lastN: 0, loading: true, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null, todos: [], status: "", suggestion: null });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
     st.sessAgent = item?.agent || null;
@@ -912,7 +1027,7 @@
       h("span", { class: "sr-only", text: "Opening session…" }),
       h("span", { class: "skeleton code-sk user", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk", "aria-hidden": "true" }),
       h("span", { class: "skeleton code-sk", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk short", "aria-hidden": "true" })));
-    els.empty.hidden = true;
+    els.empty.hidden = true; paintPending(); paintSend();
     connect();
     window.Activity?.view("code", "code:" + sid);
     emitCode("open");
@@ -920,13 +1035,15 @@
 
   function connect() {
     const sid = st.sid;
+    let replayUntil = null;
     const es = new EventSource(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}&epoch=${st.epoch}`);
     st.es = es;
     es.addEventListener("state", (e) => {
+      if (st.es !== es) return;
       try {
         const s = JSON.parse(e.data);
         // a different copy of the session on the server: redraw from the frames that follow
-        if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; }
+        if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; st.todos = []; st.status = ""; }
         st.epoch = s.epoch; st.busy = s.busy || st.sending; st.alive = s.alive;
         if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; }
         if (s.environment) { st.sessEnv = envOf(s) || st.sessEnv; }
@@ -934,15 +1051,18 @@
         if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
         paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
+        replayUntil = typeof s.replay_until === "number" ? s.replay_until : st.lastN;
+        if (st.lastN >= replayUntil) { st.loading = false; paintSend(); }
       } catch {}
       emitCode("state");
       schedule();
     });
     es.onmessage = (e) => {
-      if (st.sid !== sid) return;
+      if (st.es !== es) return;
       let f; try { f = JSON.parse(e.data); } catch { return; }
       if (typeof f.n === "number") { if (f.n <= st.lastN) return; st.lastN = f.n; }
       apply(f);
+      if (st.loading && replayUntil !== null && st.lastN >= replayUntil) { st.loading = false; paintSend(); }
       emitCode("state");
       schedule();
     };
@@ -960,7 +1080,12 @@
   // ---------------------------------------------------------------- frames -> items
   function lastItem() { return st.items[st.items.length - 1]; }
   function apply(f) {
+    // a passing line ("retrying…") is over as soon as the agent does anything else
+    if (["message_chunk", "thought_chunk", "tool", "permission", "turn_end", "turn_start", "busy"].includes(f.type)) st.status = "";
     switch (f.type) {
+      case "status": st.status = f.text || ""; return;
+      case "todos": st.todos = Array.isArray(f.items) ? f.items : []; return;
+      case "command_output": closeUser(); st.items.push({ type: "output", command: f.command || "", text: f.text || "" }); return;
       case "user_chunk": {
         let last = lastItem();
         if (!(last?.type === "user" && last.open)) { last = { type: "user", text: "", files: [], open: true }; st.items.push(last); }
@@ -981,7 +1106,7 @@
       case "permission": {
         const tc = f.tool || {};
         const t = tool(tc.id || f.rid, tc);
-        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", state: "pending" };
+        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", questions: f.questions || null, ui: f.ui || null, state: "pending" };
         return;
       }
       case "auto_approved": { const t = byRid(f.rid); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
@@ -992,11 +1117,25 @@
         if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
         return;
       }
-      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; return;
+      case "reset": st.items = []; st.tools = new Map(); st.trimmed = false; st.alive = true; st.final = false; st.suggestion = null; st.todos = []; st.status = ""; return;
       case "notice": closeUser(); st.items.push({ type: "note", text: f.text || "" }); return;
-      case "busy": case "turn_start": st.busy = true; return;
+      case "compacted":
+        if (f.sid && st.compacting) {
+          st.compacting = false;
+          const nextSid = f.sid;
+          refreshList().catch(() => {});
+          history.replaceState(null, "", "#code=" + nextSid);
+          open(nextSid);
+          toast("Compacted into a new session.");
+        }
+        return;
+      case "suggestion": st.suggestion = f.text || null; paintSuggest(); return;
+      case "busy": case "turn_start": st.busy = true; st.suggestion = null; paintSuggest(); return;
       case "turn_end":
         st.busy = false;
+        st.turns++;
+        st.compacting = false;
+        paintSuggest();
         clearTimeout(refreshList.t); refreshList.t = setTimeout(refreshList, 1500);
         for (const t of st.tools.values()) {
           if (t.perm?.state === "pending") t.perm.state = "ended";
@@ -1025,7 +1164,7 @@
       if (owner) (owner.kids = owner.kids || []).push(t); else st.items.push(t);   // a subagent's step lives in its card
     }
     if (tc) {
-      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked", "parent", "agent", "delegate"]) if (tc[k]) t[k] = tc[k];
+      for (const k of ["title", "kind", "name", "status", "command", "path", "description", "blocked", "parent", "agent", "delegate", "detail", "ask", "quiet", "findings", "plan"]) if (tc[k]) t[k] = tc[k];
       if (t.name === "agent" && !t.startedAt) t.startedAt = Date.now();
       if (t.name === "agent" && (t.status === "completed" || t.status === "failed") && !t.endedAt) t.endedAt = Date.now();
       if (Array.isArray(tc.content) && tc.content.length) t.content = tc.content;
@@ -1066,6 +1205,7 @@
   }
 
   function render() {
+    if (st.loading) return;
     const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
     const out = [], seen = new Set();
     // the node for `key`, built by `make` only when `sig` differs from the last render
@@ -1076,26 +1216,34 @@
       out.push(c.node);
     };
     if (st.trimmed) keep("trimmed", "", () => h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
-    const visible = st.items.filter((it) => !(it.type === "assistant" && !it.text.trim() && !it.thought.trim()));
+    const shown = st.items.filter((it) => !(it.type === "assistant" && !it.text.trim() && !it.thought.trim()) && !hiddenStep(it));
+    // A thought has nothing to open here: next to steps it would only split one run of actions into
+    // several rows. The one being thought right now still shows.
+    const visible = shown.filter((it, i) => !(it.type === "assistant" && !it.text.trim()
+      && (shown[i - 1]?.type === "tool" || shown[i + 1]?.type === "tool") && !(st.busy && i === shown.length - 1)));
     for (let i = 0; i < visible.length; i++) {
       const it = visible[i];
-      if (it.type === "tool" && window.Subagents?.isAgent(it)) {
-        // subagents started together: one block of cards, repainted each second while one runs
-        const run = [it];
-        while (window.Subagents.isAgent(visible[i + 1])) run.push(visible[++i]);
-        keep(it, sigOf(run, run.map((t) => st.openSteps.has(t.id)), window.Subagents.running(run) ? Math.floor(Date.now() / 1000) : 0),
-          () => h("div", { class: "msg assistant" }, window.Subagents.group(run, subEnv())));
-        if (window.Subagents.running(run)) subTick();
+      if (it.type === "tool" && ownBlock(it)) {
+        keep(it, sigOf(it, st.openSteps.has(it.id)), () => h("div", { class: "msg assistant" }, it.findings
+          ? window.CodeCards.findings(it.findings)
+          : window.CodeCards.planBlock(it.plan, { allowed: "Approved", rejected: "Not yet" }[it.perm?.state] || "",
+              { has: st.openSteps.has(it.id), set: (o) => { if (o) st.openSteps.add(it.id); else st.openSteps.delete(it.id); } })));
       }
+      else if (it.type === "output") keep(it, sigOf(it), () => h("div", { class: "msg assistant" }, window.CodeCards.commandOutput(it.command, it.text)));
       else if (it.type === "tool") {
-        // a run of tool steps is one message; it is keyed by its first step
+        // a run of actions (steps and subagents) is one message; it is keyed by its first one
         const run = [it];
-        while (visible[i + 1]?.type === "tool" && !window.Subagents?.isAgent(visible[i + 1])) run.push(visible[++i]);
-        keep(it, sigOf(run, run.map((t) => st.openOut.has(t.id))), () => {
-          const steps = h("div", { class: "steps code-steps" });
-          steps.append(...window.StepGroup.build(run.map(stepRow), { key: it.id, cats: STEP_CATS, open: st.openSteps }));
-          return h("div", { class: "msg assistant" }, steps);
+        while (visible[i + 1]?.type === "tool" && !ownBlock(visible[i + 1])) run.push(visible[++i]);
+        // a running subagent's card shows its time: repaint each second, but only while the card can be seen
+        const ticking = !!window.Subagents?.running(run);
+        const seconds = ticking && (run.length === 1 || st.openSteps.has("g:" + it.id)) ? Math.floor(Date.now() / 1000) : 0;
+        keep(it, sigOf(run, run.map((t) => st.openOut.has(t.id)), seconds), () => {
+          const rows = run.map((t) => window.Subagents?.isAgent(t) ? window.Subagents.row(t, subEnv()) : stepRow(t));
+          const cls = run.length === 1 && window.Subagents?.isAgent(it) ? "sa-group" : "steps code-steps";
+          return h("div", { class: "msg assistant" }, h("div", { class: cls },
+            window.StepGroup.build(rows, { key: it.id, cats: STEP_CATS, open: st.openSteps, quiet: true })));
         });
+        if (ticking) subTick();
       }
       else if (it.type === "user") {
         const caps = capsNow() || {}, editing = st.editing === it;
@@ -1104,13 +1252,20 @@
           const m = h("div", { class: "msg user" });
           if (it.files?.length) m.append(h("div", { class: "code-files" }, ...it.files.map((f) => h("span", { class: "code-file", html: f.image ? ICON.image : ICON.read }, h("span", { text: f.name })))));
           if (editing) { m.append(editBox(it)); return m; }
-          if (it.text.trim()) m.append(h("div", { class: "bubble", text: it.text.trim() }));
+          const raw = it.text.replace(/^\s*<conversation_summary>[\s\S]*?<\/conversation_summary>\s*/, "").replace(/\n\n<!-- shiel:slash -->[\s\S]*$/, "").trim();
+          if (raw) {
+            const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(raw);
+            const bubble = h("div", { class: "bubble" });
+            if (slash) bubble.append(h("span", { class: "slash-tok", text: slash[0] }), raw.slice(slash[0].length));
+            else bubble.textContent = raw;
+            m.append(bubble);
+          }
           // the same tools as a Chat message: copy and edit, and here also Rewind
           const a = h("div", { class: "actions user-actions" });
-          if (it.text.trim()) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(it.text.trim(), b)));
+          if (raw) a.append(actBtn(ICON.copy, "Copy message", (b) => copyText(raw, b), "Copy"));
           if (canRewind) {
-            a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it)));
-            a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it)));
+            a.append(actBtn(ICON.edit, "Edit message", () => startEdit(it), "Edit"));
+            a.append(actBtn(ICON.undo, "Rewind to here", () => rewindTo(it), "Rewind"));
           }
           if (a.children.length) m.append(a);
           return m;
@@ -1124,10 +1279,10 @@
         if (!reply && !caps.fork) continue;
         keep(it, sigOf(it, reply, !!caps.fork, st.busy), () => {
           const a = h("div", { class: "actions" });
-          if (reply) a.append(actBtn(ICON.copy, "Copy reply", (b) => copyText(reply, b)));
+          if (reply) a.append(actBtn(ICON.copy, "Copy reply", (b) => copyText(reply, b), "Copy"));
           if (caps.fork) {
-            const b = actBtn(ICON.branch, "Fork from here", () => forkAt(it));
-            if (st.busy) { b.disabled = true; b.title = "Wait for the reply to finish to fork"; }
+            const b = actBtn(ICON.branch, "Fork from here", () => forkAt(it), "Fork");
+            if (st.busy) b.disabled = true;
             a.append(b);
           }
           return h("div", { class: "msg assistant" }, a);
@@ -1152,30 +1307,49 @@
       }
     }
     if (st.busy && !visible.length) keep("starting", "", () => liveNote("Starting…", true));
+    if (st.busy && st.status) keep("status", st.status, () => liveNote(st.status, true));
     if (!st.alive) keep("ended", String(st.final), () => h("p", { class: "note", text: st.final
       ? "This session has ended and can't be resumed. Its history is preserved; start a new session to continue."
       : "This session has ended. Send a message to resume it." }));
     for (const k of nodeCache.keys()) if (!seen.has(k)) nodeCache.delete(k);
     patch(els.msgs, out);
     els.empty.hidden = st.items.length > 0 || st.busy;
+    paintTodos();
     paintPending();
+    paintSuggest();
     paintSend();
     paintHead();
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;
     paintScrolled();
   }
 
+  // the checklist's own bookkeeping isn't a step to read, unless it went wrong
+  const hiddenStep = (it) => it.type === "tool" && it.quiet && it.status !== "failed" && it.perm?.state !== "pending";
+  // findings, and a plan once it has been answered, are things to read rather than steps
+  const ownBlock = (it) => !!window.CodeCards && (!!it.findings || (!!it.plan && it.perm?.state !== "pending"));
+  let todosSig = "";
+  function paintTodos() {
+    const items = st.todos || [];
+    const show = !!window.CodeCards && items.length > 0 && (st.busy || items.some((t) => t.status !== "completed"));
+    els.todos.hidden = !show;
+    const sig = show ? JSON.stringify([items, st.busy]) : "";
+    if (sig === todosSig && (!show || els.todos.firstChild)) return;
+    todosSig = sig;
+    els.todos.replaceChildren(...(show ? [window.CodeCards.todos(items, { busy: st.busy, open: st.todosOpen, onToggle: (o) => { st.todosOpen = o; } })] : []));
+  }
+
   function cmdOf(t) { return t.command || ""; }
   function pathOf(t) { return t.path || t.locations?.[0]?.path || ""; }
   function label(t) {
     const running = t.status === "in_progress" || t.status === "pending";
+    if (asks(t)) return t.perm?.state === "pending" ? "Answer needed" : t.perm?.questions ? `Asked ${plural(t.perm.questions.length, "question")}` : "Asked a question";
     if (t.perm?.state === "pending") return t.perm.install ? `Install ${t.perm.install}?` : t.kind === "execute" ? "Run command?" : "Approval needed";
     if (t.kind === "execute") return `${t.perm?.state === "rejected" ? "Didn't run" : running ? "Running" : "Ran"} ${cmdOf(t) || t.title}`;
     if (t.kind === "edit") return `${t.perm?.state === "rejected" ? "Didn't edit" : running ? "Editing" : "Edited"} ${base(pathOf(t)) || t.title}`;
     if (t.kind === "read") return `${running ? "Reading" : "Read"} ${base(pathOf(t)) || t.title}`;
     return t.title || (t.name || "tool").replace(/_/g, " ");
   }
-  // A run of steps folds into one row ("Ran 3 commands, edited 2 files"); a chevron opens the steps.
+  // A run of actions folds into one row ("Ran 3 commands, edited 2 files"); a chevron opens them.
   const filesOf = (rs) => new Set(rs.map((r) => r.path || r.id)).size;   // edits to one file count once
   const STEP_CATS = {
     execute: (rs, a) => `${a ? "Running" : "Ran"} ${plural(rs.length, "command")}`,
@@ -1185,15 +1359,20 @@
     fetch: (rs, a) => `${a ? "Fetching" : "Fetched"} ${plural(rs.length, "page")}`,
     delete: (rs, a) => `${a ? "Deleting" : "Deleted"} ${plural(filesOf(rs), "file")}`,
     move: (rs, a) => `${a ? "Moving" : "Moved"} ${plural(filesOf(rs), "file")}`,
+    agent: (rs, a) => `${a ? "Running" : "Ran"} ${plural(rs.length, "subagent")}`,
     other: (rs, a, alone) => `${a ? "Using" : "Used"} ${plural(rs.length, alone ? "tool" : "other tool")}`,
   };
   const plural = (n, one, many) => window.StepGroup.plural(n, one, many);
+  const asks = (t) => t.name === "AskUserQuestion" || t.name === "ask_user_question" || !!t.perm?.questions?.length;
+  // skipping a question reaches the agent as a refused tool call, which is not a failure to point at
+  const failedStep = (t) => t.status === "failed" && !(asks(t) && t.perm?.state === "rejected");
   function stepRow(t) {
     const waiting = t.perm?.state === "pending";
     const running = t.status === "in_progress" && !waiting;
-    return { node: renderTool(t), cat: t.kind, id: t.id, path: pathOf(t), running, waiting, failed: t.status === "failed",
+    return { node: renderTool(t), cat: t.kind, id: t.id, path: pathOf(t), running, waiting, failed: failedStep(t),
+             ask: asks(t) || t.name === "elicitation" ? "needs an answer" : "needs approval",
              what: cmdOf(t) || base(pathOf(t)) || t.title || "",
-             icon: t.status === "failed" ? ICON.warn : waiting ? '<span class="code-wait-dot" aria-hidden="true"></span>'
+             icon: failedStep(t) ? ICON.warn : waiting ? '<span class="code-wait-dot" aria-hidden="true"></span>'
                : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool };
   }
   const KIND_ICON = { execute: "term", edit: "edit", read: "read", search: "search", think: "think", fetch: "fetch", delete: "trash", move: "move" };
@@ -1206,7 +1385,7 @@
     catch (e) { toast(e.message, { error: true }); }
   }
   function renderTool(t) {
-    const failed = t.status === "failed";
+    const failed = failedStep(t);
     const waiting = t.perm?.state === "pending";
     const live = t.status === "in_progress" && !waiting;
     const d = h("details", { class: "step" + (live ? " live" : "") + (failed ? " failed" : "") + (waiting ? " waiting" : "") });
@@ -1217,7 +1396,8 @@
       : t.perm?.install ? ICON.plug : ICON[KIND_ICON[t.kind]] || ICON.tool;
     const sum = h("summary", { html: ico });
     sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
-    const meta = t.blocked ? "blocked by the sandbox" : waiting ? "needs approval" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
+    const meta = asks(t) ? (waiting ? "needs an answer" : { allowed: "you answered", rejected: "you skipped" }[t.perm?.state] || "")
+      : t.blocked ? "blocked by the sandbox" : waiting ? "needs approval" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
       : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
@@ -1389,6 +1569,7 @@
     const diff = t.kind === "edit" ? diffOf(t.content) : null;
     if (diff) box.append(diff);
     if (out) box.append(h("div", { class: "code-run" }, outBlock(t, out)));
+    if (t.detail && t.kind !== "execute") box.prepend(h("pre", { class: "cc-args", text: t.detail }));
     if (!box.childNodes.length && t.kind !== "execute" && pathOf(t)) box.append(h("div", { class: "code-path", text: pathOf(t) }));
     return box.childNodes.length ? box : null;
   }
@@ -1400,20 +1581,98 @@
     if (t.kind === "edit") return ["Edit a file outside the project", base(pathOf(t))];
     if (t.kind === "read") return ["Read a file outside the project", base(pathOf(t))];
     if (t.name === "agent") return [`Start a ${t.delegate?.type || "general-purpose"} subagent`, t.description || null];
+    if (t.ask) return [t.ask, null];
     return [`Use ${t.title || (t.name || "a tool").replace(/_/g, " ")}`, null];
   }
   // The one moment Shiel waits for you: pinned above the message box until it's answered. Once
   // answered it leaves, and the step in the thread says what you chose.
+  async function sendAnswer(t, allow, answers, reply) {
+    await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/answer`, { requestId: t.perm.rid, allow, answers, reply });
+    t.perm.state = allow ? "allowed" : "rejected";
+    render();
+  }
+  // The agent's own questions (Claude Code's AskUserQuestion): picked here, sent back with the Allow.
+  // The composer is a form, so nothing in this card may submit it.
+  const answerOf = (d) => [...d.picked, d.other.trim()].filter(Boolean).join(", ");
+  function questionCard(t, more) {
+    const qs = t.perm.questions;
+    const draft = t.perm.draft || (t.perm.draft = qs.map(() => ({ picked: [], other: "" })));
+    const send = h("button", { type: "button", class: "btn-primary", text: "Send" });
+    const skip = h("button", { type: "button", class: "btn-quiet", text: "Skip" });
+    let sending = false;
+    const paint = () => { skip.disabled = sending; send.disabled = sending || !draft.every(answerOf); };
+    const reply = async (yes) => {
+      sending = true; paint();
+      try { await sendAnswer(t, yes, yes ? Object.fromEntries(qs.map((q, i) => [q.question, answerOf(draft[i])])) : undefined); }
+      catch (e) { toast(e.message, { error: true }); sending = false; paint(); }
+    };
+    send.onclick = () => reply(true);
+    skip.onclick = () => reply(false);
+    const body = h("div", { class: "code-card-body" }, qs.map((q, i) => {
+      const d = draft[i];
+      const other = h("input", { type: "text", class: "input", placeholder: "Other", maxlength: "4000", "aria-label": `Other answer to: ${q.question}` });
+      other.value = d.other;
+      const boxes = q.options.map((o) => {
+        const box = h("input", { type: q.multiSelect ? "checkbox" : "radio", name: `code-q-${t.perm.rid}-${i}` });
+        box.checked = d.picked.includes(o.label);
+        return box;
+      });
+      for (const box of boxes) box.onchange = () => {
+        d.picked = q.options.filter((_, n) => boxes[n].checked).map((o) => o.label);
+        if (!q.multiSelect) d.other = other.value = "";
+        paint();
+      };
+      other.oninput = () => {
+        d.other = other.value;
+        if (!q.multiSelect && other.value.trim()) { d.picked = []; for (const box of boxes) box.checked = false; }
+        paint();
+      };
+      return h("fieldset", { class: "code-q" }, h("legend", { text: q.header ? `${q.header}: ${q.question}` : q.question }),
+        q.options.map((o, n) => h("label", { class: "code-q-opt" }, boxes[n],
+          h("span", {}, o.label, o.description ? h("small", { text: o.description }) : null))),
+        other);
+    }));
+    body.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      if (!send.disabled) reply(true);
+    });
+    paint();
+    return h("div", { class: "code-card", role: "group", "aria-label": "Answer needed" },
+      h("div", { class: "code-card-head" },
+        h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Answer needed" }),
+        more ? h("span", { class: "code-card-more", text: `+${more} more` }) : null),
+      body, h("div", { class: "code-card-actions" }, skip, send));
+  }
+  // a plan to approve, or an app asking for something (code-cards.js draws them)
+  function askCard(t, more) {
+    const ask = t.perm.ui;
+    const make = { plan: "planCard", form: "formCard", url: "urlCard" }[ask.kind];
+    return window.CodeCards[make](ask, {
+      more, rid: t.perm.rid, draft: t.perm.draft || (t.perm.draft = {}), auto: rank(st.maxMode) >= rank("auto"),
+      answer: (allow, reply) => sendAnswer(t, allow, undefined, reply),
+      onError: (e) => toast(e.message, { error: true }),
+    });
+  }
   function paintPending() {
     const waiting = [...st.tools.values()].filter((t) => t.perm?.state === "pending");
     els.pending.hidden = !waiting.length;
     if (!waiting.length) { els.pending.replaceChildren(); return; }
     const t = waiting[0];
+    if (t.perm.questions || (t.perm.ui && window.CodeCards)) {
+      // left in place while the same request waits, so a repaint doesn't take the focus out of it
+      const old = els.pending.firstElementChild, more = waiting.length - 1;
+      if (old?.perm === t.perm && old.more === more) return;
+      const card = Object.assign((t.perm.questions ? questionCard : askCard)(t, more), { perm: t.perm, more });
+      els.pending.replaceChildren(card);
+      return;
+    }
     const [title, what] = cardTitle(t);
     const body = h("div", { class: "code-card-body" });
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
     else if (t.kind === "edit") body.append((t.perm.diff && unified(t.perm.diff, pathOf(t))) || h("div", { class: "code-path", text: pathOf(t) }));
     else if (pathOf(t)) body.append(h("div", { class: "code-path", text: pathOf(t) }));
+    if (t.detail && t.kind !== "execute" && t.kind !== "edit") body.append(h("pre", { class: "cc-args", text: t.detail }));
     if (t.name === "agent" && window.Subagents && !window.Subagents.managed(t)) {
       body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This kind of subagent edits files without asking you each time. Shiel's scout, builder and checker ask the way the main agent does." })));
     }
@@ -1425,7 +1684,7 @@
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
     const answer = async (yes) => {
       allow.disabled = reject.disabled = true;
-      try { await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/answer`, { requestId: t.perm.rid, allow: yes }); t.perm.state = yes ? "allowed" : "rejected"; render(); }
+      try { await sendAnswer(t, yes); }
       catch (e) { toast(e.message, { error: true }); allow.disabled = reject.disabled = false; }
     };
     allow.onclick = () => answer(true);
@@ -1439,8 +1698,8 @@
   }
 
   // ---------------------------------------------------------------- message tools: copy, edit, rewind, fork
-  function actBtn(svgText, label, fn) {
-    const b = h("button", { type: "button", title: label, "aria-label": label, html: svgText });
+  function actBtn(svgText, label, fn, tooltip = label) {
+    const b = h("button", { type: "button", "data-tooltip": tooltip, "aria-label": label, html: svgText });
     b.onclick = (e) => { e.preventDefault(); fn(b); };
     return b;
   }
@@ -1560,14 +1819,40 @@
     finally { st.forking = false; }
   }
 
+  // ---------------------------------------------------------------- the agent's own "/" commands
+  // Commands that open something in the terminal open Shiel's own control; the rest go to the agent as typed.
+  function agentCommands() {
+    const a = agentOf(st.sid ? (st.sessAgent || st.agent) : st.agent);
+    if (!a?.commands) return [];
+    const kind = "Claude Code";
+    const press = (pill) => () => setTimeout(() => pill.click(), 0);   // after this click, or its menu closes again
+    const mine = [
+      !els.modelPill.hidden && { name: "model", desc: "Choose the model", run: press(els.modelPill) },
+      !els.effortPill.hidden && { name: "effort", desc: "Set how long to think", run: press(els.effortPill) },
+      { name: "permissions", desc: "Choose what runs without asking", run: press(els.modePill) },
+      capsNow()?.plan && { name: "plan", desc: "Plan first: read-only until you approve", run: () => setPrefs({ mode: "plan" }) },
+      st.sid && { name: "rename", desc: "Rename this session", run: () => { const s = st.list.find((x) => x.id === st.sid); if (s) renameSession(s); } },
+      st.sid && { name: "rewind", desc: "Go back to your last message", run: () => {
+        const it = [...st.items].reverse().find((x) => x.type === "user" && x.pid);
+        if (it) rewindTo(it); else toast("There's no message to rewind to yet.");
+      } },
+      st.sid && { name: "tasks", desc: "Background tasks and scheduled prompts", run: () => window.SidePanel?.open() },
+      { name: "resume", desc: "Find an earlier session", run: () => { if (matchMedia("(max-width: 860px)").matches) window.appShell?.openDrawer?.(); setTimeout(() => els.search.focus(), 50); } },
+      { name: "mcp", desc: "Add or remove apps", run: () => window.Connectors?.open("apps") },
+    ].filter(Boolean);
+    const theirs = st.sid ? a.commands : a.commands.filter((c) => !["clear", "context", "usage", "cost", "recap"].includes(c.name));
+    return [...mine, ...theirs.map((c) => ({ name: c.name, desc: c.desc, hint: c.hint }))].map((c) => ({ ...c, kind }));
+  }
+
   // ---------------------------------------------------------------- sending
   function paintSend() {
     els.send.classList.toggle("busy", st.busy);
     els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
+    window.Tooltip?.set(els.send, st.busy ? "Stop" : "Send");
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
-    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel";
+    els.send.disabled = st.loading || st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
   }
   // until the model names the session: the first line, cut short at a word
   function shortTitle(t) {
@@ -1579,7 +1864,10 @@
   async function send() {
     const text = els.input.value.trim();
     st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
-    if ((!text && !st.files.length) || st.sending) return;
+    if ((!text && !st.files.length) || st.sending || st.loading) return;
+    const isCompact = /^\s*\/(?:compact|compress)(?:\s|$)/i.test(text);
+    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return; }
+    st.compacting = isCompact;
     st.sending = true; paintSend();
     try {
       if (!st.sid) {
@@ -1595,13 +1883,15 @@
       // show the processing indicator now: a cold agent can take seconds to accept the prompt
       st.busy = true; st.alive = true; emitCode("state"); render();
       const attachments = st.files.length ? await uploadFiles(st.sid) : [];
+      const turns = st.turns;
       await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/prompt`, { text, attachments, project: st.project });
       for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
       st.files = []; paintFiles();
-      st.busy = true; st.alive = true; emitCode("state");
+      // a command like /usage can be over before this returns: don't call it working again
+      st.busy = st.turns === turns; st.alive = true; emitCode("state");
       els.input.value = ""; autosize();
       if (!st.es) connect();
-    } catch (e) { st.busy = false; emitCode("state"); toast(e.message, { error: true }); }
+    } catch (e) { st.busy = false; st.compacting = false; emitCode("state"); toast(e.message, { error: true }); }
     finally { st.sending = false; render(); }
   }
   async function stop() {
@@ -1639,11 +1929,22 @@
   }
   window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession(),
     state: () => ({ sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false }),
+    prefill(text) {
+      if (!els.input || (st.sid && st.final)) return false;
+      if (!els.input.value.trim()) {
+        els.input.value = text;
+        autosize();
+        els.input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      els.input.focus();
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+      return true;
+    },
     hasFile: (path) => !!diffFor(path),
     // opens the step that changed this file and scrolls to its diff
     revealFile(path) {
       const d = diffFor(path); if (!d) return false;
-      const step = d.closest("details.step"); if (step) step.open = true;
+      for (let x = d.closest("details"); x; x = x.parentElement.closest("details")) x.open = true;   // the step, and the group it is in
       d.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       d.classList.add("pc-flash"); setTimeout(() => d.classList.remove("pc-flash"), 1600);
       return true;

@@ -1,5 +1,6 @@
 """Tests for codemode.py (Code mode routes).  Run:  venv/bin/python -m unittest discover tests"""
 import json
+import io
 import os
 import sys
 import tempfile
@@ -88,6 +89,29 @@ class DaemonDown(Base):
 
 
 class Streams(Base):
+    def test_stream_marks_initial_history_boundary(self):
+        s = code_bridge.Session("session123", self.root)
+        s.add({"type": "user_chunk", "text": "Hello"})
+        s.add({"type": "message_chunk", "text": "Hi"})
+        def wait(n, timeout):
+            s.closed = True
+            return s.since(n)
+        s.wait = wait
+
+        class Handler:
+            wfile = io.BytesIO()
+            def send_response(self, status): pass
+            def send_header(self, name, value): pass
+            def end_headers(self): pass
+
+        h = Handler()
+        codemode._events(h, s, 0)
+        events = h.wfile.getvalue().decode().split("\n\n")
+        state = json.loads(events[1].split("data: ", 1)[1])
+        frames = [json.loads(event.split("data: ", 1)[1]) for event in events[2:] if event.startswith("id: ")]
+        self.assertEqual(state["replay_until"], 2)
+        self.assertEqual([f["n"] for f in frames], [1, 2])
+
     def test_stream_start(self):
         class S:
             epoch, n = "e1", 10
@@ -687,6 +711,39 @@ class ProjectSharing(Ownership):
         _, h = run("DELETE", "/api/code/repos", {"path": [job["path"]]}, email=B)
         self.assertEqual(h.status, 404)
         self.assertTrue(os.path.isdir(job["path"]))
+
+    def rename(self, email, name, path=None):
+        _, h = run("PUT", "/api/code/projects/name", body={"path": path or self.mine, "name": name}, email=email)
+        return h
+
+    def test_rename_sets_a_display_name_and_blank_restores_it(self):
+        self.assertIsNone(self.paths(A)[self.mine]["label"])
+        h = self.rename(A, "  My   app ")
+        self.assertEqual((h.status, h.body["label"]), (200, "My app"), h.body)
+        self.assertEqual(self.paths(A)[self.mine]["label"], "My app")
+        self.assertEqual(self.paths(A)[self.mine]["path"], self.mine)    # the folder is untouched
+        self.assertTrue(os.path.isdir(self.mine))
+        self.assertEqual(self.rename(A, "x" * 81).status, 400)
+        self.assertEqual(self.rename(A, 5).status, 400)
+        self.assertEqual(self.rename(A, "").status, 200)
+        self.assertIsNone(self.paths(A)[self.mine]["label"])
+
+    def test_only_owner_or_admin_renames_and_removal_forgets_the_name(self):
+        self.assertEqual(self.rename(B, "Nope").status, 404)
+        self.share(A, [B])
+        self.assertEqual(self.rename(B, "Nope").status, 403)
+        self.assertEqual(self.rename(BOSS, "Boss pick").status, 200)
+        self.assertEqual(self.paths(B)[self.mine]["label"], "Boss pick")
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.proj]}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        _, h = run("PUT", "/api/code/projects", body={"projects": [self.proj, self.mine]}, email=A)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertIsNone(self.paths(A)[self.mine]["label"])
+
+    def test_renaming_a_legacy_project_keeps_it_everyones(self):
+        self.assertEqual(self.rename(BOSS, "Shared", path=self.proj).status, 200)
+        got = self.paths(B)[self.proj]
+        self.assertEqual((got["label"], got["legacy"], got["who"]), ("Shared", True, "Everyone"))
 
     def test_sandbox_hides_every_other_project(self):
         box = codemode.sandbox_box()

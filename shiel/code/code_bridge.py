@@ -11,10 +11,11 @@ import difflib
 import secrets
 import threading
 
+from shiel.chat import compaction
 from shiel.code import code_agents
 from shiel.code import code_policy
 
-EFFORTS = ("none", "low", "medium", "xhigh")   # Shiel's thinking levels (adapters map them)
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")   # Shiel's thinking levels (adapters map them)
 DEFAULT_PREFS = {"mode": "manual", "effort": "xhigh", "unfiltered": False}
 CAP = 5000                 # stored frames per session
 CHUNKS = ("message_chunk", "thought_chunk", "user_chunk")
@@ -36,12 +37,29 @@ def _diff(tool):
 
 def _ask_text(req):
     """What a permission request asks, in a line: an install, a command, or the tool's title."""
+    questions = getattr(req.get("intent"), "questions", None)
+    if questions:
+        return f"Question: {questions[0]['question']}"[:200]
+    if getattr(req.get("intent"), "ask", None):
+        return str(req["intent"].title)[:200]
     if req.get("install"):
         return f"Wants to install {req['install']}"
     if req.get("command"):
         return f"Wants to run: {str(req['command'])[:200]}"
     intent = req.get("intent")
     return str(getattr(intent, "title", "") or "Wants your OK to continue")[:200]
+
+
+def _answers(questions, raw):
+    """One non-empty answer for each question asked, or ValueError (anything else sent is dropped)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for q in questions:
+        a = raw.get(q["question"])
+        if not isinstance(a, str) or not a.strip():
+            raise ValueError("Answer every question, or skip them.")
+        out[q["question"]] = a.strip()[:4000]
+    return out
 
 
 class Session:
@@ -68,6 +86,8 @@ class Session:
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "calls": 0}   # tokens the agent reported
         self.usage_seen = False
         self.context = None           # {"used", "size"}: the model's context as the agent last reported it
+        self.suggestion = None        # predicted next user prompt (when the agent emits one)
+        self.compact_capture = None   # {"chunks": [...], "on_new": fn} while summarizing for compaction
 
     @property
     def root(self):
@@ -95,6 +115,8 @@ class Session:
             prev = out[-1] if out else None
             if k in CHUNKS and prev is not None and prev.get("type") == k and "file" not in f and "file" not in prev:
                 merged = dict(prev, text=str(prev.get("text") or "") + str(f.get("text") or ""))
+                if f.get("pid") and not merged.get("pid"):
+                    merged["pid"] = f["pid"]
                 merged["n"] = f["n"]   # a reader that had reached f has everything in merged
                 out[-1] = merged
             else:
@@ -136,12 +158,20 @@ def clean_prefs(raw, base=None, ceiling=None):
     out = _renamed(dict(base or DEFAULT_PREFS))
     if isinstance(raw, dict):
         raw = _renamed(dict(raw))
-        if raw.get("mode") in code_policy.MODES:
+        if raw.get("mode") in code_policy.SESSION_MODES:
             out["mode"] = raw["mode"]
         if raw.get("effort") in EFFORTS:
             out["effort"] = raw["effort"]
         if isinstance(raw.get("unfiltered"), bool):
             out["unfiltered"] = raw["unfiltered"]
+        if isinstance(raw.get("restricted"), bool):
+            out["restricted"] = raw["restricted"]
+        if isinstance(raw.get("model"), str):
+            m = raw["model"].strip()[:100]
+            if m:
+                out["model"] = m
+            else:
+                out.pop("model", None)
     if ceiling:
         out["mode"] = code_policy.clamp_mode(out.get("mode"), ceiling)
     return out
@@ -165,6 +195,20 @@ class MemoryPrefs:
         self.d[sid] = dict(prefs)
 
 
+class MemorySummaries:
+    def __init__(self):
+        self.d = {}
+
+    def get(self, sid):
+        return self.d.get(sid)
+
+    def put(self, sid, summary):
+        if summary is None:
+            self.d.pop(sid, None)
+        else:
+            self.d[sid] = str(summary)
+
+
 class Hub:
     """Live Code sessions of every agent: frames, approvals, settings and activity reports.
 
@@ -172,7 +216,7 @@ class Hub:
     agent_of: session id -> the agent recorded for it (None: the default)."""
 
     def __init__(self, agents, on_install=None, prefs=None, models=None, on_activity=None, ceiling=None,
-                 agent_of=None, cwd_of=None, prepare_cwd=None):
+                 agent_of=None, cwd_of=None, prepare_cwd=None, summaries=None):
         self.agents = dict(agents) if isinstance(agents, dict) else {agents.name: agents}
         self.default = next(iter(self.agents))
         self.agent_of = agent_of
@@ -182,6 +226,7 @@ class Hub:
         self.on_activity = on_activity   # (session, state, detail): "running" | "waiting" | "done" | "error" | None
         self.ceiling = ceiling           # session id -> highest permission mode its owner may use (None: no cap)
         self.prefs = prefs or MemoryPrefs()
+        self.summaries = summaries or MemorySummaries()
         self.models = dict({"normal": "qwen4-35b-a3b", "unfiltered": "qwen4-35b-a3b-unfiltered"}, **(models or {}))
         self.sessions = {}
         self.lock = threading.Lock()
@@ -278,19 +323,35 @@ class Hub:
 
     # -- settings
     def _apply(self, s):
-        """Tells the agent the session's model and reasoning effort, when they changed."""
+        """Tells the agent the session's model, reasoning effort, and mode/restricted flags when they changed."""
         a = self.agents[s.agent]
         caps = a.capabilities
         if caps.get("models"):
-            model = self.models["unfiltered" if s.prefs.get("unfiltered") else "normal"]
+            if caps.get("unfiltered", True) and s.prefs.get("unfiltered"):
+                model = self.models["unfiltered"]
+            elif s.prefs.get("model"):
+                model = s.prefs["model"]
+            else:
+                model = self.models["normal"]
             if s.applied.get("model") != model:
                 a.set_model(s.id, model)
                 s.applied["model"] = model
                 s.applied.pop("effort", None)    # a model switch can reset the effort
         effort = s.prefs.get("effort")
-        if effort and "effort" in (caps.get("options") or {}) and s.applied.get("effort") != effort:
-            a.set_option(s.id, "effort", effort)
-            s.applied["effort"] = effort
+        eff_opts = (caps.get("options") or {}).get("effort")
+        if effort and eff_opts:
+            if effort not in eff_opts:
+                effort = "low" if effort == "none" and "low" in eff_opts else (
+                    "xhigh" if effort == "max" and "xhigh" in eff_opts else eff_opts[-1])
+            if s.applied.get("effort") != effort:
+                a.set_option(s.id, "effort", effort)
+                s.applied["effort"] = effort
+        if caps.get("plan") and s.applied.get("mode") != s.prefs.get("mode"):
+            a.set_option(s.id, "mode", s.prefs.get("mode"))
+            s.applied["mode"] = s.prefs.get("mode")
+        if caps.get("restricted") and s.applied.get("restricted") != bool(s.prefs.get("restricted")):
+            a.set_option(s.id, "restricted", bool(s.prefs.get("restricted")))
+            s.applied["restricted"] = bool(s.prefs.get("restricted"))
 
     def set_prefs(self, sid, raw):
         """Changes a session's permission mode, effort or unfiltered switch. Requests already
@@ -333,11 +394,27 @@ class Hub:
         return dict(ref, name=name)
 
     # -- actions
-    def prompt(self, sid, text, attachments=()):
+    def prompt(self, sid, text, attachments=(), display_text=None):
         s = self.get(sid)
         if s:
             self._apply(s)
-        blocks = [{"type": "text", "text": text}] if text else []
+        a = self.adapter_for(sid)
+        pending_summary = self.summaries.get(sid)
+        if pending_summary:
+            self.summaries.put(sid, None)
+            preface = compaction.PREFACE.format(summary=pending_summary)
+            if text:
+                if display_text is None:
+                    display_text = text
+                text = preface + "\n\n" + text
+            else:
+                text = preface
+        blocks = []
+        if text:
+            blk = {"type": "text", "text": text}
+            if display_text is not None and display_text != text and a.name != "qwen":
+                blk["display_text"] = display_text
+            blocks.append(blk)
         for aid in attachments or ():
             ref = s.attachments.get(aid) if s else None
             if not ref:
@@ -345,12 +422,63 @@ class Hub:
             blocks.append(ref)
         if not blocks:
             raise RuntimeError("Write a message first.")
-        r = self.adapter_for(sid).prompt(sid, blocks)
+        r = a.prompt(sid, blocks)
         if s:
             s.busy = True
             s.add({"type": "busy", "busy": True})
             self._report(s, "running")
         return r or {}
+
+    def compact(self, sid, focus="", display_text="/compact", on_new=None):
+        """Compacts a Code session: uses the adapter's native compact() if it has one, else summarizes
+        and opens a fresh continuation session seeded with the summary."""
+        s = self.get(sid)
+        if s and (s.busy or s.pending):
+            raise RuntimeError("Wait for the reply to finish, or stop it, then try again.")
+        a = self.adapter_for(sid)
+        if callable(getattr(a, "compact", None)):
+            if s:
+                self._apply(s)
+            r = a.compact(sid, focus, display_text=display_text) or {}
+            if s and not r.get("empty"):
+                s.busy = True
+                s.add({"type": "busy", "busy": True})
+                self._report(s, "running")
+            return r
+        has_history = any(f.get("type") in ("message_chunk", "tool") for f in s.frames) if s else True
+        if not has_history:
+            if display_text:
+                s.add({"type": "user_chunk", "text": display_text})
+            s.add({"type": "notice", "text": "Nothing to compact yet."})
+            s.add({"type": "turn_end", "reason": "complete"})
+            return {"empty": True}
+        if s:
+            self._apply(s)
+            if display_text:
+                s.add({"type": "user_chunk", "text": display_text})
+            s.compact_capture = {"chunks": [], "on_new": on_new}
+        r = a.prompt(sid, [{"type": "text", "text": compaction.code_prompt(focus)}])
+        if s:
+            s.busy = True
+            s.add({"type": "busy", "busy": True})
+            self._report(s, "running")
+        return r or {}
+
+    def _finish_compact_handoff(self, s, summary, turn_end, on_new):
+        try:
+            new_s = on_new(s, summary) if on_new else self.open_new(s.project, s.prefs, cwd=s.cwd)
+            self.summaries.put(new_s.id, summary)
+            new_s.add({"type": "notice", "text": "Continued from compacted session."})
+            s.busy = False
+            s.add({"type": "notice", "text": "Compacted earlier conversation into a new session."})
+            s.add({"type": "compacted", "sid": new_s.id})
+            s.add(turn_end)
+            self._report(s, "done", {"text": "Compacted into a new session."})
+        except Exception as e:  # noqa: BLE001
+            s.busy = False
+            s.add({"type": "notice", "text": f"Couldn't start compacted session: {e}"})
+            s.add(turn_end)
+            self._report(s, "error", {"text": str(e)})
 
     # -- rewind and fork
     def _can(self, sid, what):
@@ -405,7 +533,30 @@ class Hub:
         stop = getattr(self.adapter_for(sid), "cancel_agent", None)
         return bool(stop and stop(sid, tool_id))
 
-    def answer(self, sid, rid, allow, who):
+    def schedules(self, sid):
+        """Prompts the agent scheduled for itself, if it can say."""
+        try:
+            f = getattr(self.adapter_for(sid), "schedules", None)
+            return f(sid) if f else []
+        except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
+            return []
+
+    def stop_task(self, sid, task_id):
+        """Stops one background task, if its agent can."""
+        stop = getattr(self.adapter_for(sid), "stop_task", None)
+        return bool(stop and stop(sid, task_id))
+
+    def tasks(self, sid):
+        """Processes still running for a session, if its agent can say. Never fails the caller."""
+        try:
+            f = getattr(self.adapter_for(sid), "tasks", None)
+            return f(sid) if f else []
+        except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
+            return []
+
+    def answer(self, sid, rid, allow, who, answers=None, reply=None):
+        """Allow or reject a waiting request. A question is allowed only with its answers; reply is what
+        else the user said (a plan's next mode or what to change, a form's fields)."""
         s = self.get(sid)
         if not s:
             return False
@@ -413,16 +564,32 @@ class Hub:
             req = s.pending.get(rid)
         if not req:
             return False
-        if not self._vote(s, rid, allow):
+        questions = req["intent"].questions
+        answers = _answers(questions, answers) if allow and questions else None
+        reply = dict(reply) if isinstance(reply, dict) and req["intent"].ask else None
+        next_mode = None
+        if req["intent"].ask == "plan" and allow:
+            # the page picks how to carry the plan out; never above the account's highest mode
+            wanted = (reply or {}).get("mode")
+            next_mode = code_policy.clamp_mode(wanted if wanted in ("manual", "auto") else "manual", self._cap(sid) or "full")
+            reply = {"mode": next_mode}
+        if not self._vote(s, rid, allow, answers, reply):
             return False
+        if next_mode:
+            self.set_prefs(sid, {"mode": next_mode})
         with s.cond:
             s.answers[rid] = who
         s.add({"type": "answered", "rid": rid, "allow": bool(allow), "by": who})
         self._settled(s, rid)
         return True
 
-    def _vote(self, s, rid, allow):
-        return self.agents[s.agent].answer(s.id, rid, bool(allow))
+    def _vote(self, s, rid, allow, answers=None, reply=None):
+        extra = {}                   # only adapters whose agent asks for more than a yes or no take these
+        if answers:
+            extra["answers"] = answers
+        if reply:
+            extra["reply"] = reply
+        return self.agents[s.agent].answer(s.id, rid, bool(allow), **extra)
 
     def _log_install(self, s, command, target, outcome):
         if self.on_install:
@@ -481,7 +648,8 @@ class Hub:
 
     def _permission_frame(self, s, f, intent):
         intent.guarded = code_policy.guarded_write(intent, s.root)
-        return dict(f, intent=intent.as_dict())
+        extra = {"questions": intent.questions} if intent.questions else {}
+        return dict(f, intent=intent.as_dict(), **extra)
 
     @staticmethod
     def _take_usage(s, f):
@@ -492,6 +660,9 @@ class Hub:
             if f.get("type") == "usage":
                 for k in ("prompt", "cached", "completion", "calls"):
                     s.usage[k] += n(k)
+                cost = f.get("cost_usd")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+                    s.usage["cost_usd"] = round(float(cost), 6)
                 s.usage_seen = True
             elif n("size") > 0:
                 s.context = {"used": n("used"), "size": n("size")}
@@ -501,6 +672,46 @@ class Hub:
         t = f.get("type")
         if t in ("usage", "context"):
             self._take_usage(s, f)      # numbers for the session panel: not a frame, never stored or shown
+            return
+        if s.compact_capture is not None and not s.seeding:
+            if t in ("user_chunk", "thought_chunk"):
+                return
+            if t == "message_chunk":
+                s.compact_capture["chunks"].append(f.get("text") or "")
+                return
+            if t == "turn_end":
+                cap = s.compact_capture
+                s.compact_capture = None
+                reason = f.get("reason")
+                if reason in ("cancelled", "error"):
+                    s.busy = False
+                    msg = "Compaction cancelled." if reason == "cancelled" else (f.get("error") or "Couldn't compact earlier conversation.")
+                    s.add({"type": "notice", "text": msg})
+                    s.add(f)
+                    self._report(s, "error" if reason == "error" else None, {"text": msg} if reason == "error" else None)
+                    return
+                summary = compaction.extract("".join(cap["chunks"]))
+                if not summary:
+                    s.busy = False
+                    s.add({"type": "notice", "text": "Couldn't compact earlier conversation; continuing with full history."})
+                    s.add(f)
+                    self._report(s, "done", {"text": "Couldn't compact earlier conversation."})
+                    return
+                threading.Thread(target=self._finish_compact_handoff,
+                                 args=(s, summary, f, cap["on_new"]),
+                                 daemon=True, name=f"code-compact-{s.id[:8]}").start()
+                return
+        if t == "mode":                # the agent entered or left plan mode by itself
+            prefs = clean_prefs({"mode": f.get("mode")}, s.prefs, self._cap(s.id))
+            if prefs != s.prefs:
+                s.prefs = prefs
+                self.prefs.put(s.id, prefs)
+                s.add({"type": "prefs", "prefs": prefs})
+            s.applied["mode"] = prefs["mode"]
+            return
+        if t == "suggestion":
+            s.suggestion = f.get("text") or None
+            s.add(f)
             return
         if t == "permission":
             rid = f.get("rid")
@@ -561,5 +772,6 @@ class Hub:
             return
         elif t == "turn_start":
             s.busy = True
+            s.suggestion = None
             self._report(s, "running")
         s.add(f)

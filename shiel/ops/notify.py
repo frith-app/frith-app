@@ -260,6 +260,16 @@ class Notifier:
         if push:
             self.push(owner, push, title_now, body or "", url_now, tag=key)
 
+    def retitle(self, owner, key, title):
+        """Renames an item already listed (a session named after its work began). Notifies nobody."""
+        with self.cond:
+            it = (self.items.get(owner) or {}).get(key)
+            if not it or not title or it.get("title") == str(title)[:120]:
+                return
+            it["title"] = str(title)[:120]
+            self._bump()
+            self._save_soon()
+
     def get(self, owner, key):
         with self.cond:
             it = (self.items.get(owner) or {}).get(key)

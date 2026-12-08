@@ -163,7 +163,7 @@
   function actions(e) {
     const tools = el("span", "arch-tools");
     for (const [icon, label, fn] of [[ICON.restore, "Restore", () => restore([keyOf(e)])], [ICON.trash, "Delete", () => remove([keyOf(e)])]]) {
-      const b = el("button", "arch-act"); b.type = "button"; b.innerHTML = icon; b.title = label; b.setAttribute("aria-label", `${label} "${e.title}"`);
+      const b = el("button", "arch-act"); b.type = "button"; b.innerHTML = icon; b.dataset.tooltip = label; b.setAttribute("aria-label", `${label} "${e.title}"`);
       b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); });
       tools.append(b);
     }
@@ -212,7 +212,7 @@
     parent.setAttribute("role", "radiogroup"); parent.setAttribute("aria-label", label);
     for (const [v, t, icon] of items) {
       const b = el("button", null, icon ? null : t); b.type = "button"; b.dataset.v = v; b.setAttribute("role", "radio");
-      if (icon) { b.innerHTML = icon; b.title = t; b.setAttribute("aria-label", t); }
+      if (icon) { b.innerHTML = icon; b.dataset.tooltip = t; b.setAttribute("aria-label", t); }
       b.addEventListener("click", () => onPick(v));
       parent.append(b);
     }
@@ -226,7 +226,7 @@
     page.setAttribute("role", "region");
 
     const head = el("header", "arch-head");
-    const back = el("a", "icon-btn arch-back"); back.href = "#"; back.setAttribute("aria-label", "Back"); back.innerHTML = ICON.back;
+    const back = el("a", "icon-btn arch-back"); back.href = "#"; back.setAttribute("aria-label", "Back"); back.dataset.tooltip = "Back"; back.innerHTML = ICON.back;
     back.addEventListener("click", (ev) => { ev.preventDefault(); close(); });
     const h1 = el("h1", "arch-title", "Archive"); h1.id = "archTitle";
     countEl = el("span", "arch-count arch-total");

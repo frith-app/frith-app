@@ -46,13 +46,13 @@
 #view-settings .set-back:hover { color: var(--ink); }
 #view-settings .set-head h1 {
   flex: 1 1 auto; min-width: 0; margin: 0;
-  font: 600 var(--t-xl)/1.15 var(--font-display); letter-spacing: var(--track-xl);
+  font: 600 var(--t-xl)/1.25 var(--font-display); letter-spacing: var(--track-xl);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: .12em;
 }
 #view-settings .set-head h1 .dim:empty { display: none; }
 /* a wide tile: the view title at display scale, like the Connectors panel */
 @container settings (min-width: 60rem) {
-  #view-settings .set-head h1 { font-size: var(--t-2xl); line-height: 1.04; letter-spacing: var(--track-display); }
+  #view-settings .set-head h1 { font-size: var(--t-2xl); line-height: 1.25; letter-spacing: var(--track-display); }
 }
 #view-settings .set-status {
   flex: 0 1 auto; max-width: 50%; margin: 0 0 0 auto;
@@ -76,11 +76,11 @@
 #view-settings .set-nav li[hidden] { display: none; }
 #view-settings .set-group { margin: var(--s4) 0 var(--s1); padding: 0 .75rem; }
 #view-settings .set-group:first-child { margin-top: 0; }
-#view-settings .set-group-label { color: var(--muted); font: 500 var(--t-xs)/1.2 var(--font); letter-spacing: .02em; }
+#view-settings .set-group-label { color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); letter-spacing: .02em; }
 #view-settings .set-nav button {
   display: flex; align-items: center; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
   border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink-2);
-  font: 400 var(--t-base)/1.25 var(--font); letter-spacing: var(--track-body); text-align: left; white-space: nowrap;
+  font: 400 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body); text-align: left; white-space: nowrap;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 #view-settings .set-nav button:hover { background: var(--fill-1); color: var(--ink); }
@@ -93,7 +93,7 @@
 #view-settings .set-link {
   display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
   border-radius: var(--r-ctl); color: var(--ink-2); text-decoration: none;
-  font: 400 var(--t-base)/1.25 var(--font); letter-spacing: var(--track-body);
+  font: 400 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
 }
 #view-settings .set-link:hover { background: var(--fill-1); color: var(--ink); }
 #view-settings .set-ext {
@@ -135,6 +135,7 @@
 #view-settings .app-version .link:disabled { opacity: .6; cursor: default; }
 #view-settings .app-version .update-state { margin-left: .35rem; }
 #view-settings .agent-fields { display: flex; flex-direction: column; gap: var(--s5); }
+#view-settings .vault-form:not([hidden]) { display: grid; gap: var(--s5); }
 #view-settings .copy-row + .copy-row { margin-top: var(--s1); }
 
 /* an input with its button (memories, Civitai key, Code folders and repos) */
@@ -185,7 +186,8 @@
 }
 #view-settings .pf-group.open > .pf-head .pf-chev { transform: rotate(180deg); }
 #view-settings .pf-body { display: none; flex-direction: column; gap: var(--s5); padding: var(--s1) 0 var(--s6); }
-#view-settings .pf-group.open > .pf-body { display: flex; }
+#view-settings .pf-group.open > .pf-body { display: flex; animation: pf-body-in var(--dur-2) var(--ease) both; }
+@keyframes pf-body-in { from { opacity: 0; } }
 @container settings (min-width: 44rem) { #view-settings .pf-group.open > .pf-head .pf-sum { display: none; } }
 #view-settings .pf-head:focus-visible { outline-offset: 2px; border-radius: var(--r-ctl); }
 
@@ -258,7 +260,7 @@
 #view-settings .notify-grid { width: 100%; margin: var(--s2) 0 0; border-collapse: collapse; }
 #view-settings .notify-grid th {
   width: 5.5rem; padding: 0 0 var(--s2);
-  font: 500 var(--t-xs)/1.2 var(--font); letter-spacing: 0; color: var(--muted); text-align: center;
+  font: 500 var(--t-xs)/1.3 var(--font); letter-spacing: 0; color: var(--muted); text-align: center;
 }
 #view-settings .notify-grid th:first-child { width: auto; text-align: left; }
 #view-settings .notify-grid td { padding: var(--s3) 0; border-top: 1px solid var(--line); vertical-align: middle; text-align: center; }
@@ -330,7 +332,7 @@
   #view-settings .settings[data-sub="knowledge"] .pf-group[data-group="knowledge"],
   #view-settings .settings[data-sub="memory"] .pf-group[data-group="memory"] { display: block; }
   #view-settings .settings[data-sub] .pf-group > .pf-head { display: none; }
-  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; }
+  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; animation: pf-body-in var(--dur-2) var(--ease) both; }
   #view-settings .settings[data-sub] .set-page[data-group] > .profile-tabs,
   #view-settings .settings[data-sub] .profile-tabs, #view-settings .settings[data-sub] .profile-delete,
   #view-settings .settings[data-sub] .set-section > .field, #view-settings .settings[data-sub] .set-section > .field-hint { display: none; }

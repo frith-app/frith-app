@@ -35,9 +35,9 @@
         <div class="lb-text"><p class="lb-cap"></p><a class="lb-link" target="_blank" rel="noopener noreferrer"></a></div>
         <span class="lb-count"></span>
       </div>
-      <button type="button" class="lb-btn lb-prev" aria-label="Previous photo">${ICON.prev}</button>
-      <button type="button" class="lb-btn lb-next" aria-label="Next photo">${ICON.next}</button>
-      <button type="button" class="lb-btn lb-close" aria-label="Close">${ICON.close}</button>`;
+      <button type="button" class="lb-btn lb-prev" aria-label="Previous photo" data-tooltip="Previous">${ICON.prev}</button>
+      <button type="button" class="lb-btn lb-next" aria-label="Next photo" data-tooltip="Next">${ICON.next}</button>
+      <button type="button" class="lb-btn lb-close" aria-label="Close" data-tooltip="Close">${ICON.close}</button>`;
     document.body.append(box);
     box.querySelector(".lb-prev").onclick = () => show(at - 1);
     box.querySelector(".lb-next").onclick = () => show(at + 1);
@@ -190,7 +190,7 @@
         f.src = e + (e.includes("?") ? "&" : "?") + "autoplay=1";
         f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
         f.allowFullscreen = true; f.referrerPolicy = "strict-origin-when-cross-origin"; f.title = it.title || "Video";
-        const close = el("button", "vplayer-close"); close.type = "button"; close.innerHTML = ICON.x; close.setAttribute("aria-label", "Close video");
+        const close = el("button", "vplayer-close"); close.type = "button"; close.innerHTML = ICON.x; close.setAttribute("aria-label", "Close video"); close.dataset.tooltip = "Close";
         close.onclick = () => { player.hidden = true; player.innerHTML = ""; card.classList.remove("active"); };
         player.append(f, close);
       };
@@ -260,7 +260,7 @@
     }
     if (a.state === "error" && a.kind !== "document") c.title = a.error;
     if (a.state === "uploading") c.append(el("span", "att-spin"));
-    const x = el("button", "att-x"); x.type = "button"; x.innerHTML = ICON.x; x.setAttribute("aria-label", `Remove ${a.name}`);
+    const x = el("button", "att-x"); x.type = "button"; x.innerHTML = ICON.x; x.setAttribute("aria-label", `Remove ${a.name}`); x.dataset.tooltip = "Remove";
     x.onclick = onRemove;
     c.append(x);
     return c;

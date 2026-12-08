@@ -5,6 +5,18 @@
 
   document.body.classList.add("shiel-desktop");
 
+  // Window corners: macOS draws its own rounded outline (see --r-window in desktop.css), except in native
+  // full screen where the window is square and the page must fill it edge to edge.
+  if (/Mac/i.test(navigator.platform || navigator.userAgent)) {
+    const root = document.documentElement;
+    const syncRound = () => {
+      const full = Math.abs(window.innerWidth - screen.width) <= 1 && Math.abs(window.innerHeight - screen.height) <= 1;
+      root.classList.toggle("desk-round", !full);
+    };
+    syncRound();
+    window.addEventListener("resize", syncRound);
+  }
+
   const el = (tag, attrs, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -56,7 +68,6 @@
   const pill = el("button", {
     type: "button",
     class: "desk-pill",
-    title: "Connection & offline sync status",
     "aria-haspopup": "dialog",
     "aria-expanded": "false",
     onclick: () => togglePop(),
@@ -65,6 +76,11 @@
   const topbar = document.querySelector(".topbar");
   const newBtn = document.getElementById("newChatTop");
   if (topbar) {
+    // WKWebView (macOS) and WebKitGTK (Linux) ignore CSS -webkit-app-region: drag.
+    // Tauri's built-in drag listener handles `data-tauri-drag-region="deep"` (dragging on the bar
+    // and non-interactive children like .brand / .model while skipping buttons, links, and .modes).
+    topbar.setAttribute("data-tauri-drag-region", "deep");
+    topbar.querySelector(".modes")?.setAttribute("data-tauri-drag-region", "false");
     if (newBtn) topbar.insertBefore(pill, newBtn);
     else topbar.append(pill);
   }
@@ -129,7 +145,6 @@
     type: "button",
     class: "desk-stat-link",
     text: "Clear",
-    title: "Remove downloaded images and files. Chats stay; media downloads again when needed.",
     onclick: async () => {
       try {
         await dapi("POST", "/_desktop/cache/clear");

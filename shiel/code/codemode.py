@@ -45,17 +45,20 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 from shiel import ROOT
 from shiel.accounts import api_keys
 from shiel.code import code_acp
 from shiel.code import code_agents
 from shiel.code import code_bridge
+from shiel.code import code_claude
 from shiel.code import code_env
 from shiel.code import code_policy
 from shiel.code import code_sandbox
 from shiel.code import code_subagents
 import hostos
+from shiel.chat import compaction
 from shiel.chat import store as store_mod
 from shiel.ops import telemetry
 
@@ -85,16 +88,25 @@ _title_tried = set()  # sessions already given a try at a title this run
 _notifier = None      # notify.Notifier: activity marks and push notifications
 _env_store = None     # code_env.EnvStore: which sessions run in a worktree (None until first used)
 _github_token = None  # owner -> the token of their connected GitHub account (or None), to clone private repos
+_connectors_fn = None # owner -> {"mcp_servers": {...}, "plugin_dirs": [...], "skills": [...]}
+_slash_fn = None      # (owner, email, text) -> {"kind", "name", "content"} | None
 _lock = threading.Lock()
+_names_lock = threading.Lock()   # its own: projects are forgotten while _lock is held
 _env_lock = threading.Lock()
+_models_lock = threading.Lock()
+_models_cache = {"key": None, "ts": 0.0, "items": None}
+_MODELS_TTL = 15.0
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
 
 
-def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None):
-    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store
+def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None, slash_fn=None):
+    global _cfg, _store, _home, _hub, _notifier, _github_token, _env_store, _connectors_fn, _slash_fn
     shutdown()
     _env_store = None
     _notifier = notifier
     _github_token = github_token
+    _connectors_fn = connectors_fn
+    _slash_fn = slash_fn
     _cfg, _store = dict(cfg), store
     _home = os.path.realpath(home or os.path.expanduser("~"))
     _hub = None
@@ -102,6 +114,10 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
     _agents.clear()
     _title_tried.clear()
     _access_mem.clear()
+    with _models_lock:
+        _models_cache["key"] = None
+        _models_cache["ts"] = 0.0
+        _models_cache["items"] = None
     setup_subagents()
     if store and notifier and getattr(notifier, "code_owners", None):
         # owners recorded before they were kept in the store; an owner already on record wins
@@ -111,6 +127,12 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
         # after a web UI restart, follow live sessions again so approvals don't stall
         threading.Thread(target=lambda: _safe(reopen_live, hub(), projects(), _list_sessions),
                          daemon=True, name="code-reopen").start()
+
+
+def sync_config(updates):
+    """Apply live config updates (e.g. admins, code_users) into codemode's copy of cfg."""
+    if isinstance(updates, dict):
+        _cfg.update(updates)
 
 
 def setup_subagents():
@@ -233,6 +255,33 @@ class FilePrefs:
                 pass
 
 
+class FileSummaries(FilePrefs):
+    """Pending compaction summaries keyed by session id; survives a server restart until the next prompt."""
+
+    def get(self, sid):
+        with self.lock:
+            v = self._read().get(sid)
+        return v if isinstance(v, str) and v else None
+
+    def put(self, sid, summary):
+        with self.lock:
+            d = self._read()
+            d.pop(sid, None)
+            if summary:
+                d[sid] = str(summary)
+                while len(d) > self.LIMIT:
+                    d.pop(next(iter(d)))
+            tmp = self.path + ".tmp"
+            try:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+                with open(tmp, "w") as f:
+                    json.dump(d, f)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+
 # ---------------------------------------------------------------- environments (Local or Worktree)
 # A session is "local" (the agent works in its project's own folder) or a "worktree": the agent works on a new
 # branch in a git worktree Shiel made under worktrees_root(). The session stays filed under its project
@@ -318,17 +367,119 @@ def enabled_agents():
     defs = code_acp.load_definitions(extra=c.get("definitions") if isinstance(c.get("definitions"), list) else None)
     loose = c.get("allow_unverified") is True
     want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["qwen"]
-    on = [a for a in dict.fromkeys(want) if a == "qwen" or (a in defs and (defs[a].get("verified") is True or loose))]
+    on = [a for a in dict.fromkeys(want)
+          if a in ("qwen", "claude") or (a in defs and (defs[a].get("verified") is True or loose))]
     on = on or ["qwen"]
     default = c.get("default") if c.get("default") in on else on[0]
     return defs, [default] + [a for a in on if a != default]
 
 
-def model_api():
-    if _cfg.get("code_model_api"):
-        return str(_cfg["code_model_api"]).rstrip("/")
-    base = str(_cfg.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
+def model_api(cfg=None):
+    c = _cfg if cfg is None else cfg
+    if c.get("code_model_api"):
+        return str(c["code_model_api"]).rstrip("/")
+    base = str(c.get("api_models_from") or "http://127.0.0.1:8081").rstrip("/")
     return base if base.endswith("/v1") else base + "/v1"
+
+
+def _master_api_key(cfg=None):
+    c = _cfg if cfg is None else cfg
+    key = c.get("api_key")
+    if isinstance(key, str) and key.strip():
+        return key.strip()
+    path = os.path.expanduser(str(c.get("api_key_path") or hostos.config_path("api-key")))
+    try:
+        with open(path) as f:
+            return f.readline().strip() or None
+    except OSError:
+        return None
+
+
+def _model_entry(item):
+    mid = str(item.get("id") or item.get("name") or "").strip()
+    if not mid:
+        return None
+    sh = item.get("shiel") if isinstance(item.get("shiel"), dict) else {}
+    name = str(item.get("name") or sh.get("name") or mid)
+    state = str(sh.get("status") or sh.get("state") or item.get("state") or "available")
+    vision = bool(sh.get("vision") if "vision" in sh else item.get("vision", False))
+    pinned = bool(sh.get("pinned") if "pinned" in sh else item.get("pinned", False))
+    return {"id": mid, "name": name, "state": state, "vision": vision, "pinned": pinned}
+
+
+def available_models(cfg=None, force=False):
+    """Models available to Code mode: queries model_api()/models (with a short cache) and merges with
+    configured code_models aliases so Code mode always returns at least the configured models."""
+    c = _cfg if cfg is None else cfg
+    aliases = code_models(c)
+    api_url = model_api(c)
+    key = _master_api_key(c)
+    cache_key = (api_url, tuple(sorted(aliases.items())), key or "")
+    now = time.monotonic()
+    if not force:
+        with _models_lock:
+            if _models_cache["items"] is not None and _models_cache["key"] == cache_key \
+                    and (now - _models_cache["ts"]) < _MODELS_TTL:
+                return [dict(m) for m in _models_cache["items"]]
+
+    discovered = []
+    seen = set()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    req = urllib.request.Request(api_url + "/models", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=2.0) as r:
+            doc = json.loads(r.read())
+        if isinstance(doc, dict):
+            raw_list = doc.get("data") if isinstance(doc.get("data"), list) else (
+                doc.get("models") if isinstance(doc.get("models"), list) else [])
+            for raw in raw_list:
+                if not isinstance(raw, dict):
+                    continue
+                entry = _model_entry(raw)
+                if entry and entry["id"] not in seen:
+                    seen.add(entry["id"])
+                    discovered.append(entry)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    for mid in aliases.values():
+        if isinstance(mid, str) and mid.strip() and mid.strip() not in seen:
+            m = mid.strip()
+            seen.add(m)
+            discovered.append({"id": m, "name": m, "state": "configured", "vision": False, "pinned": False})
+
+    with _models_lock:
+        _models_cache["key"] = cache_key
+        _models_cache["ts"] = time.monotonic()
+        _models_cache["items"] = [dict(m) for m in discovered]
+    return discovered
+
+
+def _validate_prefs_patch(raw):
+    """Normalizes and validates a prefs dict (including optional explicit 'model' id)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "Preferences must be a JSON object."
+    patch = dict(raw)
+    if "model" in patch:
+        val = patch["model"]
+        if val is None or val == "":
+            patch["model"] = ""
+        else:
+            if not isinstance(val, str) or not _MODEL_ID_RE.fullmatch(val):
+                return None, "Invalid model identifier."
+            if "unfiltered" not in patch:
+                patch["unfiltered"] = (val == code_models(_cfg).get("unfiltered"))
+    elif "unfiltered" in patch and isinstance(patch["unfiltered"], bool):
+        patch["model"] = ""
+    return patch, None
+
+
+def _anthropic_origin():
+    u = model_api()
+    return u[:-3] if u.endswith("/v1") else u
 
 
 def _credentials(owner):
@@ -339,6 +490,54 @@ def _credentials(owner):
     except (OSError, ValueError, KeyError):
         key = None
     return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+
+
+def _claude_cfg():
+    c = _cfg.get("claude")
+    return c if isinstance(c, dict) else {}
+
+
+def _claude_models():
+    cc = _claude_cfg()
+    if isinstance(cc.get("models"), list) and cc["models"]:
+        return [str(m) for m in cc["models"] if isinstance(m, str) and m.strip()]
+    if cc.get("provider") == "anthropic" or cc.get("api_key") or cc.get("oauth_token"):
+        return ["sonnet", "opus", "haiku"]
+    return [code_models(_cfg)["normal"]]
+
+
+def _claude_credentials(owner):
+    """Model URL, auth token/API key, default/fallback models, and budget for ClaudeAdapter."""
+    cc = _claude_cfg()
+    provider = cc.get("provider")
+    if not provider:
+        provider = "anthropic" if (cc.get("api_key") or cc.get("oauth_token") or cc.get("use_oauth")) else "proxy"
+    out = {
+        "provider": provider,
+        "fallback_model": cc.get("fallback_model"),
+        "max_budget_usd": cc.get("max_budget_usd"),
+        "add_dirs": cc.get("add_dirs") or [],
+        "models": _claude_models(),
+    }
+    if provider == "anthropic":
+        if cc.get("base_url"):
+            out["anthropic_url"] = str(cc["base_url"]).rstrip("/")
+        if cc.get("api_key"):
+            out["api_key"] = str(cc["api_key"])
+        if cc.get("oauth_token"):
+            out["oauth_token"] = str(cc["oauth_token"])
+        if cc.get("use_oauth"):
+            out["use_oauth"] = True
+        out["model"] = cc.get("model") or "sonnet"
+    else:
+        try:
+            key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
+        except (OSError, ValueError, KeyError):
+            key = None
+        out["anthropic_url"] = _anthropic_origin()
+        out["auth_token"] = key
+        out["model"] = cc.get("model") or code_models(_cfg)["normal"]
+    return out
 
 
 def agents():
@@ -352,8 +551,15 @@ def agents():
         if name == "qwen":
             out[name] = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
                                                 service=_cfg.get("code_service", SERVICE))
+        elif name == "claude":
+            out[name] = code_claude.ClaudeAdapter(
+                state, command=_agents_cfg().get("claude_command"),
+                credentials=_claude_credentials, pool=pool, sandbox=box,
+                cfg_fn=lambda: _cfg, connectors_fn=_connectors_fn,
+            )
         else:
-            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box)
+            out[name] = code_acp.AcpAdapter(defs[name], state, credentials=_credentials, pool=pool, sandbox=box,
+                                            connectors_fn=_connectors_fn)
     return out
 
 
@@ -411,6 +617,7 @@ def hub():
         if _hub is None:
             _hub = code_bridge.Hub(agents(), on_install=_logged_install, on_activity=_activity,
                                    prefs=FilePrefs(os.path.join(code_home(), "session-prefs.json")),
+                                   summaries=FileSummaries(os.path.join(code_home(), "compact-summaries.json")),
                                    models=code_models(_cfg), ceiling=_session_ceiling, agent_of=_agent_of,
                                    cwd_of=_cwd_of, prepare_cwd=_prepare_cwd)
         return _hub
@@ -483,9 +690,11 @@ def _activity(s, state, detail):
         if cur and cur.get("state") in ("running", "waiting"):
             _notifier.update(owner, key, None)
         return
-    title = _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
+    # as the sidebar names it: a rename or the generated title over the agent's (the prompt's first line)
+    named = (_store.code_meta([s.id]).get(s.id) or {}).get("title") if _store else None
+    title = named or _titles.get(s.id) or os.path.basename(str(s.project).rstrip("/")) or "Code"
     text = (detail or {}).get("text") or ""
-    if state == "waiting":
+    if state == "waiting" and not text.startswith(("Question: ", "Plan ready", "Input needed")):
         text = f"Approval needed. {text}".strip()
     elif state == "done":
         text = text or "Shiel finished."
@@ -542,6 +751,40 @@ def _save_projects(paths):
     os.replace(tmp, p)
 
 
+# Display names people gave their projects ({real path: name}): a label only, the folder keeps its own name.
+NAME_MAX = 80
+
+
+def project_names():
+    try:
+        with open(os.path.join(code_home(), "project_names.json")) as f:
+            got = json.load(f)
+        if isinstance(got, dict):
+            return {k: v for k, v in got.items() if isinstance(v, str) and v}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _set_name(path, name):
+    """Gives a project a display name; an empty one goes back to its own."""
+    path = os.path.realpath(path)
+    with _names_lock:
+        names = project_names()
+        if names.get(path, "") == name:
+            return
+        if name:
+            names[path] = name
+        else:
+            del names[path]
+        p = os.path.join(code_home(), "project_names.json")
+        tmp = p + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(names, f, indent=1)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+
+
 def _restart_service():
     name = _cfg.get("code_service", SERVICE)
     if name is None:
@@ -591,6 +834,8 @@ def _set_access(path, owner, shared):
 
 
 def _forget_access(path):
+    """Drops what is kept about a removed project: who may use it and its display name."""
+    _set_name(path, "")
     if _store:
         _store.forget_code_project(os.path.realpath(path))
     else:
@@ -816,17 +1061,36 @@ def remove_repo(path):
 
 
 # ---------------------------------------------------------------- plugins
-def plugins():
-    a = hub().adapter()
-    return a.plugins() if getattr(a, "plugins", None) else []
+def _call_with_owner(fn, owner, *args):
+    try:
+        return fn(*args, owner=owner or "local")
+    except TypeError:
+        return fn(*args)
 
 
-def _remove_plugin(name):
-    a = hub().adapter()
-    if not getattr(a, "remove_plugin", None) or not a.remove_plugin(name):
-        return False
-    a.reload_plugins()
-    return True
+def plugins(owner=None):
+    out, seen = [], set()
+    for a in hub().agents.values():
+        fn = getattr(a, "plugins", None)
+        if not fn:
+            continue
+        for p in _call_with_owner(fn, owner) or []:
+            key = (p.get("name"), p.get("command"))
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    return out
+
+
+def _remove_plugin(name, owner=None):
+    removed = False
+    for a in hub().agents.values():
+        fn = getattr(a, "remove_plugin", None)
+        if fn and _call_with_owner(fn, owner, name):
+            removed = True
+            if getattr(a, "reload_plugins", None):
+                a.reload_plugins()
+    return removed
 
 
 # ---------------------------------------------------------------- sessions
@@ -872,8 +1136,8 @@ def _auto_title(sid, text, owner):
     def run():
         try:
             title = titler(text, owner)
-            if title:
-                _store.set_auto_code_title(sid, title)
+            if title and _store.set_auto_code_title(sid, title) and _notifier:
+                _notifier.retitle(_owner_of(sid), f"code:{sid}", title)
         except Exception:  # noqa: BLE001  (the session keeps the agent's own title)
             pass
     threading.Thread(target=run, daemon=True, name="code-title").start()
@@ -942,7 +1206,10 @@ def _history(h, sid, project, admin, owner, start, epoch=None):
 
 
 def _events(h, s, start, epoch=None):
+    """Stream state and frames; replay_until marks the initial history's last frame."""
     start, reset = stream_start(s, start, epoch)
+    with s.cond:
+        replay_until = s.n
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-cache, no-transform")
@@ -953,7 +1220,7 @@ def _events(h, s, start, epoch=None):
     n = start
     try:
         h.wfile.write(f": connected\n\n".encode())
-        h.wfile.write(f"event: state\ndata: {json.dumps(dict(_state(s), reset=reset))}\n\n".encode())
+        h.wfile.write(f"event: state\ndata: {json.dumps(dict(_state(s), reset=reset, replay_until=replay_until))}\n\n".encode())
         h.wfile.flush()
         while not s.closed:
             new = s.wait(n, PING_S)
@@ -997,8 +1264,15 @@ def _environment(h, sid, project, admin, owner):
     models = hub().models
     model = None
     if a is not None:
-        model = models["unfiltered" if (s.prefs or {}).get("unfiltered") else "normal"] \
-            if a.capabilities.get("models") else code_models(_cfg)["normal"]
+        if (s.prefs or {}).get("model"):
+            model = s.prefs["model"]
+        elif s.applied.get("model"):
+            model = s.applied["model"]
+        elif a.name == "claude":
+            model = _claude_credentials(owner)["model"]
+        else:
+            model = models["unfiltered" if (s.prefs or {}).get("unfiltered") else "normal"] \
+                if a.capabilities.get("models") else code_models(_cfg)["normal"]
     with s.cond:
         usage, ctx, seen = dict(s.usage), dict(s.context) if s.context else None, s.usage_seen
         frames_n = s.n
@@ -1011,13 +1285,16 @@ def _environment(h, sid, project, admin, owner):
         else {"used": None, "size": None, "pct": None}
     # where the context went, and the tools and connectors used: estimated from the session's frames (the
     # Hub's copy of its transcript, replayed from the agent's history when the session was opened)
+    agent_home = a.home(owner or "local") if (a is not None and callable(getattr(a, "home", None))) else code_home()
     breakdown, tools, connectors = code_env.insights(sid, s.epoch, frames_n, tail, context["used"], context["size"],
-                                                       code_env.loaded_parts(code_home(), s.project))
+                                                       code_env.loaded_parts(agent_home, s.project))
+    scheduled = hub().schedules(sid)
     return h._json(200, {"environment": env, "changes": changes,
                          "session": {"agent": s.agent, "label": getattr(a, "label", None), "model": model,
                                      "alive": bool(s.alive), "busy": bool(s.busy)},
                          "context": context, "usage": usage,
-                         "breakdown": breakdown, "tools": tools, "connectors": connectors})
+                         "breakdown": breakdown, "tools": tools, "connectors": connectors,
+                         "tasks": hub().tasks(sid), **({"schedules": scheduled} if scheduled else {})})
 
 
 def _attach(h, sid, admin=True, owner=None):
@@ -1067,6 +1344,9 @@ def handle(h, method, path, query, email, owner, read_json):
     try:
         if method == "GET" and sub == "status":
             return _status(h, admin, ceiling_for(email), agents_for(email, admin), owner) or True
+        if method == "GET" and sub == "models":
+            return h._json(200, {"default": code_models(_cfg)["normal"], "models": available_models(),
+                                 "aliases": code_models(_cfg)}) or True
         if method == "GET" and sub == "branches":
             p = _project_arg(q1("project"), admin, owner)
             if not p or not code_env.is_git_root(p):
@@ -1114,8 +1394,11 @@ def handle(h, method, path, query, email, owner, read_json):
                     code_env.switch_branch(p, base)
             except code_env.EnvError as e:
                 return h._json(400, {"error": str(e)}) or True
+            session_prefs, prefs_err = _validate_prefs_patch(body.get("prefs"))
+            if prefs_err:
+                return h._json(400, {"error": prefs_err}) or True
             try:
-                s = hub().open_new(p, body.get("prefs"), ceiling_for(email), agent, owner=owner,
+                s = hub().open_new(p, session_prefs, ceiling_for(email), agent, owner=owner,
                                    cwd=wt["path"] if wt else None)
             except BaseException:
                 if wt:
@@ -1157,7 +1440,7 @@ def handle(h, method, path, query, email, owner, read_json):
             at = body.get("archived")
             return h._json(200, _store.set_code_meta(m.group(1), pinned=body.get("pinned"), title=body.get("title"),
                                                      archived=None if at is None else (at or 0))) or True
-        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|attachments|owner|environment|rewind|fork)", sub)
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|prefs|attachments|owner|environment|rewind|fork)", sub)
         if m:
             sid, action = m.groups()
             if not admin:
@@ -1222,26 +1505,59 @@ def handle(h, method, path, query, email, owner, read_json):
                     if not _session(sid, body.get("project"), admin, owner):
                         return h._json(404, {"error": "No such Code session."}) or True
                     if body.get("prefs"):
-                        hub().set_prefs(sid, body["prefs"])
+                        p_patch, p_err = _validate_prefs_patch(body["prefs"])
+                        if p_err:
+                            return h._json(400, {"error": p_err}) or True
+                        hub().set_prefs(sid, p_patch)
+                    focus = compaction.code_command(text) if text else None
+                    if focus is not None:
+                        if files:
+                            return h._json(400, {"error": "Send /compact without attachments."}) or True
+                        return h._json(200, hub().compact(
+                            sid, focus, display_text=text,
+                            on_new=lambda src, _s: _compact_new_session(owner, src, _s))) or True
+                    exp = _slash_fn(owner, email or "", text) if (text.startswith("/") and _slash_fn) else None
                     _auto_title(sid, text, owner)
+                    if exp:
+                        expanded = text + "\n\n<!-- shiel:slash -->\n" + exp["content"]
+                        return h._json(200, hub().prompt(sid, expanded[:100000], files, display_text=text)) or True
                     return h._json(200, hub().prompt(sid, text[:100000], files)) or True
-                if action == "settings":
-                    if body.get("project"):
-                        _session(sid, body["project"], admin, owner)
-                    return h._json(200, {"prefs": hub().set_prefs(sid, body)}) or True
+                if action in ("settings", "prefs"):
+                    patch, err = _validate_prefs_patch(body)
+                    if err:
+                        return h._json(400, {"error": err}) or True
+                    if patch.get("project"):
+                        _session(sid, patch["project"], admin, owner)
+                    prefs = hub().set_prefs(sid, patch)
+                    if hub().get(sid) is None and ("model" in patch or "unfiltered" in patch):
+                        a = hub().adapter_for(sid)
+                        if a.capabilities.get("models"):
+                            m_val = (code_models(_cfg)["unfiltered"] if prefs.get("unfiltered")
+                                     else (prefs.get("model") or code_models(_cfg)["normal"]))
+                            try:
+                                a.set_model(sid, m_val)
+                            except (code_bridge.DaemonDown, RuntimeError):
+                                pass
+                    return h._json(200, {"prefs": prefs}) or True
                 if action == "cancel":
+                    if body.get("task"):     # one background task's Stop button
+                        return h._json(200, {"ok": hub().stop_task(sid, str(body["task"])[:200])}) or True
                     if body.get("agent"):    # one subagent's Stop button: its tool call id
                         return h._json(200, {"ok": hub().cancel_agent(sid, str(body["agent"])[:200])}) or True
                     return h._json(200, {"ok": hub().cancel(sid)}) or True
                 if action == "answer":
-                    ok = hub().answer(sid, str(body.get("requestId") or ""), bool(body.get("allow")), email or "local")
+                    try:
+                        ok = hub().answer(sid, str(body.get("requestId") or ""), bool(body.get("allow")), email or "local",
+                                          body.get("answers"), body.get("reply"))
+                    except ValueError as e:
+                        return h._json(400, {"error": str(e)}) or True
                     return (h._json(200, {"ok": True}) if ok else
                             h._json(409, {"error": "This request was already answered or has ended."})) or True
         if method == "GET" and sub == "plugins":
-            return h._json(200, {"plugins": plugins(), "installs": _store.list_installs(owner, 50) if _store else []}) or True
+            return h._json(200, {"plugins": plugins(owner), "installs": _store.list_installs(owner, 50) if _store else []}) or True
         m = re.fullmatch(r"plugins/([\w.@/-]{1,200})", sub)
         if m and method == "DELETE":
-            if not _remove_plugin(m.group(1)):
+            if not _remove_plugin(m.group(1), owner):
                 return h._json(404, {"error": "No such plugin."}) or True
             return h._json(200, {"ok": True}) or True
         if method == "POST" and sub == "repos":
@@ -1284,6 +1600,11 @@ def handle(h, method, path, query, email, owner, read_json):
             if body is None:
                 return True
             return _put_access(h, body, owner, admin) or True
+        if method == "PUT" and sub == "projects/name":
+            body = body_obj()
+            if body is None:
+                return True
+            return _put_name(h, body, owner, admin) or True
         return h._json(404, {"error": "Not found."}) or True
     except code_bridge.DaemonDown:
         return h._json(503, {"error": "Code mode isn't running right now. It may still be starting; try again in a moment."}) or True
@@ -1292,6 +1613,20 @@ def handle(h, method, path, query, email, owner, read_json):
     except RuntimeError as e:
         m = re.match(r"sessions/([\w-]{8,80})", sub)
         return h._json(502, {"error": f"{_label(m.group(1) if m else None)} refused: {e}"}) or True
+
+
+def _compact_new_session(owner, src, _summary):
+    new = hub().open_new(src.project, src.prefs, _session_ceiling(src.id), src.agent, owner=owner, cwd=src.cwd)
+    if src.cwd:
+        rec = _env_rec(src.id)
+        if rec:
+            envs().put(new.id, rec)
+    _claim(new.id, owner, src.project, src.agent)
+    if _store:
+        title = (_store.code_meta([src.id]).get(src.id) or {}).get("title") or _titles.get(src.id)
+        if title:
+            _store.set_auto_code_title(new.id, title)
+    return new
 
 
 def _fork(h, hb, src, body, owner):
@@ -1340,19 +1675,24 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
     mine = list(hub().agents) if mine is None else mine
     up, version = (hub().adapter(mine[0]) if mine else hub().adapter()).health()
     recs = _records()
+    names = project_names()
     projs = []
     for p in visible_projects(admin, owner):
         a = project_access(p, recs)
         projs.append(dict({"path": p, "name": os.path.basename(p.rstrip("/")) or p, "container": is_container(p),
                            "self": is_self(p), "git": code_env.is_git_root(p), "owner": a["owner"], "shared": a["shared"], "legacy": a["legacy"],
                            "who": "Admins" if is_self(p) else access_label(a, owner),
-                           "manage": not is_self(p) and can_manage(p, owner, admin, recs)}, **repo_info(p)))
+                           "manage": not is_self(p) and can_manage(p, owner, admin, recs),
+                           "label": names.get(os.path.realpath(p)),
+                           "rename": can_manage(p, owner, admin, recs)}, **repo_info(p)))
     people = sorted({u.strip().lower() for u in _cfg.get("code_users") or [] if isinstance(u, str)} - {owner, "*"})
     box = sandbox_box()
     acp = [n for n, a in hub().agents.items() if getattr(a, "protection", None)]
     h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
                   "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
-                              "capabilities": a.capabilities, "protected": n in acp and box.active}
+                              "capabilities": a.capabilities, "protected": n in acp and box.active,
+                              "models": _claude_models() if n == "claude" else None,
+                              "commands": a.slash_commands(owner) if hasattr(a, "slash_commands") else None}
                              for n, a in hub().agents.items() if n in mine],
                   "projects": projs, "people": people if any(x["manage"] for x in projs) or admin else [],
                   "me": owner,
@@ -1394,6 +1734,21 @@ def _put_access(h, body, owner, admin):
     _set_access(p, who, [x for x in sh if x != who])
     a = project_access(p)
     return h._json(200, {"path": p, "owner": a["owner"], "shared": a["shared"], "who": access_label(a, owner)})
+
+
+def _put_name(h, body, owner, admin):
+    """Renames how a project is shown: {"path", "name": "" to use its own name again}."""
+    p = _project_arg(body.get("path"), admin, owner)
+    if not p:
+        return h._json(404, {"error": "That isn't a Code project you can see."})
+    if not can_manage(p, owner, admin):
+        return h._json(403, {"error": "Only the project's owner or an admin can rename it."})
+    name = body.get("name")
+    name = " ".join(name.split()) if isinstance(name, str) else None
+    if name is None or len(name) > NAME_MAX:
+        return h._json(400, {"error": f"Use a name of {NAME_MAX} characters or fewer."})
+    _set_name(p, name)
+    return h._json(200, {"path": p, "label": name or None})
 
 
 def _put_projects(h, paths, owner=None, admin=True):

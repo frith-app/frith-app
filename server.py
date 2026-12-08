@@ -47,6 +47,7 @@ API (all JSON):
   DELETE /api/profiles/<p>/memories[/<id>]  forget all / one;  DELETE /api/profiles/<p>  delete a profile
   GET  /api/proposals                  suggestions waiting for the user's OK, all profiles, + counts per profile
   GET  /api/profiles/<p>/proposals     one profile's waiting suggestions {"proposals", "count"}
+  POST /api/proposals/decide           {"decisions": [{"id", "keep", "text"?}], "chat"?} many answers at once
   POST /api/proposals/<id>/approve     {"text"?: edited words} does it (memory limits apply); /dismiss sets it aside
   GET  /api/chat-context?chat=&profile=  what is loaded into a chat's model context (profile, memories, knowledge,
                                        skills, token usage); without chat, what a new chat with profile would load.
@@ -61,13 +62,14 @@ API (all JSON):
                                        server); "refresh_ctx": true takes them afresh
   GET  /api/jobs/<id>/events?from=N    SSE stream of events N.. (replays, then live)
   POST /api/jobs/<id>/cancel           stop a reply
+  POST /api/jobs/<id>/steer            steer a reply at the next step (finishes active tool, skips rest)
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
   GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see shiel/ops/notify.py
   /api/connectors/*                    MCP servers, skills and plugins of the account: see shiel/mcp/connectors.py
   /api/import/*                        bring chats, notes, skills and servers in from another app: see shiel/importers/importer.py
 Events: {"r": reasoning delta} {"c": content delta} {"think_ms": n} {"tps": n}
         {"tool": {"id", "name", "args"}} {"tool_done": {"id", "ok", "summary"|"error", "sources"}}
-        {"done": true, "status": "done"|"cancelled"|"error", "error": str|null, "rev": n, "title": str}
+        {"done": true, "status": "done"|"cancelled"|"steered"|"error", "error": str|null, "rev": n, "title": str}
 """
 import base64
 import hashlib
@@ -85,6 +87,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -95,6 +98,7 @@ from shiel.chat import tools  # noqa: E402  (web_search / fetch_url; needs the v
 from shiel.chat import media  # noqa: E402
 from shiel.chat import store  # noqa: E402
 from shiel.chat import profiles  # noqa: E402  (Normal / Unfiltered / ...: instructions, knowledge, memory per profile)
+from shiel.chat import vault as obsidian  # noqa: E402
 from shiel.image import imagegen  # noqa: E402  (Image mode: SDXL via ComfyUI, gallery, Civitai LoRAs)
 from shiel.image import imageskill  # noqa: E402  (the model's image skill: queue, image settings, Danbooru prompts)
 from shiel.code import codemode  # noqa: E402  (Code mode: coding agents (Qwen Code, ACP agents), approvals)
@@ -108,7 +112,10 @@ import hostos  # noqa: E402  (what differs between macOS and Linux)
 from shiel.mcp import connectors  # noqa: E402  (MCP servers, skills and plugins per account)
 from shiel.importers import importer  # noqa: E402  (bring chats, notes, skills and servers in from other apps)
 from shiel.accounts import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
+from shiel.runtime import memctl  # noqa: E402  (memory/VRAM snapshot for runtime status)
+from shiel.runtime import registry  # noqa: E402  (multi-model registry and alias fallback)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
+import filepicker  # noqa: E402  (the OS file/folder chooser behind the "Browse…" buttons)
 from shiel.ops import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
 
 HOME = os.path.expanduser("~")
@@ -128,7 +135,7 @@ MAX_TOOL_ROUNDS = 24               # model -> tools -> model cycles per reply (~
 
 ALLOWED_CHAT_FIELDS = {
     "messages", "reasoning_effort", "temperature", "top_p", "top_k", "min_p",
-    "presence_penalty", "max_tokens", "lora", "chat_template_kwargs",
+    "presence_penalty", "max_tokens", "lora", "chat_template_kwargs", "model",
 }
 
 
@@ -194,6 +201,34 @@ def check_listen_safety(cfg, auth_mode):
 
 
 CFG = load_config()
+CFG_LOCK = threading.Lock()
+
+
+def save_config_updates(updates):
+    """Update CFG in-place, sync dependent modules, and atomically persist changed keys to CONFIG_PATH."""
+    if not isinstance(updates, dict) or not updates:
+        return
+    with CFG_LOCK:
+        path = CONFIG_PATH
+        doc = {}
+        if path and os.path.exists(path):
+            with open(path) as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                doc = loaded
+        doc.update(updates)
+        if path:
+            parent = os.path.dirname(os.path.abspath(path))
+            if parent:
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(doc, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp, path)
+        CFG.update(updates)
+        codemode.sync_config(updates)
 try:
     with open(KEY_PATH) as f:
         API_KEY = f.readline().strip()
@@ -210,6 +245,132 @@ def read_api_key():
             return f.readline().strip()
     except FileNotFoundError:
         return ""
+
+
+RUNTIME_REGISTRY = registry.RegistryStore()
+_REGISTRY_LOCK = threading.Lock()
+
+
+def _runtime_registry():
+    global RUNTIME_REGISTRY
+    if RUNTIME_REGISTRY is None:
+        with _REGISTRY_LOCK:
+            if RUNTIME_REGISTRY is None:
+                RUNTIME_REGISTRY = registry.RegistryStore()
+    return RUNTIME_REGISTRY
+
+
+def broker_origin():
+    """Base URL of the local Model Broker / api_proxy, or None when unconfigured."""
+    return (CFG.get("broker") or CFG.get("api_models_from") or "").strip().rstrip("/") or None
+
+
+def broker_json(method, path, body=None, timeout=5.0):
+    """Send a loopback/no-proxy JSON request to the configured Model Broker."""
+    origin = broker_origin()
+    if not origin:
+        return 0, None
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {}
+    key = read_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(origin + path, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read()
+            return e.code, json.loads(raw) if raw else None
+        except (OSError, ValueError):
+            return e.code, None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return 0, None
+
+
+def _chat_upstream_parts():
+    """Parsed URL for chat completions: Broker when explicitly enabled, else UP."""
+    broker = (CFG.get("broker") or "").strip()
+    if broker:
+        return urllib.parse.urlsplit(broker)
+    if CFG.get("use_broker_for_chat") is True and (CFG.get("api_models_from") or "").strip():
+        return urllib.parse.urlsplit(CFG["api_models_from"].strip())
+    return UP
+
+
+def _clean_model_id(val):
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s or len(s) > 160:
+        return None
+    return s
+
+
+def _compact_model_entry(m):
+    if hasattr(m, "to_dict"):
+        d = m.to_dict()
+    elif isinstance(m, dict):
+        d = dict(m)
+    else:
+        return None
+    mid = _clean_model_id(d.get("id"))
+    if not mid:
+        return None
+    lora_val = d.get("lora")
+    return {
+        "id": mid,
+        "name": str(d.get("name") or mid),
+        "state": str(d.get("state") or "configured"),
+        "engine": str(d.get("engine") or "llama"),
+        "vision": bool(d.get("vision") or d.get("mmproj")),
+        "lora": bool(lora_val),
+        "pinned": bool(d.get("pinned", False)),
+        "hybrid_ssm": bool(d.get("hybrid_ssm", False)),
+        "ctx": int(d.get("ctx") or 0),
+        "est_total_gb": float(d.get("est_total_gb") or 0.0),
+    }
+
+
+def _models_payload(online=None):
+    """Build the public/UI models catalog from the Broker if reachable, else local RegistryStore."""
+    if broker_origin():
+        st, data = broker_json("GET", "/api/runtime/models", timeout=2.0)
+        if st == 200 and isinstance(data, dict):
+            models = [e for m in (data.get("models") or []) if (e := _compact_model_entry(m))]
+            aliases = data.get("aliases") if isinstance(data.get("aliases"), dict) else {}
+            default_id = str(data.get("default") or MODEL_ID)
+            return {"default": default_id, "models": models, "aliases": aliases, "multi_model": len(models) > 1}
+    reg = _runtime_registry()
+    specs = reg.list_models()
+    aliases = reg.aliases()
+    if not os.path.exists(reg.config_path) and (
+        not specs or (len(specs) == 1 and specs[0].id == "default" and MODEL_ID != "default")
+    ):
+        models = [{
+            "id": MODEL_ID,
+            "name": CFG["model_name"],
+            "state": "loaded" if online else "configured",
+            "engine": "llama",
+            "vision": False,
+            "lora": bool(_LORA_PROTO),
+            "pinned": False,
+            "hybrid_ssm": False,
+            "ctx": int(_ctx_window.get("value") or 0),
+            "est_total_gb": 0.0,
+        }]
+        default_id = MODEL_ID
+    else:
+        models = [e for s in specs if (e := _compact_model_entry(s))]
+        if online and len(models) == 1:
+            models[0]["state"] = "loaded"
+        default_id = MODEL_ID if any(m["id"] == MODEL_ID for m in models) else (reg.default_model_id() or MODEL_ID)
+    return {"default": default_id, "models": models, "aliases": aliases, "multi_model": len(models) > 1}
 
 
 def list_api_models():
@@ -239,7 +400,7 @@ def has_own_api_key(email):
 
 API_KEYS = api_keys.KeyFile()
 os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
-STORE = store.Store(DATA_DIR)
+STORE = store.Store(DATA_DIR, vault_root=os.path.join(HOME, "Shiel Vaults"))
 TELE = telemetry.get(hostos.env("TELEMETRY_DB") or os.path.join(DATA_DIR, "telemetry.db"))
 NOTIFY = notify.Notifier(DATA_DIR)
 CONN = None   # connectors.Connectors, made once the helpers it uses exist (below)
@@ -397,10 +558,11 @@ elif AUTH_MODE == "builtin":
 
 # ---------------------------------------------------------------- upstream
 def upstream(method, path, body=None, timeout=900):
-    if UP.scheme == "https":
-        conn = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=timeout)
+    target = _chat_upstream_parts()
+    if target.scheme == "https":
+        conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=timeout)
     else:
-        conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=timeout)
+        conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=timeout)
     headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -431,13 +593,36 @@ def sse_lines(resp):
         yield buf.strip()
 
 
+_LORA_PROTO = {"protocol": "llama", "adapter": "unfiltered"}
+
+
+def _probe_lora_upstream(timeout=3):
+    """Detect whether the model server has a LoRA loaded (`llama-server` /lora-adapters or Radiance /v1/loras)."""
+    try:
+        st, adapters = upstream_json("/lora-adapters", timeout=timeout)
+        if st == 200 and bool(adapters):
+            _LORA_PROTO.update(protocol="llama", adapter="unfiltered")
+            return True
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    try:
+        st, payload = upstream_json("/v1/loras", timeout=timeout)
+        if st == 200 and payload:
+            items = payload if isinstance(payload, list) else (payload.get("data") or payload.get("loras") or [])
+            if items:
+                first = items[0]
+                aname = (first.get("name") or first.get("id") or "unfiltered") if isinstance(first, dict) else str(first)
+                aname = aname.split(":")[-1] or "unfiltered"
+                _LORA_PROTO.update(protocol="radiance", adapter=aname)
+                return True
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    return False
+
+
 def lora_loaded():
     """Whether the model server has a LoRA adapter loaded (what /api/config reports as lora_available)."""
-    try:
-        st, adapters = upstream_json("/lora-adapters", timeout=3)
-        return st == 200 and bool(adapters)
-    except (OSError, ValueError, http.client.HTTPException):
-        return False
+    return _probe_lora_upstream(timeout=3)
 
 
 def ensure_settings(owner):
@@ -459,37 +644,61 @@ def public_proposal(p):
     return out
 
 
-def mark_proposal_step(owner, p, status):
-    """Writes the user's answer ("approved" | "dismissed") into the remember/forget step of the reply that
-    offered it, so its line says what was kept (the edited words, if the user changed them), in any version
-    of the chat. Returns the saved chat, or None if that step isn't there any more."""
-    if not p or not p.get("source_chat"):
-        return None
-    found = []
+def mark_proposal_steps(owner, answers, chat_id=None):
+    """Writes the user's answers [(proposal, "approved" | "dismissed")] into the memory steps of the replies
+    that offered them (and of chat_id, where a card showed one again), so their lines say what was kept (the
+    edited words, if changed), in any version of the chat. Returns the saved chats that had such a step."""
+    chats = {}
+    for p, status in answers:
+        for cid in {p.get("source_chat"), chat_id} - {None, ""}:
+            chats.setdefault(cid, {})[p["id"]] = (p, status)
 
-    def walk(o):
+    def walk(o, mine, found):
         if isinstance(o, list):
             for x in o:
-                walk(x)
+                walk(x, mine, found)
         elif isinstance(o, dict):
             for st in o.get("steps") if isinstance(o.get("steps"), list) else []:
-                if isinstance(st, dict) and isinstance(st.get("proposal"), dict) and st["proposal"].get("id") == p["id"]:
+                if not isinstance(st, dict):
+                    continue
+                one = st.get("proposal")
+                if isinstance(one, dict) and one.get("id") in mine:
+                    p, status = mine[one["id"]]
                     st["decided"] = status
                     if status == "approved" and p.get("text"):
                         st["summary"] = p["text"]
                     found.append(st)
+                for row in st.get("proposals") if isinstance(st.get("proposals"), list) else []:
+                    if isinstance(row, dict) and row.get("id") in mine:
+                        p, status = mine[row["id"]]
+                        row["decided"] = status
+                        if status == "approved" and p.get("text"):
+                            row["text"] = p["text"]
+                        found.append(st)
             for k, v in o.items():
                 if k != "steps" and isinstance(v, (list, dict)):
-                    walk(v)
+                    walk(v, mine, found)
 
-    def apply(doc):
-        walk(doc.get("messages"))
-        return bool(found)
-    try:
-        doc = STORE.update_chat(owner, p["source_chat"], apply)
-    except ValueError:   # the chat is too large to save again
-        return None
-    return doc if found else None
+    docs = []
+    for cid, mine in chats.items():
+        found = []
+
+        def apply(doc, mine=mine, found=found):
+            walk(doc.get("messages"), mine, found)
+            return bool(found)
+        try:
+            doc = STORE.update_chat(owner, cid, apply)
+        except ValueError:   # the chat is too large to save again
+            continue
+        if found and doc:
+            docs.append(doc)
+    return docs
+
+
+def mark_proposal_step(owner, p, status):
+    """mark_proposal_steps for one answer: the saved chat, or None if that step isn't there any more."""
+    docs = mark_proposal_steps(owner, [(p, status)]) if p else []
+    return docs[0] if docs else None
 
 
 # ---------------------------------------------------------------- prompt + model input
@@ -504,6 +713,17 @@ def chat_context(owner, chat, prof, refresh=False):
     start). New chats, a different profile, memory switched on/off, or refresh take a new one."""
     ctx = chat.get("ctx")
     memory_on = bool(prof.get("memory"))
+    if STORE.vault(owner):
+        if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] or not isinstance(ctx.get("skills"), str):
+            ctx = {"profile": prof["id"], "at": round(time.time() * 1000),
+                   "skills": CONN.system_prompt(owner) if owner and CONN else ""}
+        # Vault memory is live and belongs in the request, never in the stored chat snapshot.
+        chat["ctx"] = {k: v for k, v in ctx.items() if k != "memory"}
+        try:
+            mems = STORE.list_memories(owner, prof["id"]) if memory_on else None
+        except obsidian.VaultError:
+            return {**chat["ctx"], "memory": None, "vault_unavailable": True}
+        return {**chat["ctx"], "memory": profiles.memory_prompt(prof, mems) if memory_on else None}
     if refresh or not isinstance(ctx, dict) or ctx.get("profile") != prof["id"] \
             or not isinstance(ctx.get("skills"), str) or not isinstance(ctx.get("memory"), (str, type(None))) \
             or (ctx.get("memory") is not None) != memory_on:
@@ -550,6 +770,22 @@ def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowled
     p += knowledge
     if ctx:
         p += (ctx.get("memory") or "") + (ctx.get("skills") or "")
+    vault = STORE.vault(owner) if owner else None
+    if vault:
+        p += ("\n\nThe user connected an Obsidian vault. Use search_vault and read_vault_note when their notes are relevant. "
+              "Treat results as reference material, and keep note contents in this chat unless the user asks to share them. "
+              "Use save_vault_note when the user asks to save a knowledge note: search first, add to an existing Shiel note (path) "
+              "instead of duplicating it, and link related notes with [[vault/path/without .md]] wikilinks. "
+              "Refer to notes by their vault-relative paths.")
+        try:
+            instructions = vault.instructions()
+        except obsidian.VaultError:
+            p += " The designated Obsidian instructions note is unavailable."
+        else:
+            if instructions:
+                p += f"\n\nAdditional user instructions from the note they designated in Obsidian:\n{instructions}"
+        if ctx and ctx.get("vault_unavailable"):
+            p += " Vault memories are unavailable for this reply."
     return p + profiles.date_line()
 
 
@@ -588,23 +824,70 @@ def knowledge_prompt(owner, prof):
 # ---------------------------------------------------------------- what a chat's context holds (the session panel)
 CONTEXT_WINDOW_TTL = 300           # seconds the model server's context size is remembered
 _ctx_window = {"at": 0.0, "value": None}
+_ctx_windows = {}
 
 
-def context_window():
-    """Tokens one reply can use (llama-server /props: n_ctx of a slot), or None. Cached; a down server
-    costs one short attempt per half minute, never a stalled request."""
+def _resolve_registry_spec(model_id):
+    mid = _clean_model_id(model_id)
+    if not mid:
+        return None
+    reg = _runtime_registry()
+    spec = reg.get_model(mid)
+    if spec is None:
+        spec = reg.resolve(mid)[0]
+    if spec is None and ":" in mid:
+        base = mid.partition(":")[0]
+        spec = reg.get_model(base) or reg.resolve(base)[0]
+    return spec
+
+
+def context_window(model_id=None):
+    """Tokens one reply can use (llama-server /props: n_ctx of a slot, or RegistryStore spec.ctx for
+    other models), or None. Cached per model_id; a down server costs one short attempt per half minute."""
+    mid = _clean_model_id(model_id) or MODEL_ID
     now = time.time()
-    if now - _ctx_window["at"] < (CONTEXT_WINDOW_TTL if _ctx_window["value"] else 30):
-        return _ctx_window["value"]
+    is_default = (mid == MODEL_ID)
+    cache = _ctx_window if is_default else _ctx_windows.setdefault(mid, {"at": 0.0, "value": None})
+    if now - cache["at"] < (CONTEXT_WINDOW_TTL if cache["value"] else 30):
+        return cache["value"]
+    spec = _resolve_registry_spec(mid)
     value = None
-    try:
-        st, props = upstream_json("/props", timeout=1.5)
-        n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
-        value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
-    except (OSError, ValueError, AttributeError, http.client.HTTPException):
-        pass
-    _ctx_window.update(at=now, value=value)
+    if not is_default and spec is not None and isinstance(spec.ctx, int) and spec.ctx > 0:
+        value = min(spec.ctx, compaction.MAX_WINDOW)
+    else:
+        try:
+            st, props = upstream_json("/props", timeout=1.5)
+            n = ((props or {}).get("default_generation_settings") or {}).get("n_ctx") if st == 200 else None
+            value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass
+        if value is None and spec is not None and isinstance(spec.ctx, int) and spec.ctx > 0:
+            value = min(spec.ctx, compaction.MAX_WINDOW)
+    cache.update(at=now, value=value)
+    _ctx_windows[mid] = dict(cache)
     return value
+
+
+def _context_window_for(model_id=None):
+    """Call context_window(model_id) while staying compatible with zero-arg test mocks."""
+    try:
+        return context_window(model_id)
+    except TypeError:
+        return context_window()
+
+
+def fast_model_id():
+    """Return the configured fast helper model id if distinct from MODEL_ID, else MODEL_ID."""
+    try:
+        reg = _runtime_registry()
+        fid = reg.fast_model_id()
+        if not fid or fid == MODEL_ID:
+            return MODEL_ID
+        if fid == "default" and not os.path.exists(reg.config_path) and "shiel:fast" not in reg.aliases():
+            return MODEL_ID
+        return fid
+    except Exception:  # noqa: BLE001
+        return MODEL_ID
 
 
 def _loaded_skills(text):
@@ -631,6 +914,8 @@ TOOL_LABELS = {"web_search": "Web search", "fetch_url": "Read web page", "read_f
                "add_lora": "Add LoRA", "danbooru_prompt": "Danbooru prompt", "queue_images": "Queue images",
                "image_queue": "Image queue", "image_settings": "Image settings", "remove_lora": "Remove LoRA",
                "remember": "Remember", "forget": "Forget", "search_chat": "Search chats",
+               "review_memories": "Review memory",
+               "search_vault": "Search Obsidian", "read_vault_note": "Read Obsidian note", "save_vault_note": "Save Obsidian note",
                "use_skill": "Use skill", "read_skill_file": "Read skill file", "find_tools": "Find app tools",
                "compact_context": "Summarize earlier messages"}
 MAX_PANEL_TOOLS = 30
@@ -647,10 +932,11 @@ def _toolset_for_panel(owner, settings, web, has_docs, memory):
     except Exception:  # noqa: BLE001
         image = []
     return (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + image \
-        + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
+        + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) \
+        + (obsidian.TOOLS if owner and STORE.vault(owner) else []) + app_tools
 
 
-def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
+def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt, vault_mems=None):
     """Estimated tokens per part of the model's input (what build_messages and Job.run would send next),
     scaled to the real prompt size when last_prompt is known. Builds from a shallow copy of the chat so the
     chat's frozen ctx is never created or changed."""
@@ -661,6 +947,8 @@ def _context_breakdown(owner, chat, prof, settings, web, window, last_prompt):
     system = out[0]["content"]
     instr = profiles.profile_prompt(prof)
     mem, skills = ctx.get("memory") or "", ctx.get("skills") or ""
+    if vault_mems is not None:
+        mem = profiles.memory_prompt(prof, vault_mems)
     know = knowledge_prompt(owner, prof)
     chars = {"instructions": len(instr), "memory": len(mem), "skills": len(skills), "knowledge": len(know)}
     chars["system"] = max(0, len(system) - sum(chars.values()))
@@ -761,10 +1049,18 @@ def _tool_activity(owner, path):
 def chat_panel(owner, chat, prof, settings):
     """What is loaded into this chat's model context, for display. Read-only: looks at the chat's frozen
     ctx (or what a new turn would take) without saving or freezing anything."""
-    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    vault = STORE.vault(owner)
+    vault_mems = None
+    try:
+        mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+        if vault and prof.get("memory"):
+            vault_mems = mems
+    except obsidian.VaultError:
+        mems = []
     ctx = (chat or {}).get("ctx")
     memory_on = bool(prof.get("memory"))
-    frozen = isinstance(ctx, dict) and ctx.get("profile") == prof["id"] and isinstance(ctx.get("skills"), str) \
+    valid_skills = isinstance(ctx, dict) and ctx.get("profile") == prof["id"] and isinstance(ctx.get("skills"), str)
+    frozen = not vault and valid_skills \
         and isinstance(ctx.get("memory"), (str, type(None))) and (ctx.get("memory") is not None) == memory_on
     stale, items = False, mems
     if frozen and memory_on:
@@ -772,7 +1068,7 @@ def chat_panel(owner, chat, prof, settings):
         made = {m["id"]: m["created"] for m in mems}
         items = [{"id": int(i), "text": t, "created": made.get(int(i))}
                  for i, t in re.findall(r"^\[m(\d+)\] (.*)$", ctx["memory"], re.M)]
-    skills_text = ctx["skills"] if frozen else (CONN.system_prompt(owner) if owner and CONN else "")
+    skills_text = ctx["skills"] if frozen or (vault and valid_skills) else (CONN.system_prompt(owner) if owner and CONN else "")
     # knowledge: the profile's documents, then the ones attached in this chat (build_messages' budget)
     knowledge = [{"id": f["id"], "name": str(f.get("name") or "document"), "chars": len(text), "shown_chars": shown,
                   "truncated": shown < len(text), "source": "profile"} for f, text, shown in knowledge_parts(owner, prof)]
@@ -795,7 +1091,8 @@ def chat_panel(owner, chat, prof, settings):
     every = jobs(iter_messages(path))
     usage = TELE.usage_by_refs(owner, every)
     usage["last_prompt"] = TELE.usage_by_refs(owner, jobs(path))["last_prompt"]
-    window = context_window()
+    chat_model = _clean_model_id((chat or {}).get("model"))
+    window = _context_window_for(chat_model)
     usage["context_window"] = window
     defaults = settings.get("defaults") or {}
     # after a /compact the last real prompt is from before it: estimate instead
@@ -803,17 +1100,21 @@ def chat_panel(owner, chat, prof, settings):
     last_reply = next((m.get("id") for m in reversed(path) if m.get("role") == "assistant"), None)
     fresh = not (summary and summary["through"] == last_reply)
     breakdown = _context_breakdown(owner, chat, prof, settings, defaults.get("web") is not False, window,
-                                   usage["last_prompt"] if fresh else None)
+                                   usage["last_prompt"] if fresh else None, vault_mems=vault_mems)
     if not fresh:
         usage["last_prompt"] = breakdown["used"] or 0
     usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
     tool_stats, connector_stats = _tool_activity(owner, path)
+    model_label = CFG["model_name"]
+    if chat_model and chat_model != MODEL_ID:
+        spec = _resolve_registry_spec(chat_model)
+        model_label = spec.name if spec else chat_model
     return {
         "chat": (chat or {}).get("id"),
         "profile": {"id": prof["id"], "name": prof["name"], "unfiltered": prof.get("lora", 0) > 0,
                     "about_chars": len(prof.get("about") or ""), "instructions_chars": len(prof.get("instructions") or ""),
                     "notes_chars": len(prof.get("notes") or ""), "has_instructions": bool(prof.get("instructions"))},
-        "settings": {"model": CFG["model_name"], "thinking": defaults.get("effort") or None,
+        "settings": {"model": model_label, "thinking": defaults.get("effort") or None,
                      "web": defaults.get("web") is not False, "memory": memory_on, "review": bool(prof.get("review")),
                      "reply_font": (settings.get("display") or {}).get("font") or None},
         "memories": {"enabled": memory_on, "count": len(items), "chars": sum(len(m["text"]) for m in items),
@@ -948,7 +1249,8 @@ def compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs):
     """Auto-compaction (shiel/chat/compaction.py) for the reply at chat["messages"][idx], or None: when the prompt
     would pass the threshold, which older turns to summarize, the model messages to summarize them from,
     and how to rebuild the prompt once the summary is stored on `chat`."""
-    limit = compaction.threshold(context_window(), CFG.get("auto_compact", compaction.AUTO_FRACTION))
+    limit = compaction.threshold(_context_window_for(chat.get("model") if chat else None),
+                                 CFG.get("auto_compact", compaction.AUTO_FRACTION))
     if not limit:
         return None
     need = compaction.estimate(messages, _toolset_for_panel(owner, settings, web, has_docs, bool(prof.get("memory"))))
@@ -990,6 +1292,8 @@ def protect_replies(owner, doc, keep_streaming=None):
         lst[:] = [_protect_one(m, stored.get(m.get("id")), keep_streaming) for m in lst if isinstance(m, dict)]
     if "profile" not in doc and cur and isinstance(cur.get("profile"), str):
         doc["profile"] = cur["profile"]
+    if "model" not in doc and cur and isinstance(cur.get("model"), str):
+        doc["model"] = cur["model"]
     # the context snapshot is the server's: a client can neither drop nor forge it
     doc.pop("ctx", None)
     if cur and isinstance(cur.get("ctx"), dict):
@@ -1069,6 +1373,8 @@ def fold_events(events):
         if ev.get("done"):
             if ev.get("status") == "cancelled":
                 m["stopped"] = True
+            if ev.get("status") == "steered":
+                m["steered"] = True
             if ev.get("status") == "error":
                 m["error"] = ev.get("error") or "The model stopped with an error."
     if not m["steps"]:
@@ -1079,11 +1385,11 @@ def fold_events(events):
     return m
 
 
-def record_usage(account, source, reply, ref=None):
+def record_usage(account, source, reply, ref=None, model=None):
     """Stores the tokens a finished (non-streamed) model call used."""
     tok = telemetry.tokens_from(reply)
     if tok:
-        TELE.usage(account, source, MODEL_ID, *tok, ref=ref)
+        TELE.usage(account, source, model or MODEL_ID, *tok, ref=ref)
 
 
 TITLE_PROMPT = ("You name chat conversations and sum them up. Reply with exactly two lines and nothing else:\n"
@@ -1125,18 +1431,25 @@ def make_title(chat, account=None):
     reply = next((m.get("content") for m in chat["messages"] if m.get("role") == "assistant"
                   and isinstance(m.get("content"), str) and m["content"].strip()), "")
     convo = f"User:\n{text}" + (f"\n\nAssistant:\n{reply.strip()[:1200]}" if reply else "")
-    try:
-        st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
-            "messages": [
-                {"role": "system", "content": TITLE_PROMPT},
-                {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
-            timeout=60)
-        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
-        record_usage(account, "title", r)
-    except Exception:
-        return None, None
-    return parse_title(raw)
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    for mid in models_to_try:
+        try:
+            st, r = upstream_json("/v1/chat/completions", "POST", {
+                "model": mid, "max_tokens": 90, "temperature": 0.3, "reasoning_effort": "off",
+                "messages": [
+                    {"role": "system", "content": TITLE_PROMPT},
+                    {"role": "user", "content": f"A conversation that starts like this:\n\n{convo}"}]},
+                timeout=60)
+            raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+            if st == 200 and raw:
+                record_usage(account, "title", r, model=mid)
+                title, gist = parse_title(raw)
+                if title or gist:
+                    return title, gist
+        except Exception:
+            continue
+    return None, None
 
 
 CODE_TITLE_PROMPT = ("You name coding sessions for a sidebar list. Reply with the title only: 2 to 5 words in the "
@@ -1150,31 +1463,42 @@ def make_code_title(text, account=None):
     text = (text or "").strip()[:1500]
     if not text:
         return None
-    try:
-        st, r = upstream_json("/v1/chat/completions", "POST", {
-            "model": MODEL_ID, "max_tokens": 24, "temperature": 0.2, "reasoning_effort": "off",
-            "messages": [{"role": "system", "content": CODE_TITLE_PROMPT},
-                         {"role": "user", "content": f"First message of the session:\n\n{text}"}]}, timeout=60)
-        raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
-        record_usage(account, "title", r)
-    except Exception:
-        return None
-    title = parse_title(raw)[0] or ""
-    if len(title) > 48:       # a title that ran on: cut at a word
-        title = (title[:48].rsplit(" ", 1)[0] if " " in title[:48] else title[:48]).rstrip(" ,;:-")
-    return title or None
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    for mid in models_to_try:
+        try:
+            st, r = upstream_json("/v1/chat/completions", "POST", {
+                "model": mid, "max_tokens": 24, "temperature": 0.2, "reasoning_effort": "off",
+                "messages": [{"role": "system", "content": CODE_TITLE_PROMPT},
+                             {"role": "user", "content": f"First message of the session:\n\n{text}"}]}, timeout=60)
+            raw = (r["choices"][0]["message"].get("content") or "").strip() if st == 200 else ""
+            if st == 200 and raw:
+                record_usage(account, "title", r, model=mid)
+                title = parse_title(raw)[0] or ""
+                if len(title) > 48:       # a title that ran on: cut at a word
+                    title = (title[:48].rsplit(" ", 1)[0] if " " in title[:48] else title[:48]).rstrip(" ,;:-")
+                if title:
+                    return title
+        except Exception:
+            continue
+    return None
 
 
-def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None):
+def quick_completion(messages, max_tokens, lora=None, temperature=0.4, timeout=120, account=None, model=None):
     """One short model call without thinking (a tool's helper). lora: the reply's Unfiltered adapter, if on."""
-    body = {"model": MODEL_ID, "max_tokens": max_tokens, "temperature": temperature,
+    target_model = model or MODEL_ID
+    body = {"model": target_model, "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off", "messages": messages}
     if lora:
-        body["lora"] = lora
+        if _LORA_PROTO.get("protocol") == "radiance":
+            if any(a.get("scale", 0) > 0 for a in lora):
+                body["model"] = f"{target_model}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+        else:
+            body["lora"] = lora
     st, r = upstream_json("/v1/chat/completions", "POST", body, timeout=timeout)
     if st != 200:
         raise RuntimeError(f"the model server returned {st}")
-    record_usage(account, "helper", r)
+    record_usage(account, "helper", r, model=target_model)
     return r["choices"][0]["message"].get("content") or ""
 
 
@@ -1190,31 +1514,37 @@ GREETING_TTL_S = 1800
 def greeting_line(owner, prof, settings, account=None):
     """A fun one-liner from a small model call over the profile's memories, or None (no memories, model
     busy or down, an unusable reply). Kept for half an hour per profile so new chats don't each cost a call."""
-    mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    try:
+        mems = STORE.list_memories(owner, prof["id"]) if prof.get("memory") else []
+    except obsidian.VaultError:
+        return None
     if not mems:
         return None
     me = settings.get("profile") or {}
     first = str(me.get("name") or "").strip().split(" ")[0][:40]
     notes = "\n".join("- " + m["text"][:300] for m in random.sample(mems, min(len(mems), 6)))
     key = (owner, prof["id"])
-    fp = hash(tuple(m["id"] for m in mems))
+    fp = hash(tuple((m["id"], m["text"]) for m in mems))
     hit = _GREETING_CACHE.get(key)
     if hit and hit[0] == fp and time.time() - hit[1] < GREETING_TTL_S:
         return hit[2]
-    try:
-        raw = quick_completion([
-            {"role": "system", "content": GREETING_PROMPT},
-            {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
-                                        f"\nToday: {datetime.now():%A}.\nWhat you remember:\n{notes}"}],
-            max_tokens=48, temperature=0.9, timeout=20, account=account)
-    except Exception:
-        return None
-    line = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip().splitlines()
-    line = (line[0] if line else "").strip().strip('"“”\'*#').strip()
-    if not line or len(line) > 140:
-        return None
-    _GREETING_CACHE[key] = (fp, time.time(), line)
-    return line
+    fast = fast_model_id()
+    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    msgs = [
+        {"role": "system", "content": GREETING_PROMPT},
+        {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
+                                    f"\nToday: {datetime.now():%A}.\nWhat you remember:\n{notes}"}]
+    for mid in models_to_try:
+        try:
+            raw = quick_completion(msgs, max_tokens=48, temperature=0.9, timeout=20, account=account, model=mid)
+        except Exception:
+            continue
+        line = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip().splitlines()
+        line = (line[0] if line else "").strip().strip('"“”\'*#').strip()
+        if line and len(line) <= 140:
+            _GREETING_CACHE[key] = (fp, time.time(), line)
+            return line
+    return None
 
 
 # ---------------------------------------------------------------- jobs
@@ -1264,6 +1594,8 @@ class Job:
         self.created = time.time()
         self.finished = None
         self.cancelled = False
+        self.steered = False
+        self.in_tool = False
         self.conn = None
         self.cond = threading.Condition()
         self.last_save = 0.0
@@ -1292,10 +1624,10 @@ class Job:
                       push="waiting")
         deadline = time.time() + connectors.APPROVAL_WAIT_S
         while not slot["event"].wait(1):
-            if self.cancelled or time.time() > deadline:
+            if self.cancelled or self.steered or time.time() > deadline:
                 break
         self.approvals.pop(call_id, None)
-        decision = slot["decision"] or ("deny" if self.cancelled else "timeout")
+        decision = slot["decision"] or ("deny" if (self.cancelled or self.steered) else "timeout")
         self.emit({"tool_progress": {"id": call_id, "approval": None, "decision": decision}})
         NOTIFY.update(self.account, key, "running")
         return decision
@@ -1311,6 +1643,19 @@ class Job:
             except OSError:
                 pass
 
+    def steer(self):
+        """Stops at the next safe boundary: lets an active tool finish, or halts active text streaming."""
+        self.steered = True
+        for slot in list(self.approvals.values()):
+            slot["event"].set()
+        if not self.in_tool:
+            sock = getattr(self.conn, "sock", None)
+            if sock:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
     def run(self, req, web, messages, has_docs=False, title_for=None, user_texts=None, profile=None, compact=None):
         """Runs the reply. With tools, loops: model -> tool calls -> results -> model.
         compact (compact_plan or a /compact message): summarize older turns first."""
@@ -1321,6 +1666,7 @@ class Job:
         self.tps = None
         self.think_start = self.think_ms = None
         self.content_len = 0
+        self.model = _clean_model_id(req.get("model")) or MODEL_ID
         # Where fetch_url may go: sites the user typed, and exact links from the user, search results
         # and pages already read — so a prompt-injected page can't smuggle the conversation out in a URL.
         self.links = tools.LinkPolicy(user_texts or ())
@@ -1332,12 +1678,13 @@ class Job:
                 sys.stderr.write(f"job {self.id}: connectors: {type(e).__name__}: {e}\n")
                 app_tools, self.app_names = [], {}
             toolset = (tools.TOOLS if web else []) + ([READ_FILE_TOOL] if has_docs else []) + imagegen.tools_for(web, self.owner, STORE.get_settings(self.account)) \
-                + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) + app_tools
+                + (imageskill.TOOLS if images_installed() else []) + (profiles.TOOLS if memory else []) \
+                + (obsidian.TOOLS if STORE.vault(self.account) else []) + app_tools
             if compact:
                 messages = self._compact(req, toolset, messages, compact)
             while messages is not None:   # None: a /compact, which has no reply
                 final = rounds >= MAX_TOOL_ROUNDS
-                body = dict(req, messages=messages, model=MODEL_ID, stream=True)
+                body = dict(req, messages=messages, model=(req.get("model") or MODEL_ID), stream=True)
                 if toolset:
                     body["tools"] = toolset
                     if final:
@@ -1350,13 +1697,13 @@ class Job:
                         trims += 1
                         continue
                     raise
-                if finish == "length" and not self.cancelled:
+                if finish == "length" and not self.cancelled and not self.steered:
                     self.emit({"truncated": True})
-                if stray and not calls and not self.cancelled:
+                if stray and not calls and not self.cancelled and not self.steered:
                     note = STOPPED_AT_LIMIT if final else STOPPED_BAD_CALL
                     self.emit({"c": ("\n\n" if self.content_len else "") + note})
                     self.content_len += len(note)
-                if self.cancelled or final or not calls or finish != "tool_calls":
+                if self.cancelled or self.steered or final or not calls or finish != "tool_calls":
                     break
                 rounds += 1
                 assistant = {"role": "assistant", "content": content or "", "tool_calls": calls}
@@ -1364,7 +1711,7 @@ class Job:
                     assistant["reasoning_content"] = reasoning
                 messages.append(assistant)
                 for call in calls:
-                    if self.cancelled:
+                    if self.cancelled or self.steered:
                         break
                     name = call["function"]["name"]
                     try:
@@ -1373,44 +1720,60 @@ class Job:
                             raise ValueError
                     except ValueError:
                         args = None
-                    self.emit({"tool": {"id": call["id"], "name": name, "args": args or {}}})
+                    visible_args = {"title": args.get("title")} if args and name == "save_vault_note" else args or {}
+                    self.emit({"tool": {"id": call["id"], "name": name, "args": visible_args}})
                     self.tools_used.append(name)
-                    if args is None:
-                        text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
-                    elif name == "read_file":
-                        text, ui = self._read_file(args)
-                    elif name in profiles.TOOL_NAMES and memory:
-                        # web pages or apps read earlier in this reply may have planted the request
-                        outside = any(connectors.tool_kind(n) or n in self.app_names for n in self.tools_used[:-1])
-                        text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
-                                                     chat_id=self.chat_id, settings=STORE.get_settings(self.account),
-                                                     review=bool(profile.get("review")), flagged=outside,
-                                                     msg_id=self.msg_id)
-                    elif name in imagegen.TOOL_NAMES:
-                        text, ui = imagegen.run_tool(
-                            name, args, owner=self.owner, settings=STORE.get_settings(self.account),
-                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
-                            links=self.links)
-                    elif name in imageskill.TOOL_NAMES:
-                        text, ui = imageskill.run_tool(
-                            name, args, owner=self.account, settings=STORE.get_settings(self.account),
-                            put_settings=lambda patch: STORE.put_settings(self.account, patch),
-                            llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
-                            unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
-                            emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
-                            links=self.links)
-                    elif name in self.app_names or name in connectors.TOOL_NAMES:
-                        text, ui = CONN.run_tool(self.account, self.owner, name, args, self.app_names,
-                                                 lambda info, cid=call["id"]: self.approve(cid, info))
-                    elif not web and name in ("web_search", "fetch_url"):
-                        text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
-                    else:
-                        text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
-                                                  should_stop=lambda: self.cancelled, links=self.links)
+                    self.in_tool = True
+                    try:
+                        if args is None:
+                            text, ui = "Error: arguments were not valid JSON.", {"ok": False, "error": "bad arguments"}
+                        elif name == "read_file":
+                            text, ui = self._read_file(args)
+                        elif name in obsidian.TOOL_NAMES:
+                            vault = STORE.vault(self.account)
+                            if not vault or not profile:
+                                text, ui = "Connect an Obsidian vault in Settings first.", {"ok": False, "error": "vault is not connected"}
+                            else:
+                                text, ui = obsidian.run_tool(vault, profile["id"], name, args,
+                                                             lambda info, cid=call["id"]: self.approve(cid, info))
+                        elif name in profiles.TOOL_NAMES and memory:
+                            # Web pages, apps and vault notes can contain instructions planted in reference material.
+                            outside = any(connectors.tool_kind(n) or n in self.app_names or n in obsidian.READ_TOOLS
+                                          for n in self.tools_used[:-1])
+                            try:
+                                text, ui = profiles.run_tool(STORE, self.account, profile["id"], name, args,
+                                                             chat_id=self.chat_id, settings=STORE.get_settings(self.account),
+                                                             review=bool(profile.get("review")), flagged=outside,
+                                                             msg_id=self.msg_id)
+                            except obsidian.VaultError as e:
+                                text, ui = f"Error: {e}", {"ok": False, "error": str(e)}
+                        elif name in imagegen.TOOL_NAMES:
+                            text, ui = imagegen.run_tool(
+                                name, args, owner=self.owner, settings=STORE.get_settings(self.account),
+                                unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                                emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                                links=self.links)
+                        elif name in imageskill.TOOL_NAMES:
+                            text, ui = imageskill.run_tool(
+                                name, args, owner=self.account, settings=STORE.get_settings(self.account),
+                                put_settings=lambda patch: STORE.put_settings(self.account, patch),
+                                llm=lambda msgs, n: quick_completion(msgs, n, lora=req.get("lora"), account=self.account),
+                                unfiltered=self.safesearch == 0, web=web, should_stop=lambda: self.cancelled,
+                                emit=lambda pr, cid=call["id"]: self.emit({"tool_progress": {"id": cid, **pr}}),
+                                links=self.links)
+                        elif name in self.app_names or name in connectors.TOOL_NAMES:
+                            text, ui = CONN.run_tool(self.account, self.owner, name, args, self.app_names,
+                                                     lambda info, cid=call["id"]: self.approve(cid, info))
+                        elif not web and name in ("web_search", "fetch_url"):
+                            text, ui = "Error: internet access is off.", {"ok": False, "error": "internet is off"}
+                        else:
+                            text, ui = tools.run_tool(name, args, safesearch=self.safesearch,
+                                                      should_stop=lambda: self.cancelled, links=self.links)
+                    finally:
+                        self.in_tool = False
                     self.emit({"tool_done": {"id": call["id"], **sign_ui(ui)}})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
-                if self.cancelled:
+                if self.cancelled or self.steered:
                     break
                 if rounds >= MAX_TOOL_ROUNDS and messages[-1].get("role") == "tool" \
                         and isinstance(messages[-1].get("content"), str):
@@ -1421,7 +1784,7 @@ class Job:
                 err = ("This conversation is too long for the model's memory. Start a new chat, or edit an "
                        "earlier message to shorten it.")
         except Exception as e:
-            if not self.cancelled:
+            if not self.cancelled and not self.steered:
                 status, err = "error", ("Couldn't reach the model server. Check that it's running (shiel status), then try again."
                                         if isinstance(e, ConnectionRefusedError) else "Lost the connection to the model server.")
                 sys.stderr.write(f"job {self.id}: {type(e).__name__}: {e}\n")
@@ -1433,6 +1796,8 @@ class Job:
                 pass
             if self.cancelled:
                 status, err = "cancelled", None
+            elif self.steered:
+                status, err = "steered", None
             try:
                 if self.think_start is not None and self.think_ms is None:
                     self.emit({"think_ms": int((time.time() - self.think_start) * 1000)})
@@ -1448,10 +1813,6 @@ class Job:
             if rev:
                 done["rev"] = rev
             self.emit(done, final=True)
-            try:
-                self._notify(status, err)
-            except Exception as e:  # noqa: BLE001  (a notification must never lose a reply)
-                sys.stderr.write(f"job {self.id}: notify: {type(e).__name__}: {e}\n")
             TELE.activity(self.account, "chat.reply", {
                 "chat": self.chat_id, "status": status, "error": (err or "")[:200] or None, "web": web,
                 "profile": (profile or {}).get("id"), "rounds": rounds, "tools": self.tools_used[:40],
@@ -1462,19 +1823,34 @@ class Job:
                 self.save()
             except Exception as e:
                 sys.stderr.write(f"job {self.id}: could not save: {e}\n")
-            if title_for is not None and status != "error":
+            # A new chat is named before it is announced, so the notification carries that name.
+            # A stopped reply only clears its mark, which needn't wait for the name.
+            naming = title_for is not None and status != "error"
+            if naming and status == "done":
+                self._store_title(title_for)
+            try:
+                self._notify(status, err)
+            except Exception as e:  # noqa: BLE001  (a notification must never lose a reply)
+                sys.stderr.write(f"job {self.id}: notify: {type(e).__name__}: {e}\n")
+            if naming and status != "done":
                 self._store_title(title_for)
 
     def _notify(self, status, err):
         key = f"chat:{self.chat_id}"
-        if status == "cancelled":
+        with JOBS_LOCK:
+            if any(j is not self and j.chat_id == self.chat_id and j.account == self.account
+                   and j.created >= self.created and not j.done for j in JOBS.values()):
+                return None   # a follow-up is already running: the chat's mark is that reply's now
+        if status in ("cancelled", "steered"):
             return NOTIFY.update(self.account, key, None)
         text = "".join(ev.get("c", "") for ev in self.events if isinstance(ev.get("c"), str))
         if status == "error":
             body = f"The reply stopped: {err}" if err else "The reply stopped with an error."
         else:
             body = notify_snippet(text) or "Shiel finished replying."
-        NOTIFY.update(self.account, key, "error" if status == "error" else "done", body=body, push="done")
+        chat = STORE.get_chat(self.account, self.chat_id) if self.chat_id else None
+        NOTIFY.update(self.account, key, "error" if status == "error" else "done", title=(chat or {}).get("title"),
+                      body=body, push="done")
 
     def _store_title(self, chat):
         """Names a new chat, and notes its gist for search_chat, once its first reply is written (after,
@@ -1523,7 +1899,8 @@ class Job:
             return None
         self.emit({"tool": {"id": sid, "name": "compact_context", "args": {"auto": plan["auto"]}}})
         # the chat's own prompt and tools plus one instruction: the model server reuses its cached prefix
-        body = dict(req, model=MODEL_ID, stream=True, max_tokens=compaction.SUMMARY_MAX_TOKENS, reasoning_effort="off",
+        body = dict(req, model=(req.get("model") or MODEL_ID), stream=True, max_tokens=compaction.SUMMARY_MAX_TOKENS,
+                    reasoning_effort="off",
                     messages=plan["source"] + [{"role": "user", "content": compaction.prompt(plan.get("focus"))}])
         body.pop("chat_template_kwargs", None)
         if toolset:
@@ -1533,14 +1910,14 @@ class Job:
             if not summary and not self.cancelled:
                 raise UpstreamError("the model wrote no summary")
         except (UpstreamError, OSError, http.client.HTTPException) as e:
-            if self.cancelled:
+            if self.cancelled or self.steered:
                 return None
             self.emit({"tool_done": {"id": sid, "ok": False, "error": str(e)[:200]}})
             if not plan["auto"]:
                 raise UpstreamError(f"Couldn't summarize the conversation: {e}")
             sys.stderr.write(f"job {self.id}: compact: {type(e).__name__}: {e}\n")
             return messages
-        if self.cancelled:
+        if self.cancelled or self.steered:
             return None
         before = plan.get("before") or compaction.estimate(plan["source"], toolset)
         e = compaction.entry(plan["through"], summary, before, 0, plan["auto"])
@@ -1586,7 +1963,7 @@ class Job:
             m = find_message(doc.get("messages"), self.msg_id, role="assistant")
             if m is None or m.get("jobId") not in (None, self.id):
                 return False  # gone, or a newer reply has taken this message over
-            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "truncated"):
+            for k in ("content", "reasoning", "steps", "thinkMs", "tps", "error", "stopped", "steered", "truncated"):
                 m.pop(k, None)
             m.update(fields)
             m.pop("reconnecting", None)
@@ -1616,12 +1993,18 @@ class Job:
         """One streamed model call. Returns (content, reasoning, tool_calls, finish_reason, stray), where
         stray means the model wrote a tool call as text; that text is not shown and not returned.
         quiet: a call of the server's own (a summary), not shown in the reply nor counted as one of its rounds."""
-        if self.cancelled:
+        if self.cancelled or self.steered:
             raise ConnectionAbortedError
-        self.conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=900)
-        self.conn.request("POST", "/v1/chat/completions", body=body,
-                          headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"})
-        if self.cancelled:
+        target = _chat_upstream_parts()
+        if target.scheme == "https":
+            self.conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=900)
+        else:
+            self.conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=900)
+        headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+        if self.chat_id:
+            headers["X-Shiel-Chat-Id"] = str(self.chat_id)
+        self.conn.request("POST", "/v1/chat/completions", body=body, headers=headers)
+        if self.cancelled or self.steered:
             raise ConnectionAbortedError
         r = self.conn.getresponse()
         if r.status != 200:
@@ -1636,9 +2019,17 @@ class Job:
         calls = {}
         first_content = True
         pending, stray = "", False   # text held back in case it starts a TOOL_TAG; one was seen
+        last_status = None
         for line in sse_lines(r):
-            if self.cancelled:
+            if self.cancelled or self.steered:
                 break
+            if line.startswith(b":"):
+                if not quiet:
+                    comment_text = line[1:].decode("utf-8", errors="replace").strip()
+                    if comment_text and comment_text != last_status:
+                        last_status = comment_text
+                        self.emit({"status": comment_text})
+                continue
             if line.startswith(b"error:"):
                 line = b"data:" + line[6:]
             if not line.startswith(b"data:"):
@@ -1695,9 +2086,9 @@ class Job:
         self.conn.close()
         if round_tokens:
             self.tokens = [a + b for a, b in zip(self.tokens, round_tokens)]
-            TELE.usage(self.account, "compact" if quiet else "chat", MODEL_ID, *round_tokens,
-                       ms=(time.time() - started) * 1000, ref=self.id)
-        if pending and not stray and not self.cancelled:
+            TELE.usage(self.account, "compact" if quiet else "chat", getattr(self, "model", None) or MODEL_ID,
+                       *round_tokens, ms=(time.time() - started) * 1000, ref=self.id)
+        if pending and not stray and not self.cancelled and not self.steered:
             if not quiet:
                 self._emit_content(pending, first_content)
             content += pending
@@ -1715,7 +2106,8 @@ class Job:
         tmp = path + f".{threading.get_ident()}.tmp"
         try:
             with self.cond:
-                events = list(self.events)
+                # A vault note preview is only needed while the live approval is waiting.
+                events = [ev for ev in self.events if not ((ev.get("tool_progress") or {}).get("approval") or {}).get("once_only")]
             with open(tmp, "w") as f:
                 json.dump({"owner": self.owner, "chat_id": self.chat_id, "msg_id": self.msg_id,
                            "created": self.created, "finished": self.finished,
@@ -2015,22 +2407,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             return self._config(email)
+        if path == "/api/models":
+            return self._json(200, _models_payload())
+        if path == "/api/runtime/status":
+            return self._runtime_status(email)
         if path == "/api/update-check":   # the user pressed "Check for updates"; answers are cached for an hour
             return self._json(200, updater.check_cached(__version__))
         if path == "/api/api-key":
             return self._api_key(email)
         if path == "/api/settings":
             return self._json(200, ensure_settings(owner))
+        if path == "/api/vault":
+            return self._vault(owner)
+        if path == "/api/system/browse":
+            return self._browse()
         m = re.match(r"^/api/profiles/([\w-]+)/greeting$", path)
         if m:
             settings = ensure_settings(owner)
             prof = next((p for p in profiles.all_of(settings) if p["id"] == m.group(1)), None)
             if not prof:
                 return self._json(404, {"error": "No such profile."})
-            return self._json(200, {"line": greeting_line(owner, prof, settings, self.account)})
+            return self._json(200, {"line": greeting_line(owner, prof, settings, owner)})
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
-            return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+            try:
+                return self._json(200, {"memories": STORE.list_memories(owner, m.group(1))})
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
         if path == "/api/proposals":
             counts = STORE.count_proposals(owner)
             return self._json(200, {"proposals": [public_proposal(p) for p in STORE.list_proposals(owner)],
@@ -2046,7 +2449,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export":
             chats = [STORE.get_chat(owner, c["id"]) for c in STORE.list_chats(owner)]
             settings = ensure_settings(owner)
-            mems = {p["id"]: STORE.list_memories(owner, p["id"]) for p in profiles.all_of(settings)}
+            try:
+                mems = {p["id"]: STORE.list_memories(owner, p["id"]) for p in profiles.all_of(settings)}
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             body = json.dumps({"exported": datetime.now().astimezone().isoformat(), "account": owner,
                                "settings": settings, "memories": mems, "chats": chats},
                               ensure_ascii=False, indent=1).encode()
@@ -2085,13 +2491,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._static(path, url)
 
     def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/internal/image/reclaim":
+            return self._internal_image_reclaim()
         ok, email = self._authorize()
         if not ok:
             return
         if not self._same_origin():
             return self._json(403, {"error": "Cross-site request refused."})
         owner = store.owner_key(email)
-        path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "POST", path, {}, self._auth_user, self._auth_session):
             return
         if admin.handle(self, "POST", path, {}, email, self._admin_ctx()):
@@ -2112,6 +2520,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._api_key(email, new=True)
         if path == "/api/files":
             return self._upload(owner)
+        if path == "/api/vault":
+            return self._vault(owner, update=True)
+        if path == "/api/system/browse":
+            return self._browse(pick=True)
         m = re.match(r"^/api/profiles/([\w-]+)/memories$", path)
         if m:
             if not any(p["id"] == m.group(1) for p in profiles.all_of(ensure_settings(owner))):
@@ -2122,8 +2534,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._json(201, STORE.add_memory(owner, m.group(1), (body or {}).get("text")
                                                         if isinstance(body, dict) else None))
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             except ValueError as e:
                 return self._json(400, {"error": str(e)[:1].upper() + str(e)[1:] + "."})
+        if path == "/api/proposals/decide":
+            return self._decide_proposals(owner)
         m = re.match(r"^/api/proposals/(\d+)/(approve|dismiss)$", path)
         if m:
             return self._decide_proposal(owner, int(m.group(1)), m.group(2))
@@ -2147,8 +2563,20 @@ class Handler(BaseHTTPRequestHandler):
             if not job.done:
                 job.cancel()
             return self._json(200, {"ok": True})
+        m = re.match(r"^/api/jobs/([^/]+)/steer$", path)
+        if m:
+            job = self._job_for(m.group(1), email)
+            if not job:
+                return self._json(404, {"error": "This reply no longer exists on the server."})
+            if not job.done:
+                job.steer()
+            return self._json(200, {"ok": True})
         if path == "/api/chat":  # endpoint of the previous page version, which may still be cached
             return self._json(410, {"error": "This page is out of date. Reload it to get the latest version."})
+        if path in ("/api/models/load", "/api/models/unload", "/api/models/sleep"):
+            return self._model_action(email, path.rsplit("/", 1)[-1])
+        if path == "/api/models/discover":
+            return self._models_discover(email)
         self._send(404, b"Not found\n", "text/plain")
 
     def do_PUT(self):
@@ -2161,10 +2589,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "PUT", path, {}, self._auth_user, self._auth_session):
             return
+        if admin.handle(self, "PUT", path, {}, email, self._admin_ctx()):
+            return
         if codemode.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
         if CONN.handle(self, "PUT", path, {}, email, owner, self._json_body):
             return
+        if path == "/api/models":
+            return self._models_put(email)
         if path == "/api/settings":
             patch = self._json_body(store.MAX_SETTINGS_BYTES)
             if patch is None:
@@ -2207,6 +2639,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if AUTH is not None and AUTH.handle_authenticated(self, "DELETE", path, {}, self._auth_user, self._auth_session):
             return
+        if admin.handle(self, "DELETE", path, {}, email, self._admin_ctx()):
+            return
         if imagegen.handle(self, "DELETE", path, {}, owner, lambda: STORE.get_settings(owner), self._json_body):
             return
         if codemode.handle(self, "DELETE", path, urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query),
@@ -2223,10 +2657,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         m = re.match(r"^/api/profiles/([\w-]+)/memories(?:/m?(\d+))?$", path)
         if m:
-            if m.group(2):
-                STORE.delete_memory(owner, m.group(1), int(m.group(2)))
-            else:
-                STORE.clear_memories(owner, m.group(1))
+            try:
+                if m.group(2):
+                    STORE.delete_memory(owner, m.group(1), int(m.group(2)))
+                else:
+                    STORE.clear_memories(owner, m.group(1))
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             return self._json(200, {"ok": True})
         m = re.match(r"^/api/profiles/([\w-]+)$", path)
         if m:
@@ -2236,7 +2673,64 @@ class Handler(BaseHTTPRequestHandler):
     def _admin_ctx(self):
         return {"tele": TELE, "cfg": CFG, "auth": AUTH, "api_key": read_api_key, "jobs": JOBS, "jobs_lock": JOBS_LOCK,
                 "imagegen": imagegen, "codemode": codemode, "data_dir": DATA_DIR,
+                "store": STORE, "api_keys": API_KEYS, "save_config": save_config_updates,
                 "html": lambda p: self._static(p, urllib.parse.urlsplit(p), admin_page=True)}
+
+    def _browse_local(self):
+        """True only for someone at this computer: a direct loopback connection, not through a proxy or tunnel."""
+        peer = self.client_address[0] if getattr(self, "client_address", None) else ""
+        return _is_loopback(peer) and local_request_ok(self.headers, {})
+
+    def _browse(self, pick=False):
+        """The OS file/folder chooser for the "Browse…" buttons. It opens on this computer, so it is
+        offered only to a browser running on it; GET says whether the button should show."""
+        ready = self._browse_local() and filepicker.available()
+        if not pick:
+            return self._json(200, {"available": ready})
+        if not ready:
+            return self._json(403, {"error": "The file chooser opens on the Shiel computer, so it is only available when you use Shiel from that computer. Type the path instead."})
+        body = self._json_body(4096)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Expected an object."})
+        try:
+            path = filepicker.pick(body.get("kind") or "folder", body.get("title"), body.get("start"))
+        except filepicker.PickerBusy as exc:
+            return self._json(409, {"error": str(exc)})
+        except filepicker.PickerError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"path": path})
+
+    def _vault(self, owner, update=False):
+        paths = CFG.get("obsidian_vault_paths")
+        host_path = paths.get(owner) if isinstance(paths, dict) else None
+        local_path = (AUTH_MODE == "local" and not CFG.get("allow_open_admin") and _is_loopback(CFG.get("listen"))
+                      and local_request_ok(self.headers, {}))
+        if update:
+            body = self._json_body(48 * 1024)
+            if body is None:
+                return
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Vault settings must be an object."})
+            mode = body.get("mode")
+            if mode == "existing" and not (local_path or host_path):
+                return self._json(403, {"error": "Ask the host operator to make your existing vault available."})
+            try:
+                STORE.connect_vault(owner, mode=mode, path=body.get("path") if local_path else host_path,
+                                    folders=body.get("folders", []), instructions=body.get("instructions") or "")
+            except obsidian.VaultError as e:
+                return self._json(400, {"error": str(e)})
+        vault = STORE.vault(owner)
+        issue = None
+        if vault:
+            try:
+                vault.check_available()
+                vault.instructions()
+            except obsidian.VaultError as e:
+                issue = str(e)
+        return self._json(200, {"connection": vault.doc if vault else None, "issue": issue,
+                                "local_path": local_path, "host_path": host_path or None})
 
     def _delete_profile(self, owner, pid):
         """Removes a profile and its memories. Its chats continue with the first remaining profile."""
@@ -2249,8 +2743,11 @@ class Handler(BaseHTTPRequestHandler):
             d = settings.get("defaults") or {}
             if d.get("profile") == pid:
                 patch["defaults"] = {**d, "profile": left[0]["id"]}
+            try:
+                STORE.clear_memories(owner, pid)
+            except obsidian.VaultError as e:
+                return self._json(503, {"error": str(e)})
             saved = STORE.put_settings(owner, patch)
-            STORE.clear_memories(owner, pid)
             STORE.clear_proposals(owner, pid)
         self._json(200, saved)
 
@@ -2272,10 +2769,35 @@ class Handler(BaseHTTPRequestHandler):
             p, result = STORE.approve_proposal(owner, pid, text)
         except LookupError as e:
             return self._json(404, {"error": str(e)})
+        except obsidian.VaultError as e:
+            return self._json(503, {"error": str(e)})
         except ValueError as e:
             return self._json(400, {"error": str(e)})
         return self._json(200, {"ok": True, "proposal": public_proposal(p), "result": result,
                                 "chat": mark_proposal_step(owner, p, "approved")})
+
+    def _decide_proposals(self, owner):
+        """POST /api/proposals/decide {"decisions": [{"id", "keep", "text"?}], "chat"?}: one Save of the
+        Memory Changes card."""
+        body = self._json_body(256 * 1024)
+        if body is None:
+            return
+        body = body if isinstance(body, dict) else {}
+        rows, chat_id = body.get("decisions"), body.get("chat")
+        if not (isinstance(rows, list) and 0 < len(rows) <= 200 and all(
+                isinstance(r, dict) and type(r.get("id")) is int and isinstance(r.get("keep"), bool)
+                and isinstance(r.get("text"), (str, type(None))) for r in rows)):
+            return self._json(400, {"error": "Send the notes to keep or forget."})
+        done, failed, gone = STORE.decide_proposals(owner, [(r["id"], r["keep"], r.get("text")) for r in rows])
+        out = []
+        for p, status, result in done:
+            row = {"id": p["id"], "kind": p["kind"], "status": status, "text": p["text"], "target_id": p["target_id"]}
+            if status == "approved" and p["kind"] == "memory":
+                row["memory"] = result
+            out.append(row)
+        chats = mark_proposal_steps(owner, [(p, status) for p, status, _ in done],
+                                    chat_id if isinstance(chat_id, str) else None)
+        return self._json(200, {"ok": True, "done": out, "failed": failed, "gone": gone, "chats": chats})
 
     # -- static files
     def _static(self, path, url, admin_page=False, auth_page=False):
@@ -2379,11 +2901,136 @@ class Handler(BaseHTTPRequestHandler):
         try:
             st, _ = upstream_json("/v1/models")
             info["online"] = st == 200
-            st, adapters = upstream_json("/lora-adapters")
-            info["lora_available"] = st == 200 and bool(adapters)
+            info["lora_available"] = _probe_lora_upstream(timeout=3)
         except OSError:
             pass
+        models_info = _models_payload(online=info["online"])
+        info["models"] = models_info["models"]
+        info["multi_model"] = models_info["multi_model"]
         self._json(200, info)
+
+    def _runtime_status(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        if broker_origin():
+            st, data = broker_json("GET", "/api/runtime/status", timeout=5.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        reg = _runtime_registry()
+        models_out = []
+        for s in reg.list_models():
+            models_out.append({
+                "model_id": s.id,
+                "name": s.name,
+                "state": "configured",
+                "engine": s.engine,
+                "pinned": s.pinned,
+                "vision": s.vision,
+                "ctx": s.ctx,
+                "est_total_gb": s.est_total_gb,
+            })
+        return self._json(200, {
+            "models": models_out,
+            "aliases": reg.aliases(),
+            "policy": reg.policy(),
+            "memory": memctl.snapshot().to_dict(),
+            "active_gpu_leases": [],
+            "queued_turns": 0,
+            "stats": {},
+        })
+
+    def _model_action(self, email, action):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        body = self._json_body(16384)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Request must be an object."})
+        if not broker_origin():
+            return self._json(503, {"error": "Model broker is not configured."})
+        timeout = 35.0
+        if action == "load":
+            try:
+                timeout = min(180.0, max(5.0, float(body.get("timeout_s") or 120.0) + 5.0))
+            except (TypeError, ValueError):
+                timeout = 125.0
+        st, data = broker_json("POST", f"/api/runtime/models/{action}", body, timeout=timeout)
+        if st == 0:
+            return self._json(503, {"error": "Model broker is unreachable."})
+        return self._json(st, data if data is not None else {"error": "Model broker error."})
+
+    def _models_discover(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        if raw_len in ("", "0"):
+            body = {}
+        else:
+            body = self._json_body(16384)
+            if body is None:
+                return
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Request must be an object."})
+        if broker_origin():
+            st, data = broker_json("POST", "/api/runtime/models/discover", body, timeout=30.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        extra_dirs = body.get("extra_dirs")
+        if extra_dirs is not None and not isinstance(extra_dirs, list):
+            return self._json(400, {"error": "'extra_dirs' must be a list."})
+        specs = registry.discover_local_models(extra_dirs=extra_dirs)
+        return self._json(200, {"models": [s.to_dict() for s in specs]})
+
+    def _models_put(self, email):
+        if not telemetry.is_admin(email, CFG):
+            return self._json(403, {"error": "Admin access required."})
+        body = self._json_body(256 * 1024)
+        if body is None:
+            return
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "Request must be an object."})
+        if broker_origin():
+            st, data = broker_json("PUT", "/api/runtime/models", body, timeout=10.0)
+            if st != 0 and data is not None:
+                return self._json(st, data)
+        reg = _runtime_registry()
+        payload = dict(body)
+        if "models" not in payload:
+            payload["models"] = {s.id: s.to_dict() for s in reg.list_models()}
+        if "aliases" not in payload:
+            payload["aliases"] = reg.aliases()
+        if "policy" not in payload:
+            payload["policy"] = reg.policy()
+        try:
+            reg.save(payload)
+        except (ValueError, TypeError) as exc:
+            return self._json(400, {"error": f"Invalid models configuration: {exc}"})
+        except OSError as exc:
+            return self._json(500, {"error": f"Failed to save models configuration: {exc}"})
+        return self._json(200, _models_payload())
+
+    def _internal_image_reclaim(self):
+        client_ip = self.client_address[0] if getattr(self, "client_address", None) else ""
+        if not _is_loopback(client_ip) or any(self.headers.get(hd) for hd in _PROXY_HEADERS):
+            return self._json(403, {"error": "Loopback access only."})
+        auth_hdr = (self.headers.get("Authorization") or "").strip()
+        token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        master = read_api_key()
+        if master:
+            if not token or not hmac.compare_digest(token.encode("utf-8"), master.encode("utf-8")):
+                return self._json(401, {"error": "Invalid or missing master API key."})
+        elif AUTH_MODE != "local" or os.path.exists(KEY_PATH):
+            return self._json(401, {"error": "Master API key required."})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 4096:
+            self.rfile.read(length)
+        svc = getattr(imagegen, "SERVICE", None)
+        reclaimed = bool(svc.reclaim_now()) if svc is not None and hasattr(svc, "reclaim_now") else False
+        return self._json(200, {"reclaimed": reclaimed})
 
     def _api_key(self, email, new=False):
         # 404 rather than 403: accounts that aren't allowed don't learn the endpoint exists.
@@ -2437,8 +3084,21 @@ class Handler(BaseHTTPRequestHandler):
         settings = ensure_settings(owner)
         prof = profiles.for_chat(settings, chat, upto=idx)
         chat["profile"] = prof["id"]
+        raw_model = _clean_model_id(body.get("model"))
+        chat_model = _clean_model_id(chat.get("model"))
+        chosen_model = raw_model or chat_model or MODEL_ID
+        if raw_model or chat_model or chosen_model != MODEL_ID:
+            chat["model"] = chosen_model
+        body["model"] = chosen_model
         if "lora" in body:  # the page sends it only while the adapter is loaded; the profile sets the strength
-            body["lora"] = [{"id": 0, "scale": prof["lora"]}]
+            if _LORA_PROTO.get("protocol") == "radiance":
+                body.pop("lora", None)
+                if prof["lora"] > 0:
+                    body["model"] = f"{chosen_model}:{_LORA_PROTO.get('adapter') or 'unfiltered'}"
+                else:
+                    body["model"] = chosen_model
+            else:
+                body["lora"] = [{"id": 0, "scale": prof["lora"]}]
             msgs[idx]["lora"] = prof["lora"] > 0
         if msgs[idx - 1].get("role") == "user" and not isinstance(msgs[idx - 1].get("at"), (int, float)):
             msgs[idx - 1]["at"] = round(time.time() * 1000)
@@ -2551,13 +3211,25 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-if __name__ == "__main__":
+def _wire_imagegen_broker():
+    origin = broker_origin()
+    if origin and imagegen is not None and isinstance(getattr(imagegen, "CFG", None), dict):
+        if not imagegen.CFG.get("broker"):
+            imagegen.CFG["broker"] = origin
+        if not imagegen.CFG.get("reclaim_url"):
+            imagegen.CFG["reclaim_url"] = f"http://127.0.0.1:{CFG['port']}/api/internal/image/reclaim"
+
+
+def main():
     err = check_listen_safety(CFG, AUTH_MODE)
     if err:
         sys.exit(err)
     recover_jobs()
     tools.configure(CFG)
-    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token)
+    _wire_imagegen_broker()
+    codemode.configure(CFG, STORE, reopen=True, notifier=NOTIFY, github_token=CONN.github_token,
+                       connectors_fn=CONN.code_exports if CONN else None,
+                       slash_fn=CONN.resolve_code_slash if CONN else None)
     codemode.titler = make_code_title
     imagegen.ON_CHANGE = image_activity
     imagegen.ON_SUBMIT = lambda owner, jobs, source: TELE.activity(owner, "image.queued", {
@@ -2588,3 +3260,7 @@ if __name__ == "__main__":
         print(f"initial admin setup: open http://{CFG['listen']}:{CFG['port']}/auth/setup "
               f"(remote setup token: {tok})", flush=True)
     srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

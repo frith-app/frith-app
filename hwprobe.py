@@ -82,7 +82,7 @@ def _which(name, extra_dirs=None):
 # ------------------------------------------------------------------ parsers (pure, unit-tested)
 
 def parse_nvidia_smi(text):
-    """Parse `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits`."""
+    """Parse `nvidia-smi --query-gpu=name,memory.total,driver_version[,compute_cap] --format=csv,noheader,nounits`."""
     gpus = []
     for line in (text or "").splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -92,13 +92,69 @@ def parse_nvidia_smi(text):
             vram_gb = round(float(parts[1]) / 1024.0, 1)
         except ValueError:
             continue
-        gpus.append({
+        driver = parts[2] if len(parts) > 2 else ""
+        driver_major = 0
+        m_drv = re.match(r"(\d+)", driver)
+        if m_drv:
+            driver_major = int(m_drv.group(1))
+        compute_cap = None
+        if len(parts) > 3:
+            try:
+                compute_cap = float(parts[3])
+            except ValueError:
+                compute_cap = None
+        gpu = {
             "vendor": "nvidia",
             "name": parts[0],
             "vram_gb": vram_gb,
-            "driver": parts[2] if len(parts) > 2 else "",
-        })
+            "driver": driver,
+        }
+        if driver_major:
+            gpu["driver_major"] = driver_major
+        if compute_cap is not None:
+            gpu["compute_cap"] = compute_cap
+        gpus.append(gpu)
     return gpus
+
+
+def parse_amd_gfx_target(text):
+    """Extract AMD GPU ISA target like 'gfx1201', 'gfx1100', 'gfx1151' from rocminfo/sysfs text."""
+    for m in re.finditer(r"\b(gfx[0-9a-f]{3,4})\b", text or "", re.I):
+        tag = m.group(1).lower()
+        if tag != "gfx000":
+            return tag
+    return ""
+
+
+def parse_kfd_gfx_version(val):
+    """Convert Linux KFD sysfs `gfx_target_version` integer (e.g. 120001 -> 'gfx1201', 110501 -> 'gfx1151')."""
+    try:
+        n = int(str(val).strip())
+    except (ValueError, TypeError):
+        return ""
+    if n <= 0:
+        return ""
+    major = n // 10000
+    minor = (n % 10000) // 100
+    step = n % 100
+    if major <= 0:
+        return ""
+    return f"gfx{major}{minor:x}{step:x}"
+
+
+def parse_glibc_version():
+    """Return [major, minor] for glibc on Linux, or [] elsewhere."""
+    if not sys.platform.startswith("linux"):
+        return []
+    try:
+        lib, ver = platform.libc_ver()
+        if lib == "glibc" and ver:
+            nums = [int(x) for x in ver.split(".")[:2] if x.isdigit()]
+            if len(nums) == 2:
+                return nums
+    except Exception:
+        pass
+    return []
 
 
 def parse_cuda_version(text):
@@ -360,6 +416,7 @@ def _probe_gpu(sysinfo):
             "torch": "PyTorch for Apple Silicon (MPS)",
             "rocm_found": False,
             "rocm_version": "",
+            "gpu_info": {"vendor": "apple", "name": g.get("name", "Apple GPU")},
         }
 
     # 2. NVIDIA (Linux or Windows)
@@ -368,16 +425,24 @@ def _probe_gpu(sysinfo):
         # The plain `nvidia-smi` banner (for the CUDA version) is only needed when the query finds a
         # GPU, which is nearly always the case once nvidia-smi exists, so run both at once.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            f_query = pool.submit(_run, [nv, "--query-gpu=name,memory.total,driver_version",
+            f_query = pool.submit(_run, [nv, "--query-gpu=name,memory.total,driver_version,compute_cap",
                                          "--format=csv,noheader,nounits"])
             f_full = pool.submit(_run, [nv])
             rc, out, _ = f_query.result()
+            if rc != 0 or not out:
+                rc, out, _ = _run([nv, "--query-gpu=name,memory.total,driver_version",
+                                   "--format=csv,noheader,nounits"])
             gpus = parse_nvidia_smi(out) if rc == 0 else []
             full_out = f_full.result()[1] if gpus else ""
         if gpus:
             ram_gb = sysinfo["ram_gb"]
             cuda = parse_cuda_version(full_out)
             best = max(gpus, key=lambda x: x["vram_gb"])
+            drv_major = int(best.get("driver_major") or 0)
+            cc = best.get("compute_cap")
+            is_blackwell = bool(cc is not None and cc >= 12.0) or bool(re.search(r"\bRTX\s*50\d\d\b|\bGB10\b|\bBlackwell\b", best["name"], re.I))
+            cuda_major = int(cuda.split(".")[0]) if cuda and cuda.split(".")[0].isdigit() else 0
+            supports_cuda13 = drv_major >= 580 or cuda_major >= 13
             extra = []
             if cuda:
                 extra.append(f"CUDA {cuda}")
@@ -385,6 +450,14 @@ def _probe_gpu(sysinfo):
                 extra.append(f"driver {best['driver'].split('.')[0]}")
             suffix = f" ({', '.join(extra)})" if extra else ""
             sys_ram = round(min(6.0, max(3.0, ram_gb * 0.12)), 1)
+            if os_kind == "windows":
+                llama_target = "win-cuda"
+            elif arch == "arm64":
+                llama_target = "linux-arm64-cuda13"
+            elif supports_cuda13:
+                llama_target = "linux-cuda13"
+            else:
+                llama_target = "linux-cuda"
             return {
                 "accel": "cuda",
                 "gpu_desc": f"{best['name']}, {int(round(best['vram_gb']))} GB{suffix}",
@@ -393,15 +466,27 @@ def _probe_gpu(sysinfo):
                     {"id": "vram", "label": "GPU memory", "gb": round(best["vram_gb"], 1), "sys": 0.8},
                     {"id": "ram", "label": "System RAM", "gb": ram_gb, "sys": sys_ram},
                 ],
-                "llama_target": "win-cuda" if os_kind == "windows" else "linux-cuda",
-                "torch": f"PyTorch for CUDA {cuda or '12.4'}",
+                "llama_target": llama_target,
+                "torch": f"PyTorch for CUDA {cuda or '12.8'}",
                 "rocm_found": False,
                 "rocm_version": "",
+                "gpu_info": {
+                    "vendor": "nvidia",
+                    "name": best["name"],
+                    "vram_gb": round(best["vram_gb"], 1),
+                    "driver": best.get("driver", ""),
+                    "driver_major": drv_major,
+                    "cuda": cuda,
+                    "compute_cap": cc,
+                    "is_blackwell": is_blackwell,
+                    "supports_cuda13": supports_cuda13,
+                },
             }
 
-    # 3. Linux AMD (sysfs + ROCm/Vulkan)
+    # 3. Linux AMD (sysfs + KFD + ROCm/Vulkan)
     if os_kind == "linux":
         amd_vram_gb = 0.0
+        sysfs_name = ""
         base = "/sys/class/drm"
         try:
             for c in sorted(os.listdir(base)):
@@ -409,6 +494,7 @@ def _probe_gpu(sysinfo):
                     continue
                 v_path = os.path.join(base, c, "device", "vendor")
                 m_path = os.path.join(base, c, "device", "mem_info_vram_total")
+                n_path = os.path.join(base, c, "device", "product_name")
                 if os.path.exists(v_path):
                     with open(v_path, encoding="utf-8") as f:
                         if f.read().strip().lower() != "0x1002":
@@ -418,17 +504,48 @@ def _probe_gpu(sysinfo):
                             gb = int(f.read().strip()) / (1024 ** 3)
                             if gb > amd_vram_gb:
                                 amd_vram_gb = round(gb, 1)
+                                if os.path.exists(n_path):
+                                    try:
+                                        with open(n_path, encoding="utf-8") as nf:
+                                            sysfs_name = nf.read().strip()
+                                    except OSError:
+                                        pass
         except (OSError, ValueError):
             pass
 
+        gfx_target = ""
+        kfd_nodes = "/sys/class/kfd/kfd/topology/nodes"
+        if os.path.isdir(kfd_nodes):
+            try:
+                for node in sorted(os.listdir(kfd_nodes)):
+                    prop = os.path.join(kfd_nodes, node, "properties")
+                    if not os.path.isfile(prop):
+                        continue
+                    with open(prop, encoding="utf-8", errors="replace") as f:
+                        m = re.search(r"^gfx_target_version\s+(\d+)", f.read(), re.M)
+                        if m:
+                            cand = parse_kfd_gfx_version(m.group(1))
+                            if cand:
+                                gfx_target = cand
+                                break
+            except OSError:
+                pass
+
         vk_name = ""
+        vulkan_ok = False
         if _which("vulkaninfo"):
             rc, vk_out, _ = _run(["vulkaninfo", "--summary"])
             if rc == 0:
+                vulkan_ok = True
                 for d in parse_vulkaninfo(vk_out):
                     if "DISCRETE" in d.get("type", "") or "radeon" in d.get("name", "").lower():
                         vk_name = d["name"]
                         break
+        if not vulkan_ok:
+            for lib in ("/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/usr/lib64/libvulkan.so.1", "/usr/lib/libvulkan.so.1"):
+                if os.path.exists(lib):
+                    vulkan_ok = True
+                    break
 
         rocm_ver = ""
         if os.path.isfile("/opt/rocm/.info/version"):
@@ -437,28 +554,55 @@ def _probe_gpu(sysinfo):
                     rocm_ver = parse_amd_rocm_version(f.read())
             except OSError:
                 pass
-        if not rocm_ver and _which("rocminfo"):
+        if (not rocm_ver or not gfx_target) and _which("rocminfo"):
             rc, out, _ = _run(["rocminfo"])
             if rc == 0 and "gfx" in out.lower():
-                rocm_ver = "6.2"
+                rocm_ver = rocm_ver or "7.2"
+                gfx_target = gfx_target or parse_amd_gfx_target(out)
+
+        rocm_bundled = any(
+            "rocm" in d for d in hostos.bundled_runtime_lib_dirs()
+        )
+        kfd_ok = os.path.exists("/dev/kfd") and os.access("/dev/kfd", os.R_OK | os.W_OK)
+        dri_ok = False
+        try:
+            for dev in os.listdir("/dev/dri"):
+                if dev.startswith("renderD") and os.access(os.path.join("/dev/dri", dev), os.R_OK | os.W_OK):
+                    dri_ok = True
+                    break
+        except OSError:
+            pass
 
         if amd_vram_gb >= 4.0:
             ram_gb = sysinfo["ram_gb"]
-            gpu_name = vk_name or "AMD Radeon GPU"
-            backend_tag = f"ROCm {rocm_ver}" if rocm_ver else "Vulkan"
+            gpu_name = vk_name or sysfs_name or "AMD Radeon GPU"
+            backend_tag = f"ROCm {rocm_ver}" if rocm_ver else ("Bundled ROCm + Vulkan" if rocm_bundled else "Vulkan")
+            if gfx_target:
+                backend_tag = f"{backend_tag}, {gfx_target}"
             sys_ram = round(min(6.0, max(3.0, ram_gb * 0.12)), 1)
             return {
                 "accel": "rocm",
                 "gpu_desc": f"{gpu_name}, {int(round(amd_vram_gb))} GB ({backend_tag})",
-                "gpus": [{"vendor": "amd", "name": gpu_name, "vram_gb": amd_vram_gb}],
+                "gpus": [{"vendor": "amd", "name": gpu_name, "vram_gb": amd_vram_gb, "gfx": gfx_target}],
                 "pools": [
                     {"id": "vram", "label": "GPU memory", "gb": amd_vram_gb, "sys": 0.8},
                     {"id": "ram", "label": "System RAM", "gb": ram_gb, "sys": sys_ram},
                 ],
                 "llama_target": "linux-vulkan",
-                "torch": f"PyTorch for ROCm {rocm_ver or '6.2'}",
-                "rocm_found": bool(rocm_ver),
-                "rocm_version": rocm_ver,
+                "torch": f"PyTorch for ROCm {rocm_ver or '7.2'}",
+                "rocm_found": bool(rocm_ver or rocm_bundled),
+                "rocm_version": rocm_ver or ("bundled" if rocm_bundled else ""),
+                "gpu_info": {
+                    "vendor": "amd",
+                    "name": gpu_name,
+                    "vram_gb": amd_vram_gb,
+                    "gfx_target": gfx_target,
+                    "rocm_version": rocm_ver,
+                    "rocm_bundled": rocm_bundled,
+                    "kfd_ok": kfd_ok,
+                    "dri_ok": dri_ok,
+                    "vulkan_ok": vulkan_ok,
+                },
             }
 
     # 4. Windows non-NVIDIA (AMD/Vulkan via WMI)
@@ -485,6 +629,7 @@ def _probe_gpu(sysinfo):
                     "torch": "PyTorch for CPU",
                     "rocm_found": False,
                     "rocm_version": "",
+                    "gpu_info": {"vendor": "amd", "name": best["name"], "vram_gb": best["vram_gb"]},
                 }
 
     # 5. CPU fallback (Intel Mac, Linux CPU, Windows CPU)
@@ -500,6 +645,7 @@ def _probe_gpu(sysinfo):
         "torch": "PyTorch for CPU",
         "rocm_found": False,
         "rocm_version": "",
+        "gpu_info": {"vendor": "cpu", "name": "CPU"},
     }
 
 
@@ -613,7 +759,7 @@ def _tool_drawthings():
 
 
 def _tool_node():
-    node_bin = _which("node")
+    node_bin = _which("node", hostos.node_dirs())
     node_info = None
     if node_bin:
         rc, out, _ = _run([node_bin, "-v"])
@@ -630,7 +776,7 @@ def _tool_node():
         "ok": False,
         "k": "node",
         "t": f"Node.js {node_info['version']} (too old)" if node_info else "No Node.js",
-        "d": "Code mode needs Node.js 20 or newer",
+        "d": "Setup bundles Node.js 22 automatically when Code mode is enabled",
         "fixT": "Node.js 22",
         "fixD": "Ready for Code mode",
     }]
@@ -753,19 +899,44 @@ def _tool_docker():
     }]
 
 
+def _tool_claude():
+    claude_bin = _which("claude", [os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])
+    ver = ""
+    if claude_bin:
+        rc, out, _ = _run([claude_bin, "--version"], timeout=2)
+        if rc == 0 and out:
+            ver = out.splitlines()[0].strip()[:40]
+    if claude_bin:
+        return {"claude": True}, {"claude_bin": claude_bin, "claude_version": ver}, [{
+            "ok": True,
+            "k": "claude",
+            "t": f"Claude Code {ver}" if ver else "Claude Code",
+            "d": "Default coding harness ready",
+        }]
+    return {}, {}, [{
+        "ok": False,
+        "k": "claude",
+        "t": "No Claude Code",
+        "d": "Setup can install Claude Code automatically when Code mode is enabled",
+        "fixT": "Claude Code",
+        "fixD": "Default coding harness ready",
+    }]
+
+
 _TOOL_FNS = {
     "ollama": _tool_ollama,
     "llama": _tool_llama,
     "comfy": _tool_comfy,
     "drawthings": _tool_drawthings,
     "node": _tool_node,
+    "claude": _tool_claude,
     "tailscale": _tool_tailscale,
     "docker": _tool_docker,
 }
 # Merge order (matches the original sequential probe). "rocm" is computed inline, without I/O.
-_TOOL_ORDER = ("ollama", "llama", "comfy", "drawthings", "rocm", "node", "tailscale", "docker")
+_TOOL_ORDER = ("ollama", "llama", "comfy", "drawthings", "rocm", "node", "claude", "tailscale", "docker")
 # Submission order: slowest first so they start before the quick loopback pings.
-_TOOL_SUBMIT_ORDER = ("docker", "node", "drawthings", "tailscale", "comfy", "ollama", "llama")
+_TOOL_SUBMIT_ORDER = ("docker", "node", "claude", "drawthings", "tailscale", "comfy", "ollama", "llama")
 
 
 def _wants_drawthings(accel, os_kind):
@@ -1266,6 +1437,8 @@ def probe_machine(catalog=None, _sequential=False):
         "has": has,
         "details": details,
         "accel": gpu["accel"],
+        "gpuInfo": gpu.get("gpu_info") or {},
+        "glibc": parse_glibc_version(),
         "llamaTarget": gpu["llama_target"],
         "llama": {"build": target_info["label"], "mb": target_info["mb"]},
         "torch": gpu["torch"],

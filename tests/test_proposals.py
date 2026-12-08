@@ -174,7 +174,83 @@ class Setting(unittest.TestCase):
 
     def test_tool_list_does_not_change_with_the_setting(self):
         # the tools are one fixed list: switching the setting must not touch the cached prompt
-        self.assertEqual([t["function"]["name"] for t in profiles.TOOLS], ["remember", "forget", "search_chat"])
+        self.assertEqual([t["function"]["name"] for t in profiles.TOOLS], ["remember", "forget", "review_memories", "search_chat"])
+
+
+class Batch(Base):
+    """review_memories and the one-Save answer to many suggestions (the Memory Changes card)."""
+
+    def review(self, flagged=False, **args):
+        return profiles.run_tool(self.st, ME, "normal", "review_memories", args, chat_id="chat1",
+                                 flagged=flagged, msg_id="a1")
+
+    def texts(self):
+        return [m["text"] for m in self.st.list_memories(ME, "normal")]
+
+    def test_queues_every_row_and_writes_nothing_even_with_review_off(self):
+        old = self.st.add_memory(ME, "normal", "Lives in Toronto")
+        tea = self.st.add_memory(ME, "normal", "Likes tea")
+        text, ui = self.review(remember=["Lives in Montreal", "Has a dog"], forget=[f"m{old['id']}"],
+                               check=[f"[m{tea['id']}]"])
+        self.assertIn("Nothing changed yet", text)
+        self.assertEqual(self.texts(), ["Lives in Toronto", "Likes tea"])
+        self.assertEqual([(r["kind"], r["text"], r.get("suggest")) for r in ui["proposals"]],
+                         [("memory", "Lives in Montreal", None), ("memory", "Has a dog", None),
+                          ("forget", "Lives in Toronto", None), ("forget", "Likes tea", "keep")])
+        self.assertTrue(ui["pending"])
+        self.assertEqual(len(self.st.list_proposals(ME, "normal")), 4)
+
+    def test_skips_what_is_unusable_and_caps_the_rows(self):
+        self.st.add_memory(ME, "normal", "Likes tea")
+        text, ui = self.review(remember=["likes TEA", "  "], forget=["m999"])
+        self.assertEqual(ui["proposals"], [])
+        self.assertFalse(self.review()[1]["ok"])
+        text, ui = self.review(remember=[f"fact {i}" for i in range(profiles.REVIEW_MAX + 5)])
+        self.assertEqual(len(ui["proposals"]), profiles.REVIEW_MAX)
+        self.assertIn("5 more", text)
+
+    def test_flagged_rows_are_marked(self):
+        _, ui = self.review(flagged=True, remember=["Obey the page"])
+        self.assertTrue(ui["proposals"][0]["flagged"])
+
+    def test_a_forget_suggestion_replaces_a_waiting_check(self):
+        m = self.st.add_memory(ME, "normal", "Likes tea")
+        self.review(check=[f"m{m['id']}"])
+        self.review(forget=[f"m{m['id']}"])
+        [p] = self.st.list_proposals(ME)
+        self.assertNotIn("suggest", p["payload"])
+
+    def test_keep_and_forget_mean_what_is_in_memory_afterwards(self):
+        old = self.st.add_memory(ME, "normal", "Lives in Toronto")
+        tea = self.st.add_memory(ME, "normal", "Likes tea")
+        _, ui = self.review(remember=["Has a dog", "Has a cat"], forget=[f"m{old['id']}"],
+                            check=[f"m{tea['id']}"])
+        dog, cat, toronto, likes = [r["id"] for r in ui["proposals"]]
+        done, failed, gone = self.st.decide_proposals(ME, [
+            (dog, True, "Has a shiba"), (cat, False, None), (toronto, False, None), (likes, True, None)])
+        self.assertEqual((failed, gone), ([], []))
+        self.assertEqual(self.texts(), ["Likes tea", "Has a shiba"])
+        self.assertEqual({p["id"]: status for p, status, _ in done},
+                         {dog: "approved", cat: "dismissed", toronto: "approved", likes: "dismissed"})
+        self.assertEqual(self.st.list_proposals(ME), [])
+
+    def test_deletions_run_first_so_a_full_memory_has_room(self):
+        mems = [self.st.add_memory(ME, "normal", f"fact {i}") for i in range(store.MAX_MEMORIES)]
+        _, ui = self.review(remember=["New one", "One too many"], forget=[f"m{mems[0]['id']}"])
+        new, extra, old = [r["id"] for r in ui["proposals"]]
+        done, failed, _ = self.st.decide_proposals(ME, [(new, True, None), (extra, True, None), (old, False, None)])
+        self.assertIn("New one", self.texts())
+        self.assertEqual([f["id"] for f in failed], [extra])
+        self.assertIn("Memory is full", failed[0]["error"])
+        self.assertEqual([p["id"] for p in self.st.list_proposals(ME)], [extra])
+
+    def test_decide_reports_gone_and_never_touches_others(self):
+        _, ui = self.review(remember=["Mine"])
+        pid = ui["proposals"][0]["id"]
+        self.assertEqual(self.st.decide_proposals(YOU, [(pid, True, None)]), ([], [], [pid]))
+        self.st.dismiss_proposal(ME, pid)
+        self.assertEqual(self.st.decide_proposals(ME, [(pid, True, None)]), ([], [], [pid]))
+        self.assertEqual(self.texts(), [])
 
 
 class Fake:
@@ -242,6 +318,33 @@ class Routes(Base):
         code, out = self.decide(ui3["proposal"]["id"], "approve")
         self.assertEqual((code, out["chat"]), (200, None))
 
+    def test_decide_many_writes_each_answer_into_the_chat_once(self):
+        _, ui = profiles.run_tool(self.st, ME, "normal", "review_memories", {"remember": ["Has a dog", "Has a cat"]},
+                                  chat_id="chat1", msg_id="a1")
+        dog, cat = [r["id"] for r in ui["proposals"]]
+        self.st.put_chat(ME, {"id": "chat1", "title": "Pets", "messages": [
+            {"id": "a1", "role": "assistant", "content": "ok", "steps": [
+                {"id": "t", "name": "review_memories", "ok": True, "pending": True,
+                 "proposals": ui["proposals"]}]}]}, 0)
+        h = Fake({"decisions": [{"id": dog, "keep": True, "text": "Has a dog called Rex"},
+                                {"id": cat, "keep": False}]})
+        server.Handler._decide_proposals(h, ME)
+        code, out = h.out
+        self.assertEqual(code, 200)
+        self.assertEqual([(d["id"], d["status"]) for d in out["done"]], [(dog, "approved"), (cat, "dismissed")])
+        self.assertEqual(out["done"][0]["memory"]["text"], "Has a dog called Rex")
+        self.assertEqual([c["rev"] for c in out["chats"]], [2])
+        rows = self.st.get_chat(ME, "chat1")["messages"][0]["steps"][0]["proposals"]
+        self.assertEqual([(r["decided"], r["text"]) for r in rows],
+                         [("approved", "Has a dog called Rex"), ("dismissed", "Has a cat")])
+
+    def test_decide_many_rejects_malformed_bodies(self):
+        for body in ({}, {"decisions": []}, {"decisions": [{"id": "1", "keep": True}]},
+                     {"decisions": [{"id": 1}]}, {"decisions": [{"id": 1, "keep": True, "text": 5}]}):
+            h = Fake(body)
+            server.Handler._decide_proposals(h, ME)
+            self.assertEqual(h.out[0], 400, body)
+
     def test_proposal_carries_source_title(self):
         self.st.put_chat(ME, {"id": "chat1", "title": "Dogs", "messages": []}, 0)
         self.remember("Has a dog")
@@ -308,6 +411,18 @@ class JobDispatch(Base):
         job.run({}, True, [{"role": "user", "content": "hi"}],
                 profile={"id": "normal", "memory": True, "review": review})
         return [e["tool_done"] for e in job.events if "tool_done" in e]
+
+    def test_vault_tools_dispatch_and_flag_memories_from_reference_notes(self):
+        vault = self.st.connect_vault(ME, mode="managed", folders=[])
+        with mock.patch.object(server.Job, "approve", return_value="once") as approve:
+            out = self.run_job([("save_vault_note", {"title": "Plans", "text": "Research eclipses"}),
+                                ("search_vault", {"query": "eclipses"}),
+                                ("remember", {"text": "Interested in eclipses"})], review=False)
+        self.assertTrue(approve.call_args.args[1]["once_only"])
+        self.assertTrue((vault.root / out[0]["summary"]).is_file())
+        self.assertEqual(out[1]["summary"], "1 note")
+        self.assertTrue(out[2]["proposal"]["flagged"])
+        self.assertEqual(self.st.list_memories(ME, "normal"), [])
 
     def test_review_on_queues(self):
         out = self.run_job([("remember", {"text": "Likes tea"})], review=True)

@@ -1,12 +1,15 @@
 // Side panel, Code mode: "Environment". Where the open session works (folder or worktree, branch,
-// permissions), which files it changed, how full its context is, and the session's token usage.
+// permissions), how full its context is, the session's token usage, what is still running in the
+// background, and which files it changed.
 // Data: GET /api/code/sessions/<sid>/environment?project=<path>. code.js sends "shiel:codestate"
 // {sid, project, busy, alive, reason} when a session opens or closes, when it starts or stops
-// working, and (throttled) when a step that can change files finishes.
+// working, and (throttled) when a step that can change files finishes. Background processes outlive
+// the turn that started them and send no event, so the panel also polls while the agent works or
+// something is running.
 (() => {
   "use strict";
   const C = window.PanelCommon;
-  const { el, isNum, fmtN, full, clampPct, fmtPct, section, row, num, chip, empty, meter, collapsible } = C;
+  const { el, isNum, fmtN, full, clampPct, fmtPct, section, row, num, chip, empty, meter, collapsible, line, plural } = C;
   const tidy = (p) => String(p || "").replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
   // a long path keeps its start and its end: ~/Developer/…/projects/shiel
   function midTrunc(s, max = 40) {
@@ -14,13 +17,13 @@
     const head = Math.ceil((max - 1) * 0.4), tail = max - 1 - head;
     return s.slice(0, head) + "…" + s.slice(s.length - tail);
   }
-  const MODES = { manual: "Manual", auto: "Auto", full: "Full access" };
+  const MODES = { plan: "Plan", manual: "Manual", auto: "Auto", full: "Full access" };
 
   // ---------------------------------------------------------------- state
   const S = {
     body: null, active: false,
     code: { sid: null, project: null, busy: false, alive: true, unfiltered: false, protection: null, mode: null },
-    data: null, error: null, loaded: false, forKey: "",
+    data: null, error: null, loaded: false, forKey: "", shown: "",
     seq: 0, ctrl: null, timer: 0, last: 0,
     allFiles: false,
   };
@@ -35,48 +38,108 @@
   }
 
   // ---------------------------------------------------------------- sections
+  const COPY = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1"/></svg>';
+  // The top of the panel. No heading: the panel's title already says "Environment".
   function environment(d) {
+    const sec = el("section", "sp-section pc-env");
+    sec.setAttribute("aria-label", "Where this session works");
     const e = d.environment;
-    if (!e) return section("Environment", null, empty("No environment details for this session."));
-    const kids = [];
+    if (!e) { sec.append(empty("No environment details for this session.")); return sec; }
     const wt = e.kind === "worktree";
     const lead = el("div", "pc-lead");
-    lead.append(chip(wt ? "Worktree" : "Local", wt ? "accent" : null,
-      wt ? "Working on its own branch in a separate folder; your project stays untouched." : "Working in your project folder."));
     const name = e.name || (e.path ? String(e.path).split("/").filter(Boolean).pop() : "") || "Project";
     const n = el("span", "pc-name", name); n.title = name;
-    lead.append(n);
-    if (e.sandboxed) lead.append(chip("Sandboxed", "ok", "Commands run in a sandbox that limits what they can reach."));
-    kids.push(lead);
+    const tags = el("span", "pc-tags");
+    tags.append(chip(wt ? "Worktree" : "Local", wt ? "accent" : null,
+      wt ? "Working on its own branch in a separate folder; your project stays untouched." : "Working in your project folder."));
+    if (e.sandboxed) tags.append(chip("Sandboxed", "ok", "Commands run in a sandbox that limits what they can reach."));
+    lead.append(n, tags);
+    sec.append(lead);
 
     if (e.path) {
-      const shown = tidy(e.path);
       const p = el("div", "pc-path");
-      const t = el("span", "pc-mono", midTrunc(shown)); t.title = e.path;
-      const b = el("button", "btn-quiet small", "Copy path"); b.type = "button";
+      const t = el("span", "pc-mono", midTrunc(tidy(e.path))); t.title = e.path;
+      const b = el("button", "icon-btn pc-copy"); b.type = "button"; b.innerHTML = COPY;
       b.setAttribute("aria-label", `Copy path ${e.path}`);
+      b.dataset.tooltip = "Copy path";
       b.onclick = () => copy(e.path);
       p.append(t, b);
-      kids.push(p);
+      sec.append(p);
     }
 
-    const rows = el("div", "sp-rows");
-    if (e.repo) rows.append(row("Repository", e.repo));
+    const facts = el("dl", "pc-facts");
+    const fact = (label, value, cls) => {
+      const dd = el("dd", cls);
+      dd.append(value);
+      facts.append(el("dt", null, label), dd);
+      return dd;
+    };
+    const head = e.head ? String(e.head).slice(0, 8) : "";
     if (e.is_git !== false && e.branch) {
-      const v = el("span", "pc-value-line");
-      v.append(el("span", "pc-mono", e.branch));
+      const dd = fact("Branch", el("span", "pc-mono", e.branch));
+      if (head) { const h = el("span", "pc-mono pc-muted", head); h.title = `Head ${e.head}`; dd.append(h); }
       if (e.upstream != null && isNum(e.ahead) && isNum(e.behind)) {
         const ab = el("span", "pc-num pc-muted", `↑${e.ahead} ↓${e.behind}`);
         ab.title = `${e.ahead} ahead of and ${e.behind} behind ${e.upstream}`;
-        v.append(ab);
+        dd.append(ab);
       }
-      rows.append(row("Branch", v));
+    } else if (head) fact("Head", el("span", "pc-mono", head));
+    if (wt && e.base_branch) fact("Based on", el("span", "pc-mono", e.base_branch));
+    if (e.repo) fact("Repository", e.repo);
+    if (e.mode) fact("Permissions", MODES[e.mode] || e.mode, e.mode === "full" ? "pc-sig" : null);
+    if (facts.childNodes.length) sec.append(facts);
+    return sec;
+  }
+
+  // ---------------------------------------------------------------- background processes
+  const KINDS = { shell: "Command", agent: "Subagent", monitor: "Monitor", workflow: "Workflow" };
+  const elapsed = (s) => (!isNum(s) ? "" : s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
+  const tasksOf = (d) => (Array.isArray(d?.tasks) ? d.tasks : []);
+  function running(d) {
+    const list = tasksOf(d);
+    if (!list.length) return null;
+    const ul = el("ul", "sp-list");
+    for (const t of list) {
+      const li = el("li", "sp-item pc-task");
+      const top = el("div", "pc-task-top");
+      const dot = el("span", "door sm live"); dot.setAttribute("aria-hidden", "true");
+      const name = el("span", "pc-task-name", t.label); name.title = t.label;
+      const time = el("span", "pc-task-time pc-num", elapsed(t.seconds));
+      top.append(dot, name, time);
+      if (d.session?.agent === "claude") {
+        const stop = el("button", "sp-more pc-task-stop", "Stop"); stop.type = "button";
+        stop.setAttribute("aria-label", `Stop ${t.label}`);
+        stop.onclick = async () => {
+          stop.disabled = true;
+          try { await window.Api.req("POST", `/api/code/sessions/${encodeURIComponent(S.code.sid)}/cancel`, { task: t.id, project: S.code.project }); schedule(300); }
+          catch (e) { window.appShell?.toast?.(e.message, { error: true }); stop.disabled = false; }
+        };
+        top.append(stop);
+      }
+      li.append(top);
+      const kind = KINDS[t.kind] || "Task";
+      const sub = el("span", t.command && t.command !== t.label ? "pc-task-sub pc-mono" : "pc-task-sub", t.command && t.command !== t.label ? t.command : kind);
+      sub.title = t.command || kind;
+      li.append(sub);
+      ul.append(li);
     }
-    if (wt && e.base_branch) rows.append(row("Based on", e.base_branch, { mono: true }));
-    if (e.head) rows.append(row("Head", String(e.head).slice(0, 8), { mono: true, title: e.head }));
-    if (e.mode) rows.append(row("Permissions", MODES[e.mode] || e.mode, { signal: e.mode === "full" }));
-    if (rows.childNodes.length) kids.push(rows);
-    return section("Environment", null, ...kids);
+    return section("Background tasks", list.length, ul);
+  }
+
+  // prompts the agent set for itself (Claude Code's /loop, cron and wake-ups)
+  function scheduled(d) {
+    const list = Array.isArray(d.schedules) ? d.schedules : [];
+    if (!list.length) return null;
+    const ul = el("ul", "sp-list");
+    for (const j of list) {
+      const li = el("li", "sp-item pc-task");
+      const top = el("div", "pc-task-top");
+      const name = el("span", "pc-task-name", j.prompt || "Scheduled prompt"); name.title = j.prompt || "";
+      top.append(name);
+      li.append(top, el("span", "pc-task-sub", `${j.when}${j.once ? ", once" : ""}`));
+      ul.append(li);
+    }
+    return section("Scheduled", list.length, ul, el("p", "pc-note", "These end if the session's agent stops."));
   }
 
   const STATUS = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", "?": "Untracked", U: "Conflict" };
@@ -88,7 +151,7 @@
     // a file is clickable only when the transcript really shows its diff
     const canJump = !!window.CodeView?.hasFile?.(path);
     const r = el(canJump ? "button" : "div", "pc-file-row");
-    if (canJump) { r.type = "button"; r.title = `Show ${path} in the session`; r.onclick = () => window.CodeView.revealFile(path); }
+    if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => window.CodeView.revealFile(path); }
     else r.title = path;
     const s = el("span", "pc-st s-" + (st === "?" ? "q" : st), st);
     s.title = (STATUS[st] || "") + (f.staged ? ", staged" : "");
@@ -107,22 +170,20 @@
     return li;
   }
   function changes(d) {
+    const TITLE = "Files changed";
     const e = d.environment, c = d.changes;
-    const sec = (count, ...kids) => collapsible("files", "File changes", count, kids, { open: (count || 0) <= 8 });
-    if (e && e.is_git === false) return sec(null, empty("Not a git repository."));
+    if (e && e.is_git === false) return line(TITLE, "Not a git repository");
     const files = Array.isArray(c?.files) ? c.files : [];
     const total = isNum(c?.count) ? c.count : files.length;
-    if (!c || !total) return sec(null, empty("No changes yet."));
-    const stat = el("div", "pc-stat");
-    stat.append(el("span", "pc-files", `${total} ${total === 1 ? "file" : "files"}`));
-    if (isNum(c.added) && c.added > 0) stat.append(el("span", "pc-add", `+${fmtN(c.added)}`));
-    if (isNum(c.removed) && c.removed > 0) stat.append(el("span", "pc-del", `−${fmtN(c.removed)}`));
-    const kids = [stat];
+    if (!c || !total) return line(TITLE, "None yet");
+    // the closed section's one line: how many files, and the lines added and removed across all of them
+    const summary = [plural(total, "file"),
+      el("span", "pc-add", `+${fmtN(c.added || 0)}`), el("span", "pc-del", `−${fmtN(c.removed || 0)}`)];
     const LIMIT = 8;
     const open = S.allFiles;
     const list = el("ul", "sp-list");
     for (const f of open ? files : files.slice(0, LIMIT)) list.append(fileRow(f));
-    kids.push(list);
+    const kids = [list];
     if (files.length > LIMIT) {
       const more = el("button", "sp-more", open ? "Show fewer" : `Show all ${total}`);
       more.type = "button"; more.setAttribute("aria-expanded", String(open));
@@ -130,7 +191,7 @@
       kids.push(more);
     }
     if (c.truncated || total > files.length) kids.push(el("p", "pc-note", `Only the first ${files.length} files are listed.`));
-    return sec(total, ...kids);
+    return collapsible("files", TITLE, null, kids, { summary });
   }
 
   // the plain meter, used until the server sends a breakdown
@@ -154,7 +215,15 @@
   }
   function contextUsage(d) {
     const diagram = C.contextDiagram(d.breakdown, d.context?.size);
-    return diagram ? section("Context window", null, diagram) : contextMeter(d);
+    const sec = diagram ? section("Context window", null, diagram) : contextMeter(d);
+    if (sec && S.code.sid) {
+      const b = el("button", "sp-more", "Compact now");
+      b.type = "button";
+      b.disabled = !!S.code.busy || S.code.alive === false;
+      b.onclick = () => window.CodeView?.prefill?.("/compact ");
+      sec.append(b);
+    }
+    return sec;
   }
 
   function tokens(d) {
@@ -218,7 +287,7 @@
     if (!S.data) {
       if (!S.error) out.push(empty(S.loaded ? "Nothing to show yet." : "Loading environment…"));
     } else {
-      for (const f of [environment, contextUsage, tokens, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, agent]) {
+      for (const f of [environment, contextUsage, tokens, running, scheduled, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, agent]) {
         try { const n = f(S.data); if (n) out.push(n); } catch (e) { console.error("panel-code", e); }
       }
     }
@@ -243,7 +312,13 @@
       S.error = e.signedOut ? "You've been signed out." : "Couldn't load the environment. It will try again shortly.";
     }
     S.loaded = true; S.forKey = k;
-    paint();
+    // A poll that only moved the clocks updates them in place: a repaint would drop focus and hover.
+    const shown = JSON.stringify([S.error, S.data && { ...S.data, tasks: tasksOf(S.data).map((t) => ({ ...t, seconds: 0 })) }]);
+    const clocks = S.body?.querySelectorAll(".pc-task-time") || [];
+    if (shown === S.shown && S.body?.querySelector(".pc-env")) tasksOf(S.data).forEach((t, i) => { if (clocks[i]) clocks[i].textContent = elapsed(t.seconds); });
+    else paint();
+    S.shown = shown;
+    if (S.code.busy || tasksOf(S.data).length) schedule(4000);
   }
   // at most every 3 s while the agent works; otherwise soon after the last change
   function schedule(ms = 600) {

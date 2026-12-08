@@ -7,14 +7,14 @@
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
     thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
-    form: $("#composer"), input: $("#input"), send: $("#send"), effortBtn: $("#effortBtn"),
-    profilePill: $("#profilePill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
+    form: $("#composer"), input: $("#input"), send: $("#send"), stopReply: $("#stopReply"), queue: $("#chatQueue"), effortBtn: $("#effortBtn"),
+    profilePill: $("#profilePill"), modelPill: $("#modelPill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
     toast: $("#toast"), drop: $("#dropHint"),
   };
   // the title bar at the top of the thread (index.html #chatTitle): the chat's name, its profile, "Working"
-  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), profile: $("#chatTitleProfile") };
+  const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), busyText: $("#chatTitleBusy .live-text"), profile: $("#chatTitleProfile") };
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -22,9 +22,17 @@
   const docs = new Map();        // id -> full chat
   let current = null;            // open chat (may not be on the server yet)
   let pending = [];              // attachments in the composer
+  const QUEUE_KEY = "shiel.chatQueues.v1";
+  const queues = new Map();      // chatId -> [{id, text, files}]
+  const queuePaused = new Set(); // chatIds whose queue is paused after stop/error
+  const pendingSteers = new Map(); // chatId -> {id, text, files} waiting for active step boundary
   const followers = new Map();   // assistant message -> follower state
   const openSteps = new Set();   // step ids the user expanded
   let loraAvailable = false;
+  let modelsList = [];
+  let multiModel = false;
+  let defaultModelId = "";
+  let configModelName = "Shiel";
   let signedOut = false;
   let authMode = "local";
 
@@ -52,11 +60,22 @@
     tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     memory: '<svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20z"/></svg>',
     skill: '<svg viewBox="0 0 24 24"><path d="M5 4.5h9.5l4.5 4.5v10.5H5z"/><path d="M14.5 4.5V9H19M8.5 13l2 2 4-4.5"/></svg>',
+    sendNow: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+    steer: '<svg viewBox="0 0 24 24"><path d="M9 10l6-6 6 6"/><path d="M4 20h7a4 4 0 004-4V4"/></svg>',
+    up: '<svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>',
+    down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
   };
 
-  // ---------------------------------------------------------------- profiles
+  // ---------------------------------------------------------------- profiles & models
   const profilesList = () => { const ps = S().profiles; return Array.isArray(ps) && ps.length ? ps : [{ id: "normal", name: "Normal", lora: 0 }]; };
   const profileById = (id) => { const ps = profilesList(); return ps.find((p) => p.id === id) || ps[0]; };
+  const modelById = (id) => modelsList.find((m) => m.id === id) || modelsList.find((m) => m.id === defaultModelId) || modelsList[0] || null;
+  function chosenModelId(chat) {
+    if (chat?.model && (!modelsList.length || modelsList.some((m) => m.id === chat.model))) return chat.model;
+    const def = S().defaults?.model;
+    if (def && modelsList.some((m) => m.id === def)) return def;
+    return defaultModelId || modelsList[0]?.id || "";
+  }
   // The profile shown in the sidebar: its chats are listed, and new chats start in it.
   const modeId = () => profileById(S().defaults?.profile).id;
   // The profile a chat uses. A new chat takes the one picked next to the message box; older chats
@@ -141,7 +160,7 @@
     $("#drawerTitle").textContent = m === "code" ? "Sessions" : "Chats";
     $("#openDrawer").setAttribute("aria-label", m === "code" ? "Open session list" : "Open chat list");
     $("#newChatTop").setAttribute("aria-label", m === "code" ? "New session" : "New chat");
-    $("#newChatTop").title = m === "code" ? "New session" : "New chat";
+    window.Tooltip?.set($("#newChatTop"), m === "code" ? "New session" : "New chat");
     closeDrawer();
     openPillMenu?.close();
     window.dispatchEvent(new CustomEvent("modechange", { detail: { mode: m } }));
@@ -248,7 +267,6 @@
         const selected = !item.action && item.value === cur;
         b.setAttribute("aria-selected", String(selected));
         if (item.disabled) b.setAttribute("aria-disabled", "true");
-        if (item.title) b.title = item.title;
         if (item.action) b.insertAdjacentHTML("beforeend", plusSvg);
         const body = el("span", "pill-opt-body");
         const lbl = el("span", "pill-opt-label");
@@ -322,7 +340,8 @@
                       useMemoryNow: (chatId) => { if (chatId) refreshNext.add(chatId); },
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
                       chatTitle: (id) => list.find((c) => c.id === id)?.title,
-                      chatState: () => chatState() };
+                      chatState: () => chatState(),
+                      greeting: () => currentGreeting() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -402,11 +421,15 @@
       paintStatus();
       const tip = c.online ? "Model is running" : "Model server is not responding";
       const name = c.model || "Shiel";
+      configModelName = name;
       els.dot.title = tip;
       els.model.textContent = name;
       if (els.drawerDot) els.drawerDot.title = tip;
       if (els.drawerModel) els.drawerModel.textContent = name;
       loraAvailable = !!c.lora_available;
+      modelsList = Array.isArray(c.models) ? c.models.filter((m) => m && m.id) : [];
+      multiModel = !!c.multi_model || modelsList.length >= 2;
+      defaultModelId = c.model_id || modelsList[0]?.id || "";
       paintControls();
       els.userLine.textContent = c.user || (c.host === "server" ? "This server" : "This Mac");
       els.userLine.title = c.user ? `Signed in as ${c.user}` : "";
@@ -560,20 +583,20 @@
     a.href = "#c=" + c.id;
     if (current && c.id === current.id) a.setAttribute("aria-current", "page");
     const tools = el("span", "chat-tools");
-    const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }));
+    const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }), c.pinned ? "Unpin" : "Pin");
     pin.classList.toggle("on", !!c.pinned);
-    const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c));
-    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true));
-    const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id));
+    const ren = btn(icon.edit, `Rename "${c.title}"`, () => startRename(row, c), "Rename");
+    const arc = btn(icon.archive, `Archive "${c.title}"`, () => setArchived([c.id], true), "Archive");
+    const del = btn(icon.trash, `Delete "${c.title}"`, () => deleteChat(c.id), "Delete");
     // write down how this chat's task was done, for next time (connectors.js); needs a finished reply
     const skill = hasReply(docs.get(c.id)) ?? c.replied
-      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); })
+      ? btn(icon.skill, `Save "${c.title}" as a skill`, () => { closeRowTools(); window.Connectors?.draftSkillFromChat(c.id); }, "Save as skill")
       : null;
     // touch screens have no hover: a "more" button stays on each row and opens its tools in place
     const more = btn(MORE_ICON, `More for "${c.title}"`, () => {
       const r = more.getBoundingClientRect();
       chatMenu([c.id], { x: r.right - 200, y: r.bottom + 4 });
-    });
+    }, "More");
     more.className = "chat-more";
     more.setAttribute("aria-haspopup", "menu");
     tools.append(pin, ren, ...(skill && window.Connectors?.draftSkillFromChat ? [skill] : []), arc, del, more);
@@ -617,19 +640,30 @@
   titleBtn.addEventListener("click", () => { if (current && !titleBtn.disabled) startRename(bar.name, current); });
   function paintTitle() {
     if (!bar.head) return;
+    const active = !!current?.id;
+    bar.head.hidden = !active;
+    if (!active) {
+      bar.head.classList.remove("scrolled");
+      if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);
+      return;
+    }
     if (bar.name.querySelector(".rename:not(.done)")) return;      // being renamed: leave the field alone
     if (!titleBtn.isConnected) bar.name.replaceChildren(titleBtn);   // back from a rename
-    const named = current && !current._loading ? (current.title || "").trim() : "";
+    const named = (current.title || "").trim();
     const renamable = !!(current && !current._loading && !current._error && current.messages?.length);
     if (titleBtn.textContent !== (named || "New chat")) titleBtn.textContent = named || "New chat";
     titleBtn.classList.toggle("untitled", !named);
     titleBtn.disabled = !renamable;
-    titleBtn.title = renamable ? "Rename this chat" : "";
     const prof = chatProfile(current);
     bar.profile.hidden = profilesList().length < 2;
     bar.profile.textContent = prof.name;
     bar.profile.classList.toggle("chat-title-unf", prof.id === "unfiltered");
-    bar.busy.hidden = !chatBusy(current);
+    const busy = chatBusy(current);
+    bar.busy.hidden = !busy;
+    if (bar.busyText) {
+      const nextText = (busy && lastMsg(current)?.swapStatus) || "Working";
+      if (bar.busyText.textContent !== nextText) bar.busyText.textContent = nextText;
+    }
     paintTitleEdge();
   }
   function paintTitleEdge() { bar.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
@@ -643,32 +677,39 @@
     return docs.get(id);
   }
 
-  // The remember/forget steps (in any version of a chat) that offered proposal pid.
-  function proposalSteps(o, pid, out = []) {
-    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pid, out);
+  // The memory steps (in any version of a chat) that offered any of the proposals pids.
+  const stepRows = (st) => (st?.proposal ? [st.proposal] : st?.proposals || []);
+  function proposalSteps(o, pids, out = []) {
+    if (Array.isArray(o)) for (const x of o) proposalSteps(x, pids, out);
     else if (o && typeof o === "object") {
-      for (const st of Array.isArray(o.steps) ? o.steps : []) if (st?.proposal?.id === pid) out.push(st);
-      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pid, out);
+      for (const st of Array.isArray(o.steps) ? o.steps : []) if (stepRows(st).some((p) => pids.includes(p?.id))) out.push(st);
+      for (const [k, v] of Object.entries(o)) if (k !== "steps" && v && typeof v === "object") proposalSteps(v, pids, out);
     }
     return out;
   }
 
-  // A note under a reply was answered (learning.js): the server wrote the answer into the step that offered
-  // it (doc: the saved chat). If ours is the copy just before, carry on from the server's revision; otherwise
+  // Notes under a reply were answered (learning.js): the server wrote the answers into the steps that offered
+  // them (doc: the saved chat). If ours is the copy just before, carry on from the server's revision; otherwise
   // take the server's copy. Either way the change is made to our step objects too (a reply this page just
   // streamed keeps its own message object through adopt).
   function proposalAnswered(doc, pid) {
+    const pids = [].concat(pid);
     const local = doc && docs.get(doc.id);
-    const theirs = doc && proposalSteps(doc.messages, pid)[0];
-    if (!local?._loaded || !theirs) return;
+    const theirs = doc ? proposalSteps(doc.messages, pids) : [];
+    if (!local?._loaded || !theirs.length) return;
     const inPlace = local.rev === doc.rev - 1;
     if (inPlace) local.rev = doc.rev;
     else adopt(doc);
-    for (const st of proposalSteps(local.messages, pid)) { st.decided = theirs.decided; st.summary = theirs.summary; }
+    for (const st of proposalSteps(local.messages, pids)) {
+      const t = theirs.find((x) => x.id === st.id);
+      if (!t) continue;
+      if (t.proposals) st.proposals = t.proposals;
+      else { st.decided = t.decided; st.summary = t.summary; }
+    }
     if (local !== current) return;
     if (!inPlace) { renderThread(); followAll(current); updateBusy(); return; }
     current.messages.forEach((m, i) => {
-      if (m.role !== "assistant" || !proposalSteps([m], pid).length) return;
+      if (m.role !== "assistant" || !proposalSteps([m], pids).length) return;
       const w = [...els.messages.children].find((x) => x.dataset.id === m.id);
       if (w?._parts) updateAssistant(w, m, i === current.messages.length - 1);
     });
@@ -722,8 +763,10 @@
       catch (e) { toast(e.message, { error: true }); break; }
       list = list.filter((x) => x.id !== id);
       docs.delete(id);
+      queues.delete(id); queuePaused.delete(id); pendingSteers.delete(id);
       if (current?.id === id) newChat();
     }
+    saveQueues();
     saveCache(); renderList();
   }
 
@@ -909,6 +952,13 @@
   }
 
   let greetingSeed = Math.random(), greetingSeed2 = Math.random();
+  const currentGreeting = () => ({
+    title: els.greeting.textContent || "",
+    sub: els.greetingSub.textContent || "",
+  });
+  function emitGreeting() {
+    window.dispatchEvent(new CustomEvent("shiel:greeting", { detail: currentGreeting() }));
+  }
   function updateGreeting() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     const h = new Date().getHours();
@@ -925,6 +975,7 @@
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
     els.greetingSub.textContent = subline(name, h);
+    emitGreeting();
     loadGreetingMemories();
   }
 
@@ -939,12 +990,13 @@
     greetLines.set(prof.id, { seed: greetingSeed2, line: got?.line || "" });
     window.Api.greetingLine(prof.id).then((line) => {
       greetLines.set(prof.id, { seed: greetingSeed2, line });
-      if (line && !current?.messages?.length && modeId() === prof.id) paintGreetingSub();
+      if (line && modeId() === prof.id) paintGreetingSub();
     }).catch(() => {});
   }
   function paintGreetingSub() {
     const name = (S().profile?.name || "").trim().split(/\s+/)[0];
     els.greetingSub.textContent = subline(name, new Date().getHours());
+    emitGreeting();
   }
 
   // The quiet line under the greeting: tied to the day and hour, and to the name when there is one.
@@ -991,8 +1043,8 @@
       const a = el("div", "actions user-actions");
       // an edited message: its earlier versions, each with the replies that followed it
       if (hasVersions(m)) a.append(versionSwitcher(m, "Your message", (n, label) => switchUserVersion(m, n, label)));
-      a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b)));
-      if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m)));
+      a.append(btn(icon.copy, "Copy message", (b) => copy(m.text || "", b), "Copy"));
+      if (!chatBusy(current)) a.append(btn(icon.edit, "Edit message", () => editMessage(wrap, m), "Edit"));
       wrap.append(a);
       return wrap;
     }
@@ -1003,6 +1055,7 @@
   function fillAssistant(wrap, m, isLast) {
     wrap.innerHTML = "";
     wrap._len = -1;
+    wrap._think = null;
     const parts = {
       thinking: el("div", "slot-thinking"), steps: el("div", "slot-steps"), results: el("div", "slot-results"),
       body: el("div", "body" + (m.streaming ? " pending" : "")), status: el("div", "slot-status"),
@@ -1016,11 +1069,11 @@
   // Updates only what changed, so expanded sections, scroll positions and selections survive streaming.
   function updateAssistant(wrap, m, isLast, full = false) {
     const p = wrap._parts;
-    // thinking
+    // thinking: its row stands alone, or leads the run of steps that follows (renderSteps moves it there)
+    let d = wrap._think;
     if (m.reasoning) {
-      let d = p.thinking.firstChild;
       if (!d) {
-        d = el("details", "thinking");
+        d = wrap._think = el("details", "thinking");
         // one quiet row: the doorway (lit while thinking), what happened, a chevron
         d.innerHTML = `<summary><span class="door sm" aria-hidden="true"></span><span class="think-label"></span>${icon.chevron}</summary>`;
         d.append(el("div", "thoughts"));
@@ -1036,13 +1089,19 @@
       lab.textContent = m.thinkingLive ? "Thinking…" : secs ? `Thought for ${secs}s` : "Thoughts";
       const t = d.querySelector(".thoughts");
       if (t.textContent.length !== m.reasoning.trim().length) t.textContent = m.reasoning.trim();
-    } else p.thinking.innerHTML = "";
+    } else if (d) { d.remove(); d = wrap._think = null; }
 
     // steps and their media
-    const sig = JSON.stringify((m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary]));
+    const sig = JSON.stringify([d ? [!!m.thinkingLive, m.thinkMs] : 0, (m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.proposals?.map((r) => r.decided)])]);
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
-      p.steps.replaceChildren(...(m.steps?.length ? [renderSteps(m.steps, m)] : []));
+      const scrolled = d?.querySelector(".thoughts").scrollTop;   // moving the row would lose the reader's place
+      const box = m.steps?.length ? renderSteps(m.steps, m, d, d?.parentNode === p.thinking) : null;
+      p.steps.replaceChildren(...(box ? [box] : []));
+      if (d) {
+        if (!box?.contains(d)) p.thinking.append(d);
+        d.querySelector(".thoughts").scrollTop = scrolled;
+      }
       p.results.replaceChildren(...renderResults(m.steps || []));
     }
 
@@ -1057,6 +1116,7 @@
     // status
     p.status.replaceChildren();
     if (m.reconnecting) p.status.append(el("p", "note", m.reconnecting));
+    else if (m.swapStatus && m.streaming && !m.content && !m.reasoning && !(m.steps?.length)) p.status.append(el("p", "note", m.swapStatus));
     if (m.error) {
       // what happened, and (on the latest reply) a way to try again
       const e = el("div", "error");
@@ -1073,7 +1133,7 @@
     if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Shiel to continue."));
 
     // what it asked to remember or forget, waiting for your OK (learning.js)
-    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => s.proposal?.id || "").join(",");
+    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => stepRows(s).map((r) => r.id).join(",")).join(",");
     if (full || learnSig !== wrap._learnSig) {
       wrap._learnSig = learnSig;
       if (learnSig.replace(/,/g, "") && window.Learning) window.Learning.mount(p.learn, m, current);
@@ -1116,7 +1176,7 @@
   function actionsFor(m, isLast) {
     const a = el("div", "actions");
     if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
-    if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b)));
+    if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b), "Copy"));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
     // the finished chat's last reply: write down how this was done, for next time (connectors.js)
     // (connectors.js loads after this file, so it's looked up on click: the first paint may come before it)
@@ -1125,12 +1185,13 @@
       const s = btn(icon.skill, "", () => window.Connectors?.draftSkillFromChat(chatId));
       s.classList.add("act-label");
       s.removeAttribute("aria-label");   // named by its text
-      s.title = "Turn this chat's workflow into a reusable skill";
+      s.removeAttribute("data-tooltip");
       s.append(el("span", null, "Save as skill"));
       a.append(s);
     }
     if (m.lora) a.append(el("span", "tag", "Unfiltered"));
     if (m.stopped) a.append(el("span", "stat", "Stopped"));
+    if (m.steered) a.append(el("span", "stat", "Steered"));
     // the speed is a technical detail: shown only with Settings > Appearance > Show technical details
     // (CSS hides it otherwise); last, so hiding it never moves the others
     if (m.tps) {
@@ -1150,8 +1211,8 @@
     const v = el("span", "versions");
     v.setAttribute("role", "group");
     v.setAttribute("aria-label", `${what}, version ${pos + 1} of ${total}`);   // read out when focus lands in it
-    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"));
-    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"));
+    const prev = btn(icon.left, "Previous version", () => pick(nums[pos - 1], "Previous version"), "Previous");
+    const next = btn(icon.chevron, "Next version", () => pick(nums[pos + 1], "Next version"), "Next");
     prev.disabled = pos === 0; next.disabled = pos === total - 1;
     const num = el("span", "vnum", `${pos + 1} / ${total}`);
     num.setAttribute("aria-hidden", "true");   // the group's label says it in words
@@ -1190,10 +1251,11 @@
   };
 
   const IMAGE_STEPS = new Set(["generate_image", "queue_images", "danbooru_prompt"]);
-  // Runs of ordinary steps fold into one row ("Searched the web 3 times, read 2 pages"); a chevron opens
-  // them. Image cards stand on their own and end a run.
+  // Runs of ordinary steps fold into one row ("Thought for 4s, searched the web 3 times, read 2 pages");
+  // a chevron opens them. Image cards stand on their own and end a run.
   const pl = (n, one, many) => window.StepGroup.plural(n, one, many);
   const STEP_CATS = {
+    think: (rs) => rs[0].label,
     search: (rs, a) => `${a ? "Searching" : "Searched"} the web${rs.length > 1 ? ` ${rs.length} times` : ""}`,
     page: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "page")}`,
     doc: (rs, a) => `${a ? "Reading" : "Read"} ${pl(rs.length, "document")}`,
@@ -1208,20 +1270,33 @@
     if (st.name === "web_search") return "search";
     if (st.name === "fetch_url") return "page";
     if (st.name === "read_file") return "doc";
-    if (st.name === "remember" || st.name === "forget") return "memory";
+    if (["remember", "forget", "review_memories"].includes(st.name)) return "memory";
     if (st.name === "search_chat") return "chats";
     if (st.name === "compact_context") return "compact";
     if (IMAGE_LABELS[st.name]) return "imgtool";
     if (window.Connectors?.isStep(st.name)) return "connector";
     return "other";
   }
-  function renderSteps(steps, m) {
+  // think: the reply's thinking row, if it has one; thinkAlone: it stood on its own until now
+  function renderSteps(steps, m, think, thinkAlone) {
     const box = el("div", "steps");
     let run = [];
-    const flush = () => { if (run.length) box.append(...window.StepGroup.build(run, { key: run[0].id, cats: STEP_CATS, open: openSteps })); run = []; };
+    const flush = () => {
+      if (!run.length) return;
+      const key = run[0].id;
+      if (think) {
+        const secs = m.thinkMs ? Math.max(1, Math.round(m.thinkMs / 1000)) : 0;
+        if (think.open && thinkAlone) openSteps.add("g:" + key);   // someone is reading it: don't fold it away
+        run.unshift({ node: think, cat: "think", aside: true, running: !!m.thinkingLive,
+                      label: m.thinkingLive ? "Thinking" : secs ? `Thought for ${secs}s` : "Thought" });
+        think = null;
+      }
+      box.append(...window.StepGroup.build(run, { key, cats: STEP_CATS, open: openSteps }));
+      run = [];
+    };
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
-        try { const node = window.renderImageStep(st); if (node) { flush(); box.append(node); continue; } } catch (e) { console.error(e); }
+        try { const node = window.renderImageStep(st); if (node) { flush(); think = null; box.append(node); continue; } } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;
@@ -1239,6 +1314,11 @@
         label.textContent = `${st.running ? "Reading" : st.ok === false ? "Couldn't open" : "Read"} ${host(st.args?.url || "")}`;
       } else if (st.name === "read_file") {
         label.textContent = `${st.running ? "Reading" : "Read"} ${st.summary || "your document"}`;
+      } else if (st.name === "search_vault") {
+        ico = icon.search;
+        label.textContent = st.running ? "Searching Obsidian" : st.ok === false ? "Couldn't search Obsidian" : "Searched Obsidian";
+      } else if (st.name === "read_vault_note") {
+        label.textContent = st.running ? "Reading Obsidian note" : st.ok === false ? "Couldn't read Obsidian note" : "Read Obsidian note";
       } else if (st.name === "remember" || st.name === "forget") {
         ico = icon.memory;
         const verb = st.name === "remember" ? ["Remembering", "Remembered", "Couldn't remember"] : ["Forgetting", "Forgot", "Couldn't forget"];
@@ -1248,6 +1328,14 @@
           ? { approved: "Remembered", dismissed: "Not saved" }[st.decided] || "Asked you before remembering"
           : { approved: "Forgot", dismissed: "Kept" }[st.decided] || "Asked you before forgetting";
         label.textContent = st.running ? `${verb[0]}…` : st.ok === false ? verb[2] : `${verb[1]}: ${what}`;
+      } else if (st.name === "review_memories") {
+        ico = icon.memory;
+        const rows = st.proposals || [];
+        label.textContent = st.running ? "Reviewing memory…" : st.ok === false ? "Couldn't review memory"
+          : !rows.length ? "Reviewed memory: nothing to change"
+          : rows.every((r) => r.decided) && window.Learning
+            ? window.Learning.summary(rows.map((r) => ({ kind: r.kind, status: r.decided }))).replace(/\.$/, "")
+            : `Asked you about ${rows.length} memory change${rows.length === 1 ? "" : "s"}`;
       } else if (st.name === "search_chat") {
         ico = icon.search;
         const reading = !!st.args?.chat_id;
@@ -1270,7 +1358,7 @@
       sum.innerHTML = st.ok === false ? icon.warn : st.running ? '<span class="door sm live" aria-hidden="true"></span>' : ico;
       if (st.running) label.classList.add("live-text");
       sum.append(label);
-      const quiet = ["read_file", "remember", "forget"].includes(st.name);
+      const quiet = ["read_file", "remember", "forget", "review_memories"].includes(st.name);
       if (st.ok === false) {
         // the reason gets its own line and wraps; a summary next to the label would push it off screen
         sum.append(el("span", "step-error", st.error || "Failed."));
@@ -1330,9 +1418,11 @@
     return out;
   }
 
-  function btn(svg, label, fn) {
+  function btn(svg, label, fn, tooltip = label) {
     const b = el("button");
-    b.type = "button"; b.innerHTML = svg; b.title = label; b.setAttribute("aria-label", label);
+    b.type = "button"; b.innerHTML = svg;
+    if (label) b.setAttribute("aria-label", label);
+    if (tooltip) b.dataset.tooltip = tooltip;
     b.onclick = (e) => { e.preventDefault(); fn(b); };
     return b;
   }
@@ -1362,9 +1452,236 @@
   }, { passive: true });
   function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
 
-  // ================================================================ sending
+  // ================================================================ sending & queue
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
   const chatBusy = (chat) => { const m = lastMsg(chat); return !!(m && m.role === "assistant" && m.streaming); };
+  const midSessionMode = () => {
+    const v = S().defaults?.midSession;
+    return v === "steer" || v === "interrupt" ? v : "queue";
+  };
+  const hasDraft = () => !!(els.input.value.trim() || pending.some((a) => a.state === "ready"));
+  const queueOf = (chat) => (chat?.id && queues.get(chat.id)) || [];
+  function ensureQueue(chat) {
+    let q = queues.get(chat.id);
+    if (!q) { q = []; queues.set(chat.id, q); }
+    return q;
+  }
+  function loadQueues() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || "{}");
+      if (!raw || typeof raw !== "object") return;
+      for (const [cid, arr] of Object.entries(raw)) {
+        if (Array.isArray(arr) && arr.length) {
+          queues.set(cid, arr.filter((x) => x && (typeof x.text === "string" || Array.isArray(x.files))));
+        }
+      }
+    } catch {}
+  }
+  function saveQueues() {
+    try {
+      const out = {};
+      for (const [cid, arr] of queues.entries()) if (arr.length) out[cid] = arr;
+      if (Object.keys(out).length) localStorage.setItem(QUEUE_KEY, JSON.stringify(out));
+      else localStorage.removeItem(QUEUE_KEY);
+    } catch {}
+  }
+  function formatFilesSummary(files) {
+    if (!files?.length) return "";
+    if (files.length === 1) return files[0].name || "1 attachment";
+    return `${files.length} attachments`;
+  }
+
+  function renderQueue() {
+    if (!els.queue) return;
+    const chat = current;
+    const cid = chat?.id;
+    const q = cid ? queueOf(chat) : [];
+    const steerItem = cid ? pendingSteers.get(cid) : null;
+    if (!q.length && !steerItem) {
+      els.queue.hidden = true;
+      els.queue.classList.remove("is-paused", "is-steering");
+      els.queue.replaceChildren();
+      return;
+    }
+    const paused = !!cid && queuePaused.has(cid) && !steerItem;
+    const busy = chatBusy(chat);
+    els.queue.hidden = false;
+    els.queue.classList.toggle("is-paused", paused);
+    els.queue.classList.toggle("is-steering", !!steerItem);
+
+    const head = el("div", "cq-head");
+    const status = el("div", "cq-status");
+    const dot = el("span", "cq-dot"); dot.setAttribute("aria-hidden", "true");
+    const statusText = steerItem
+      ? "Steering after current step…"
+      : paused
+        ? (q.length === 1 ? "Paused · 1 message" : `Paused · ${q.length} messages`)
+        : (q.length === 1 ? "Up next" : `Queued · ${q.length}`);
+    status.append(dot, el("span", null, statusText));
+    const headActs = el("div", "cq-head-acts");
+    if (paused && !busy && q.length) {
+      const resume = el("button", "btn-quiet small cq-head-btn", "Resume");
+      resume.type = "button";
+      resume.onclick = () => resumeQueue(chat);
+      headActs.append(resume);
+    }
+    if (!steerItem && (q.length > 1 || paused)) {
+      const clear = el("button", "btn-quiet small cq-head-btn", "Clear");
+      clear.type = "button";
+      clear.onclick = () => clearQueue(chat);
+      headActs.append(clear);
+    }
+    head.append(status, headActs);
+
+    const listEl = el("div", "cq-list");
+    listEl.setAttribute("role", "list");
+
+    if (steerItem) {
+      const row = el("div", "cq-item");
+      row.setAttribute("role", "listitem");
+      row.append(el("span", "cq-num", "→"));
+      const tx = el("div", "cq-text");
+      const preview = (steerItem.text || "").replace(/\s+/g, " ").trim() || formatFilesSummary(steerItem.files);
+      tx.append(el("div", "cq-preview", preview));
+      if ((steerItem.text || "").trim() && steerItem.files?.length) tx.append(el("div", "cq-meta", formatFilesSummary(steerItem.files)));
+      row.append(tx);
+      listEl.append(row);
+    }
+
+    q.forEach((item, idx) => {
+      const row = el("div", "cq-item");
+      row.setAttribute("role", "listitem");
+      row.dataset.qid = item.id;
+      row.append(el("span", "cq-num", String(idx + 1)));
+
+      const tx = el("div", "cq-text");
+      const cleanText = (item.text || "").replace(/\s+/g, " ").trim();
+      tx.append(el("div", "cq-preview", cleanText || formatFilesSummary(item.files) || "Message"));
+      if (cleanText && item.files?.length) tx.append(el("div", "cq-meta", formatFilesSummary(item.files)));
+
+      const tools = el("div", "cq-tools");
+      if (busy) {
+        const sb = btn(icon.steer, "Steer active reply with this message", () => steerQueuedItem(chat, item.id), "Steer");
+        sb.classList.add("cq-btn");
+        tools.append(sb);
+      }
+      const nowBtn = btn(icon.sendNow, busy ? "Interrupt and send now" : "Send now", () => sendQueuedNow(chat, item.id), "Send now");
+      nowBtn.classList.add("cq-btn");
+      const editBtn = btn(icon.edit, "Edit queued message", () => editQueuedItem(chat, item.id), "Edit");
+      editBtn.classList.add("cq-btn");
+      tools.append(nowBtn, editBtn);
+
+      if (q.length > 1) {
+        const upBtn = btn(icon.up, "Move message up", () => moveQueuedItem(chat, item.id, -1), "Move up");
+        upBtn.classList.add("cq-btn"); upBtn.disabled = idx === 0;
+        const dnBtn = btn(icon.down, "Move message down", () => moveQueuedItem(chat, item.id, 1), "Move down");
+        dnBtn.classList.add("cq-btn"); dnBtn.disabled = idx === q.length - 1;
+        tools.append(upBtn, dnBtn);
+      }
+
+      const rmBtn = btn(icon.trash, "Remove queued message", () => removeQueuedItem(chat, item.id), "Remove");
+      rmBtn.classList.add("cq-btn", "danger");
+      tools.append(rmBtn);
+
+      const more = btn(MORE_ICON, "Queued message actions", () => {
+        const r = more.getBoundingClientRect();
+        openQueueMenu(chat, item, idx, q.length, { x: r.right - 200, y: r.bottom + 4 });
+      }, "Actions");
+      more.classList.add("cq-btn", "cq-more");
+      more.setAttribute("aria-haspopup", "menu");
+      tools.append(more);
+
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openQueueMenu(chat, item, idx, q.length, { x: e.clientX, y: e.clientY });
+      });
+
+      row.append(tx, tools);
+      listEl.append(row);
+    });
+
+    els.queue.replaceChildren(head, listEl);
+  }
+
+  function openQueueMenu(chat, item, idx, total, at) {
+    const busy = chatBusy(chat);
+    window.ContextMenu.show(at, [
+      busy ? { label: "Steer reply", icon: icon.steer, run: () => steerQueuedItem(chat, item.id) } : null,
+      { label: busy ? "Interrupt & send now" : "Send now", icon: icon.sendNow, run: () => sendQueuedNow(chat, item.id) },
+      { label: "Edit", icon: icon.edit, run: () => editQueuedItem(chat, item.id) },
+      total > 1 ? { label: "Move up", icon: icon.up, disabled: idx === 0, run: () => moveQueuedItem(chat, item.id, -1) } : null,
+      total > 1 ? { label: "Move down", icon: icon.down, disabled: idx === total - 1, run: () => moveQueuedItem(chat, item.id, 1) } : null,
+      { separator: true },
+      { label: "Remove", icon: icon.trash, danger: true, run: () => removeQueuedItem(chat, item.id) },
+    ], { label: "Queued message" });
+  }
+
+  function popQueuedItem(chat, qid) {
+    const q = queues.get(chat?.id);
+    if (!q) return null;
+    const i = q.findIndex((x) => x.id === qid);
+    if (i < 0) return null;
+    const [item] = q.splice(i, 1);
+    if (!q.length) { queues.delete(chat.id); queuePaused.delete(chat.id); }
+    saveQueues();
+    if (current === chat) renderQueue();
+    return item;
+  }
+
+  function removeQueuedItem(chat, qid) { popQueuedItem(chat, qid); }
+
+  function moveQueuedItem(chat, qid, delta) {
+    const q = queues.get(chat?.id);
+    if (!q) return;
+    const i = q.findIndex((x) => x.id === qid);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= q.length) return;
+    [q[i], q[j]] = [q[j], q[i]];
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  function clearQueue(chat) {
+    if (!chat?.id) return;
+    queues.delete(chat.id);
+    queuePaused.delete(chat.id);
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  async function resumeQueue(chat) {
+    if (!chat?.id || chatBusy(chat)) return;
+    queuePaused.delete(chat.id);
+    const q = queues.get(chat.id);
+    if (!q?.length) { renderQueue(); return; }
+    const next = q.shift();
+    if (!q.length) queues.delete(chat.id);
+    saveQueues();
+    if (current === chat) renderQueue();
+    await dispatchMessage(chat, next, { silentConflict: true });
+  }
+
+  async function editQueuedItem(chat, qid) {
+    if ((els.input.value.trim() || pending.length) && !await Dialog.confirm("Replace your current draft with this queued message?", { ok: "Replace" })) return;
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    restoreDraft(item);
+  }
+
+  async function sendQueuedNow(chat, qid) {
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    queuePaused.delete(chat.id);
+    if (chatBusy(chat)) await interruptWithItem(chat, item);
+    else await dispatchMessage(chat, item, { silentConflict: true });
+  }
+
+  async function steerQueuedItem(chat, qid) {
+    const item = popQueuedItem(chat, qid);
+    if (!item) return;
+    queuePaused.delete(chat.id);
+    await steerWithItem(chat, item);
+  }
 
   function params(chat) {
     const d = S().defaults || {};
@@ -1372,34 +1689,121 @@
     if (p.reasoning_effort === "off") Object.assign(p, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
     // the server sets the strength from the chat's profile; this says the adapter is loaded
     if (loraAvailable) p.lora = [{ id: 0, scale: chatProfile(chat).lora > 0 ? 1.0 : 0.0 }];
+    const chosenModel = chosenModelId(chat);
+    if (chosenModel && (multiModel || chat?.model)) p.model = chosenModel;
     return p;
   }
 
-  async function submit() {
-    if (chatBusy(current)) { stop(lastMsg(current)); return; }
-    if (pending.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return; }
+  function takeComposerDraft() {
+    if (pending.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return null; }
     const text = els.input.value.trim();
     const ready = pending.filter((a) => a.state === "ready");
-    if (!text && !ready.length) return;
+    if (!text && !ready.length) return null;
     const files = ready.map((a) => (a.kind === "video"
       ? { id: a.frames[0].id, kind: "video", name: a.name, duration: a.duration, frames: a.frames }
       : window.Api.fileRef(a.file)));
-    if (!current) {
-      const now = Date.now();
-      const title = (text || ready[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
-      current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
-                  profile: profileById(S().defaults?.profile).id };
-      docs.set(current.id, current);
-      upsertMeta(current);
-      history.replaceState(null, "", "#c=" + current.id);
-    }
-    for (const a of pending) if (a.preview) URL.revokeObjectURL(a.preview);
+    for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();
-    els.input.value = ""; autosize();
-    await reply(current, (chat) => {
-      chat.messages.push({ id: uid(), role: "user", text, files });
-      return newAssistant(chat);
+    els.input.value = ""; autosize(); updateSend();
+    return { id: uid(), text, files };
+  }
+
+  function restoreDraft(item) {
+    for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
+    pending = (item.files || []).map((f) => {
+      if (f.kind === "video") return { key: uid(), kind: "video", name: f.name, duration: f.duration, state: "ready", frames: f.frames, preview: f.frames?.[0] ? window.Api.fileUrl(f.frames[0].id) : "" };
+      if (f.kind === "image") return { key: uid(), kind: "image", name: f.name, state: "ready", file: f, preview: window.Api.fileUrl(f.id) };
+      return { key: uid(), kind: "document", name: f.name, state: "ready", file: f };
     });
+    els.input.value = item.text || "";
+    renderAttachments(); autosize(); updateSend();
+    els.input.focus({ preventScroll: true });
+    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  }
+
+  function ensureChatForDraft(item) {
+    if (current) return current;
+    const now = Date.now();
+    const title = (item.text || item.files?.[0]?.name || "New chat").replace(/\s+/g, " ").slice(0, 60);
+    current = { id: uid(), title, autoTitle: true, created: now, updated: now, messages: [], rev: 0, _loaded: true,
+                profile: profileById(S().defaults?.profile).id };
+    const chosenModel = chosenModelId(null);
+    if (chosenModel && multiModel) current.model = chosenModel;
+    docs.set(current.id, current);
+    upsertMeta(current);
+    history.replaceState(null, "", "#c=" + current.id);
+    return current;
+  }
+
+  async function dispatchMessage(chat, item, { silentConflict = false } = {}) {
+    await reply(chat, (c) => {
+      c.messages.push({ id: uid(), role: "user", text: item.text || "", files: item.files || [] });
+      return newAssistant(c);
+    }, { silentConflict });
+  }
+
+  function enqueueItem(chat, item) {
+    ensureQueue(chat).push(item);
+    saveQueues();
+    if (current === chat) renderQueue();
+  }
+
+  async function interruptWithItem(chat, item) {
+    const m = lastMsg(chat);
+    if (m && m.role === "assistant" && m.streaming) {
+      if (!m.jobId && m._startPromise) {
+        m.cancelRequested = true;
+        try { await m._startPromise; } catch {}
+      } else {
+        await stop(m, { keepQueue: true });
+      }
+    }
+    await dispatchMessage(chat, item, { silentConflict: true });
+  }
+
+  async function steerWithItem(chat, item) {
+    const m = lastMsg(chat);
+    if (!m || m.role !== "assistant" || !m.streaming) {
+      await dispatchMessage(chat, item, { silentConflict: true });
+      return;
+    }
+    if (pendingSteers.has(chat.id)) {
+      ensureQueue(chat).unshift(item);
+      saveQueues();
+      if (current === chat) renderQueue();
+      return;
+    }
+    pendingSteers.set(chat.id, item);
+    if (current === chat) renderQueue();
+    if (!m.jobId) {
+      m.steerRequested = true;
+      return;
+    }
+    try {
+      await fetch(`/api/jobs/${m.jobId}/steer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });
+    } catch {}
+  }
+
+  async function submit({ mode: overrideMode = null } = {}) {
+    if (!hasDraft()) {
+      if (chatBusy(current) && !overrideMode) stop(lastMsg(current));
+      return;
+    }
+    const item = takeComposerDraft();
+    if (!item) return;
+    if (!chatBusy(current)) {
+      const chat = ensureChatForDraft(item);
+      if (overrideMode === "queue" && queuePaused.has(chat.id) && queueOf(chat).length) {
+        enqueueItem(chat, item);
+        return;
+      }
+      await dispatchMessage(chat, item);
+      return;
+    }
+    const action = overrideMode || midSessionMode();
+    if (action === "interrupt") await interruptWithItem(current, item);
+    else if (action === "steer") await steerWithItem(current, item);
+    else enqueueItem(current, item);
   }
 
   function newAssistant(chat) {
@@ -1410,37 +1814,54 @@
 
   // prepare(chat) adds the messages for this turn and returns the assistant placeholder.
   // If another device changed the chat meanwhile, prepare runs again on the newer copy.
-  async function reply(chat, prepare) {
+  async function reply(chat, prepare, { silentConflict = false } = {}) {
     let m = prepare(chat);
     chat.updated = Date.now();
     upsertMeta(chat);
-    renderThread(); renderList(); scrollToBottom(true); updateBusy();
+    if (current === chat) { renderThread(); scrollToBottom(true); updateBusy(); }
+    renderList();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
+        const startP = window.Api.startJob(chat, m.id, S().defaults?.web !== false, params(chat), { refreshCtx: refreshNext.has(chat.id) });
+        m._startPromise = startP;
+        const r = await startP;
+        delete m._startPromise;
         if (r.conflict) {
           adopt(r.conflict);
-          toast("This chat changed on another device; your message was added to the latest version.");
+          if (!silentConflict) toast("This chat changed on another device; your message was added to the latest version.");
           m = prepare(chat);
-          renderThread();
+          if (current === chat) renderThread();
           continue;
         }
         m.jobId = r.id;
         refreshNext.delete(chat.id);
         if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
-        if (m.cancelRequested) { delete m.cancelRequested; stop(m); }
+        if (m.cancelRequested) {
+          delete m.cancelRequested;
+          await stop(m, { keepQueue: true });
+          return;
+        }
+        if (m.steerRequested) {
+          delete m.steerRequested;
+          fetch(`/api/jobs/${m.jobId}/steer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" }).catch(() => {});
+        }
         follow(chat, m);
         return;
       } catch (err) {
+        delete m._startPromise;
         m.streaming = false; m.error = err.message;
         if (err.signedOut) noteSignedOut();
-        paintMsg(chat, m, true); updateBusy(); refreshConfig();
+        if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+        paintMsg(chat, m, true);
+        if (current === chat) updateBusy();
+        refreshConfig();
         return;
       }
     }
     m.streaming = false; m.error = "This chat keeps changing on another device. Try again.";
-    paintMsg(chat, m, true); updateBusy();
+    paintMsg(chat, m, true);
+    if (current === chat) updateBusy();
   }
 
   function regenerate() {
@@ -1452,11 +1873,11 @@
       if (m?.role === "assistant") {
         if (m.content || m.steps?.length) {
           const snap = { n: m.n || 1 };
-          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
+          for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "steered", "error", "jobId", "truncated", "model"]) if (m[k] !== undefined) snap[k] = m[k];
           m.alts = [...(m.alts || []), snap];
           m.n = Math.max(...m.alts.map((x) => x.n)) + 1;
         }
-        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
+        for (const k of ["content", "reasoning", "steps", "thinkMs", "tps", "stopped", "steered", "error", "jobId", "truncated", "thinkingOpen", "model"]) delete m[k];
         Object.assign(m, { content: "", reasoning: "", streaming: true, lora: loraAvailable && chatProfile(chat).lora > 0 });
         return m;
       }
@@ -1468,7 +1889,7 @@
   function switchVersion(m, n, label) {
     const i = (m.alts || []).findIndex((x) => x.n === n);
     if (i < 0 || m.streaming) return;
-    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "error", "jobId", "truncated", "model"];
+    const keys = ["content", "reasoning", "steps", "thinkMs", "tps", "lora", "stopped", "steered", "error", "jobId", "truncated", "model"];
     const cur = { n: m.n || 1 };
     for (const k of keys) if (m[k] !== undefined) cur[k] = m[k];
     const next = m.alts[i];
@@ -1582,12 +2003,30 @@
   }
 
   function apply(chat, m, ev) {
-    if (ev.r) { m.reasoning = (m.reasoning || "") + ev.r; if (!m.content) m.thinkingLive = true; }
-    if (ev.c) { m.thinkingLive = false; m.content = (m.content || "") + ev.c; }
+    if (!ev.done && typeof ev.status === "string" && ev.status) {
+      if (!m.content && !m.reasoning && !(m.steps?.length)) {
+        m.swapStatus = ev.status;
+        if (current === chat) paintTitle();
+      }
+    }
+    if (ev.r) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      m.reasoning = (m.reasoning || "") + ev.r;
+      if (!m.content) m.thinkingLive = true;
+    }
+    if (ev.c) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      m.thinkingLive = false;
+      m.content = (m.content || "") + ev.c;
+    }
     if (ev.think_ms) { m.thinkMs = ev.think_ms; m.thinkingLive = false; }
     if (ev.tps) m.tps = ev.tps;
     if (ev.truncated) m.truncated = true;
-    if (ev.tool) { (m.steps ||= []).push({ ...ev.tool, running: true }); m.thinkingLive = false; }
+    if (ev.tool) {
+      if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
+      (m.steps ||= []).push({ ...ev.tool, running: true });
+      m.thinkingLive = false;
+    }
     if (ev.tool_progress) {
       const st = (m.steps || []).find((x) => x.id === ev.tool_progress.id);
       if (st) Object.assign(st, ev.tool_progress);
@@ -1600,8 +2039,10 @@
       if (st && ["remove_lora", "add_lora"].includes(st.name) && ev.tool_done.ok) window.refreshImageLoras?.();
     }
     if (ev.done) {
+      delete m.swapStatus;
       m.streaming = false; m.thinkingLive = false;
       if (ev.status === "cancelled") m.stopped = true;
+      if (ev.status === "steered") m.steered = true;
       if (ev.status === "error") m.error = ev.error || "The model stopped with an error.";
       if (ev.rev) chat.rev = ev.rev;
     }
@@ -1673,7 +2114,7 @@
     followers.delete(m);
     if (raf) cancelAnimationFrame(raf);
     if (!m.reconnecting?.startsWith("You've been signed out")) m.reconnecting = null;
-    delete m.thinkingOpen; delete m.seen;
+    delete m.thinkingOpen; delete m.seen; delete m.swapStatus;
     chat.updated = Date.now();
     upsertMeta(chat); renderList();
     paintMsg(chat, m, true);
@@ -1681,6 +2122,35 @@
     if (m.error) refreshConfig();
     // the server names new chats right after the first reply
     if (chat.autoTitle && !m.error) setTimeout(() => refreshList(), 4000);
+    if (!f.stopped) {
+      if (m.stopped) {
+        if (pendingSteers.has(chat.id)) {
+          const s = pendingSteers.get(chat.id);
+          pendingSteers.delete(chat.id);
+          ensureQueue(chat).unshift(s);
+          saveQueues();
+        }
+        if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+        if (current === chat) renderQueue();
+      } else if (pendingSteers.has(chat.id)) {
+        const steerItem = pendingSteers.get(chat.id);
+        pendingSteers.delete(chat.id);
+        if (current === chat) renderQueue();
+        dispatchMessage(chat, steerItem, { silentConflict: true });
+      } else if (queueOf(chat).length) {
+        if (m.error && S().defaults?.pauseQueueOnStop !== false) {
+          queuePaused.add(chat.id);
+          if (current === chat) renderQueue();
+        } else if (!queuePaused.has(chat.id)) {
+          const q = queues.get(chat.id);
+          const next = q.shift();
+          if (!q.length) queues.delete(chat.id);
+          saveQueues();
+          if (current === chat) renderQueue();
+          dispatchMessage(chat, next, { silentConflict: true });
+        }
+      }
+    }
   }
 
   // edit buttons appear only when nothing is being written
@@ -1690,13 +2160,32 @@
       if (m.role !== "user") return;
       const node = els.messages.children[i];
       const acts = node?.querySelector(".user-actions");
-      if (acts && !acts.querySelector('[aria-label="Edit message"]')) acts.append(btn(icon.edit, "Edit message", () => editMessage(node, m)));
+      if (acts && !acts.querySelector('[aria-label="Edit message"]')) acts.append(btn(icon.edit, "Edit message", () => editMessage(node, m), "Edit"));
     });
   }
 
-  async function stop(m) {
+  async function stop(m, { keepQueue = false } = {}) {
+    if (!m) return;
+    const chat = current?.messages.includes(m) ? current : null;
+    if (!keepQueue && chat) {
+      if (pendingSteers.has(chat.id)) {
+        const s = pendingSteers.get(chat.id);
+        pendingSteers.delete(chat.id);
+        ensureQueue(chat).unshift(s);
+        saveQueues();
+      }
+      if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
+      renderQueue();
+    }
     if (!m.jobId) { m.cancelRequested = true; return; }  // sent once the reply has an id
     const f = followers.get(m);
+    if (keepQueue) {
+      if (f) { f.stopped = true; f.fetchCtl?.abort(); f.wake?.(); }
+      m.streaming = false; m.stopped = true;
+      if (chat) paintMsg(chat, m, true);
+      try { await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" }); } catch {}
+      return;
+    }
     try {
       const r = await fetch(`/api/jobs/${m.jobId}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual" });
       if (r.ok) return;  // the follower receives the "cancelled" event and finishes
@@ -1836,15 +2325,31 @@
   function updateBusy() {
     emitChatState();
     paintTitle();
-    const b = chatBusy(current);
-    els.send.classList.toggle("busy", b);
-    els.send.setAttribute("aria-label", b ? "Stop" : "Send");
     updateSend();
+    renderQueue();
     paintStatus();
   }
   function updateSend() {
+    const b = chatBusy(current);
+    const draft = hasDraft();
     const uploading = pending.some((a) => a.state === "uploading");
-    els.send.disabled = !chatBusy(current) && (uploading || (!els.input.value.trim() && !pending.some((a) => a.state === "ready")));
+    const action = midSessionMode();
+    const showSplit = b && draft;
+    if (els.stopReply) els.stopReply.hidden = !showSplit;
+    els.send.classList.toggle("busy", b && !draft);
+    if (b && !draft) {
+      els.send.setAttribute("aria-label", "Stop");
+      window.Tooltip?.set(els.send, "Stop");
+    } else if (showSplit) {
+      const tip = action === "interrupt" ? "Interrupt" : action === "steer" ? "Steer" : "Queue";
+      const aria = action === "interrupt" ? "Interrupt and send" : action === "steer" ? "Steer reply" : "Queue message";
+      els.send.setAttribute("aria-label", aria);
+      window.Tooltip?.set(els.send, tip);
+    } else {
+      els.send.setAttribute("aria-label", "Send");
+      window.Tooltip?.set(els.send, "Send");
+    }
+    els.send.disabled = b ? (draft && uploading) : (uploading || !draft);
   }
 
   // ================================================================ composer
@@ -1856,8 +2361,26 @@
   }
   els.input.addEventListener("input", () => { autosize(); updateSend(); });
   els.input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !coarse && S().display?.enterSends !== false) { e.preventDefault(); submit(); }
+    if (e.isComposing) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Enter") {
+      if (!e.shiftKey && !e.altKey && !mod && !coarse && S().display?.enterSends !== false) {
+        e.preventDefault(); submit();
+      } else if (mod && !e.shiftKey && !e.altKey) {
+        e.preventDefault(); submit({ mode: chatBusy(current) ? "interrupt" : null });
+      } else if (e.altKey && !e.shiftKey && !mod) {
+        e.preventDefault(); submit({ mode: "queue" });
+      } else if (e.altKey && e.shiftKey && !mod) {
+        e.preventDefault(); submit({ mode: chatBusy(current) ? "steer" : null });
+      }
+    } else if (e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !mod && S().defaults?.upArrowEditsQueue !== false) {
+      if (!els.input.value && !pending.length && els.input.selectionStart === 0 && els.input.selectionEnd === 0) {
+        const q = current ? queueOf(current) : [];
+        if (q.length) { e.preventDefault(); editQueuedItem(current, q[q.length - 1].id); }
+      }
+    }
   });
+  if (els.stopReply) els.stopReply.addEventListener("click", () => { if (chatBusy(current)) stop(lastMsg(current)); });
   els.form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
@@ -1878,6 +2401,17 @@
     options: [],
     value: "normal",
     onSelect: (v) => setDefault({ profile: v }),
+  });
+  const modelMenu = createPillMenu(els.modelPill, {
+    heading: "Model",
+    options: [],
+    value: "",
+    search: 6,
+    onSelect: (v) => {
+      if (current) current.model = v;
+      setDefault({ model: v });
+      paintControls();
+    },
   });
 
   function paintControls() {
@@ -1902,8 +2436,35 @@
     const prof = chatProfile(current);
     profileMenu.setValue(prof.id);
     profileMenu.setDisabled(locked);
-    els.profilePill.title = locked ? `This chat uses the ${prof.name} profile. Start a new chat to use another.`
-      : "Profile for this chat: its instructions, knowledge, and memory";
+    // model: hidden on single-model hosts; selectable for new or active chats
+    els.modelPill.hidden = modelsList.length < 2;
+    if (modelsList.length >= 2) {
+      const msig = modelsList.map((m) => `${m.id}:${m.name || m.id}:${m.state || ""}:${!!m.vision}:${!!m.lora}:${!!m.pinned}`).join("|");
+      if (els.modelPill.dataset.sig !== msig) {
+        modelMenu.setOptions(modelsList.map((m) => {
+          const desc = [m.state || "unloaded", m.vision ? "vision" : "", m.lora ? "lora" : "", m.pinned ? "pinned" : ""].filter(Boolean).join(" · ");
+          return { value: m.id, label: m.name || m.id, desc };
+        }));
+        els.modelPill.dataset.sig = msig;
+      }
+      const mid = chosenModelId(current);
+      const active = modelById(mid);
+      const mState = active?.state || "unloaded";
+      modelMenu.setValue(mid);
+      els.modelPill.dataset.state = mState;
+      els.modelPill.classList.toggle("loaded", mState === "loaded");
+      els.modelPill.classList.toggle("sleeping", mState === "sleeping");
+      const topName = active?.name || mid || configModelName;
+      if (topName) {
+        els.model.textContent = topName;
+        if (els.drawerModel) els.drawerModel.textContent = topName;
+      }
+    } else {
+      els.model.textContent = configModelName;
+      if (els.drawerModel) els.drawerModel.textContent = configModelName;
+      delete els.modelPill.dataset.state;
+      els.modelPill.classList.remove("loaded", "sleeping");
+    }
     rowEnds();
   }
   // On phones a composer's pill row scrolls sideways and fades at the right while it continues;
@@ -2059,6 +2620,11 @@
     const EDGE = 28;
     let g = null;   // the gesture in progress
     const width = () => els.drawer.getBoundingClientRect().width || 1;
+    const movingPage = [$(".topbar"), $(".main"), els.scrim];
+    const movePage = (shown, w) => {
+      movingPage.forEach((el) => { el.style.transform = `translateX(${shown * w}px)`; });
+      els.scrim.style.opacity = shown;
+    };
     const usable = () => narrow.matches && getComputedStyle(els.drawer).display !== "none"
       && !document.querySelector("dialog[open], .img-lightbox:not([hidden])");
     addEventListener("touchstart", (e) => {
@@ -2078,14 +2644,15 @@
         if (Math.abs(dy) > Math.abs(dx) || (g.open ? dx > 0 : dx < 0)) { g = null; return; }
         g.live = true; g.w = width();
         els.drawer.style.transition = "none";
-        els.scrim.hidden = false; els.scrim.style.transition = "none";
+        els.scrim.hidden = false;
+        movingPage.forEach((el) => { el.style.transition = "none"; });
       }
       e.preventDefault();
       g.dx = dx;
       const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, (dx + g.x0) / g.w));
       g.shown = shown;
       els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-      els.scrim.style.opacity = shown;
+      movePage(shown, g.w);
     }, { passive: false });
     const end = (e) => {
       if (!g) return;
@@ -2113,13 +2680,15 @@
         const p = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
         const shown = from + (to - from) * (1 - Math.pow(1 - p, 3));
         els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-        els.scrim.style.opacity = shown;
+        movePage(shown, width());
         if (p < 1) { settling = requestAnimationFrame(step); return; }
         settling = 0;
         open ? openDrawer() : closeDrawer();
         els.drawer.style.transform = ""; els.scrim.style.opacity = "";
+        movingPage.forEach((el) => { el.style.transform = ""; });
         els.drawer.getBoundingClientRect();   // land on the class's position with transitions still off
-        els.drawer.style.transition = els.scrim.style.transition = "";
+        els.drawer.style.transition = "";
+        movingPage.forEach((el) => { el.style.transition = ""; });
       };
       settling = requestAnimationFrame(step);
     }
@@ -2130,7 +2699,15 @@
   $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") nav(""); newChat(); };
   els.search.addEventListener("input", renderList);
   addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDrawer();
+    if (e.key === "Escape") {
+      const hadDrawer = els.drawer.classList.contains("open");
+      closeDrawer();
+      if (!e.defaultPrevented && !hadDrawer && mode === "chat" && chatBusy(current)
+          && !document.querySelector("dialog[open], .ctx-menu, .pop, .edit-box")) {
+        e.preventDefault();
+        stop(lastMsg(current));
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); nav(""); newChat(); }
   });
 
@@ -2145,6 +2722,7 @@
   };
 
   async function start() {
+    loadQueues();
     applyDisplay();
     paintControls();
     // instant first paint from the local copy
@@ -2154,9 +2732,10 @@
     renderList();
     route();
     if (!current) renderThread();
+    else updateGreeting();
     updateBusy(); autosize();
 
-    window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); if (!current?.messages?.length) updateGreeting(); });
+    window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); updateGreeting(); updateSend(); });
     window.Activity?.on(() => { if (!els.chatList.querySelector(".rename")) renderList(); });   // not mid-rename
     refreshConfig();
     setInterval(refreshConfig, 60000);

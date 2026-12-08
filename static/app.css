@@ -7,7 +7,7 @@
 html, body { height: 100%; overflow: hidden; }
 body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 /* feel like an app, not a page: no long-press callouts or text selection on controls */
-button, select, .topbar, .drawer-head, .mode-btn, .controls { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+button, select, .topbar, .drawer-head, .mode-btn, .composer-bar, .controls { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 /* focus rings are for the keyboard: a tap or click leaves none behind (.by-pointer is set in app.js) */
 .by-pointer :focus-visible, .by-pointer .pill:focus-within, .by-pointer .segmented input:focus-visible + span { outline: none; }
 /* the 24-unit icons written inline in markup and JS: one voice by default, any class rule overrides */
@@ -52,7 +52,7 @@ body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-imag
 .brand {
   flex: none; width: var(--drawer); display: flex; align-items: center; gap: .5rem;
   padding-left: calc(var(--drawer-pad) + var(--row-inset));
-  font-size: var(--t-md); line-height: 1;
+  font-size: var(--t-md); line-height: 1.3;
 }
 /* the wordmark is the display voice */
 .brand-lockup { display: flex; align-items: center; gap: .5rem; }
@@ -69,7 +69,7 @@ body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-imag
 .modes button {
   position: relative; height: 2rem; padding: 0 .9rem;
   border: 0; border-radius: var(--r-pill); background: none; color: var(--on-ground-muted);
-  font: 500 var(--t-base)/1 var(--font); letter-spacing: var(--track-body);
+  font: 500 var(--t-base)/1.3 var(--font); letter-spacing: var(--track-body);
   transition: color var(--dur-1) var(--ease);
 }
 .modes button:hover { color: var(--on-ground); }
@@ -87,7 +87,7 @@ body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-imag
 .model .door { font-size: var(--t-base); }
 .model .door.unknown { background: none; box-shadow: inset 0 0 0 1.5px var(--on-ground-muted); opacity: .5; }
 .model .door.off { box-shadow: inset 0 0 0 1.5px var(--signal); }
-.model-name { overflow: hidden; text-overflow: ellipsis; }
+.model-name { overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 .model-off { color: var(--signal); }
 .model.off .model-name { color: var(--on-ground-muted); }
 
@@ -111,7 +111,7 @@ body[data-mode="image"] .chat-only, body[data-mode="image"] .list-only { visibil
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
-.drawer-title { margin: 0; font-size: var(--t-lg); font-weight: 600; line-height: 1.2; letter-spacing: var(--track-lg); }
+.drawer-title { margin: 0; font-size: var(--t-lg); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-lg); }
 
 /* the sidebar lists chats in Chat mode and Code sessions in Code mode (code.js fills #drawerCode
    with the same pieces: .profile-modes, .new-chat, .chat-search, .chat-list) */
@@ -130,7 +130,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
   flex: none; display: flex; align-items: center; gap: .625rem;
   min-height: 2.5rem; padding: 0 1rem 0 var(--row-inset);
   border: 0; border-radius: var(--r-pill); background: var(--inv); color: var(--on-inv);
-  font: 500 var(--t-base)/1 var(--font); text-align: left;
+  font: 500 var(--t-base)/1.3 var(--font); text-align: left;
   transition: background var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
 .new-chat:hover { background: color-mix(in srgb, var(--inv) 84%, var(--tile-2)); }
@@ -168,7 +168,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
   flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
   min-height: 1.875rem; padding: .4rem .75rem;
   border: 0; border-radius: var(--r-pill); background: none; color: var(--muted);
-  font: 500 var(--t-sm)/1.15 var(--font); white-space: nowrap; cursor: pointer;
+  font: 500 var(--t-sm)/1.3 var(--font); white-space: nowrap; cursor: pointer;
   transition: background var(--dur-2) var(--ease), color var(--dur-1) var(--ease), box-shadow var(--dur-2) var(--ease);
 }
 .mode-btn:hover { color: var(--ink); }
@@ -271,7 +271,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
   width: 100%; padding: .5rem var(--row-inset);
   border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink);
   text-decoration: none; text-align: left;
-  font: 500 var(--t-sm)/1.25 var(--font);
+  font: 500 var(--t-sm)/1.3 var(--font);
   transition: background var(--dur-1) var(--ease);
 }
 .drawer-item:hover, .account:hover { background: var(--fill-1); }
@@ -279,7 +279,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
 .drawer-item svg, .account svg { width: 1.125rem; height: 1.125rem; color: var(--muted); }
 .drawer-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.25; font-size: var(--t-sm); font-weight: 500; }
+.account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.3; font-size: var(--t-sm); font-weight: 500; }
 .account-user { color: var(--muted); font-size: var(--t-xs); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-user:empty { display: none; }
 /* how many notes are waiting for your OK (learning.js): a small count at the end of the row */
@@ -304,7 +304,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 }
 .drawer-status .door.unknown { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); opacity: .5; }
 .drawer-status .door.off { background: none; box-shadow: inset 0 0 0 1.5px var(--signal); }
-.drawer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.drawer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 .drawer-model-off { margin-left: auto; color: var(--signal-text); font-weight: 500; }
 
 /* iOS zooms into any text field under 16px when it gets focus (and stays zoomed) */
@@ -322,8 +322,17 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 
 /* ------------------------------------------------------------------ phone */
 @media (max-width: 860px) {
-  .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
+  .shell { --phone-drawer-width: min(88vw, 21rem); grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
+  .shell > :is(.topbar, .main, #scrim) { transition: transform var(--dur-3) var(--ease); }
+  .shell:has(.drawer.open) > :is(.topbar, .main, #scrim) { transform: translateX(var(--phone-drawer-width)); }
   .scrim { display: block; }
+  #scrim { transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease); }
+  @supports (transition-behavior: allow-discrete) {
+    #scrim {
+      transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease), display var(--dur-3) allow-discrete;
+    }
+    #scrim[hidden] { opacity: 0; pointer-events: none; }
+  }
   .only-narrow { display: inline-grid; }
 
   /* strip: menu, the modes in the middle, new chat (model status lives at the bottom of the drawer) */
@@ -337,12 +346,12 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .topbar .model { display: none; }
   #newChatTop { grid-column: 3; justify-self: end; }
 
-  /* the drawer: a tile inset by the gutter, sliding in over the scrim. Its gutter is a transparent
+  /* The drawer and page move together. Its gutter is a transparent
      border, so translateX(-100%) (app.js's swipe uses the same scale) puts it fully away. */
   .drawer {
     grid-area: auto; position: absolute; z-index: 40;
     top: env(safe-area-inset-top); bottom: env(safe-area-inset-bottom); left: 0;
-    width: min(88vw, 21rem);
+    width: var(--phone-drawer-width);
     border: var(--gap) solid transparent; border-left-width: calc(var(--gap) + env(safe-area-inset-left));
     border-radius: calc(var(--r-tile) + var(--gap)); background-clip: padding-box;
     transform: translateX(-100%);
@@ -367,7 +376,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .kb-open .shell { padding-bottom: var(--gap); }
 }
 @media (min-width: 861px) { .scrim { display: none; } }
-@media (prefers-reduced-motion: reduce) { .drawer, .shell { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .drawer, .shell, .shell > :is(.topbar, .main, #scrim) { transition: none; } }
 
 /* ------------------------------------------------- activity marks
    What's running (a lit doorway), needs your OK (signal), finished and not seen yet (cobalt),
@@ -452,7 +461,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   background: var(--dawn); box-shadow: none;
 }
 
-.notice-text { min-width: 0; margin: 0; cursor: pointer; font-size: var(--t-sm); line-height: 1.3; overflow-wrap: anywhere; }
+.notice-text { min-width: 0; margin: 0; cursor: pointer; font-size: var(--t-sm); line-height: 1.35; overflow-wrap: anywhere; }
 .notice-title { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .notice-sub {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
@@ -464,7 +473,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 .notice-go, .notice-btn {
   flex: none; min-height: 1.75rem; padding: 0 .75rem;
   border: 0; border-radius: var(--r-pill); background: var(--n-fill); color: var(--on-island);
-  font: 500 var(--t-xs)/1 var(--font); white-space: nowrap;
+  font: 500 var(--t-xs)/1.3 var(--font); white-space: nowrap;
   transition: background var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
 .notice-go:hover, .notice-btn:hover { background: var(--n-fill-2); }

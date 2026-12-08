@@ -1,0 +1,394 @@
+"""Tests for shiel.runtime.registry: ModelSpec, memory estimation, RegistryStore, and discovery."""
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hermetic  # noqa: E402,F401
+
+import gguf_header as gh  # noqa: E402
+from shiel.runtime import registry  # noqa: E402
+
+
+def _gguf_str(text):
+    b = text.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+
+def _write_synthetic_gguf(path, kv_pairs, pad_bytes=0):
+    """Write a minimal valid GGUF v3 file with the given (key, val_type, raw_bytes) metadata."""
+    chunks = [b"GGUF", struct.pack("<IQQ", 3, 0, len(kv_pairs))]
+    for k, vtype, val in kv_pairs:
+        chunks.append(_gguf_str(k))
+        chunks.append(struct.pack("<I", vtype))
+        if vtype == gh.T_STRING:
+            chunks.append(_gguf_str(val))
+        elif vtype == gh.T_UINT32:
+            chunks.append(struct.pack("<I", int(val)))
+        elif vtype == gh.T_ARRAY:
+            et, items = val
+            chunks.append(struct.pack("<IQ", et, len(items)))
+            for it in items:
+                chunks.append(struct.pack("<B" if et == gh.T_BOOL else "<I", int(it)))
+        else:
+            raise ValueError(f"unsupported test type {vtype}")
+    data = b"".join(chunks)
+    if pad_bytes > len(data):
+        data += b"\x00" * (pad_bytes - len(data))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class ModelSpecTests(unittest.TestCase):
+    def test_mlock_sanitized_for_switchable_models(self):
+        for bad_mode in ("mlock", "mmap+mlock", "MLOCK"):
+            with self.subTest(bad_mode=bad_mode):
+                with self.assertLogs("shiel.runtime.registry", level="WARNING"):
+                    spec = registry.ModelSpec(id="qwen3-8b", load_mode=bad_mode, pinned=False)
+                self.assertEqual(spec.load_mode, "mmap")
+                self.assertTrue(any("mlock" in w for w in spec.warnings))
+
+    def test_mlock_allowed_when_pinned(self):
+        spec = registry.ModelSpec(id="tiny-helper", load_mode="mlock", pinned=True)
+        self.assertEqual(spec.load_mode, "mlock")
+
+    def test_slot_save_forced_false_for_hybrid_ssm_or_non_llama(self):
+        with self.assertLogs("shiel.runtime.registry", level="WARNING"):
+            s1 = registry.ModelSpec(id="qwen4-35b-a3b", engine="llama", hybrid_ssm=True, slot_save=True)
+        self.assertFalse(s1.slot_save)
+        self.assertTrue(any("slot_save" in w for w in s1.warnings))
+
+        with self.assertLogs("shiel.runtime.registry", level="WARNING"):
+            s2 = registry.ModelSpec(id="qwen3-8b", engine="strata", hybrid_ssm=False, slot_save=True)
+        self.assertFalse(s2.slot_save)
+
+        s3 = registry.ModelSpec(id="qwen3-8b", engine="llama", hybrid_ssm=False, slot_save=True)
+        self.assertTrue(s3.slot_save)
+
+    def test_roundtrip_dict(self):
+        spec = registry.ModelSpec(
+            id="gemma3-27b",
+            name="Gemma 3 27B",
+            engine="llama",
+            path="/models/gemma-3-27b.gguf",
+            mmproj="/models/mmproj.gguf",
+            ctx=32768,
+            parallel=4,
+            slot_save=True,
+            est_vram_gb=18.5,
+            est_total_gb=18.5,
+        )
+        d = spec.to_dict()
+        reloaded = registry.ModelSpec.from_dict(d)
+        self.assertEqual(reloaded.id, "gemma3-27b")
+        self.assertEqual(reloaded.ctx, 32768)
+        self.assertEqual(reloaded.parallel, 4)
+        self.assertTrue(reloaded.vision)
+        self.assertTrue(reloaded.slot_save)
+
+
+class MemoryEstimationTests(unittest.TestCase):
+    def test_estimate_from_synthetic_hybrid_gguf_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gguf_path = os.path.join(tmp, "Qwen4-35B-A3B-Q4_K_M.gguf")
+            # 1 GiB logical size via sparse seek or small test file + real GGUF metadata
+            kv = [
+                ("general.architecture", gh.T_STRING, "qwen4moe"),
+                ("general.name", gh.T_STRING, "Qwen4-35B-A3B"),
+                ("qwen4moe.block_count", gh.T_UINT32, 41),
+                ("qwen4moe.embedding_length", gh.T_UINT32, 2048),
+                ("qwen4moe.attention.head_count", gh.T_UINT32, 16),
+                ("qwen4moe.attention.head_count_kv", gh.T_UINT32, 4),
+                ("qwen4moe.ssm.state_size", gh.T_UINT32, 128),
+                ("qwen4moe.full_attention_interval", gh.T_UINT32, 4),
+            ]
+            _write_synthetic_gguf(gguf_path, kv, pad_bytes=4 * 1024 * 1024)
+
+            spec = registry.ModelSpec(
+                id="custom-hybrid",
+                name="Custom Hybrid",
+                engine="llama",
+                path=gguf_path,
+                ctx=65536,
+                parallel=2,
+                slot_save=True,
+            )
+            with self.assertLogs("shiel.runtime.registry", level="WARNING"):
+                registry.estimate_model_memory(spec)
+
+            self.assertTrue(spec.hybrid_ssm)
+            self.assertFalse(spec.slot_save)
+            self.assertGreater(spec.est_total_gb, 1.0)
+            self.assertEqual(spec.est_vram_gb, spec.est_total_gb)
+
+    def test_estimate_from_catalog_match(self):
+        spec = registry.ModelSpec(
+            id="qwen4-35b-a3b",
+            name="Qwen4 35B-A3B",
+            engine="llama",
+            ctx=65536,
+            parallel=2,
+            slot_save=True,
+        )
+        registry.estimate_model_memory(spec)
+        self.assertTrue(spec.hybrid_ssm)
+        self.assertTrue(spec.vision)
+        self.assertFalse(spec.slot_save)
+        self.assertGreater(spec.est_total_gb, 30.0)
+
+        dense = registry.ModelSpec(id="qwen3-8b", engine="llama", ctx=32768, parallel=1, slot_save=True)
+        registry.estimate_model_memory(dense)
+        self.assertFalse(dense.hybrid_ssm)
+        self.assertFalse(dense.vision)
+        self.assertTrue(dense.slot_save)
+        self.assertGreater(dense.est_total_gb, 4.0)
+
+    def test_explicit_estimates_preserved(self):
+        spec = registry.ModelSpec(
+            id="qwen3-8b",
+            est_vram_gb=6.5,
+            est_ram_gb=1.0,
+            est_total_gb=7.5,
+        )
+        registry.estimate_model_memory(spec)
+        self.assertEqual(spec.est_vram_gb, 6.5)
+        self.assertEqual(spec.est_ram_gb, 1.0)
+        self.assertEqual(spec.est_total_gb, 7.5)
+
+
+class RegistryStoreTests(unittest.TestCase):
+    def test_load_save_hot_reload_and_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_path = os.path.join(tmp, "models.json")
+            payload = {
+                "models": {
+                    "qwen4-35b-a3b": {
+                        "name": "Qwen4 35B-A3B",
+                        "engine": "llama",
+                        "ctx": 65536,
+                        "parallel": 2,
+                        "vision": True,
+                        "est_vram_gb": 24.0,
+                        "est_total_gb": 24.0,
+                    },
+                    "qwen3-4b": {
+                        "name": "Qwen3 4B",
+                        "engine": "llama",
+                        "ctx": 32768,
+                        "parallel": 2,
+                        "pinned": True,
+                        "est_vram_gb": 3.2,
+                        "est_total_gb": 3.2,
+                    },
+                },
+                "aliases": {
+                    "shiel:default": "qwen4-35b-a3b",
+                    "shiel:fast": {"model": "qwen3-4b"},
+                    "shiel:vision": "qwen4-35b-a3b",
+                    "qwen4-35b-a3b-unfiltered": {
+                        "model": "qwen4-35b-a3b",
+                        "lora": [{"id": 0, "scale": 1.0}],
+                    },
+                },
+                "policy": {"min_residency_s": 30, "max_wait_s": 90},
+            }
+            with open(models_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+
+            store = registry.RegistryStore(
+                config_path=models_path,
+                stack_path=os.path.join(tmp, "stack.json"),
+                webui_path=os.path.join(tmp, "webui.json"),
+                api_proxy_path=os.path.join(tmp, "api-proxy.json"),
+            )
+            self.assertEqual(len(store.list_models()), 2)
+            self.assertEqual(store.default_model_id(), "qwen4-35b-a3b")
+            self.assertEqual(store.fast_model_id(), "qwen3-4b")
+            self.assertEqual(store.vision_model_id(), "qwen4-35b-a3b")
+            self.assertEqual(store.policy()["min_residency_s"], 30)
+            self.assertEqual(store.policy()["sleep_idle_s"], 300)
+
+            spec, lora, resolved_id = store.resolve("qwen4-35b-a3b-unfiltered")
+            self.assertIsNotNone(spec)
+            self.assertEqual(resolved_id, "qwen4-35b-a3b")
+            self.assertEqual(lora, [{"id": 0, "scale": 1.0}])
+
+            listing = store.openai_models_list(status_map={"qwen4-35b-a3b": "loaded"})
+            self.assertEqual(listing["object"], "list")
+            by_id = {item["id"]: item for item in listing["data"]}
+            self.assertIn("qwen4-35b-a3b", by_id)
+            self.assertIn("shiel:fast", by_id)
+            self.assertIn("qwen4-35b-a3b-unfiltered", by_id)
+            self.assertEqual(by_id["qwen4-35b-a3b"]["shiel"]["status"], "loaded")
+            self.assertEqual(by_id["shiel:fast"]["shiel"]["alias_for"], "qwen3-4b")
+
+            # Hot-reload on mtime change
+            payload["models"]["qwen3-8b"] = {"name": "Qwen3 8B", "est_vram_gb": 6.0, "est_total_gb": 6.0}
+            # Ensure distinct mtime_ns / size
+            with open(models_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            st = os.stat(models_path)
+            os.utime(models_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+            self.assertIsNotNone(store.get_model("qwen3-8b"))
+            self.assertEqual(len(store.list_models()), 3)
+
+            # Save atomic round-trip
+            payload["policy"]["max_wait_s"] = 120
+            store.save(payload)
+            self.assertEqual(store.policy()["max_wait_s"], 120)
+
+    def test_fallback_synthesis_external_and_api_proxy_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models_path = os.path.join(tmp, "models.json")
+            stack_path = os.path.join(tmp, "stack.json")
+            webui_path = os.path.join(tmp, "webui.json")
+            proxy_path = os.path.join(tmp, "api-proxy.json")
+
+            with open(stack_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "backend": "external",
+                    "model_id": "qwen4-35b-a3b",
+                    "model_name": "Qwen4 35B",
+                    "upstream": "http://127.0.0.1:8080",
+                }, f)
+            with open(webui_path, "w", encoding="utf-8") as f:
+                json.dump({"upstream": "http://127.0.0.1:8080", "model_id": "qwen4-35b-a3b"}, f)
+            with open(proxy_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "upstream": "http://127.0.0.1:8080",
+                    "models": {
+                        "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
+                        "qwen4-35b-a3b-unfiltered": {
+                            "model": "qwen4-35b-a3b",
+                            "lora": [{"id": 0, "scale": 1.0}],
+                        },
+                    },
+                }, f)
+
+            store = registry.RegistryStore(
+                config_path=models_path,
+                stack_path=stack_path,
+                webui_path=webui_path,
+                api_proxy_path=proxy_path,
+            )
+            models = store.list_models()
+            self.assertEqual(len(models), 1)
+            self.assertEqual(models[0].id, "qwen4-35b-a3b")
+            self.assertEqual(models[0].engine, "external")
+            self.assertEqual(models[0].upstream_url, "http://127.0.0.1:8080")
+            # Someone else's server holds the weights: Shiel allocates nothing for it.
+            self.assertEqual((models[0].est_vram_gb, models[0].est_ram_gb, models[0].est_total_gb), (0.0, 0.0, 0.0))
+
+            spec, lora, resolved_id = store.resolve("qwen4-35b-a3b-unfiltered")
+            self.assertIsNotNone(spec)
+            self.assertEqual(resolved_id, "qwen4-35b-a3b")
+            self.assertEqual(lora, [{"id": 0, "scale": 1.0}])
+
+    def test_fallback_synthesis_managed_llama_ctx_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack_path = os.path.join(tmp, "stack.json")
+            with open(stack_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "backend": "managed",
+                    "model_id": "qwen3-8b",
+                    "model_path": "/tmp/nonexistent-qwen3-8b.gguf",
+                    "llama_run": {"ctx": 131072, "parallel": 2},
+                }, f)
+
+            store = registry.RegistryStore(
+                config_path=os.path.join(tmp, "models.json"),
+                stack_path=stack_path,
+                webui_path=os.path.join(tmp, "webui.json"),
+                api_proxy_path=os.path.join(tmp, "api-proxy.json"),
+            )
+            spec = store.get_model("qwen3-8b")
+            self.assertIsNotNone(spec)
+            self.assertEqual(spec.engine, "llama")
+            self.assertEqual(spec.ctx, 65536)
+            self.assertEqual(spec.parallel, 2)
+
+
+class DiscoverLocalModelsTests(unittest.TestCase):
+    def test_groups_multipart_shards_and_attaches_mmproj(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = os.path.join(tmp, "Qwen4-35B")
+            os.makedirs(model_dir)
+            s1 = os.path.join(model_dir, "Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf")
+            s2 = os.path.join(model_dir, "Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf")
+            mm = os.path.join(model_dir, "mmproj-Qwen4-35B-f16.gguf")
+
+            _write_synthetic_gguf(s1, [
+                ("general.architecture", gh.T_STRING, "qwen4moe"),
+                ("qwen4moe.block_count", gh.T_UINT32, 41),
+                ("qwen4moe.embedding_length", gh.T_UINT32, 2048),
+                ("qwen4moe.attention.head_count", gh.T_UINT32, 16),
+                ("qwen4moe.attention.head_count_kv", gh.T_UINT32, 4),
+            ], pad_bytes=2 * 1024 * 1024)
+            with open(s2, "wb") as f:
+                f.write(b"\x00" * (2 * 1024 * 1024))
+            with open(mm, "wb") as f:
+                f.write(b"\x00" * (512 * 1024))
+
+            with mock.patch("hwprobe.scan_local_gguf", return_value=[]), \
+                 mock.patch("os.path.expanduser", side_effect=lambda p: p.replace("~", tmp, 1) if p.startswith("~") else p):
+                specs = registry.discover_local_models(extra_dirs=[tmp])
+
+            # Only one model spec (shards grouped, mmproj NOT listed standalone)
+            self.assertEqual(len(specs), 1)
+            spec = specs[0]
+            self.assertEqual(os.path.realpath(spec.path), os.path.realpath(s1))
+            self.assertEqual(os.path.realpath(spec.mmproj), os.path.realpath(mm))
+            self.assertTrue(spec.vision)
+            self.assertTrue(spec.hybrid_ssm)
+
+    def test_discover_from_probe_without_disk_scan(self):
+        probe = {
+            "localGguf": [
+                {
+                    "path": "/fake/dir/model-00002-of-00002.gguf",
+                    "file": "model-00002-of-00002.gguf",
+                    "name": "model",
+                    "sizeBytes": 4 * (1024 ** 3),
+                    "source": "hf",
+                    "repo": "org/model-GGUF",
+                    "isMmproj": False,
+                },
+                {
+                    "path": "/fake/dir/model-00001-of-00002.gguf",
+                    "file": "model-00001-of-00002.gguf",
+                    "name": "model",
+                    "sizeBytes": 6 * (1024 ** 3),
+                    "source": "hf",
+                    "repo": "org/model-GGUF",
+                    "isMmproj": False,
+                },
+                {
+                    "path": "/fake/dir/mmproj-f16.gguf",
+                    "file": "mmproj-f16.gguf",
+                    "name": "mmproj-f16",
+                    "sizeBytes": 1 * (1024 ** 3),
+                    "source": "hf",
+                    "repo": "org/model-GGUF",
+                    "isMmproj": True,
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as empty_home:
+            with mock.patch("os.path.expanduser", side_effect=lambda p: p.replace("~", empty_home, 1) if p.startswith("~") else p):
+                specs = registry.discover_local_models(probe=probe, extra_dirs=[])
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0].path, os.path.abspath("/fake/dir/model-00001-of-00002.gguf"))
+        self.assertEqual(specs[0].mmproj, os.path.abspath("/fake/dir/mmproj-f16.gguf"))
+        self.assertTrue(specs[0].vision)
+        self.assertGreater(specs[0].est_total_gb, 10.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

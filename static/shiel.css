@@ -278,8 +278,8 @@ input, textarea { caret-color: var(--accent); }
 .display.hero { font-size: clamp(var(--t-2xl), 6vw, var(--t-3xl)); line-height: 1; }
 /* two-tone headline: the second voice is the same size, one step quieter */
 .display .dim, .title .dim { color: var(--muted); }
-.title { margin: 0; font-size: var(--t-xl); font-weight: 600; line-height: 1.15; letter-spacing: var(--track-xl); }
-.heading { margin: 0; font-size: var(--t-lg); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-lg); }
+.title { margin: 0; font-size: var(--t-xl); font-weight: 600; line-height: 1.25; letter-spacing: var(--track-xl); }
+.heading { margin: 0; font-size: var(--t-lg); font-weight: 600; line-height: 1.3; letter-spacing: var(--track-lg); }
 /* a large standalone number (a KPI, a total, a countdown that does not tick every second) */
 .figure { margin: 0; font-size: var(--t-2xl); font-weight: 600; line-height: 1; letter-spacing: var(--track-xl); }
 .label { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
@@ -309,7 +309,7 @@ input, textarea { caret-color: var(--accent); }
   min-height: 2.25rem; padding: 0 1rem;
   border: 0; border-radius: var(--r-pill);
   background: var(--fill-1); color: var(--ink);
-  font: 500 var(--t-sm)/1 var(--font); letter-spacing: -.006em; white-space: nowrap; text-decoration: none;
+  font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: -.006em; white-space: nowrap; text-decoration: none;
   cursor: pointer; -webkit-user-select: none; user-select: none;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), opacity var(--dur-1) var(--ease);
 }
@@ -329,7 +329,7 @@ input, textarea { caret-color: var(--accent); }
 .btn-ground, .btn-ground-quiet {
   display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
   min-height: 2.75rem; padding: 0 var(--s6); border: 0; border-radius: var(--r-pill);
-  font: 600 var(--t-base)/1 var(--font); white-space: nowrap; text-decoration: none; cursor: pointer;
+  font: 600 var(--t-base)/1.3 var(--font); white-space: nowrap; text-decoration: none; cursor: pointer;
   -webkit-user-select: none; user-select: none;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
@@ -360,7 +360,7 @@ input, textarea { caret-color: var(--accent); }
   display: inline-flex; align-items: center; gap: .35rem;
   min-height: 2rem; padding: 0 .7rem;
   border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink-2);
-  font: 500 var(--t-sm)/1 var(--font); white-space: nowrap; cursor: pointer;
+  font: 500 var(--t-sm)/1.3 var(--font); white-space: nowrap; cursor: pointer;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .pill:hover { background: var(--fill-2); color: var(--ink); }
@@ -376,7 +376,7 @@ input, textarea { caret-color: var(--accent); }
 .menu-pill[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); }
 .menu-pill.locked { cursor: default; }
 .menu-pill.locked:hover { background: var(--fill-1); color: var(--ink-2); }
-.menu-pill .menu-val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-pill .menu-val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
 .menu-pill .menu-chev {
   width: .875rem; height: .875rem; flex: none; margin-left: -.1rem;
   color: var(--muted);
@@ -416,7 +416,7 @@ input, textarea { caret-color: var(--accent); }
 .pill-opt:focus-visible { outline: none; background: var(--fill-2); }
 .pill-opt[aria-disabled="true"] { opacity: .45; cursor: default; pointer-events: none; }
 .pill-opt-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
-.pill-opt-label { display: flex; align-items: center; gap: .4rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-opt-label { display: flex; align-items: center; gap: .4rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
 .pill-opt-desc {
   color: var(--muted); font-size: var(--t-xs); font-weight: 400; line-height: 1.35;
   white-space: normal; overflow-wrap: anywhere;
@@ -439,15 +439,39 @@ input, textarea { caret-color: var(--accent); }
 .pill-menu-search {
   display: block; width: calc(100% - .75rem); margin: .125rem .375rem .375rem; padding: .45rem .75rem;
   border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink);
-  font: 400 var(--t-sm)/1.2 var(--font);
+  font: 400 var(--t-sm)/1.35 var(--font);
 }
 .pill-menu-search::placeholder { color: var(--muted); }
 .pill-menu-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pill-menu-note { padding: .5rem .625rem .25rem; color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
 .pill-menu-note[hidden] { display: none; }
 .pill-sep { height: 1px; margin: .3rem .375rem; background: var(--line); }
+@media (min-width: 861px) {
+  .pill-menu {
+    min-width: 10.5rem; max-width: min(18.5rem, calc(100vw - 1rem));
+    max-height: min(20rem, calc(100dvh - 2rem));
+    padding: .25rem;
+  }
+  .pill-menu-head { padding: .25rem .5rem .15rem; font-size: .6875rem; }
+  .pill-opt {
+    min-height: 1.75rem; padding: .3rem .5rem; gap: .45rem;
+    border-radius: calc(var(--r-card) - .25rem);
+    font-size: var(--t-xs);
+  }
+  .pill-opt-body { gap: .0625rem; }
+  .pill-opt-desc { font-size: .6875rem; line-height: 1.3; }
+  .pill-opt-dot { width: .375rem; height: .375rem; }
+  .pill-opt-check, .pill-opt-ico { width: .875rem; height: .875rem; }
+  .pill-menu-search {
+    width: calc(100% - .5rem); margin: .125rem .25rem .25rem;
+    padding: .3rem .625rem; font-size: var(--t-xs);
+  }
+  .pill-menu-note { padding: .35rem .5rem .15rem; font-size: .6875rem; line-height: 1.35; }
+  .pill-sep { margin: .2rem .25rem; }
+}
 @media (pointer: coarse) {
-  .pill-opt { min-height: 2.625rem; padding: .55rem .75rem; }
+  .pill-opt { min-height: 2.625rem; padding: .55rem .75rem; font-size: var(--t-sm); }
+  .pill-opt-desc { font-size: var(--t-xs); line-height: 1.35; }
 }
 
 /* chip: a small link-like object (a source, a file, a reference). */
@@ -455,7 +479,7 @@ input, textarea { caret-color: var(--accent); }
   display: inline-flex; align-items: center; gap: .4rem; max-width: 100%;
   min-height: 1.75rem; padding: 0 .65rem 0 .4rem;
   border: 0; border-radius: var(--r-pill); background: var(--fill-1); color: var(--ink-2);
-  font: 500 var(--t-xs)/1 var(--font); text-decoration: none; white-space: nowrap;
+  font: 500 var(--t-xs)/1.3 var(--font); text-decoration: none; white-space: nowrap;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .chip:hover { background: var(--fill-2); color: var(--ink); }
@@ -513,6 +537,11 @@ input, textarea { caret-color: var(--accent); }
 .scroll-x.at-end { --fade-r: 0rem; }       /* at the end: lift the right fade */
 .field.error input, .field.error textarea, .input.error { border-color: var(--danger); }
 
+/* a path field with its "Browse…" button (browse.js): the field fills the row */
+.browse-row { display: flex; align-items: stretch; gap: var(--s2); min-width: 0; }
+.browse-row > input, .field .browse-row > input[type="text"] { flex: 1 1 auto; width: auto; min-width: 0; }
+.browse-row > .btn-quiet { flex: none; min-height: 2.5rem; }
+
 /* iOS zooms the page when a focused field's text is under 16px */
 @media (pointer: coarse) {
   .input, .field input, .field textarea, .field select { font-size: 1rem; }
@@ -528,7 +557,7 @@ input, textarea { caret-color: var(--accent); }
 .segmented span, .segmented button {
   display: block; min-height: 1.875rem; padding: .4rem .9rem;
   border: 0; border-radius: var(--r-pill); background: none; color: var(--muted);
-  font: 500 var(--t-sm)/1.15 var(--font); white-space: nowrap; cursor: pointer;
+  font: 500 var(--t-sm)/1.3 var(--font); white-space: nowrap; cursor: pointer;
   transition: background var(--dur-2) var(--ease), color var(--dur-1) var(--ease), box-shadow var(--dur-2) var(--ease);
 }
 .segmented label:hover span, .segmented button:hover { color: var(--ink); }
@@ -594,7 +623,7 @@ input, textarea { caret-color: var(--accent); }
   --lt-rest: var(--muted); --lt-peak: var(--ink);
   background: linear-gradient(90deg, var(--lt-rest) 0%, var(--lt-rest) 35%, var(--lt-peak) 50%, var(--lt-rest) 65%, var(--lt-rest) 100%);
   background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: live-sweep 2.2s linear infinite;
+  animation: live-sweep 2.2s ease-in-out infinite;
 }
 /* on a stage tile or on the ground */
 .live-text.on-stage, .tile.stage .live-text, .on-stage .live-text, .on-ground .live-text { --lt-rest: var(--on-stage-muted); --lt-peak: var(--on-stage); }
@@ -606,7 +635,7 @@ input, textarea { caret-color: var(--accent); }
 /* ----------------------------------------------------------- shiel definition */
 /* Lexical note for the name: shared between the empty chat state and the welcome card. */
 .shiel-def { display: flex; flex-direction: column; gap: .25rem; }
-.shiel-def-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; line-height: 1.3; }
+.shiel-def-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; line-height: 1.35; }
 .shiel-def-word {
   font-family: var(--font-display); font-size: var(--t-md); font-weight: 600;
   letter-spacing: -.018em; color: var(--ink);
@@ -631,7 +660,7 @@ input, textarea { caret-color: var(--accent); }
 .toast:has(.toast-action) { display: flex; align-items: center; gap: var(--s3); padding-right: .4rem; text-align: left; }
 .toast-action {
   flex: none; min-height: 1.75rem; padding: 0 .75rem; border: 0; border-radius: var(--r-pill);
-  background: rgb(255 255 255 / .16); color: inherit; font: 500 var(--t-xs)/1 var(--font); cursor: pointer;
+  background: rgb(255 255 255 / .16); color: inherit; font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer;
 }
 .toast-action:hover { background: rgb(255 255 255 / .26); }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, .5rem); } }

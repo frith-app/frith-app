@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Shiel",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "identifier": "works.feng.shiel",
   "build": {
     "frontendDist": "../dist-boot",
@@ -12,7 +12,7 @@
     "beforeBuildCommand": "node scripts/stage-static.mjs"
   },
   "app": {
-    "macOSPrivateApi": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -28,9 +28,9 @@
         "hiddenTitle": true,
         "trafficLightPosition": {
           "x": 18,
-          "y": 26
+          "y": 23
         },
-        "backgroundColor": "#0A0A0B"
+        "transparent": true
       }
     ],
     "security": {
@@ -54,14 +54,17 @@
       "../../setup_server.py": "wizard/setup_server.py",
       "../../setup_apply.py": "wizard/setup_apply.py",
       "../../setup_plan.py": "wizard/setup_plan.py",
+      "../../engine_bench.py": "wizard/engine_bench.py",
       "../../hwprobe.py": "wizard/hwprobe.py",
       "../../hostos.py": "wizard/hostos.py",
+      "../../filepicker.py": "wizard/filepicker.py",
       "../../gguf_header.py": "wizard/gguf_header.py",
+      "../../lora_gguf.py": "wizard/lora_gguf.py",
       "../../catalog.json": "wizard/catalog.json"
     },
     "windows": {
       "wix": {
-        "version": "0.1.0.101"
+        "version": "0.1.0.102"
       }
     }
   }

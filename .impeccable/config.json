@@ -107,6 +107,15 @@
         ],
         "createdAt": "2026-12-07T04:26:56.560Z",
         "reason": "Sanctioned exception: DESIGN.md allows gradient text only for .live-text (Shiel working right now); this is the shared .live-text rule, unchanged in this session"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "static/index.html"
+        ],
+        "createdAt": "2026-12-08T00:26:17.329Z",
+        "reason": "agent: false positive on header.chat-title; padding var(--s3) var(--pad) is on its .chat-title-in child in static/chat.css"
       }
     ]
   }

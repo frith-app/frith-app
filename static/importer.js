@@ -143,7 +143,7 @@
         finally { go.disabled = false; }
       };
       path.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go.click(); } });
-      const r2 = el("div", "imp-path"); r2.append(path, go);
+      const r2 = el("div", "imp-path"); r2.append(path, window.Browse.attach(path, { kind: "folder", title: "Choose the folder to import" }), go);
       d.append(el("p", "field-hint", "The folder is copied to a scratch area and read from there; the app's own files are never changed."), r2);
       box.append(d);
     }

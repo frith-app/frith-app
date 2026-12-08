@@ -135,7 +135,7 @@
 
     const head = el("header", "set-head");
     const back = el("a", "icon-btn set-back");
-    back.href = "#"; back.setAttribute("aria-label", "Back to chat");
+    back.href = "#"; back.setAttribute("aria-label", "Back to chat"); back.dataset.tooltip = "Back";
     back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>';
     // narrow, inside a section: back goes up to the menu; otherwise back to the chat
     back.addEventListener("click", (e) => {
@@ -179,9 +179,32 @@
       if (c.admin) adminItem.hidden = adminGroup.hidden = false;
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
+    const MID_DESC = {
+      queue: "Add your message to the queue above the composer and send it automatically when the current reply finishes.",
+      steer: "Send at the next safe step: lets a running tool finish, stops extra steps or streaming, and continues with your message.",
+      interrupt: "Stop the current reply immediately and send your new message right away.",
+    };
+    const midMode = ["queue", "steer", "interrupt"].includes(s.defaults?.midSession) ? s.defaults.midSession : "queue";
+    const midHint = el("p", "field-hint", MID_DESC[midMode]);
+    const midChoice = choice("midSession", [["queue", "Queue"], ["steer", "Steer"], ["interrupt", "Interrupt"]], midMode, (v) => {
+      midHint.textContent = MID_DESC[v] || MID_DESC.queue;
+      set("defaults", { midSession: v });
+    });
+    const midField = labelled("When sending while replying", midChoice);
+    midField.insertBefore(midHint, midChoice);
+    const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
+    const modKey = isMac ? "⌘" : "Ctrl+";
+    const altKey = isMac ? "⌥" : "Alt+";
+    const midShortcuts = el("p", "field-hint",
+      `Shortcuts while replying: Enter follows the mode above · ${altKey}Enter queues · Shift+${altKey}Enter steers · ${modKey}Enter interrupts and sends now · ↑ edits the last queued message · Esc stops the reply.`);
     const replies = section("Replies",
       field("Thinking", "How long Shiel thinks before answering. You can also change this next to the message box.", effort),
-      sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })));
+      sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })),
+      el("h3", null, "Mid-session messaging"),
+      midField,
+      sw("Hold queue when stopped", "Keep queued messages waiting if you stop a reply early instead of sending the next one right away.", s.defaults?.pauseQueueOnStop !== false, (v) => set("defaults", { pauseQueueOnStop: v })),
+      sw("Up arrow edits queue", "Pressing the up arrow in an empty message box pulls the last queued message back to edit.", s.defaults?.upArrowEditsQueue !== false, (v) => set("defaults", { upArrowEditsQueue: v })),
+      midShortcuts);
     const notes = notificationsSection();
     const openCx = el("button", "btn-quiet", "Open Connectors");
     openCx.type = "button";
@@ -239,17 +262,19 @@
     ver.append(verText, " ", checkUpd, " ", updState);
     const row = el("div", "btn-row"); row.append(exp, del);
     const image = imageSection();
+    const vault = vaultSection();
     const importSec = window.Importer ? window.Importer.section() : el("section");
     main.append(importSec);
     const data = section("Data", el("p", "field-hint", "Chats, settings, and attachments are stored on this server under your account."), row, acct);
     data.append(authBox);
     data.append(ver);
-    main.append(image, data);
+    main.append(image, vault, data);
 
     const nav = sectionNav([
       ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Memory graph", memoryGraph, "Everything Shiel remembers, drawn as a graph, coloured by profile"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
-      ["Shiel", "Replies", replies, "How long Shiel thinks, and web search"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
+      ["Shiel", "Replies", replies, "Thinking level, web search, and mid-session queue"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
       ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
+      ["Data", "Obsidian Vault", vault, "Connect a vault or create a private one on the Shiel host"],
       ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],
     page, (label) => { pageName = label; delete page.dataset.sub; retitle(); });
     // admins get a link out to the dashboard at the end of the menu
@@ -273,6 +298,76 @@
     paintAccount();
 
     statusEl = status;
+  }
+
+  function vaultSection() {
+    const status = el("p", "field-hint", "Loading vault settings…");
+    status.setAttribute("role", "status");
+    const form = el("form", "vault-form");
+    form.hidden = true;
+    const mode = el("select");
+    const create = el("option", null, "Create a private vault"); create.value = "managed";
+    const connect = el("option", null, "Connect an existing vault"); connect.value = "existing";
+    mode.append(create, connect);
+    const path = el("input"); path.type = "text"; path.maxLength = 4096;
+    const folders = el("textarea"); folders.rows = 3; folders.maxLength = 32000;
+    const instructions = el("input"); instructions.type = "text"; instructions.maxLength = 1024;
+    const modeField = field("Vault setup", "Shiel copies your existing memories to the vault you choose.", mode);
+    const pathField = field("Vault folder on the Shiel host", "Use this folder when opening the vault in Obsidian.", path);
+    const folderField = field("Read folders", "Enter one vault-relative folder per line. Use a single dot for the whole vault. Leave blank to read the active profile’s saved notes only.", folders);
+    const noteField = field("Instructions note", "Optional Markdown path inside a read folder, such as Instructions.md. Applies to every profile.", instructions);
+    const pathRow = el("div", "browse-row");
+    path.replaceWith(pathRow);
+    const pathBrowse = window.Browse.attach(path, { kind: "folder", title: "Choose your Obsidian vault folder" });
+    pathRow.append(path, pathBrowse);
+    const row = el("div", "btn-row");
+    const save = el("button", "btn-primary"); save.type = "submit";
+    row.append(save);
+    form.append(modeField, pathField, folderField, noteField, row);
+    const sec = section("Obsidian Vault", status, form);
+    let state;
+
+    function paintMode() {
+      const existing = mode.value === "existing";
+      pathField.hidden = !existing && !state.connection;
+      folderField.hidden = !existing;
+      noteField.hidden = !existing && !state.connection;
+      save.textContent = state.connection ? "Save vault settings" : existing ? "Connect vault" : "Create private vault";
+    }
+
+    function show(result) {
+      state = result;
+      const c = result.connection;
+      connect.disabled = !(result.local_path || result.host_path || c?.mode === "existing");
+      mode.value = c?.mode || "managed";
+      modeField.hidden = !!c;
+      path.value = c?.path || result.host_path || "";
+      path.readOnly = !!c || !result.local_path;
+      pathBrowse.disabled = path.readOnly;
+      folders.value = (c?.folders || []).join("\n");
+      instructions.value = c?.instructions || "";
+      status.textContent = result.issue || (c ? "Vault connected. Shiel saves new notes and memories in the Shiel folder."
+        : connect.disabled ? "Create a private vault, or ask the host operator to make an existing vault available."
+          : "Create a private vault or connect a vault already on the Shiel host.");
+      form.hidden = false;
+      paintMode();
+    }
+
+    mode.onchange = paintMode;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const result = await window.Api.req("POST", "/api/vault", {
+          mode: mode.value, path: path.value.trim(), folders: folders.value.split("\n").map((line) => line.trim()).filter(Boolean),
+          instructions: instructions.value.trim(),
+        });
+        show(result);
+      } catch (e) { status.textContent = e.message || "Couldn't save the vault settings."; }
+      finally { save.disabled = false; }
+    };
+    window.Api.req("GET", "/api/vault").then(show, (e) => { status.textContent = e.message || "Couldn't load the vault settings."; });
+    return sec;
   }
 
   // ---------------------------------------------------------------- built-in auth controls (Settings -> Account)
@@ -850,7 +945,7 @@
           const li = el("li");
           const a = el("a", null, f.name); a.href = window.Api.fileUrl(f.id); a.target = "_blank"; a.rel = "noopener";
           const size = el("span", "kn-size", f.chars ? `${f.chars.toLocaleString()} characters` : "");
-          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Remove ${f.name}`);
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Remove ${f.name}`); rm.dataset.tooltip = "Remove";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
           rm.onclick = () => { setProfile(id, { files: files().filter((x) => x.id !== f.id) }); paint(); };
           li.append(a, size, rm);
@@ -894,7 +989,7 @@
       function paint() {
         list.replaceChildren(...mems.map((m) => {
           const li = el("li");
-          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`);
+          const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`); rm.dataset.tooltip = "Forget";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
           rm.onclick = async () => {
             try {
@@ -942,26 +1037,20 @@
         p.review === true, (v) => setProfile(id, { review: v }));
       const waiting = el("div", "mem-waiting");
       const waitHead = el("h4", "mem-waiting-head");
-      const waitList = el("ul", "mem-waiting-list");
+      const waitList = el("div", "mem-waiting-list");
       waiting.append(waitHead, waitList);
+      const seen = new Map();   // every suggestion shown here, so an answered one keeps its line
       function paintWaiting() {
         const ps = window.Learning?.forProfile(id) || [];
-        const ids = new Set(ps.map((x) => String(x.id)));
-        // entries answered here stay as their one-line answer (and keep the keyboard) until the page changes
-        const kept = [...waitList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
-        const have = new Set(kept.map((li) => li.dataset.pid));
-        waiting.hidden = !ps.length && !kept.length;
+        for (const x of ps) seen.set(x.id, { id: x.id, kind: x.kind, text: x.text });
+        window.Learning?.fill(waitList, [...seen.values()], { source: true, onDone: (pp, status, result) => {
+          if (status !== "approved") return;
+          if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
+          if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
+          paint();
+        } });
+        waiting.hidden = !ps.length && !waitList.childElementCount;
         waitHead.textContent = ps.length ? `Pending review (${ps.length})` : "Nothing pending review.";
-        waitList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
-          const li = el("li"); li.dataset.pid = String(x.id);
-          li.append(window.Learning.card(x, { source: true, onDone: (pp, status, result) => {
-            if (status !== "approved") return;
-            if (pp.kind === "memory" && result?.id && !mems.some((m) => m.id === result.id)) mems.push(result);
-            if (pp.kind === "forget") mems = mems.filter((m) => String(m.id) !== String(pp.target_id));
-            paint();
-          } }));
-          return li;
-        }));
       }
       const off = window.Learning?.on(() => { if (!waiting.isConnected) { off?.(); return; } paintWaiting(); });
       paintWaiting();
@@ -1237,10 +1326,10 @@
     const paintProjects = () => {
       projList.replaceChildren(...paths.map((p) => {
         const info = status.projects.find((x) => x.path === p);
-        const li = el("li"); li.append(el("span", "code-set-path", p));
+        const li = el("li"); li.append(el("span", "code-set-path", info?.label ? `${info.label} · ${p}` : p));
         if (info?.who) li.append(el("span", "field-hint code-set-who", info.who));
         const rm = el("button", "btn-quiet small", "Remove"); rm.type = "button"; rm.disabled = paths.length < 2 && !status.projects.some((x) => x.container || x.self);
-        if (info && !info.manage) { rm.disabled = true; rm.title = "Shared with you: only its owner or an admin can remove it."; }
+        if (info && !info.manage) rm.disabled = true;
         rm.addEventListener("click", () => { paths = paths.filter((x) => x !== p); save.disabled = false; paintProjects(); });
         li.append(rm); return li;
       }));
@@ -1259,7 +1348,7 @@
       } catch (e) { window.appShell.toast(e.message, { error: true }); save.disabled = false; }
     });
     paintProjects();
-    const addRow = el("div", "code-set-add field"); addRow.append(addIn, addBtn); addIn.setAttribute("aria-label", "Folder to add");
+    const addRow = el("div", "code-set-add field"); addRow.append(addIn, window.Browse.attach(addIn, { kind: "folder", title: "Choose a project folder" }), addBtn); addIn.setAttribute("aria-label", "Folder to add");
 
     // GitHub repos: cloned into throwaway containers on the Mac, added and removed on their own
     let repos = status.projects.filter((p) => p.container);
@@ -1270,7 +1359,7 @@
     const paintRepos = (cloning = []) => {
       const rows = repos.map((p) => {
         const li = el("li");
-        const t = el("span", "code-set-path"); t.append(el("strong", null, p.repo || p.name), el("span", "field-hint", ` ${p.branch || ""}`));
+        const t = el("span", "code-set-path"); t.append(el("strong", null, p.label || p.repo || p.name), el("span", "field-hint", ` ${[p.label && p.repo, p.branch].filter(Boolean).join(" · ")}`));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
           if (!await Dialog.confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`, { ok: "Remove", danger: true })) return;

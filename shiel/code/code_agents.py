@@ -39,7 +39,8 @@ Adapter interface
                                              whose "branch" id is at (a copy; the original goes on unchanged)
     set_model(sid, model), set_option(sid, key, value)    key from capabilities["options"]
     answer(sid, rid, allow) -> bool          a one-time Allow or Reject; "always" options are never
-                                             offered or chosen
+                                             offered or chosen. An adapter whose intents carry questions
+                                             also takes answers={question: text} with an Allow
     events(sid, stopped)                     iterator of Shiel frames, reconnecting as needed, until
                                              the session ends (session_end) or stopped() is true
     normalize(raw_tool) -> code_policy.Intent
@@ -88,6 +89,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from shiel.code import code_claude_ui
 from shiel.code import code_policy
 from shiel.code import code_subagents
 
@@ -118,6 +120,21 @@ def usage_frame(u):
         return None
     return {"type": "usage", "prompt": _count(u.get("inputTokens")), "cached": _count(u.get("cachedReadTokens")),
             "completion": _count(u.get("outputTokens")), "calls": 1}
+
+
+def anthropic_usage_frame(u, cost_usd=None, calls=1):
+    """A usage frame from Anthropic/Claude Code stream-json token usage. Anthropic counts the cached tokens apart;
+    Shiel's "prompt" includes them, as Qwen Code's does."""
+    u = _dict(u)
+    if not any(k in u for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")):
+        return None
+    cached = _count(u.get("cache_read_input_tokens"))
+    prompt = _count(u.get("input_tokens")) + _count(u.get("cache_creation_input_tokens")) + cached
+    out = {"type": "usage", "prompt": prompt, "cached": cached,
+           "completion": _count(u.get("output_tokens")), "calls": calls}
+    if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0:
+        out["cost_usd"] = float(cost_usd)
+    return out
 
 
 def context_frame(used, size):
@@ -253,9 +270,9 @@ def normalize_acp(tc, spec=QWEN_SPEC):
 def normalize_qwen(tc):
     """A Qwen Code toolCall (ACP ToolCall + Qwen's _meta.toolName and rawInput keys) as an Intent."""
     intent = normalize_acp(tc, QWEN_SPEC)
+    raw = _dict(_dict(tc).get("rawInput"))
     if intent.tool == "agent":
         # starting a subagent: code_policy approves Shiel's own roles and asks about any other
-        raw = _dict(_dict(tc).get("rawInput"))
         kind = str(raw.get("subagent_type") or "general-purpose")
         intent.subagent = kind
         what = str(raw.get("description") or "").strip()[:120]
@@ -263,7 +280,174 @@ def normalize_qwen(tc):
             intent.title = f"Start a {kind} subagent: {what}" if what else f"Start a {kind} subagent"
         else:
             intent.title = f"Start a {kind} subagent (it edits without asking you each time): {what}"
+    if intent.tool == "ask_user_question":
+        intent.questions = _claude_questions(raw)
+        intent.title = "Answer a question from Qwen Code"
     return intent
+
+
+CLAUDE_EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+CLAUDE_READ_TOOLS = {"Read", "LS"}
+CLAUDE_SEARCH_TOOLS = {"Glob", "Grep"}
+CLAUDE_FETCH_TOOLS = {"WebFetch", "WebSearch"}
+CLAUDE_AGENT_TOOLS = {"Agent", "Task"}
+# Monitor runs a shell command too: judged and shown as one
+CLAUDE_SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
+
+
+def _claude_kind(name, raw=None):
+    if name == "Monitor" and raw is not None and not isinstance(raw.get("command"), str):
+        return "fetch"          # a WebSocket monitor runs nothing
+    if name in CLAUDE_EDIT_TOOLS:
+        return "edit"
+    if name in CLAUDE_READ_TOOLS:
+        return "read"
+    if name in CLAUDE_SEARCH_TOOLS:
+        return "search"
+    if name in CLAUDE_FETCH_TOOLS:
+        return "fetch"
+    if name in CLAUDE_SHELL_TOOLS:
+        return "execute"
+    return "other"
+
+
+def _claude_title(name, raw):
+    if name in CLAUDE_SHELL_TOOLS:
+        return str(raw.get("description") or raw.get("command") or name)[:200]
+    for k in ("file_path", "path", "notebook_path", "url", "pattern", "query", "description"):
+        if isinstance(raw.get(k), str) and raw[k]:
+            return f"{name}: {raw[k]}"[:200]
+    return str(name or "Tool")
+
+
+def _claude_questions(raw):
+    """AskUserQuestion's questions, as the page draws them. The text is kept whole: answers are keyed by it."""
+    out = []
+    for q in raw.get("questions") if isinstance(raw.get("questions"), list) else []:
+        q = _dict(q)
+        if not isinstance(q.get("question"), str) or not q["question"]:
+            continue
+        options = [{"label": o["label"], "description": str(o.get("description") or "")}
+                   for o in (q.get("options") if isinstance(q.get("options"), list) else [])
+                   if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"]]
+        out.append({"question": q["question"], "header": str(q.get("header") or "")[:80],
+                    "multiSelect": q.get("multiSelect") is True, "options": options})
+    return out
+
+
+def normalize_claude(tc):
+    """A Claude Code tool_use / can_use_tool payload as a code_policy.Intent."""
+    tc = _dict(tc)
+    name = str(tc.get("tool_name") or tc.get("name") or "")
+    raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
+    kind = _claude_kind(name, raw)
+    paths = []
+    if kind in code_policy.FILE_KINDS:
+        for k in _FILE_KEYS:
+            if isinstance(raw.get(k), str):
+                paths.append(raw[k])
+    elif kind in ("fetch", "think", "search"):
+        paths = [raw[k] for k in _LOOK_KEYS if isinstance(raw.get(k), str)]
+    command = raw.get("command") if kind == "execute" and isinstance(raw.get("command"), str) else None
+    url = raw.get("url") if isinstance(raw.get("url"), str) else None
+    if name == "Monitor" and kind == "fetch":
+        url = _dict(raw.get("ws")).get("url") if isinstance(_dict(raw.get("ws")).get("url"), str) else None
+    tool_label = "agent" if name in CLAUDE_AGENT_TOOLS else name
+    intent = code_policy.Intent(
+        kind=kind, paths=paths, command=command, url=url,
+        install=code_policy.install_target(command) if command else None,
+        trust=bool(command) and code_policy.grants_trust(command),
+        builtin=kind == "edit" and name in CLAUDE_EDIT_TOOLS,
+        title=_claude_title(name, raw),
+        tool=tool_label,
+    )
+    if name == "AskUserQuestion":
+        intent.questions = _claude_questions(raw)
+    if name in CLAUDE_AGENT_TOOLS:
+        sub = str(raw.get("subagent_type") or "general-purpose")
+        intent.subagent = sub
+        what = str(raw.get("description") or "").strip()[:120]
+        if sub in code_subagents.ROLE_NAMES:
+            intent.title = f"Start a {sub} subagent: {what}" if what else f"Start a {sub} subagent"
+        else:
+            intent.title = f"Start a {sub} subagent (it edits without asking you each time): {what}"
+    return intent
+
+
+def _claude_diffs(name, raw):
+    path = next((raw[k] for k in _FILE_KEYS if isinstance(raw.get(k), str)), "")
+    if not path:
+        return []
+    if name == "NotebookEdit" and isinstance(raw.get("new_source"), str):
+        return [{"type": "diff", "path": path, "oldText": "", "newText": raw["new_source"]}]
+    if name == "Write" and isinstance(raw.get("content"), str):
+        return [{"type": "diff", "path": path, "oldText": "", "newText": raw["content"]}]
+    if name == "Edit" and isinstance(raw.get("new_string"), str):
+        return [{"type": "diff", "path": path, "oldText": str(raw.get("old_string") or ""), "newText": raw["new_string"]}]
+    if name == "MultiEdit" and isinstance(raw.get("edits"), list):
+        return [{"type": "diff", "path": path, "oldText": str(e.get("old_string") or ""),
+                 "newText": str(e.get("new_string") or "")}
+                for e in raw["edits"] if isinstance(e, dict) and isinstance(e.get("new_string"), str)]
+    return []
+
+
+def claude_tool(tc, tid):
+    """A Shiel tool frame from a Claude Code tool_use / can_use_tool / tool_result payload."""
+    tc = _dict(tc)
+    name = str(tc.get("tool_name") or tc.get("name") or "")
+    raw = _dict(tc.get("input") if "input" in tc else tc.get("rawInput"))
+    kind = _claude_kind(name, raw)
+    f = {"type": "tool", "id": tid, "kind": kind}
+    if name:
+        f["name"] = "agent" if name in CLAUDE_AGENT_TOOLS else name
+    f["title"] = str(tc.get("title") or _claude_title(name, raw))
+    if tc.get("status") in ("pending", "in_progress", "completed", "failed"):
+        f["status"] = tc["status"]
+    if kind == "execute" and isinstance(raw.get("command"), str):
+        f["command"] = raw["command"]
+    for k, keys in (("path", ("file_path", "path", "notebook_path")), ("description", ("description",))):
+        v = next((raw[x] for x in keys if isinstance(raw.get(x), str) and raw[x]), None)
+        if v:
+            f[k] = v
+    if f.get("path"):
+        f["locations"] = [{"path": f["path"], "line": None}]
+    diffs = _claude_diffs(name, raw)
+    if diffs:
+        f["content"] = diffs
+    if isinstance(tc.get("content"), list) and tc["content"]:
+        f["content"] = list(f.get("content") or []) + tc["content"]
+    if isinstance(tc.get("parent"), str) and tc["parent"]:
+        f["parent"] = tc["parent"]
+    if isinstance(tc.get("agent"), dict):
+        f["agent"] = tc["agent"]
+    if name in CLAUDE_AGENT_TOOLS and raw:
+        f["delegate"] = {
+            "type": str(raw.get("subagent_type") or "general-purpose")[:64],
+            "isolation": raw.get("isolation") == "worktree",
+            "background": raw.get("run_in_background") is True,
+        }
+    return code_claude_ui.decorate(f, name, raw)
+
+
+_TASK_KINDS = {"shell": "shell", "local_bash": "shell", "agent": "agent", "local_agent": "agent",
+               "monitor": "monitor", "workflow": "workflow", "local_workflow": "workflow"}
+
+
+def task_entry(tid, kind, label, command=None, seconds=0):
+    """One process still running for a session, as the side panel lists it."""
+    command = command[:500] if isinstance(command, str) and command else None
+    return {"id": str(tid), "kind": _TASK_KINDS.get(kind, "other"), "label": str(label or command or "Task")[:200],
+            "command": command, "seconds": max(0, int(seconds))}
+
+
+def qwen_tasks(reply):
+    """The running tasks in Qwen Code's task status ({"tasks": [{"kind", "id", "status", "runtimeMs", ...}]})."""
+    out = []
+    for t in _dict(reply).get("tasks") or []:
+        if isinstance(t, dict) and t.get("id") and t.get("status") == "running":
+            out.append(task_entry(t["id"], t.get("kind"), t.get("label") or t.get("description"), t.get("command"),
+                                  _count(t.get("runtimeMs")) / 1000))
+    return out
 
 
 def _content(items):
@@ -331,6 +515,18 @@ def _agent_identity(meta):
     return {"name": a["agentName"].rsplit("/", 1)[-1][:64], "depth": _count(a.get("depth"))}
 
 
+_SUMMARY_PREFIX_RE = re.compile(r"^\s*<conversation_summary>[\s\S]*?</conversation_summary>\s*")
+_SLASH_SUFFIX_RE = re.compile(r"\n\n<!-- shiel:slash -->[\s\S]*$")
+
+
+def strip_prompt_wrappers(text):
+    """Removes Shiel's server-added context summary or slash expansion before showing a user message."""
+    if not isinstance(text, str) or not text:
+        return text
+    text = _SUMMARY_PREFIX_RE.sub("", text)
+    return _SLASH_SUFFIX_RE.sub("", text)
+
+
 def _user_file(c):
     uri = c.get("uri") or _dict(c.get("resource")).get("uri") or ""
     name = c.get("name") or c.get("attachmentId") or os.path.basename(str(uri).rstrip("/")) \
@@ -348,6 +544,8 @@ class _Live:
         self.client_id = client_id
         self.last_id = 0          # daemon event id, for Last-Event-ID
         self.options = {}         # requestId -> the request's permission options
+        self.requests = {}        # requestId -> toolCall, for answer_user_question updates
+        self.asked = None         # prompt id of a user message still being answered
 
 
 class QwenAdapter:
@@ -452,7 +650,8 @@ class QwenAdapter:
         return st == 200 and (sid in (r.get("removed") or []) or sid in (r.get("notFound") or []))
 
     def prompt(self, sid, blocks):
-        st, r = self.http.call("POST", f"/session/{sid}/prompt", {"prompt": blocks}, headers=self._hdr(sid))
+        clean = [{k: v for k, v in b.items() if k != "display_text"} if isinstance(b, dict) else b for b in blocks]
+        st, r = self.http.call("POST", f"/session/{sid}/prompt", {"prompt": clean}, headers=self._hdr(sid))
         if st not in (200, 202):
             raise RuntimeError(_err(r, st))
         return r or {}
@@ -478,6 +677,11 @@ class QwenAdapter:
                 return st in (200, 202, 204)
         return False
 
+    def tasks(self, sid):
+        """Background commands, monitors and subagents still running (empty on a daemon without the route)."""
+        st, r = self.http.call("GET", f"/session/{sid}/tasks", timeout=5, headers=self._hdr(sid))
+        return qwen_tasks(r) if st == 200 else []
+
     def set_model(self, sid, model):
         st, r = self.http.call("POST", f"/session/{sid}/model", {"modelId": model}, headers=self._hdr(sid))
         if st != 200:
@@ -489,13 +693,33 @@ class QwenAdapter:
         if st != 200:
             raise RuntimeError(_err(r, st))
 
-    def answer(self, sid, rid, allow):
+    def answer(self, sid, rid, allow, answers=None):
         live = self._st(sid)
         opt = code_policy.pick_option(live.options.get(rid) if live else None, allow)
         if not opt:
             return False
+        body = {"outcome": {"outcome": "selected", "optionId": opt}}
+        if allow and isinstance(answers, dict) and answers:
+            # Qwen's ask_user_question tool expects answers by question index; the shared UI
+            # keeps them keyed by the question text so it can also serve Claude Code.
+            raw = (live.requests.get(rid) if live else None) or {}
+            questions = _dict(_dict(raw).get("toolCall")).get("rawInput")
+            questions = _dict(questions).get("questions") if isinstance(questions, dict) else None
+            if not isinstance(questions, list):
+                return False
+            keyed = {}
+            for i, q in enumerate(questions):
+                q = _dict(q)
+                question = q.get("question")
+                if not isinstance(question, str):
+                    return False
+                answer = answers.get(question)
+                if not isinstance(answer, str) or not answer.strip():
+                    return False
+                keyed[str(i)] = answer.strip()[:4000]
+            body["updatedInput"] = dict(_dict(_dict(raw).get("toolCall")).get("rawInput") or {}, answers=keyed)
         st, _ = self.http.call("POST", f"/session/{sid}/permission/{rid}",
-                               {"outcome": {"outcome": "selected", "optionId": opt}}, headers=self._hdr(sid))
+                               body, headers=self._hdr(sid))
         return st == 200
 
     # -- events
@@ -569,9 +793,11 @@ class QwenAdapter:
             if su == "agent_thought_chunk":
                 return [] if parent else [{"type": "thought_chunk", "text": text}]
             if su == "user_message_chunk":
-                f = {"type": "user_chunk", "text": text}
+                f = {"type": "user_chunk", "text": strip_prompt_wrappers(text)}
                 if isinstance(env.get("promptId"), str):
                     f["pid"] = env["promptId"]
+                    if "########" not in env["promptId"]:     # the daemon's own turns are named that way
+                        live.asked = env["promptId"]
                 if c.get("type") and c.get("type") != "text":
                     f["file"] = _user_file(c)
                 return [f]
@@ -584,6 +810,7 @@ class QwenAdapter:
         if t == "permission_request":
             rid, tc = d.get("requestId"), _dict(d.get("toolCall"))
             live.options[rid] = d.get("options") if isinstance(d.get("options"), list) else []
+            live.requests[rid] = {"toolCall": tc}
             f = {"type": "permission", "rid": rid, "tool": qwen_tool(tc, tc.get("toolCallId") or rid),
                  "intent": normalize_qwen(tc)}
             if rid in settled:
@@ -593,6 +820,7 @@ class QwenAdapter:
             rid = d.get("requestId")
             opt = _dict(d.get("outcome")).get("optionId")
             opts = live.options.pop(rid, None)
+            live.requests.pop(rid, None)
             if opts is not None:
                 kinds = {o.get("optionId"): str(o.get("kind") or "") for o in opts if isinstance(o, dict)}
                 allowed = kinds.get(opt, "").startswith("allow")
@@ -602,6 +830,12 @@ class QwenAdapter:
         if t in ("session_died", "session_closed"):
             return [{"type": "session_end"}]
         if t in _TURN_END:
+            # A turn the daemon started itself (a background task finished) is cancelled by a new message,
+            # and says so after that message: it must not end the reply to it.
+            if not d.get("backgroundTurn"):
+                live.asked = None
+            elif live.asked:
+                return []
             f = {"type": "turn_end", "reason": _TURN_END[t]}
             if isinstance(env.get("promptId"), str):
                 f["pid"] = env["promptId"]

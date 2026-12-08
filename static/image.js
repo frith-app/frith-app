@@ -55,7 +55,7 @@
     pin: '<svg viewBox="0 0 24 24"><path d="M12 17v4M8 3h8l-1 6 3 3v2H6v-2l3-3z"/></svg>',
     stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>',
   };
-  const iconBtn = (svg, label, onclick, cls = "") => h("button", { type: "button", class: "icon-btn " + cls, title: label, "aria-label": label, html: svg, onclick });
+  const iconBtn = (svg, label, onclick, cls = "", tooltip = label) => h("button", { type: "button", class: "icon-btn " + cls, ...(tooltip ? { "data-tooltip": tooltip } : {}), "aria-label": label, html: svg, onclick });
   // a pill that reads on the black stage and in the lightbox
   const stageBtn = (label, onclick, svg, extra = {}) => h("button", { type: "button", class: "stage-btn", onclick, ...extra },
     svg ? h("span", { class: "stage-btn-ico", "aria-hidden": "true", html: svg }) : null, label);
@@ -309,7 +309,7 @@
     const maxSide = Math.max(...m.sizes.map(([, w, hh]) => Math.max(w, hh)));
     const sizeChips = h("div", { class: "shapes", role: "group", "aria-label": "Shape" },
       m.sizes.map(([name, w, hh]) => h("button", { type: "button", class: "shape-opt", "data-w": w, "data-h": hh, "data-name": name,
-        title: `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); sizePicked(); } },
+        "data-tooltip": `${name} · ${w}×${hh}`, "aria-label": `${name}, ${w} by ${hh}`, onclick: () => { s.width = w; s.height = hh; save(); syncControls(); sizePicked(); } },
         h("span", { class: "shape-box", "aria-hidden": "true" },
           h("span", { class: "shape", style: `width:${(100 * w / maxSide).toFixed(1)}%;height:${(100 * hh / maxSide).toFixed(1)}%` })))));
     const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => { s.width = v; sizePicked(); });
@@ -327,7 +327,7 @@
       h("div", { class: "fld-head" }, h("span", { class: "label", text: "Seed" }),
         h("label", { class: "seed-fix" }, h("span", { text: "Fixed" }), seedFix)),
       h("div", { class: "seed-line" }, seedIn,
-        iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); })));
+        iconBtn(ICON.dice, "New random seed", () => { s.seed = rand(); s.fixedSeed = true; save(); syncControls(); }, "", "Random seed")));
     const neg = h("textarea", { class: "img-prompt img-neg", rows: 2, hidden: true, "aria-label": "Negative prompt", spellcheck: "false",
       placeholder: "What to keep out of the picture" });
     neg.value = s.negative || "";
@@ -394,7 +394,7 @@
     if ((cfg.models || []).length > 1) {
       const opts = h("div", { class: "model-list", role: "radiogroup", "aria-label": "Image model" },
         cfg.models.map((x) => h("button", { type: "button", class: "model-opt", role: "radio", "aria-checked": String(x.id === m.id),
-          title: [x.file, x.family].filter(Boolean).join("\n"), onclick: () => switchModel(x.id) },
+          onclick: () => switchModel(x.id) },
           h("span", { class: "model-opt-text" },
             h("span", { class: "model-opt-top" }, h("span", { class: "img-model-name", text: x.name }),
               x.version ? h("span", { class: "model-ver", text: " " + x.version }) : null, h("span", { class: "tag", text: x.base })),
@@ -525,11 +525,11 @@
       };
       r.addEventListener("input", () => apply(r.value, r));
       n.addEventListener("change", () => apply(n.value, null));
-      const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "chip trig", title: "Add to prompt",
+      const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "chip trig",
         "aria-label": `Add “${t}” to the prompt`, onclick: () => addToPrompt(t) }, h("span", { class: "trig-plus", "aria-hidden": "true", html: ICON.plus }), t));
       ctl.loraList.append(h("div", { class: "lora-row" },
         h("div", { class: "lora-top" }, h("span", { class: "lora-name", text: info.title || loraLabel(l.name), title: l.name }),
-          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); }, "lora-x")),
+          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); }, "lora-x", "Remove")),
         h("div", { class: "lora-weight" }, r, n),
         trig.length ? h("div", { class: "trigs" }, trig) : null));
     }
@@ -703,8 +703,8 @@
         actions.innerHTML = "";
         actions.append(
           stageBtn("Open", () => go("view", j.image.id), ICON.open),
-          stageBtn("Keep seed", () => { s.seed = j.seed; s.fixedSeed = true; save(); syncControls(); toast(`Seed ${j.seed} kept.`); }, ICON.pin, { title: "Keep this seed for the next image" }),
-          h("a", { class: "stage-btn icon-only", href: `/api/image/files/${j.image.id}.png?download=1`, download: `${j.image.id}.png`, title: "Download", "aria-label": "Download" },
+          stageBtn("Keep seed", () => { s.seed = j.seed; s.fixedSeed = true; save(); syncControls(); toast(`Seed ${j.seed} kept.`); }, ICON.pin),
+          h("a", { class: "stage-btn icon-only", href: `/api/image/files/${j.image.id}.png?download=1`, download: `${j.image.id}.png`, "data-tooltip": "Download", "aria-label": "Download" },
             h("span", { class: "stage-btn-ico", "aria-hidden": "true", html: ICON.down })));
       } else {
         say(j.status === "error" ? (j.error || "The image failed.") : "Canceled.");
@@ -842,8 +842,8 @@
       h("div", { class: "lb-main" },
         h("figure", { class: "lb-figure" },
           h("img", { src: `/api/image/files/${it.id}.png`, alt: it.prompt || "", style: `aspect-ratio:${it.width}/${it.height}` })),
-        prev ? iconBtn(ICON.left, "Previous image", () => go("view", prev.id), "lb-btn lb-prev") : null,
-        next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-btn lb-next") : null,
+        prev ? iconBtn(ICON.left, "Previous image", () => go("view", prev.id), "lb-btn lb-prev", "Previous") : null,
+        next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-btn lb-next", "Next") : null,
         iconBtn(ICON.x, "Close", () => closeViewer(), "lb-btn lb-close")),
       h("aside", { class: "lb-info", "aria-label": "Image details" },
         h("p", { class: "lb-prompt", text: it.prompt }),
@@ -963,7 +963,7 @@
             if (!await Dialog.confirm(`Remove “${l.title}”? You can download it again from Civitai later.`, { ok: "Remove", danger: true })) return;
             try { await api("DELETE", `/api/image/loras/${encodeURIComponent(l.name)}`); s.loras = s.loras.filter((x) => x.name !== l.name); save(); await refreshLoras(); toast("LoRA removed."); }
             catch (e) { toast(e.message, { error: true }); }
-          }))));
+          }, "", "Remove"))));
     }
     lorasEl.append(h("div", { class: "loras-page" },
       h("section", { class: "lora-sec" },

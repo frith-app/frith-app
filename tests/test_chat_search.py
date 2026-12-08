@@ -261,7 +261,7 @@ class Searching(Base):
 class ToolList(unittest.TestCase):
     def test_search_chat_is_offered_with_memory(self):
         names = [t["function"]["name"] for t in profiles.TOOLS]
-        self.assertEqual(names, ["remember", "forget", "search_chat"])
+        self.assertEqual(names, ["remember", "forget", "review_memories", "search_chat"])
         self.assertEqual(profiles.TOOL_NAMES, set(names))
         from shiel.chat import tools
         self.assertNotIn("search_chat", [t["function"]["name"] for t in tools.TOOLS])

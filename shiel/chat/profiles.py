@@ -145,9 +145,10 @@ def sent_stamp(at_ms):
 
 
 # ---------------------------------------------------------------- memory tools
-# All three are offered whenever the profile's memory is on, from a chat's first turn, so the tool
+# All of them are offered whenever the profile's memory is on, from a chat's first turn, so the tool
 # list (part of the cached prompt) never changes mid-chat.
-TOOL_NAMES = {"remember", "forget", "search_chat"}
+TOOL_NAMES = {"remember", "forget", "review_memories", "search_chat"}
+REVIEW_MAX = 48   # rows on one Memory Changes card
 TOOLS = [
     {"type": "function", "function": {
         "name": "remember",
@@ -165,6 +166,21 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string", "description": "The memory's id, as shown in your memory, e.g. m12."}},
             "required": ["id"]}}},
+    {"type": "function", "function": {
+        "name": "review_memories",
+        "description": "Show the user one card of several memory changes, where they choose Keep or Forget for "
+                       "each note and save once. Use it instead of repeated remember and forget calls when there "
+                       "are three or more changes at once, or when the user asks to review, tidy or clean up what "
+                       "you remember. Nothing changes until they save.",
+        "parameters": {"type": "object", "properties": {
+            "remember": {"type": "array", "items": {"type": "string"},
+                         "description": f"New facts to offer, each at most {store.MEMORY_CHARS} characters, "
+                                        "written like remember's."},
+            "forget": {"type": "array", "items": {"type": "string"},
+                       "description": "Ids of saved memories you suggest forgetting, e.g. m12."},
+            "check": {"type": "array", "items": {"type": "string"},
+                      "description": "Ids of saved memories to show for the user to decide on, kept unless "
+                                     "they choose Forget."}}}}},
     {"type": "function", "function": {
         "name": "search_chat",
         "description": "Search the user's earlier chats with you (in this profile) by keywords. Use it when the "
@@ -261,7 +277,7 @@ def _waiting(verb):
 
 
 def _queued(p, how, flagged, verb):
-    why = ("(It came up while web pages or apps were being read, so the user decides.) "
+    why = ("(It came up while reading web pages or apps, or searching the vault, so the user decides.) "
            if flagged else "")
     if how == "pending":
         text = f"Not {verb} yet: the same note was already offered to the user. {_waiting(verb)}"
@@ -271,6 +287,59 @@ def _queued(p, how, flagged, verb):
                   "proposal": {"id": p["id"], "kind": p["kind"], "text": p["text"], "flagged": p["flagged"]}}
 
 
+def _memory_id(raw):
+    """12 from "m12" or "[m12]"; None if that isn't a memory id."""
+    s = str(raw or "").strip().lower().lstrip("[m").rstrip("]")
+    return int(s) if s.isdigit() else None
+
+
+def review_memories(st, owner, pid, args, chat_id=None, flagged=False, msg_id=None):
+    """Queues many changes at once for one Memory Changes card: (text for the model, ui dict)."""
+    def items(key):
+        v = args.get(key)
+        return v if isinstance(v, list) else [v] if isinstance(v, str) else []
+    wanted = [("memory", t, None) for t in items("remember") if isinstance(t, str) and t.strip()]
+    forget = [_memory_id(x) for x in items("forget")]
+    wanted += [("forget", mid, None) for mid in forget]
+    wanted += [("forget", mid, "keep") for mid in map(_memory_id, items("check")) if mid not in forget]
+    if not any(items(k) for k in ("remember", "forget", "check")):
+        error = "give notes to remember, or memory ids to forget or check"
+        return f"Error: {error}.", {"ok": False, "error": error}
+    rows, seen, over = [], set(), 0
+    for kind, value, suggest in wanted:
+        if len(rows) >= REVIEW_MAX:
+            over += 1
+            continue
+        if kind == "memory":
+            p, how = st.add_proposal(owner, pid, kind, {"text": value}, source_chat=chat_id, source_msg=msg_id,
+                                     flagged=flagged)
+            if how == "exists":
+                continue
+        else:
+            saved = st.get_memory(owner, pid, value) if value is not None else None
+            if not saved:
+                continue
+            payload = {"text": saved["text"], **({"suggest": suggest} if suggest else {})}
+            p, how = st.add_proposal(owner, pid, kind, payload, target_id=saved["id"], source_chat=chat_id,
+                                     source_msg=msg_id, flagged=flagged)
+        if p["id"] in seen:
+            continue
+        seen.add(p["id"])
+        row = {"id": p["id"], "kind": p["kind"], "text": p["text"], "flagged": p["flagged"]}
+        if p["payload"].get("suggest"):
+            row["suggest"] = p["payload"]["suggest"]
+        rows.append(row)
+    if not rows:
+        return ("Nothing to change: those notes are already in your memory, or the ids don't exist.",
+                {"ok": True, "summary": "Nothing to change", "proposals": []})
+    more = f" The card holds {REVIEW_MAX}; {over} more were left out." if over else ""
+    text = (f"Nothing changed yet: the user chooses what to keep from {len(rows)} notes on one card.{more} "
+            "Carry on with your answer. Don't list the notes again, don't say where the card is, and don't "
+            "call it pending or ask again. One short, plain line about it at most.")
+    return text, {"ok": True, "summary": f"{len(rows)} memory change{'s' if len(rows) != 1 else ''}",
+                  "pending": True, "proposals": rows}
+
+
 def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=False, flagged=False, msg_id=None):
     """Returns (text for the model, ui dict for the page). chat_id, msg_id: the chat and reply the tool
     runs in. review: the profile asks before remembering, so remember and forget are queued as proposals
@@ -278,6 +347,8 @@ def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=Fal
     queued then too, whatever review says, and marked so the page can say so."""
     if name == "search_chat":
         return search_chat(st, owner, pid, args, chat_id=chat_id, settings=settings)
+    if name == "review_memories":
+        return review_memories(st, owner, pid, args, chat_id=chat_id, flagged=flagged, msg_id=msg_id)
     if name == "remember" and (review or flagged):
         try:
             p, how = st.add_proposal(owner, pid, "memory", {"text": args.get("text")}, source_chat=chat_id,
@@ -301,6 +372,8 @@ def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=Fal
             m = st.add_memory(owner, pid, args.get("text"))
         except ValueError as e:
             return f"Error: {e}", {"ok": False, "error": str(e)}
+        if st.vault(owner):
+            return f"Saved to Obsidian as m{m['id']}.", {"ok": True, "summary": m["text"], "memory_id": m["id"]}
         return (f"Saved as m{m['id']}. New chats will see it; the memory listed in this chat stays as it was "
                 "when the chat began."), {"ok": True, "summary": m["text"], "memory_id": m["id"]}
     if name == "forget":
@@ -308,6 +381,8 @@ def run_tool(st, owner, pid, name, args, chat_id=None, settings=None, review=Fal
         gone = st.get_memory(owner, pid, int(raw)) if raw.isdigit() else None
         if not gone or not st.delete_memory(owner, pid, gone["id"]):
             return "Error: no memory with that id.", {"ok": False, "error": "no such memory"}
+        if st.vault(owner):
+            return f"Removed m{gone['id']} from the Obsidian vault.", {"ok": True, "summary": gone["text"]}
         return (f"Forgot m{gone['id']}. New chats won't see it; it may still be listed in this chat, but treat "
                 "it as gone."), {"ok": True, "summary": gone["text"]}
     return "Error: unknown tool.", {"ok": False, "error": "unknown tool"}

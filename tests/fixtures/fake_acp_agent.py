@@ -112,6 +112,10 @@ def turn(rid, sid, text):
         sys.stderr.write("boom: the fake agent fell over\n")
         sys.stderr.flush()
         os._exit(3)
+    elif "Write a summary of the conversation" in text:
+        say(sid, "<summary>ACP summary kept.</summary>")
+    elif "<conversation_summary>" in text:
+        say(sid, "saw-summary:" + text.splitlines()[-1])
     send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": stop}})
 
 

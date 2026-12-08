@@ -8,6 +8,13 @@ pre-releases.
 
 ## [Unreleased]
 
+### Add a local Code folder from the browser
+- **Add local folder…** in the Code mode where-menu no longer needs Shiel Desktop: on a browser on the Shiel computer it opens the same OS folder chooser as the Browse… buttons.
+
+### Interactive questions for Qwen Code and OpenCode
+- Qwen Code's `ask_user_question` tool now opens the same question card as Claude Code, and its answers are returned to the tool by question index.
+- ACP sessions advertise form elicitation and route forms and sign-in links through the existing Code cards. OpenCode can now ask its built-in questions in Code mode.
+
 ### Rename a Code project
 - A project's row in the sidebar has a **⋯** menu (also on right-click) with *Rename* and *Share*. The new name is only how Shiel shows it; the folder and the GitHub repo keep theirs, and a blank name restores the original. Owners and admins can rename.
 - **Fix:** with Code mode offline, the sidebar lists your projects instead of saying there are none.

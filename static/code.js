@@ -270,7 +270,7 @@
   // ---------------------------------------------------------------- state
   const savedPrefs = () => { try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("code.prefs") || "{}") }; } catch { return { ...DEFAULT_PREFS }; } };
   const st = { prefs: savedPrefs(), base: {}, branches: {}, files: [], lora: false, cloning: [], maxMode: "full", agents: [], agent: null, sessAgent: null, final: false,
-               epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0,
+               epoch: "", started: false, up: null, projects: [], project: null, list: [], sid: null, es: null, lastN: 0, loading: false,
                items: [], tools: new Map(), busy: false, alive: true, trimmed: false, compacting: false, openSteps: new Set(), openOut: new Set(), sending: false,
                todos: [], status: "", todosOpen: false, turns: 0,
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
@@ -979,7 +979,7 @@
 
   function showEmpty() {
     close();
-    st.sid = null; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
+    st.sid = null; st.loading = false; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
     emitCode("close");
@@ -1015,7 +1015,7 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    Object.assign(st, { sid, epoch: "", lastN: 0, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null, todos: [], status: "", suggestion: null });
+    Object.assign(st, { sid, epoch: "", lastN: 0, loading: true, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null, todos: [], status: "", suggestion: null });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
     st.sessAgent = item?.agent || null;
@@ -1027,7 +1027,7 @@
       h("span", { class: "sr-only", text: "Opening session…" }),
       h("span", { class: "skeleton code-sk user", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk", "aria-hidden": "true" }),
       h("span", { class: "skeleton code-sk", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk short", "aria-hidden": "true" })));
-    els.empty.hidden = true;
+    els.empty.hidden = true; paintPending(); paintSend();
     connect();
     window.Activity?.view("code", "code:" + sid);
     emitCode("open");
@@ -1035,9 +1035,11 @@
 
   function connect() {
     const sid = st.sid;
+    let replayUntil = null;
     const es = new EventSource(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}&epoch=${st.epoch}`);
     st.es = es;
     es.addEventListener("state", (e) => {
+      if (st.es !== es) return;
       try {
         const s = JSON.parse(e.data);
         // a different copy of the session on the server: redraw from the frames that follow
@@ -1049,15 +1051,18 @@
         if (s.prefs) { st.prefs = { ...DEFAULT_PREFS, ...s.prefs }; }
         paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
+        replayUntil = typeof s.replay_until === "number" ? s.replay_until : st.lastN;
+        if (st.lastN >= replayUntil) { st.loading = false; paintSend(); }
       } catch {}
       emitCode("state");
       schedule();
     });
     es.onmessage = (e) => {
-      if (st.sid !== sid) return;
+      if (st.es !== es) return;
       let f; try { f = JSON.parse(e.data); } catch { return; }
       if (typeof f.n === "number") { if (f.n <= st.lastN) return; st.lastN = f.n; }
       apply(f);
+      if (st.loading && replayUntil !== null && st.lastN >= replayUntil) { st.loading = false; paintSend(); }
       emitCode("state");
       schedule();
     };
@@ -1200,6 +1205,7 @@
   }
 
   function render() {
+    if (st.loading) return;
     const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
     const out = [], seen = new Set();
     // the node for `key`, built by `make` only when `sig` differs from the last render
@@ -1845,7 +1851,7 @@
     window.Tooltip?.set(els.send, st.busy ? "Stop" : "Send");
     const files = st.files.filter((a) => a.state !== "error");
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    els.send.disabled = st.loading || st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
     els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
   }
   // until the model names the session: the first line, cut short at a word
@@ -1858,7 +1864,7 @@
   async function send() {
     const text = els.input.value.trim();
     st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
-    if ((!text && !st.files.length) || st.sending) return;
+    if ((!text && !st.files.length) || st.sending || st.loading) return;
     const isCompact = /^\s*\/(?:compact|compress)(?:\s|$)/i.test(text);
     if (isCompact && !st.sid) { toast("Nothing to compact yet."); return; }
     st.compacting = isCompact;

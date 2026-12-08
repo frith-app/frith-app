@@ -1206,7 +1206,10 @@ def _history(h, sid, project, admin, owner, start, epoch=None):
 
 
 def _events(h, s, start, epoch=None):
+    """Stream state and frames; replay_until marks the initial history's last frame."""
     start, reset = stream_start(s, start, epoch)
+    with s.cond:
+        replay_until = s.n
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-cache, no-transform")
@@ -1217,7 +1220,7 @@ def _events(h, s, start, epoch=None):
     n = start
     try:
         h.wfile.write(f": connected\n\n".encode())
-        h.wfile.write(f"event: state\ndata: {json.dumps(dict(_state(s), reset=reset))}\n\n".encode())
+        h.wfile.write(f"event: state\ndata: {json.dumps(dict(_state(s), reset=reset, replay_until=replay_until))}\n\n".encode())
         h.wfile.flush()
         while not s.closed:
             new = s.wait(n, PING_S)

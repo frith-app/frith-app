@@ -20,3 +20,11 @@ MAINTENANCE.md
 /design/frith-logo/
 /reports/
 /research_notes/
+
+# Local tests, evaluations, screenshots, and implementation documentation
+/tests/
+/scripts/guard_bench.py
+/scripts/guard_eval.py
+/create.png
+/docs/*.md
+/docs/**/*.md

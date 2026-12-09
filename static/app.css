@@ -42,7 +42,12 @@ button, select, .topbar, .drawer-head, .mode-btn, .composer-bar, .controls { -we
 .view[hidden] { display: none !important; }
 body[data-page="settings"] #view-chat, body[data-page="settings"] #view-image, body[data-page="settings"] #view-code,
 body[data-page="archive"] #view-chat, body[data-page="archive"] #view-image, body[data-page="archive"] #view-code,
-body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-image, body[data-page="connectors"] #view-code { display: none !important; }
+body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-image, body[data-page="connectors"] #view-code,
+body[data-page="memory"] #view-chat, body[data-page="memory"] #view-image, body[data-page="memory"] #view-code { display: none !important; }
+/* the Memory graph page (memory-graph.js), in the Archive page's tile */
+#view-memory .mem-canvas { flex: 1 1 0; width: 100%; min-height: 0; color: var(--ink); touch-action: none; cursor: grab; }
+#view-memory .mem-canvas:active { cursor: grabbing; }
+#view-memory .mem-caption { min-height: 3em; }
 
 /* ------------------------------------------------------------------ strip */
 .topbar {
@@ -60,12 +65,7 @@ body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-imag
 .brand-glyph { display: block; width: auto; height: 1.125rem; }
 
 /* Chat / Image / Code: text on the ground; the active one sits on a pill in the tile colour */
-.modes { position: relative; isolation: isolate; display: flex; align-items: center; gap: 2px; margin-left: var(--gap); }
-.mode-pill {
-  position: absolute; z-index: -1; left: 0; top: 50%; height: 2rem; margin-top: -1rem; width: 0;
-  border-radius: var(--r-pill); background: var(--ground-pill); opacity: 0;
-  transition: transform var(--dur-3) var(--ease), width var(--dur-3) var(--ease);
-}
+.modes { display: flex; align-items: center; gap: 2px; margin-left: var(--gap); --seg-bg: var(--ground-pill); --seg-sh: none; }   /* the pill: segmented.js */
 .modes button {
   position: relative; height: 2rem; padding: 0 .9rem;
   border: 0; border-radius: var(--r-pill); background: none; color: var(--on-ground-muted);
@@ -73,8 +73,7 @@ body[data-page="connectors"] #view-chat, body[data-page="connectors"] #view-imag
   transition: color var(--dur-1) var(--ease);
 }
 .modes button:hover { color: var(--on-ground); }
-.modes button[aria-current="true"] { color: var(--ground-ink); }
-.modes:not(.ready) button[aria-current="true"] { background: var(--ground-pill); }
+.modes button[aria-current="true"] { color: var(--ground-ink); background: var(--ground-pill); }   /* the fill until segmented.js has placed the pill */
 .modes button:active { color: var(--on-ground); }
 .modes button[aria-current="true"]:active { color: var(--ground-ink); }
 
@@ -162,6 +161,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 .profile-modes {
   flex: none; display: flex; flex-wrap: wrap; gap: 2px;   /* many profiles wrap, so every one stays in view */
   padding: 3px; border-radius: var(--r-pill); background: var(--fill-1);
+  --seg-bg: var(--raised); --seg-sh: var(--shadow-raise);   /* the sliding pill: segmented.js */
 }
 .profile-modes[hidden] { display: none; }
 .mode-btn {
@@ -261,6 +261,16 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
   .chat-tools button { width: 1.5rem; height: 1.5rem; }
 }
 
+/* Too short for the list to have room of its own (a phone on its side): the whole sidebar scrolls as one,
+   so the list isn't squeezed to a sliver between the search and the foot */
+@media (max-height: 480px) {
+  .drawer { overflow-y: auto; overscroll-behavior: contain; }
+  .drawer > *, .drawer-code, body[data-mode="image"] .drawer-image { flex: none; }
+  .chat-list, .drawer-code .chat-list { flex: none; min-height: auto; overflow: visible; }
+}
+/* touch: a long press on a row opens the app's menu (ctxmenu.js), not the browser's link preview */
+@media (pointer: coarse) { .chat-item a { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } }
+
 /* Foot of the drawer: Connectors, Settings, and (on phones) model status */
 .drawer-foot {
   flex: none; display: flex; flex-direction: column; gap: 2px;
@@ -276,7 +286,7 @@ body:not([data-mode="code"]) .drawer-code { display: none; }
 }
 .drawer-item:hover, .account:hover { background: var(--fill-1); }
 .drawer-item:active, .account:active { background: var(--fill-2); }
-body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
+body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, body[data-page="connectors"] .connectors-btn, body[data-page="memory"] .memory-btn { background: var(--raised); box-shadow: var(--shadow-raise); }
 .drawer-item svg, .account svg { width: 1.125rem; height: 1.125rem; color: var(--muted); }
 .drawer-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-text { display: flex; flex-direction: column; min-width: 0; gap: .1rem; line-height: 1.3; font-size: var(--t-sm); font-weight: 500; }
@@ -285,14 +295,14 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 /* how many notes are waiting for your OK (learning.js): a small count at the end of the row */
 .learn-badge {
   flex: none; margin-left: auto; min-width: 1.25rem; padding: 0 .375rem; border-radius: var(--r-pill);
-  background: var(--signal-soft); color: var(--signal-text);
+  background: var(--ask-soft); color: var(--ask-text);
   font: 600 var(--t-xs)/1.25rem var(--font); text-align: center; font-variant-numeric: tabular-nums;
 }
 /* phones: the same, as a dot on the button that opens the sidebar */
 #openDrawer.has-learn { position: relative; }
 #openDrawer.has-learn::after {
   content: ""; position: absolute; top: .45rem; right: .45rem; width: .4375rem; height: .4375rem;
-  border-radius: 50%; background: var(--signal-on-ground);
+  border-radius: 50%; background: var(--ask-on-ground);
 }
 
 /* Model status at the bottom of the drawer: mobile only (desktop shows it in the top strip) */
@@ -316,23 +326,16 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
    fixed elements at the top edge and doesn't change it back once they're gone. */
 .scrim {
   position: absolute; inset: 0; z-index: 39; background: var(--scrim);
-  transition: opacity var(--dur-3) var(--ease);
 }
-@starting-style { .scrim { opacity: 0; } }
+/* The drawer, the page pushed aside and this scrim are moved by app.js (drawerGo: one spring, interruptible; it
+   runs as native `translate` / `opacity` animations, inline only while moving). CSS holds the two rest positions. */
 
 /* ------------------------------------------------------------------ phone */
 @media (max-width: 860px) {
   .shell { --phone-drawer-width: min(88vw, 21rem); grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
-  .shell > :is(.topbar, .main, #scrim) { transition: transform var(--dur-3) var(--ease); }
-  .shell:has(.drawer.open) > :is(.topbar, .main, #scrim) { transform: translateX(var(--phone-drawer-width)); }
+  .shell:has(.drawer.open) > :is(.topbar, .main, #scrim) { translate: var(--phone-drawer-width) 0; }
   .scrim { display: block; }
-  #scrim { transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease); }
-  @supports (transition-behavior: allow-discrete) {
-    #scrim {
-      transition: transform var(--dur-3) var(--ease), opacity var(--dur-3) var(--ease), display var(--dur-3) allow-discrete;
-    }
-    #scrim[hidden] { opacity: 0; pointer-events: none; }
-  }
+  #scrim[hidden] { opacity: 0; pointer-events: none; }
   .only-narrow { display: inline-grid; }
 
   /* strip: menu, the modes in the middle, new chat (model status lives at the bottom of the drawer) */
@@ -347,17 +350,16 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   #newChatTop { grid-column: 3; justify-self: end; }
 
   /* The drawer and page move together. Its gutter is a transparent
-     border, so translateX(-100%) (app.js's swipe uses the same scale) puts it fully away. */
+     border, so translate -100% (app.js's drawer uses the same scale) puts it fully away. */
   .drawer {
     grid-area: auto; position: absolute; z-index: 40;
     top: env(safe-area-inset-top); bottom: env(safe-area-inset-bottom); left: 0;
     width: var(--phone-drawer-width);
     border: var(--gap) solid transparent; border-left-width: calc(var(--gap) + env(safe-area-inset-left));
     border-radius: calc(var(--r-tile) + var(--gap)); background-clip: padding-box;
-    transform: translateX(-100%);
-    transition: transform var(--dur-3) var(--ease);
+    translate: -100% 0;
   }
-  .drawer.open { transform: none; }
+  .drawer.open { translate: none; }
   .drawer-head {
     position: static; width: auto; height: auto; margin: 0 0 var(--s1); overflow: visible; clip: auto; white-space: normal;
     display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
@@ -376,7 +378,7 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .kb-open .shell { padding-bottom: var(--gap); }
 }
 @media (min-width: 861px) { .scrim { display: none; } }
-@media (prefers-reduced-motion: reduce) { .drawer, .shell, .shell > :is(.topbar, .main, #scrim) { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .shell { transition: none; } }
 
 /* ------------------------------------------------- activity marks
    What's running (a lit doorway), needs your OK (signal), finished and not seen yet (cobalt),
@@ -393,14 +395,32 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   .chat-item.tools-open .act-mark { opacity: 0; }
 }
 
+/* a saved draft (app.js, composer drafts): a "Draft" tag where the activity mark goes, left of the mark when
+   there is one. Inside the link, so it reads with the title and a tap on it opens the chat; out of the flow,
+   so the title still ends in an ellipsis before it. Never on the open chat's row. */
+.chat-item .chat-draft {
+  position: absolute; right: var(--row-inset); top: 50%; translate: 0 -50%;
+  pointer-events: none; transition: opacity var(--dur-1) var(--ease);
+}
+.chat-item:has(.act-mark) .chat-draft { right: calc(var(--row-inset) + 1rem); }
+.chat-item:has(.chat-draft) a { padding-right: 3.75rem; }
+.chat-item:has(.chat-draft):has(.act-mark) a { padding-right: 4.75rem; }
+.chat-item:hover .chat-draft, .chat-item:has(:focus-visible) .chat-draft { opacity: 0; }
+@media (hover: none) {
+  .chat-item:hover .chat-draft { opacity: 1; }
+  .chat-item:has(.chat-tools button):has(.act-mark) .chat-draft { right: 3.75rem; }
+  .chat-item:not(.active):has(.chat-tools button):has(.chat-draft) a { padding-right: 3.75rem; }
+  .chat-item:not(.active):has(.chat-tools button):has(.chat-draft):has(.act-mark) a { padding-right: 6.75rem; }
+}
+
 .act-mark, .act-dot {
   --act-accent: var(--accent);
   display: block; width: .5rem; height: .5rem; border-radius: 50%; background: var(--act-accent);
 }
 .act-mark[data-state="error"], .act-dot[data-state="error"] { background: var(--danger); }
 .act-mark[data-state="waiting"], .act-dot[data-state="waiting"] {
-  background: var(--signal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  background: var(--ask);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 55%, transparent);
   animation: act-halo 1.8s ease-out infinite;
 }
 /* working: the doorway, lit and breathing */
@@ -410,8 +430,8 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   animation: door-lit 1.8s ease-in-out infinite alternate;
 }
 @keyframes act-halo {
-  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--signal) 0%, transparent); }
-  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 0%, transparent); }
+  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--ask) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 0%, transparent); }
 }
 
 /* on the ground: the mode tabs and the menu button. Cobalt is lifted so it reads on black. */
@@ -433,8 +453,8 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
    finished, the installed app's offer to turn on notifications. Desktop: docked in the drawer above
    Settings. Phones (and Image mode, which has no drawer): pinned under the strip, newest only. */
 .notices { display: flex; flex-direction: column; gap: var(--s1); }
-.notices.docked { flex: none; }
-.notices.docked .notice:nth-last-child(n+4) { display: none; }    /* three at most */
+.notices.docked { flex: none; position: relative; }
+.notices.docked .notice[data-over] { display: none; }    /* three at most (notify.js) */
 
 .notice {
   --n-muted: color-mix(in srgb, var(--on-island) 68%, var(--island));
@@ -444,15 +464,14 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: .625rem;
   padding: .625rem .375rem .625rem .875rem;
   border-radius: var(--r-card); background: var(--island); color: var(--on-island);
-  animation: notice-in var(--dur-2) var(--ease);
 }
 .notice-mark {
   width: .5rem; height: .5rem; border-radius: 50%;
   background: color-mix(in srgb, var(--accent) 72%, var(--on-island));
 }
 .notice[data-state="waiting"] .notice-mark {
-  background: var(--signal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  background: var(--ask);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 55%, transparent);
   animation: act-halo 1.8s ease-out infinite;
 }
 .notice[data-state="error"] .notice-mark { background: var(--danger); }
@@ -497,6 +516,12 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 .notice-offer .notice-sub { -webkit-line-clamp: 3; line-clamp: 3; }
 .notice-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: .375rem; }
 
+/* the app's own short message (it used to be a toast over the composer): the sentence itself, an optional
+   action such as Undo, then close; it goes by itself after a few seconds */
+.notice-flash { grid-template-columns: auto minmax(0, 1fr) auto; }
+.notice-flash:has(.notice-go) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.notice-msg { cursor: default; }    /* said in full: an error needs all of its words */
+
 /* pinned under the strip */
 .notices:not(.docked) {
   position: fixed; z-index: 80;
@@ -508,9 +533,11 @@ body[data-page="settings"] .account, body[data-page="archive"] .archive-btn, bod
 body:has(dialog.lightbox[open], .img-lightbox:not([hidden])) .notices:not(.docked) { visibility: hidden; }
 /* an open drawer on a phone covers it (it stays under the scrim) */
 body:has(.drawer.open) .notices:not(.docked) { z-index: 38; }
-.notices:not(.docked) .notice:not(:last-child) { display: none; }
+.notices:not(.docked) .notice:not([data-top], .notice-out) { display: none; }
 .notices:not(.docked) .notice {
-  box-shadow: var(--shadow-pop); animation-name: notice-drop;
+  /* a step lighter than --island so the card separates from the tile and the ground behind it, in both themes */
+  background: color-mix(in srgb, var(--island) 88%, var(--on-island));
+  box-shadow: var(--shadow-pop);
   touch-action: none; -webkit-user-select: none; user-select: none;    /* swipe up to hide */
 }
 .notices:not(.docked)[data-more]:not([data-more=""])::after {
@@ -532,8 +559,21 @@ body:has(.drawer.open) .notices:not(.docked) { z-index: 38; }
   .notices:not(.docked) .notice-go { min-height: 2.5rem; padding: 0 1rem; }
   .notices:not(.docked) .notice-btn { min-height: 2.5rem; padding: 0 1.1rem; }
 }
+/* phones: the card is the first thing inside the work tile, right under the strip: the tile's own inset and
+   corner radius (notify.js sets --notice-top to the strip's bottom, or below the open chat's title bar) */
+@media (max-width: 860px) {
+  .notices:not(.docked) {
+    top: var(--notice-top, calc(env(safe-area-inset-top) + var(--bar-h)));
+    max-width: none; margin: 0;
+  }
+  .notices:not(.docked) .notice { border-radius: var(--r-tile); }
+}
 /* a wide screen without the drawer (Image mode): keep to the top-right corner */
 @media (min-width: 861px) { .notices:not(.docked) { left: auto; width: 22rem; } }
-@keyframes notice-in { from { opacity: 0; translate: 0 .35rem; } }
-@keyframes notice-drop { from { opacity: 0; translate: 0 -.75rem; } }
-@media (prefers-reduced-motion: reduce) { .notice, .notice-mark { animation: none !important; } }
+/* Cards enter, leave and close gaps through Anim (notify.js). A leaving card steps out of the flow so the others
+   can move up at once: docked, absolute at the place it was (notify.js sets `bottom`); pinned, laid over the top of the box
+   while the next one shows beneath it. */
+.notice-out { position: absolute; left: 0; right: 0; }
+.notices.docked .notice-out { top: auto; }
+.notices:not(.docked) .notice-out { display: grid; inset: 0 0 auto; }
+@media (prefers-reduced-motion: reduce) { .notice-mark { animation: none !important; } }

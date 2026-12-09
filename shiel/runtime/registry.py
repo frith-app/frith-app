@@ -69,6 +69,7 @@ class ModelSpec:
     pinned: bool = False
     vision: bool = False
     hybrid_ssm: bool = False
+    thinking: bool = True
     slot_save: bool = False
     extra_args: list = field(default_factory=list)
     upstream_url: str = ""
@@ -85,9 +86,18 @@ class ModelSpec:
             eng = "llama"
         self.engine = eng
 
-        self.path = str(self.path or "")
-        self.mmproj = str(self.mmproj or "")
+        # models.json may say "~/models/...": engines are spawned without a shell, so expand here.
+        self.path = os.path.expanduser(str(self.path or ""))
+        self.mmproj = os.path.expanduser(str(self.mmproj or ""))
         self.lora = dict(self.lora) if isinstance(self.lora, dict) else {}
+        if isinstance(self.lora.get("path"), str):
+            self.lora["path"] = os.path.expanduser(self.lora["path"])
+        if isinstance(self.lora.get("adapters"), list):
+            self.lora["adapters"] = [
+                {**a, "path": os.path.expanduser(a["path"])} if isinstance(a, dict) and isinstance(a.get("path"), str)
+                else a
+                for a in self.lora["adapters"]
+            ]
         self.ctx = max(512, int(self.ctx or 65536))
         self.parallel = max(1, int(self.parallel or 2))
         self.est_vram_gb = round(max(0.0, float(self.est_vram_gb or 0.0)), 3)
@@ -96,6 +106,7 @@ class ModelSpec:
         self.pinned = bool(self.pinned)
         self.vision = bool(self.vision or self.mmproj)
         self.hybrid_ssm = bool(self.hybrid_ssm)
+        self.thinking = self.thinking is not False
         self.extra_args = [str(a) for a in (self.extra_args or [])]
         self.upstream_url = str(self.upstream_url or "")
         self.api_key = str(self.api_key or "")
@@ -153,12 +164,31 @@ class ModelSpec:
             pinned=bool(d.get("pinned", False)),
             vision=vision,
             hybrid_ssm=bool(d.get("hybrid_ssm", False)),
+            thinking=d.get("thinking", True) is not False,
             slot_save=bool(d.get("slot_save", False)),
             extra_args=list(d.get("extra_args") or []),
             upstream_url=str(d.get("upstream_url") or d.get("upstream") or ""),
             api_key=str(d.get("api_key") or ""),
             pack_meta=dict(d.get("pack_meta") or {}),
         )
+
+
+def model_thinks(spec_or_id, name="", path="", catalog=None):
+    """Whether a model can think (Chat's answer modes hide their control when it can't).
+
+    False when its `ModelSpec` says `thinking: false` (models.json) or its `catalog.json` entry does.
+    A discovered or custom model with no such entry is assumed to think.
+    """
+    if isinstance(spec_or_id, ModelSpec):
+        if spec_or_id.thinking is False:
+            return False
+        mid, name, path = spec_or_id.id, name or spec_or_id.name, path or spec_or_id.path
+    else:
+        mid = str(spec_or_id or "")
+    if not (mid or name or path):
+        return True
+    entry = _match_catalog_entry(mid, name, path, _load_catalog(catalog))
+    return not (isinstance(entry, dict) and entry.get("thinking") is False)
 
 
 def _norm(text):
@@ -358,10 +388,10 @@ def estimate_model_memory(spec_or_dict, catalog=None):
         elif mmproj or (pack_meta.get("vision_gb") and vision):
             weights_gb += float(pack_meta.get("vision_gb") or 0.9)
 
-        lora_path = str(lora.get("path") or "")
-        lora_bytes = _path_size_bytes(lora_path)
-        if lora_bytes > 0:
-            weights_gb += lora_bytes / (1024.0 ** 3)
+        for adapter in lora_adapters(lora):
+            lora_bytes = _path_size_bytes(adapter["path"])
+            if lora_bytes > 0:
+                weights_gb += lora_bytes / (1024.0 ** 3)
 
         # setup_plan.kv_cache_gb expects ctx in K tokens (e.g. 64 for 65536 tokens).
         ctx_k = max(1, round(ctx / 1024.0))
@@ -428,6 +458,114 @@ def _normalize_lora_override(lora):
     if isinstance(lora, dict):
         return [dict(lora)]
     return None
+
+
+# ---------------------------------------------------------------- Switchable LoRA adapters
+#
+# A model's "lora" block takes one of two forms:
+#
+#   legacy  {"path": "~/loras/a.gguf", "scale": 0, "default_lora": [{"id": 0, "scale": 0.0}]}
+#   named   {"adapters": [{"id": "openuncensored", "name": "OpenUncensored", "path": "…", "strength": 1.0},
+#                         {"id": "atomicchat", "name": "AtomicChat", "path": "…", "strength": 1.8}],
+#            "active": "atomicchat", "default_lora": [{"id": 0, "scale": 0.0}]}
+#
+# With named adapters the engine loads every adapter at scale 0 (in list order, so llama-server
+# numbers them 0, 1, …). Clients keep asking for adapter id 0 (the Unfiltered switch); the proxy
+# turns that into the active adapter's real id at scale × its strength (route_lora_request), so
+# switching adapters takes effect on the next request with no reload. Adding or removing an
+# adapter needs the model reloaded.
+
+def lora_adapters(lora_cfg):
+    """The adapters a model's lora block declares, as [{id, name, path, strength}] in load order."""
+    if not isinstance(lora_cfg, dict):
+        return []
+    raw = lora_cfg.get("adapters")
+    if isinstance(raw, list):
+        out = []
+        for i, a in enumerate(raw):
+            if not isinstance(a, dict) or not str(a.get("path") or "").strip():
+                continue
+            aid = str(a.get("id") or "").strip() or f"adapter-{i}"
+            try:
+                strength = float(a.get("strength", 1.0))
+            except (TypeError, ValueError):
+                strength = 1.0
+            out.append({
+                "id": aid,
+                "name": str(a.get("name") or aid),
+                "path": os.path.expanduser(str(a["path"])),
+                "strength": max(0.0, min(4.0, strength)),
+            })
+        return out
+    if str(lora_cfg.get("path") or "").strip():
+        path = os.path.expanduser(str(lora_cfg["path"]))
+        return [{"id": "default", "name": os.path.basename(path), "path": path, "strength": 1.0}]
+    return []
+
+
+def active_lora_adapter(lora_cfg):
+    """The adapter the Unfiltered switch applies: lora.active by id, else the first one."""
+    adapters = lora_adapters(lora_cfg)
+    if not adapters:
+        return None
+    want = str((lora_cfg or {}).get("active") or "")
+    return next((a for a in adapters if a["id"] == want), adapters[0])
+
+
+def route_lora_request(req_lora, current_cfg, launched_cfg=None):
+    """Map a request's per-request "lora" list onto the adapters the engine actually loaded.
+
+    Only named-adapter configs are rewritten; anything else is returned unchanged. The entry for
+    id 0 is the Unfiltered switch: its scale goes to the active adapter (times its strength) and
+    every other loaded adapter is listed at 0. If the active adapter isn't loaded yet (added since the
+    engine started), adapter 0 is used at its own strength until the model is reloaded.
+    """
+    if not isinstance(req_lora, list):
+        return req_lora
+    launched_cfg = launched_cfg if isinstance(launched_cfg, dict) else current_cfg
+    if not isinstance(current_cfg, dict) or not (
+        isinstance(current_cfg.get("adapters"), list) or isinstance(launched_cfg.get("adapters"), list)
+    ):
+        return req_lora
+    loaded = lora_adapters(launched_cfg)
+    if not loaded:
+        return req_lora
+    slot = next((a for a in req_lora if isinstance(a, dict) and str(a.get("id")) == "0"), None)
+    if slot is None:
+        return req_lora
+    try:
+        scale = max(0.0, float(slot.get("scale", 0.0)))
+    except (TypeError, ValueError):
+        scale = 0.0
+    active = active_lora_adapter(current_cfg)
+    paths = [a["path"] for a in loaded]
+    idx = paths.index(active["path"]) if active and active["path"] in paths else 0
+    out = [{"id": i, "scale": 0.0} for i in range(len(loaded))]
+    if scale > 0:
+        strength = active["strength"] if active and active["path"] == paths[idx] else loaded[idx]["strength"]
+        out[idx]["scale"] = round(scale * strength, 4)
+    return out
+
+
+def lora_summary(current_cfg, launched_cfg=None):
+    """What the Admin LoRA switcher shows: the adapters, which is active, and which are loaded.
+
+    launched_cfg is the lora block the running engine started with (None when it isn't running).
+    """
+    adapters = lora_adapters(current_cfg)
+    if not adapters:
+        return None
+    active = active_lora_adapter(current_cfg)
+    loaded_paths = {a["path"] for a in lora_adapters(launched_cfg)} if isinstance(launched_cfg, dict) else None
+    return {
+        "switchable": isinstance((current_cfg or {}).get("adapters"), list),
+        "active": active["id"] if active else "",
+        "adapters": [
+            {"id": a["id"], "name": a["name"], "strength": a["strength"],
+             "loaded": None if loaded_paths is None else a["path"] in loaded_paths}
+            for a in adapters
+        ],
+    }
 
 
 class RegistryStore:
@@ -655,6 +793,34 @@ class RegistryStore:
                 raise
             self.reload(force=True)
 
+    def set_active_lora(self, model_id, adapter_id):
+        """Make `adapter_id` the adapter a model's Unfiltered switch applies (lora.active in models.json).
+
+        Edits the file as written (keeping "~" paths and alias forms) rather than re-serializing specs.
+        Raises KeyError for an unknown model or adapter, ValueError when models.json doesn't exist.
+        """
+        model_id, adapter_id = str(model_id or ""), str(adapter_id or "")
+        with self._lock:
+            if not os.path.exists(self.config_path):
+                raise ValueError("models.json does not exist yet")
+            data = _read_json(self.config_path)
+            raw_models = data.get("models")
+            row = None
+            if isinstance(raw_models, dict):
+                row = raw_models.get(model_id)
+            elif isinstance(raw_models, list):
+                row = next((m for m in raw_models if isinstance(m, dict)
+                            and str(m.get("id") or m.get("name") or "") == model_id), None)
+            if not isinstance(row, dict):
+                raise KeyError(f"Unknown model {model_id!r}")
+            lora = row.get("lora")
+            if not isinstance(lora, dict) or not isinstance(lora.get("adapters"), list):
+                raise KeyError(f"Model {model_id!r} has no switchable LoRA adapters")
+            if adapter_id not in {a["id"] for a in lora_adapters(lora)}:
+                raise KeyError(f"Model {model_id!r} has no LoRA adapter {adapter_id!r}")
+            lora["active"] = adapter_id
+            self.save(data)
+
     def list_models(self):
         with self._lock:
             self.reload()
@@ -715,6 +881,17 @@ class RegistryStore:
             best = min(pool, key=lambda m: (m.est_total_gb if m.est_total_gb > 0 else 1e9, m.id))
             return best.id
 
+    def quality_model_id(self):
+        """The `shiel:quality` target, only when an admin set the alias and the model exists; else None.
+        Chat's Quality mode then runs on it (see `shiel/chat/modes.py`)."""
+        with self._lock:
+            self.reload()
+            if "shiel:quality" in self._aliases:
+                target, _ = self.resolve_alias("shiel:quality")
+                if target in self._models:
+                    return target
+            return None
+
     def resolve_alias(self, name):
         """Follow alias definitions and return `(target_model_id, lora_override_or_none)`."""
         with self._lock:
@@ -765,6 +942,8 @@ class RegistryStore:
                 elif raw == "shiel:fast":
                     fid = self.fast_model_id()
                     spec = self._models.get(fid) if fid else None
+                elif raw == "shiel:quality":
+                    spec = self._models.get(self.quality_model_id() or self.default_model_id())
             return spec, lora, (spec.id if spec is not None else target)
 
     def openai_models_list(self, status_map=None):

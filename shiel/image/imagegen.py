@@ -5,11 +5,20 @@
   other SDXL or SD 1.5 checkpoint dropped into models/checkpoints shows up too. Each account picks one; its
   settings are kept per model.
 - A render queue (one image at a time) that both Image mode and the chat model's generate_image tool feed.
-  While an image renders, ComfyUI streams a TAESD preview after every step; the browser shows it.
+  While an image renders, the engine sends previews as it samples; the browser shows them.
 - A gallery of finished images per account (PNG with A1111-style "parameters" text, plus a WebP thumb).
 - Civitai LoRAs: search, download (hash-checked, safetensors only, disk-guarded), list and remove. Each account has
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
   A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5, FLUX.2 klein 9B or Krea 2).
+- Characters: up to 4 per-character prompts (gender, prompt, negative, on/off) on top of the main prompt, sent as
+  params["characters"]. final_prompts() composes them into the one prompt every engine gets: Danbooru count tags plus
+  the character tags for "tags" models, an enumerated description for "natural" models. Character negatives join the
+  negative. Prompt snippets (saved text pieces) live in snippets.py.
+- Character positions: each character has a position ("auto" or a 3x3 cell "tl".."br"). region_layout() turns them
+  into one box per character. When the model has its ComfyUI files and the job has >= 2 characters (or one with an
+  explicit position), the job is "regional": it renders on ComfyUI with one masked condition per box
+  (ConditioningSetMask + ConditioningCombine, see _regional_positive) and params/meta/job record "regional": true.
+  Otherwise (Draw Things, MLX, no ComfyUI files) the natural-language prompt carries position words instead.
 - Tools for the chat model: generate_image, list_loras, and with internet on, civitai_search and add_lora.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
@@ -24,6 +33,7 @@ overrides fields of the built-in ones (same shape as BUILTIN_MODELS); "default_m
 Civitai API key (optional, needed for some downloads): ~/.config/shiel/civitai-api-key, set in Settings
 """
 import base64
+import glob
 import hashlib
 import io
 import json
@@ -69,9 +79,10 @@ DEFAULT_CFG = {
     # LoRA jobs render there too. "" finds the build in ~/ComfyUI-Installs/draw-things-community.
     "drawthings_loras": True,
     "drawthings_lora_converter": "",                     # its path; empty: PATH, then Homebrew's bin folders
+    "drawthings_decoders": "",       # folder with its *_tae.zip preview decoders; empty: the Draw Things app's
     "drawthings_models": os.path.join(HOME, "Library/Containers/com.liuliu.draw-things/Data/Documents/Models"),
     "broker": "",                             # optional URL of Shiel Model Broker / api_proxy (or SHIEL_BROKER_URL)
-    "yield_policy": "auto",                   # "auto" | "always" | "never"
+    "yield_policy": "",                       # "auto" | "always" | "never"; empty: the Broker's own policy
     "gpu_batch_max_images": 4,                # max consecutive queued images per GPU lease if LLMs wait
     "gpu_batch_max_seconds": 180,             # max seconds to hold a batch lease if LLMs wait
     "reclaim_url": "",                        # optional loopback POST URL for remote Broker VRAM reclaim
@@ -302,8 +313,9 @@ def free_engine(model_id):
             pass
 
 
-def model_peak_gb(model_id, dt=False):
-    """Estimate peak GPU/unified memory footprint (GB) for model_id on Draw Things, MLX, or ComfyUI."""
+def model_peak_gb(model_id, dt=False, regional=False):
+    """Estimate peak GPU/unified memory footprint (GB) for model_id on Draw Things, MLX, or ComfyUI. A regional job
+    always runs on ComfyUI, so it gets the ComfyUI figure whatever the model's own engine is."""
     m = get_model(model_id) or (CFG.get("models") or {}).get(model_id) or BUILTIN_MODELS.get(model_id)
     kind = (m or {}).get("kind", "")
     if not kind and isinstance(model_id, str):
@@ -320,12 +332,18 @@ def model_peak_gb(model_id, dt=False):
         if m and m.get("dt_peak_gb") is not None:
             return float(m["dt_peak_gb"])
         return {"sdxl": 2.5, "krea2": 2.0, "flux2": 10.0, "sd1": 1.5}.get(kind, 4.0)
-    if m and m.get("peak_gb") is not None:
+    eng = "comfy" if regional else (m or {}).get("engine") or "comfy"
+    if m and m.get("peak_gb") is not None and (not regional or (m or {}).get("engine", "comfy") == "comfy"):
         return float(m["peak_gb"])
-    eng = (m or {}).get("engine") or "comfy"
     if eng == "mlx":
         return 10.0 if kind in ("flux2", "krea2") else 8.0
     return {"flux2": 12.5, "krea2": 14.0, "sdxl": 8.5, "sd1": 4.0}.get(kind, 8.5)
+
+
+def _yield_policy():
+    """imagegen.json's `yield_policy`, or None when unset so the Broker's own policy (models.json) applies."""
+    pol = str(CFG.get("yield_policy") or "").strip().lower()
+    return pol if pol in ("auto", "always", "never") else None
 
 
 class BrokerGpuClient:
@@ -394,7 +412,7 @@ class BrokerGpuClient:
                 peak_gb,
                 engine=engine,
                 timeout_s=timeout_s,
-                yield_policy=CFG.get("yield_policy", "auto"),
+                yield_policy=_yield_policy(),
             )
             return {
                 "lease_id": lease.lease_id,
@@ -410,17 +428,20 @@ class BrokerGpuClient:
             }
         if not self.base_url:
             return self._noop_lease()
+        body = {
+            "requester": requester,
+            "peak_gb": float(peak_gb or 0.0),
+            "engine": engine,
+            "timeout_s": float(timeout_s),
+        }
+        pol = _yield_policy()
+        if pol:
+            body["yield_policy"] = pol
         try:
             res = self._request(
                 "POST",
                 "/api/runtime/gpu/acquire",
-                {
-                    "requester": requester,
-                    "peak_gb": float(peak_gb or 0.0),
-                    "engine": engine,
-                    "timeout_s": float(timeout_s),
-                    "yield_policy": CFG.get("yield_policy", "auto"),
-                },
+                body,
                 timeout=max(5.0, float(timeout_s) + 5.0),
             )
         except (urllib.error.URLError, OSError, ValueError):
@@ -474,7 +495,7 @@ class BrokerGpuClient:
 
     def should_skip_warm(self, peak_gb=0.0):
         """Return True if an LLM is active/memory-tight on the broker and yield_policy != 'always'."""
-        if str(CFG.get("yield_policy", "auto")).strip().lower() == "always":
+        if _yield_policy() == "always":
             return False
         st = None
         if self.broker is not None:
@@ -488,6 +509,8 @@ class BrokerGpuClient:
             except (urllib.error.URLError, OSError, ValueError):
                 return False
         if not isinstance(st, dict):
+            return False
+        if not _yield_policy() and str((st.get("policy") or {}).get("yield_policy") or "").lower() == "always":
             return False
         if int(st.get("queued_turns") or 0) > 0:
             return True
@@ -528,6 +551,13 @@ DT_SAMPLERS = {("euler_ancestral", None): 1, ("dpmpp_2m", "karras"): 0, ("dpmpp_
 DT_JOB = "drawthings"
 DT_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 DT_STEP = re.compile(r"^Sampling\.\.\.\s+(\d+)\s*/\s*(\d+)")    # prompt_id of a job running in draw-things-cli (one process at a time; cancel kills it)
+# Its pictures arrive as iTerm2 inline-image escape sequences: one "preview.png" per step, then the finished PNG,
+# large ones split into MultipartFile / FilePart / FileEnd.
+DT_OSC = re.compile(r"\x1b\]1337;(\w+)(?:=([^\x07]*))?\x07")
+DT_PREVIEW_NAME = b"preview.png"
+DT_APP_RESOURCES = "/Applications/Draw Things.app/Contents/Resources"
+DT_CRASHES = (-4, -5, -6, -10, -11)   # SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGSEGV: a bug, not a kill from outside
+_dt_no_preview = set()                # (cli, checkpoint) pairs whose preview crashed since the server started
 _dt = {"proc": None, "lock": threading.Lock()}
 
 
@@ -555,6 +585,75 @@ def dt_cli():
     return None
 
 
+_dt_help = {}
+
+
+def dt_live_preview(cli):
+    """Whether this draw-things-cli can send pictures to the terminal. Only then can it preview each step: it does so
+    when no -o is given, and the finished image comes the same way."""
+    try:
+        key = (cli, os.path.getmtime(cli))
+        if key not in _dt_help:
+            r = subprocess.run([cli, "generate", "--help"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            _dt_help[key] = b"--terminal-image-protocol" in r.stdout
+        return _dt_help[key]
+    except (OSError, subprocess.SubprocessError):
+        return False   # not remembered: asked again at the next image
+
+
+def dt_decoders(cli):
+    """The tiny decoders a preview needs, which draw-things-cli only looks for in its own folder (the release build
+    ships without them and crashes). [] when they are there, the files to put beside a link to it, or None."""
+    def find(folder):
+        return glob.glob(os.path.join(glob.escape(folder), "*_tae.zip"))
+    if find(os.path.dirname(os.path.realpath(cli))):
+        return []
+    return find(CFG.get("drawthings_decoders") or DT_APP_RESOURCES) or None
+
+
+def _dt_preview_jpeg(png):
+    """Draw Things previews are full-size PNGs of about 1 MB; the browser gets a small JPEG. None if unreadable."""
+    try:
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        im.thumbnail((768, 768))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=80)
+        return out.getvalue()
+    except (OSError, ValueError):
+        return None
+
+
+class _DTImages:
+    """Pulls the inline images out of draw-things-cli's output lines."""
+    def __init__(self):
+        self.head, self.parts = None, []
+
+    def feed(self, line):
+        """(the line's text without the image sequences, [(is_preview, png), ...])."""
+        out = []
+        for m in DT_OSC.finditer(line):
+            key, val = m.group(1), m.group(2) or ""
+            if key == "File":
+                head, _, data = val.partition(":")
+                out.append(self._image(head, data))
+            elif key == "MultipartFile":
+                self.head, self.parts = val, []
+            elif key == "FilePart":
+                self.parts.append(val)
+            elif key == "FileEnd" and self.head is not None:
+                out.append(self._image(self.head, "".join(self.parts)))
+                self.head, self.parts = None, []
+        return DT_OSC.sub("", line), [x for x in out if x]
+
+    @staticmethod
+    def _image(head, data):
+        args = dict(a.split("=", 1) for a in head.split(";") if "=" in a)
+        try:
+            return base64.b64decode(args.get("name", "")) == DT_PREVIEW_NAME, base64.b64decode(data, validate=True)
+        except ValueError:
+            return None
+
+
 def dt_ckpt(m):
     """The model's Draw Things checkpoint when Draw Things can render it here, else None."""
     name = ((m or {}).get("files") or {}).get("drawthings")
@@ -565,9 +664,10 @@ def dt_ckpt(m):
 
 def use_drawthings(p):
     """Whether this job renders in Draw Things: the model has a copy there, no LoRAs (those are ComfyUI / MLX
-    files), and the sampler has a faithful match."""
+    files), and the sampler has a faithful match. Regional jobs (p["regional"]) need ComfyUI's masked conditioning
+    and never use Draw Things."""
     m = get_model(p.get("model"))
-    return (bool(dt_ckpt(m)) and all(dt_lora_file(l["name"]) for l in p.get("loras") or [])
+    return (not p.get("regional") and bool(dt_ckpt(m)) and all(dt_lora_file(l["name"]) for l in p.get("loras") or [])
             and dt_sampler_for(m, p) is not None)
 
 
@@ -893,6 +993,7 @@ def public_model(m, step_s=None):
             "max_steps": m.get("max_steps", 60), "max_cfg": m.get("max_cfg", 15.0),
             "max_pixels": m.get("max_pixels", MAX_PIXELS),
             "engine": "drawthings" if dt_ckpt(m) else m.get("engine", "comfy"),
+            "regional": regional_ok(m),   # characters with positions render in their own regions
             "scheduler": m["kind"] not in DISTILLED_KINDS,   # FLUX.2 / Krea 2 use their own schedules
             "samplers": m.get("samplers"),              # None: ComfyUI's list
             "quality_tags": m.get("prompt") == "tags" and m["kind"] == "sdxl" and not m.get("dropin"),
@@ -1113,9 +1214,36 @@ def _num(v, lo, hi, default, cast=float):
         return default
     return max(lo, min(hi, v))
 
+MAX_CHARACTERS = 4
+CHARACTER_GENDERS = ("girl", "boy", "other")
+
+
+POSITION = re.compile(r"^[tmb][lcr]$")
+
+
+def _characters(raw):
+    """The enabled characters from request params: up to 4 entries, each {gender, prompt, negative, enabled,
+    position}. position is "auto" or a 3x3 cell (row t|m|b + column l|c|r); anything else is "auto".
+    Returns [{"gender", "prompt", "negative", "position"}] for the enabled ones, in order."""
+    out = []
+    for c in (raw if isinstance(raw, list) else [])[:MAX_CHARACTERS]:
+        if not isinstance(c, dict) or not c.get("enabled", True):
+            continue
+        g, pos = c.get("gender"), c.get("position")
+        out.append({"gender": g if g in CHARACTER_GENDERS else "other",
+                    "prompt": str(c.get("prompt") or "").strip()[:1000],
+                    "negative": str(c.get("negative") or "").strip()[:500],
+                    "position": pos if isinstance(pos, str) and POSITION.match(pos) else "auto"})
+    return out
+
+
 def normalize(p, base=None, owner=None):
     """Clamp and validate generation parameters. The model is p["model"], else the one base (the account's image
-    settings) points at; anything missing comes from the account's settings for that model, then its defaults."""
+    settings) points at; anything missing comes from the account's settings for that model, then its defaults.
+    p["characters"] (up to 4 of {gender, prompt, negative, enabled}) is kept as the enabled ones only; it comes
+    from p alone, never from the account's settings. Each character also has a "position" ("auto" or a cell like
+    "tl"). The main prompt may be empty when a character is on. The result's "regional" says whether the job
+    renders with per-character regions (see regional_wanted / regional_ok)."""
     p = p or {}
     mid = p.get("model") or settings_model(base)
     m = get_model(mid)
@@ -1124,7 +1252,8 @@ def normalize(p, base=None, owner=None):
     b = model_settings(base, m["id"])
     get = lambda k: p[k] if p.get(k) is not None else b[k]  # noqa: E731
     prompt = str(p.get("prompt") or "").strip()[:4000]
-    if not prompt:
+    characters = _characters(p.get("characters"))
+    if not prompt and not characters:
         raise ImageError("The prompt is empty.")
     w = int(_num(get("width"), 512, 2048, m["defaults"]["width"], int)) // 64 * 64
     h = int(_num(get("height"), 512, 2048, m["defaults"]["height"], int)) // 64 * 64
@@ -1169,6 +1298,8 @@ def normalize(p, base=None, owner=None):
     return {
         "model": m["id"],
         "prompt": prompt,
+        "characters": characters,
+        "regional": regional_wanted({"characters": characters}) and regional_ok(m),
         "negative": str(get("negative") or "").strip()[:2000],
         "width": w, "height": h,
         "steps": int(_num(get("steps"), 1, m.get("max_steps", 60), d["steps"], int)),
@@ -1188,8 +1319,183 @@ def compatible_loras(loras, model_id, owner, mix=False):
             and (mix or have[l["name"]]["family"] == m.get("loras"))]
 
 
+COUNT_TAG = re.compile(r"\b\d\+?(girl|boy|other)s?\b|\bmultiple (girls|boys)\b", re.I)
+ORDINALS = ("first", "second", "third", "fourth")
+COUNT_WORDS = ("zero", "one", "two", "three", "four")
+GENDER_NOUN = {"girl": "a girl", "boy": "a boy", "other": "a character"}
+
+
+# ---- character positions: layout, regional decision, fallback words
+REGION_OVERLAP = 0.06          # boxes reach this fraction of the image past the midpoint on inner sides
+REGION_COLS = {"l": 0.2, "c": 0.5, "r": 0.8}        # centre column of each grid column
+REGION_ROWS = {"t": (0.0, 0.65), "b": (0.35, 1.0)}  # "m" and auto use the full height
+REGION_SNAP = 16               # box edges snap to multiples of this many pixels
+REGION_BASE_STRENGTH = 0.4     # weight of the whole-image prompt under the per-character regions
+REGION_FEATHER = 0.08          # inner-edge fade, as a fraction of the shorter image side
+REGION_KINDS = ("sdxl", "sd1", "flux2", "krea2")
+_COL_WORDS = {"l": "on the left", "c": "in the center", "r": "on the right"}
+_ROW_WORDS = {"t": "at the top", "b": "at the bottom"}
+
+
+def _explicit(c):
+    return bool(POSITION.match(str(c.get("position") or "")))
+
+
+def _char_columns(chars):
+    """Each character's centre column (0..1): its cell's column when explicit, else evenly spaced by list index
+    ((i + 0.5) / n over all n characters)."""
+    n = len(chars)
+    return [REGION_COLS[c["position"][1]] if _explicit(c) else (i + 0.5) / n for i, c in enumerate(chars)]
+
+
+def region_boxes_px(characters, w, h):
+    """One pixel box (x0, y0, x1, y1) per character, in input order, for a w x h image.
+    Characters are ordered by centre column. A box spans from the midpoint with its left neighbour column to the
+    midpoint with its right one (image edges at the ends), widened by 6% of the width on each inner side.
+    Characters sharing a column (same explicit column, or an auto one landing on it) split it into equal bands
+    top to bottom (order: row t, then m / auto, then b, then list order) with 6% of the height overlapping; a
+    lone character in its column uses its row's range (t 0-0.65, b 0.35-1, m / auto full height).
+    Edges snap to 16 px and every box is at least 16 px wide and tall."""
+    chars = list(characters or [])
+    if not chars:
+        return []
+    cols = [round(x, 6) for x in _char_columns(chars)]
+    keys = sorted(set(cols))
+    xr = {}
+    for j, k in enumerate(keys):
+        lo = 0.0 if j == 0 else (keys[j - 1] + k) / 2 - REGION_OVERLAP
+        hi = 1.0 if j == len(keys) - 1 else (k + keys[j + 1]) / 2 + REGION_OVERLAP
+        xr[k] = (max(0.0, lo), min(1.0, hi))
+    rank = {"t": 0, "m": 1, "b": 2}
+    yr = {}
+    for k in keys:
+        members = sorted((i for i, x in enumerate(cols) if x == k),
+                         key=lambda i: (rank[chars[i]["position"][0]] if _explicit(chars[i]) else 1, i))
+        for q, i in enumerate(members):
+            if len(members) > 1:
+                yr[i] = (q / len(members) - (REGION_OVERLAP if q else 0),
+                         (q + 1) / len(members) + (REGION_OVERLAP if q < len(members) - 1 else 0))
+            else:
+                yr[i] = REGION_ROWS.get(chars[i]["position"][0], (0.0, 1.0)) if _explicit(chars[i]) else (0.0, 1.0)
+
+    def snap(a, b, dim):
+        a = min(max(int(round(a * dim / REGION_SNAP)) * REGION_SNAP, 0), dim)
+        b = min(max(int(round(b * dim / REGION_SNAP)) * REGION_SNAP, 0), dim)
+        if b - a < REGION_SNAP:
+            a, b = (b - REGION_SNAP, b) if b >= REGION_SNAP else (a, a + REGION_SNAP)
+        return a, b
+    out = []
+    for i, k in enumerate(cols):
+        x0, x1 = snap(*xr[k], w)
+        y0, y1 = snap(*yr[i], h)
+        out.append((x0, y0, x1, y1))
+    return out
+
+
+def region_layout(characters, w, h):
+    """region_boxes_px as fractions of the image: [{"x0", "y0", "x1", "y1"}] (0..1), one per character in input
+    order. Pure and deterministic; see region_boxes_px for the rules."""
+    return [{"x0": a / w, "y0": b / h, "x1": c / w, "y1": d / h} for a, b, c, d in region_boxes_px(characters, w, h)]
+
+
+def regional_wanted(p):
+    """Whether the params ask for regions: >= 2 enabled characters, or >= 1 with an explicit position."""
+    chars = [c for c in (p.get("characters") or []) if isinstance(c, dict) and c.get("enabled", True)]
+    return len(chars) >= 2 or any(_explicit(c) for c in chars)
+
+
+def regional_ok(m):
+    """Whether model m can render regions: ComfyUI has its files and its kind has a regional workflow. (Draw
+    Things and the MLX engine have no masked conditioning, so those jobs use position words instead.)"""
+    return bool(m) and m.get("kind") in REGION_KINDS and _has_comfy_files(m)
+
+
+def regional_cost(p):
+    """Sampling-time multiplier of a regional job: the sampler runs one pass per condition. SDXL / SD 1.5 crop each
+    character to its box ("mask bounds"), so it is 1 + the boxes' summed area fractions; FLUX.2 / Krea 2 run the
+    full image per character, 1 + n. 1 for jobs that are not regional."""
+    if not p.get("regional"):
+        return 1.0
+    chars = p.get("characters") or []
+    if (get_model(p.get("model")) or {}).get("kind") in ("flux2", "krea2"):
+        return 1.0 + len(chars)
+    return 1.0 + sum((b["x1"] - b["x0"]) * (b["y1"] - b["y0"]) for b in region_layout(chars, p["width"], p["height"]))
+
+
+def _position_phrases(chars):
+    """Position words per character for the fallback prompt ("" when positions aren't known: one character with
+    position auto). Explicit cells: "on the left" / "in the center" / "on the right", plus "at the top" /
+    "at the bottom" for t / b rows. Auto characters (with >= 2 characters) read left to right by their layout
+    column: the leftmost "on the left", the rightmost "on the right", others "left of center" / "in the center" /
+    "right of center"."""
+    n = len(chars)
+    if n < 2 and not any(_explicit(c) for c in chars):
+        return [""] * n
+    cols = [round(x, 6) for x in _char_columns(chars)]
+    keys = sorted(set(cols))
+    out = []
+    for c, x in zip(chars, cols):
+        if _explicit(c):
+            out.append(" ".join(w for w in (_COL_WORDS[c["position"][1]], _ROW_WORDS.get(c["position"][0])) if w))
+        elif len(keys) < 2:
+            out.append("")
+        elif x == keys[0]:
+            out.append(_COL_WORDS["l"])
+        elif x == keys[-1]:
+            out.append(_COL_WORDS["r"])
+        else:
+            out.append("left of center" if x < 0.5 else "right of center" if x > 0.5 else _COL_WORDS["c"])
+    return out
+
+
+def _sentence(text):
+    text = text.strip()
+    return text if not text or text[-1] in ".!?" else text + "."
+
+
+def _compose_characters(p, chars):
+    """The main prompt with the characters folded in, plus their negatives. Tags models get Danbooru count tags
+    (1girl, 2boys, ...; skipped when the main prompt has one) and the character tags in order; natural models get
+    an enumerated description after the main prompt, with position words ("on the left", ...) unless the job is
+    regional (then the regions place them) or the positions aren't known (see _position_phrases)."""
+    main = p["prompt"]
+    negs = [c["negative"] for c in chars if c["negative"]]
+    if _prompt_style(p) == "tags":
+        tags = []
+        if not COUNT_TAG.search(main):
+            for g in CHARACTER_GENDERS:
+                n = sum(1 for c in chars if c["gender"] == g)
+                if n:
+                    tags.append(f"{n}{g}{'s' if n > 1 else ''}")
+        parts = [", ".join(tags), main] + [c["prompt"] for c in chars]
+        return ", ".join(x for x in (q.strip(" ,") for q in parts) if x), negs
+    n = len(chars)
+    nouns = [GENDER_NOUN[c["gender"]] for c in chars]
+    where = [""] * n if p.get("regional") else _position_phrases(chars)
+    lines = []
+    if n == 1:
+        at = f", {where[0]}" if where[0] else ""
+        lines.append(f"The image shows one character, {nouns[0]}{at}" + (f": {chars[0]['prompt']}" if chars[0]["prompt"] else ""))
+    else:
+        lines.append(f"The image shows {COUNT_WORDS[n]} characters: " + ", ".join(nouns[:-1]) + f" and {nouns[-1]}")
+        for i, c in enumerate(chars):
+            if c["prompt"]:
+                lines.append(f"The {ORDINALS[i]} character, {nouns[i]}{', ' + where[i] if where[i] else ''}: {c['prompt']}")
+            else:
+                lines.append(f"The {ORDINALS[i]} character is {nouns[i]}{' ' + where[i] if where[i] else ''}")
+    block = "\n".join(_sentence(x) for x in lines)
+    return (main + "\n\n" + block if main else block), negs
+
+
 def final_prompts(p):
+    """(positive, negative) exactly as sent to the engine and written into the PNG: the main prompt with enabled
+    characters composed in (see _compose_characters), their negatives appended, then quality tags and the SFW
+    negative. Params without characters come out unchanged."""
     pos, neg = p["prompt"], p["negative"]
+    chars = p.get("characters") or []
+    if chars:
+        pos, cneg = _compose_characters(p, chars)
+        neg = ", ".join(x for x in [neg.strip(" ,")] + cneg if x)
     if p["quality_tags"] and "best quality" not in pos.lower():
         pos = pos.rstrip(" ,") + "," + QUALITY_TAGS
     if p["sfw"] and _prompt_style(p) == "tags" and not re.search(r"(^|,)\s*nsfw\s*(,|$)", neg, re.I):
@@ -1211,7 +1517,7 @@ def _model_for(p):
 def workflow(p, prefix):
     m = _model_for(p)
     if m["kind"] == "krea2":
-        if m.get("engine") == "mlx":
+        if m.get("engine") == "mlx" and not p.get("regional"):
             raise ImageError("Krea 2 is configured for the MLX engine; install its ComfyUI safetensors to run it on ComfyUI.")
         return _krea2_workflow(p, m)
     return _flux2_workflow(p, m) if m["kind"] == "flux2" else _ckpt_workflow(p, m)
@@ -1225,6 +1531,48 @@ def _decode(g, p, vae):
         g["decode"] = {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": vae}}
     g["out"] = {"class_type": "PreviewImage", "inputs": {"images": ["decode", 0]}}
     return g
+
+
+def _regional_positive(g, p, m, clip_ref, encode="CLIPTextEncode"):
+    """Adds the regional conditioning nodes to graph g and returns the positive cond ref.
+    Expects g["pos"] (the whole composed prompt, already encoded with `encode` from `clip_ref`). Builds, with
+    deterministic node ids: rg_full (SolidMask 1) + rg_base (ConditioningSetMask, strength 0.4, "default") for the
+    base prompt; per character i: rg{i}_txt (the same encode node, its own text: tags "1girl, <prompt>", natural
+    "A girl: <prompt>."), rg{i}_zero / rg{i}_box / rg{i}_comp (SolidMask 0 + SolidMask 1 composited "add" at the
+    box), rg{i}_feather (FeatherMask on the inner edges, 8% of the shorter side), rg{i}_cond (ConditioningSetMask
+    strength 1.0; "mask bounds" for sdxl/sd1, "default" for flux2/krea2); rg_comb{i} chains ConditioningCombine.
+    The negative is not touched: it stays one global cond."""
+    chars = p["characters"]
+    w, h = p["width"], p["height"]
+    boxes = region_boxes_px(chars, w, h)
+    feather = int(round(min(w, h) * REGION_FEATHER))
+    area = "mask bounds" if m["kind"] in ("sdxl", "sd1") else "default"
+    natural = m.get("prompt", "tags") == "natural"
+    g["rg_full"] = {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": w, "height": h}}
+    g["rg_base"] = {"class_type": "ConditioningSetMask", "inputs": {
+        "conditioning": ["pos", 0], "mask": ["rg_full", 0], "strength": REGION_BASE_STRENGTH,
+        "set_cond_area": "default"}}
+    ref = ["rg_base", 0]
+    for i, (c, (x0, y0, x1, y1)) in enumerate(zip(chars, boxes)):
+        if natural:
+            text = _sentence(GENDER_NOUN[c["gender"]].capitalize() + (f": {c['prompt']}" if c["prompt"] else ""))
+        else:
+            text = ", ".join(x for x in (f"1{c['gender']}", c["prompt"].strip(" ,")) if x)
+        g[f"rg{i}_txt"] = {"class_type": encode, "inputs": {"clip": clip_ref, "text": text}}
+        g[f"rg{i}_zero"] = {"class_type": "SolidMask", "inputs": {"value": 0.0, "width": w, "height": h}}
+        g[f"rg{i}_box"] = {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": x1 - x0, "height": y1 - y0}}
+        g[f"rg{i}_comp"] = {"class_type": "MaskComposite", "inputs": {
+            "destination": [f"rg{i}_zero", 0], "source": [f"rg{i}_box", 0], "x": x0, "y": y0, "operation": "add"}}
+        g[f"rg{i}_feather"] = {"class_type": "FeatherMask", "inputs": {
+            "mask": [f"rg{i}_comp", 0], "left": feather if x0 > 0 else 0, "top": feather if y0 > 0 else 0,
+            "right": feather if x1 < w else 0, "bottom": feather if y1 < h else 0}}
+        g[f"rg{i}_cond"] = {"class_type": "ConditioningSetMask", "inputs": {
+            "conditioning": [f"rg{i}_txt", 0], "mask": [f"rg{i}_feather", 0], "strength": 1.0,
+            "set_cond_area": area}}
+        g[f"rg_comb{i}"] = {"class_type": "ConditioningCombine", "inputs": {
+            "conditioning_1": ref, "conditioning_2": [f"rg{i}_cond", 0]}}
+        ref = [f"rg_comb{i}", 0]
+    return ref
 
 
 def _ckpt_workflow(p, m):
@@ -1244,9 +1592,10 @@ def _ckpt_workflow(p, m):
         vae = ["vae", 0]
     g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": pos}}
     g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": neg}}
+    positive = _regional_positive(g, p, m, clip) if p.get("regional") else ["pos", 0]
     g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"], "batch_size": 1}}
     g["sampler"] = {"class_type": "KSampler", "inputs": {
-        "model": model, "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
+        "model": model, "positive": positive, "negative": ["neg", 0], "latent_image": ["latent", 0],
         "seed": p["seed"], "steps": p["steps"], "cfg": p["cfg"], "sampler_name": p["sampler"],
         "scheduler": p["scheduler"], "denoise": 1.0}}
     return _decode(g, p, vae)
@@ -1272,13 +1621,14 @@ def _flux2_workflow(p, m):
         g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
     else:
         g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
+    positive = _regional_positive(g, p, m, ["clip", 0]) if p.get("regional") else ["pos", 0]
     g["latent"] = {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": p["width"], "height": p["height"],
                                                                       "batch_size": 1}}
     g["noise"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": p["seed"]}}
     g["ksampler"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": p["sampler"]}}
     g["sigmas"] = {"class_type": "Flux2Scheduler", "inputs": {"steps": p["steps"], "width": p["width"],
                                                               "height": p["height"]}}
-    g["guider"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": ["pos", 0],
+    g["guider"] = {"class_type": "CFGGuider", "inputs": {"model": model, "positive": positive,
                                                          "negative": ["neg", 0], "cfg": p["cfg"]}}
     g["sampler"] = {"class_type": "SamplerCustomAdvanced", "inputs": {
         "noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["ksampler", 0], "sigmas": ["sigmas", 0],
@@ -1306,11 +1656,12 @@ def _krea2_workflow(p, m):
         g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
     else:
         g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
+    positive = _regional_positive(g, p, m, ["clip", 0]) if p.get("regional") else ["pos", 0]
     g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"],
                                                                 "batch_size": 1}}
     sched = "simple" if p["scheduler"] == "krea2" else p["scheduler"]
     g["sampler"] = {"class_type": "KSampler", "inputs": {
-        "model": model, "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
+        "model": model, "positive": positive, "negative": ["neg", 0], "latent_image": ["latent", 0],
         "seed": p["seed"], "steps": p["steps"], "cfg": p["cfg"], "sampler_name": p["sampler"],
         "scheduler": sched, "denoise": 1.0}}
     return _decode(g, p, ["vae", 0])
@@ -1324,9 +1675,12 @@ def a1111_parameters(p):
                "dpmpp_2m_sde": "DPM++ 2M SDE", "ddim": "DDIM", "uni_pc": "UniPC", "heun": "Heun"}.get(
         p["sampler"], p["sampler"])
     neg_line = f"\nNegative prompt: {neg}" if neg and not (m["kind"] in DISTILLED_KINDS and p["cfg"] <= 1.0) else ""
+    regions = ""
+    if p.get("regional"):   # e.g. ", Regions: 2 (auto, tr)"
+        regions = f", Regions: {len(p['characters'])} (" + ", ".join(c.get("position") or "auto" for c in p["characters"]) + ")"
     return (f"{pos}{lora_tags}{neg_line}\n"
             f"Steps: {p['steps']}, Sampler: {sampler}, Schedule type: {p['scheduler']}, CFG scale: {p['cfg']}, "
-            f"Seed: {p['seed']}, Size: {p['width']}x{p['height']}, Model: {model_label(m)}")
+            f"Seed: {p['seed']}, Size: {p['width']}x{p['height']}, Model: {model_label(m)}{regions}")
 
 
 # ---------------------------------------------------------------- render queue
@@ -1355,7 +1709,7 @@ class RenderJob:
             "id": self.id, "status": self.status, "source": self.source, "created": self.created,
             "started": self.started, "finished": self.finished, "step": self.step, "steps": p["steps"],
             "phase": self.phase, "preview_n": self.preview_n, "position": pos, "error": self.error,
-            "image": self.image, "prompt": p["prompt"], "width": p["width"], "height": p["height"],
+            "image": self.image, "prompt": p["prompt"], "characters": p.get("characters") or [], "regional": bool(p.get("regional")), "width": p["width"], "height": p["height"],
             "seed": p["seed"], "loras": p["loras"], "cost": SAMPLER_COST.get(p["sampler"], 1),
         }
 
@@ -1464,7 +1818,8 @@ class Service:
     def job_step_s(self, p):
         """Estimated seconds per step for these params (size and sampler cost included)."""
         px = p["width"] * p["height"] / (1280 * 1280)
-        return self.model_step_s(p.get("model"), use_drawthings(p)) * px * SAMPLER_COST.get(p["sampler"], 1)
+        return (self.model_step_s(p.get("model"), use_drawthings(p)) * px * SAMPLER_COST.get(p["sampler"], 1)
+                * regional_cost(p))   # regional: one sampler pass per condition
 
     def job_seconds(self, p, done_steps=0):
         m = get_model(p.get("model")) or {}
@@ -1620,8 +1975,9 @@ class Service:
             j = self._next()
             mid = j.params.get("model")
             dt = use_drawthings(j.params)
-            eng = "drawthings" if dt else ((get_model(mid) or {}).get("engine") or "comfy")
-            peak = model_peak_gb(mid, dt=dt)
+            reg = bool(j.params.get("regional"))   # regional jobs always render on ComfyUI
+            eng = "drawthings" if dt else "comfy" if reg else ((get_model(mid) or {}).get("engine") or "comfy")
+            peak = model_peak_gb(mid, dt=dt, regional=reg)
             try:
                 client = self._get_broker_client()
                 cur_lease = self.__dict__.get("_gpu_lease")
@@ -1686,6 +2042,7 @@ class Service:
             px = j.params["width"] * j.params["height"] / (1280 * 1280)
             cost = SAMPLER_COST.get(j.params["sampler"], 1)
             key = mid + "@drawthings" if dt else mid
+            cost *= regional_cost(j.params)
             self.step_s[key] = 0.7 * self.model_step_s(mid, dt) + 0.3 * per / max(px, 0.1) / cost
 
     def _render(self, j):
@@ -1694,7 +2051,7 @@ class Service:
             # another model is in memory: free it first, or both stay resident and the Mac swaps
             free_engine(self.loaded_model)
             self.loaded, self.loaded_model = False, None
-        mlx_model = (get_model(mid) or {}).get("engine") == "mlx"
+        mlx_model = (get_model(mid) or {}).get("engine") == "mlx" and not j.params.get("regional")
         if use_drawthings(j.params):
             try:
                 return self._render_dt(j, mid)
@@ -1781,8 +2138,9 @@ class Service:
 
     def _render_dt(self, j, mid):
         """An SDXL or Krea 2 job in draw-things-cli, one process per image. It maps the weights through the page cache, so a
-        warm reload costs seconds and nothing stays resident between images. Steps and phases come from its
-        terminal output (it has no previews). Raises _DTLoadFailed if it fails before sampling starts."""
+        warm reload costs seconds and nothing stays resident between images. Steps, phases, the per-step previews and
+        the finished image all come from its terminal output; a CLI without terminal images writes the file instead and
+        has no previews, as does one with no preview decoders to be found. Raises _DTLoadFailed if it fails before sampling starts."""
         p, m = j.params, get_model(mid)
         if self.loaded and self.loaded_model == mid:   # ComfyUI still holds this model: give that memory back
             free_engine(mid)
@@ -1806,12 +2164,22 @@ class Service:
                 f.write(pos)
             with open(nf, "w") as f:    # always given, even empty: otherwise the CLI adds a recommended one
                 f.write(neg)
-            argv = [cli, "generate", "--offline", "--no-download-missing", "--disable-preview",
+            live = (cli, ckpt) not in _dt_no_preview and dt_live_preview(cli)
+            decoders = dt_decoders(cli) if live else None
+            live = decoders is not None
+            argv = [cli, "generate", "--offline", "--no-download-missing",
                     "--models-dir", CFG["drawthings_models"], "--model", ckpt,
                     "--prompt-file", pf, "--negative-prompt-file", nf,
                     "--width", str(p["width"]), "--height", str(p["height"]), "--steps", str(p["steps"]),
                     "--cfg", str(p["cfg"]), "--seed", str(p["seed"] % 2**32),   # its seeds are 32-bit
-                    "--config-json", json.dumps(conf), "-o", out]
+                    "--config-json", json.dumps(conf)]
+            if decoders:   # run it from here, where it finds them
+                for f in decoders:
+                    os.symlink(f, os.path.join(tmp, os.path.basename(f)))
+                argv[0] = os.path.join(tmp, "draw-things-cli")
+                os.symlink(os.path.realpath(cli), argv[0])
+            # -o turns the live preview off, so a previewing run takes the finished image from the terminal too
+            argv += ["--terminal-image", "--terminal-image-protocol", "iterm2"] if live else ["--disable-preview", "-o", out]
             # On a pipe the CLI holds its progress back until it exits; a pseudo-terminal gets each step live.
             import pty   # POSIX only (Draw Things runs on macOS); a top-level import broke Windows
             master, slave = pty.openpty()
@@ -1827,7 +2195,7 @@ class Service:
             lines = []   # its output lines, read on a thread so a silent CLI can't hang this one
 
             def read():
-                buf = b""
+                pending = []   # pieces of the unfinished line; an image is one line of megabytes in small reads
                 while True:
                     try:
                         chunk = os.read(master, 65536)
@@ -1835,14 +2203,18 @@ class Service:
                         chunk = b""
                     if not chunk:
                         break
-                    parts = re.split(rb"[\r\n]", buf + chunk)
-                    buf = parts.pop()
-                    lines.extend(parts)
-                if buf:
-                    lines.append(buf)
+                    parts = re.split(rb"[\r\n]", chunk)
+                    if len(parts) > 1:
+                        lines.append(b"".join(pending) + parts[0])
+                        lines.extend(parts[1:-1])
+                        pending = []
+                    pending.append(parts[-1])
+                if any(pending):
+                    lines.append(b"".join(pending))
             reader = threading.Thread(target=read, daemon=True, name="drawthings-output")
             reader.start()
             t_steps, tail, seen, last = [], [], 0, time.time()
+            images, png = _DTImages(), None
             try:
                 while reader.is_alive() or seen < len(lines):
                     if seen >= len(lines):
@@ -1851,8 +2223,16 @@ class Service:
                             _dt_stop()
                             raise ImageError("Draw Things stopped responding.")
                         continue
-                    line = DT_ANSI.sub("", lines[seen].decode("utf-8", "replace")).strip()
+                    raw, pictures = images.feed(lines[seen].decode("utf-8", "replace"))
+                    lines[seen] = b""   # let the image data go
+                    line = DT_ANSI.sub("", raw).strip()
                     seen, last = seen + 1, time.time()
+                    for is_preview, data in pictures:
+                        if not is_preview:
+                            png = data
+                        elif not j.cancelled and (small := _dt_preview_jpeg(data)):
+                            j.preview, j.preview_n = small, j.preview_n + 1
+                            self._changed()
                     step = DT_STEP.match(line)
                     if step:
                         k = int(step.group(1))
@@ -1877,7 +2257,17 @@ class Service:
                 os.close(master)
             if j.cancelled:
                 return
-            if rc != 0 or not os.path.isfile(out):
+            if live and rc in DT_CRASHES and not j.preview_n:
+                print(f"imagegen: draw-things-cli crashed while previewing {ckpt} (exit {rc}); "
+                      "rendering without previews", flush=True)
+                _dt_no_preview.add((cli, ckpt))
+                j.step, j.phase = 0, "loading"
+                self._changed()
+                return self._render_dt(j, mid)
+            if not live and os.path.isfile(out):
+                with open(out, "rb") as f:
+                    png = f.read()
+            if rc != 0 or not png:
                 errs = [x for x in tail if "rror" in x] or tail or [f"exit status {rc}"]
                 msg = errs[-1][:300]
                 if not t_steps:
@@ -1885,8 +2275,6 @@ class Service:
                 if "memory" in msg.lower():
                     raise ImageError("Ran out of memory. Try a smaller size, or wait until Shiel is idle.")
                 raise ImageError(f"Draw Things failed: {msg}")
-            with open(out, "rb") as f:
-                png = f.read()
         self._learn_step(j, mid, t_steps, dt=True)
         j.phase = "saving"
         self._changed()
@@ -2862,6 +3250,7 @@ def _stream(h, owner):
 
 def handle(h, method, path, query, owner, get_settings, read_json):
     """Routes /api/image/*. Returns True if it handled the request.
+    Snippets: GET snippets, POST snippets (create, 201), POST snippets/<id> (update), DELETE snippets/<id>.
     h: the request handler (has _json/_send); read_json(): parsed body or None (already answered)."""
     if not path.startswith("/api/image/"):
         return False
@@ -2892,6 +3281,9 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                     h._send(200, j.preview, "image/jpeg", {"Cache-Control": "no-store"})
             elif sub == "loras":
                 h._json(200, {"loras": list_loras(owner)})
+            elif sub == "snippets":
+                from shiel.image import snippets
+                h._json(200, {"snippets": snippets.list_snippets(owner), "categories": snippets.CATEGORIES})
             elif m := re.fullmatch(r"loras/(.+)/preview", sub):
                 name = urllib.parse.unquote(m.group(1))
                 p = _lora_preview_path(name) if has_lora(owner, name) else None
@@ -2939,6 +3331,16 @@ def handle(h, method, path, query, owner, get_settings, read_json):
                 if body is None:
                     return True
                 h._json(200, save_civitai_key(body.get("key") if isinstance(body, dict) else None))
+            elif sub == "snippets" or (m := re.fullmatch(r"snippets/(s[\w-]{1,40})", sub)):
+                from shiel.image import snippets
+                body = read_json()
+                if body is None:
+                    return True
+                if sub == "snippets":
+                    h._json(201, {"snippet": snippets.create_snippet(owner, body)})
+                else:
+                    sn = snippets.update_snippet(owner, m.group(1), body)
+                    h._json(200, {"snippet": sn}) if sn else h._json(404, {"error": "No such snippet."})
             elif sub == "loras":
                 body = read_json()
                 if body is None:
@@ -2951,6 +3353,12 @@ def handle(h, method, path, query, owner, get_settings, read_json):
         if method == "DELETE":
             if m := re.fullmatch(r"gallery/([\w-]+)", sub):
                 h._json(200, {"ok": delete_image(owner, m.group(1))})
+            elif m := re.fullmatch(r"snippets/(s[\w-]{1,40})", sub):
+                from shiel.image import snippets
+                if snippets.delete_snippet(owner, m.group(1)):
+                    h._json(200, {"ok": True})
+                else:
+                    h._json(404, {"error": "No such snippet."})
             elif m := re.fullmatch(r"loras/(.+)", sub):
                 delete_lora(owner, urllib.parse.unquote(m.group(1)))
                 h._json(200, {"ok": True})

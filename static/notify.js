@@ -21,7 +21,7 @@
   })();
 
   const visible = () => document.visibilityState === "visible";
-  const currentMode = () => ((document.body.dataset.page === "settings" || document.body.dataset.page === "archive") ? null : document.body.dataset.mode || "chat");
+  const currentMode = () => ((document.body.dataset.page === "settings" || document.body.dataset.page === "archive" || document.body.dataset.page === "memory") ? null : document.body.dataset.mode || "chat");
   const kindOf = (key) => String(key).split(":")[0];
 
   // "waiting" | "running" | "done" | "error" (finished, not seen yet) | null
@@ -115,14 +115,14 @@
   // Per device: which events show as a card in the app, and which as a system notification (sent by
   // the server while you're away from the app; its copy goes with the push subscription).
   const PREFS = "shiel.notify.prefs";
-  const KINDS = ["waiting", "chat", "code", "image"];
+  const KINDS = ["waiting", "chat", "code", "image", "reminder"];
   function allPrefs() {
     let raw = {};
     try { raw = JSON.parse(localStorage.getItem(PREFS)) || {}; } catch {}
     const done = raw.done !== false;     // saved before the split: {waiting, done}
     const fill = (o, d) => Object.fromEntries(KINDS.map((k) => [k, typeof o?.[k] === "boolean" ? o[k] : d(k)]));
     return {
-      system: fill(raw.system, (k) => (k === "waiting" ? raw.waiting !== false : done)),
+      system: fill(raw.system, (k) => (k === "waiting" ? raw.waiting !== false : k === "reminder" ? true : done)),
       inapp: fill(raw.inapp, () => true),
     };
   }
@@ -133,7 +133,8 @@
   // that finished while the app was open or in the background (for a while). At the bottom of the
   // sidebar where there is one, else under the top bar. A card goes once its item is opened, or when
   // closed; closing hides that one request, not the next one. The installed app's first launch adds
-  // one offering system notifications.
+  // one offering system notifications, and the app's own short messages (Notices.flash) use the same
+  // card for a few seconds.
   const FRESH_MS = 12000;
   const fresh = new Map();      // shutId -> show until (ms)
   let freshTimer = 0;
@@ -164,10 +165,19 @@
     box.classList.toggle("docked", docked);
     if (!docked) {
       const bar = document.querySelector(".topbar");
-      const bottom = bar && bar.offsetParent ? bar.getBoundingClientRect().bottom : 0;
+      let bottom = bar && bar.offsetParent ? bar.getBoundingClientRect().bottom : 0;
+      // on a phone the open chat's or Code session's title bar holds the rename and (i) Session details taps:
+      // the card sits under it rather than over it
+      if (!wide.matches) {
+        const head = document.querySelector("#chatTitle:not([hidden]), #view-code .code-session:not([hidden])");
+        const r = head && head.offsetParent ? head.getBoundingClientRect() : null;
+        if (r && r.height && r.bottom > bottom && r.top < innerHeight / 2) bottom = r.bottom;
+      }
       box.style.setProperty("--notice-top", `${Math.max(0, Math.round(bottom))}px`);
     }
   }
+  // the title bar comes and goes with the open view: while a card floats, follow it
+  setInterval(() => { if (box?.childElementCount && !document.hidden && !box.classList.contains("docked")) place(); }, 400);
 
   function noticeCard(it) {
     const card = document.createElement("div");
@@ -175,7 +185,7 @@
     card.dataset.key = it.key;
     card.dataset.state = it.state;
     const kind = kindOf(it.key);
-    const title = it.title || (kind === "chat" ? "A chat" : kind === "image" ? "Image" : "A Code session");
+    const title = it.title || (kind === "chat" ? "A chat" : kind === "image" ? "Image" : kind === "reminder" ? "Reminder" : "A Code session");
     const ask = it.state === "waiting" ? String(it.body || "").replace(/^(?:Needs your OK|Approval needed)\.\s*/, "") : String(it.body || "");
     // a small mark in the state's colour, then what it is and what happened, then Open and close
     const lead = document.createElement("span");
@@ -193,7 +203,7 @@
     strong.textContent = title;
     const sub = document.createElement("span");
     sub.className = "notice-sub";
-    const said = it.state === "waiting" && ask.startsWith("Question: ") ? "needs an answer" : LABEL[it.state] || "";
+    const said = kind === "reminder" ? "reminder" : it.state === "waiting" && ask.startsWith("Question: ") ? "needs an answer" : LABEL[it.state] || "";
     sub.append(said.charAt(0).toUpperCase() + said.slice(1));    // its own line, so a sentence
     if (ask) { const s = document.createElement("span"); s.className = "notice-ask"; s.textContent = ask; sub.append(s); }
     text.append(strong, " ", sub);
@@ -264,11 +274,108 @@
     card.addEventListener("pointercancel", end);
   }
 
+  // A short message from the app itself ("Link copied", an error, "Session archived · Undo"): the same
+  // card, with no item behind it, gone after `ms`. One at a time: a new message replaces the last one,
+  // as the old toast did. A pointer over it or focus inside it holds it on screen.
+  const FLASH_KEY = "__flash";
+  let flashMsg = null, flashTimer = 0, flashSeq = 0;
+  function flash(text, { error = false, ms = 4000, action = null } = {}) {
+    clearTimeout(flashTimer);
+    flashMsg = { text: String(text ?? ""), error: !!error, ms, action, n: ++flashSeq };
+    armFlash(ms);
+    paintNotices();
+  }
+  function armFlash(ms) {
+    clearTimeout(flashTimer);
+    if (!flashMsg || ms === Infinity) return;
+    const n = flashMsg.n;
+    flashTimer = setTimeout(() => {
+      const c = box?.querySelector(`:scope > [data-key="${FLASH_KEY}"][data-n="${n}"]`);
+      if (c && (c.matches(":hover") || c.contains(document.activeElement))) { armFlash(1500); return; }
+      if (flashMsg?.n === n) { flashMsg = null; paintNotices(); }
+    }, ms);
+  }
+  function unflash(n) {
+    if (flashMsg?.n !== n) return;
+    clearTimeout(flashTimer);
+    flashMsg = null;
+    paintNotices();
+  }
+  function flashCard(m) {
+    const card = document.createElement("div");
+    card.className = "notice notice-flash";
+    card.dataset.key = FLASH_KEY;
+    card.dataset.state = m.error ? "error" : "info";
+    if (m.error) card.setAttribute("role", "alert");
+    const lead = document.createElement("span");
+    lead.className = "notice-mark";
+    lead.setAttribute("aria-hidden", "true");
+    const text = document.createElement("p");
+    text.className = "notice-text notice-msg";
+    text.textContent = m.text;
+    card.append(lead, text);
+    if (m.action) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "notice-go";
+      b.textContent = m.action.label;
+      b.addEventListener("click", () => { unflash(m.n); m.action.run(); });
+      card.append(b);
+    }
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "notice-x";
+    x.innerHTML = svg("M6 6l12 12M18 6L6 18");
+    x.setAttribute("aria-label", "Close this notice");
+    x.dataset.tooltip = "Dismiss";
+    x.addEventListener("click", () => unflash(m.n));
+    swipeUp(card, () => unflash(m.n), () => {});
+    card.append(x);
+    return card;
+  }
+
   function noticeWanted(it, inapp, now) {
     if (isViewed(it.key) || shut.has(shutId(it))) return false;
     if (it.state === "waiting") return inapp.waiting;
     if (it.state !== "done" && it.state !== "error") return false;
     return !it.seen && inapp[kindOf(it.key)] !== false && (fresh.get(shutId(it)) || 0) > now;
+  }
+
+  // Cards come and go through Anim: a new one enters ("item", a message "toast"), a retired one leaves, and the
+  // cards that stay close the gap with Anim.flip. The state (`shut`, `items`, `flashMsg`) is already updated; this
+  // only defers the teardown. A leaving card is taken out of the flow (.notice-out: docked, absolute at the place
+  // it was; pinned, laid over the top of the box) so the others can move at once. A card the person already swiped
+  // away has left the screen, and just goes. A card wanted again mid-exit comes back from where it is (revive).
+  const presetOf = (c) => (c.dataset.key === FLASH_KEY ? "toast" : "item");
+  const leftAt = new WeakMap();   // a retired card -> its distance above the box's bottom edge when it left
+  const staying = () => [...box.children].filter((x) => !x.inert && !x.classList.contains("notice-out"));
+  function retire(cards) {
+    cards = cards.filter((c) => !c.inert);
+    if (!cards.length) return Promise.resolve();
+    if (!window.Anim) { cards.forEach((c) => c.remove()); return Promise.resolve(); }
+    const docked = box.classList.contains("docked");
+    const rest = staying().filter((x) => !cards.includes(x));
+    const edge = box.getBoundingClientRect().bottom;
+    const above = cards.map((c) => edge - c.getBoundingClientRect().bottom);    // from the box's bottom: docked, that edge stays put
+    const swiped = cards.filter((c) => c.style.opacity === "0");
+    // a phone's notices are top-docked and come in from above (dy -12): they leave upward too, like a swipe
+    const gone = cards.filter((c) => !swiped.includes(c)).map((c) => Anim.leave(c, presetOf(c), docked ? undefined : { dy: c.dataset.key === FLASH_KEY ? -8 : -4 }));
+    cards.forEach((c, i) => leftAt.set(c, above[i]));
+    // if everything goes, the cards fade where they are; if some stay, the leaving ones step out of the flow
+    // (docked: absolute at the place they were) and the others close the gap
+    Anim.flip(rest, () => cards.forEach((c, i) => {
+      if (swiped.includes(c)) { c.remove(); return; }
+      if (!rest.length) return;
+      c.classList.add("notice-out");
+      if (docked) c.style.bottom = `${above[i]}px`;
+    }));
+    return Promise.all(gone).then(() => {});
+  }
+  function revive(c) {
+    if (!c.inert && !c.classList.contains("notice-out")) return;
+    const rest = staying();
+    const back = () => { c.classList.remove("notice-out"); c.style.removeProperty("bottom"); };
+    if (window.Anim) { Anim.enter(c, presetOf(c)); Anim.flip(rest, back); } else back();
   }
 
   function paintNotices() {
@@ -281,7 +388,15 @@
     const next = Math.min(...want.filter((it) => it.state !== "waiting").map((it) => fresh.get(shutId(it))));
     if (Number.isFinite(next)) freshTimer = setTimeout(paintNotices, next - now + 50);
     const asking = askDue();
-    if (!want.length && !asking) { box?.remove(); box = null; return; }
+    if (!want.length && !asking && !flashMsg) {
+      const b = box;
+      if (!b) return;
+      b.dataset.more = "";
+      retire([...b.children]).then(() => {
+        if (box === b && !b.children.length) { b.remove(); box = null; }
+      });
+      return;
+    }
     if (!box) {
       box = document.createElement("section");
       box.className = "notices";
@@ -290,18 +405,59 @@
     }
     const keep = new Set(want.map((it) => it.key));
     if (asking) keep.add(ASK_KEY);
-    for (const c of [...box.children]) if (!keep.has(c.dataset.key)) c.remove();
+    if (flashMsg) keep.add(FLASH_KEY);
+    // a new message replaces the card of the last one
+    const hadFlash = !!box.querySelector(`:scope > [data-key="${FLASH_KEY}"]:not([inert])`);
+    retire([...box.children].filter((c) => !keep.has(c.dataset.key) || (c.dataset.key === FLASH_KEY && c.dataset.n !== String(flashMsg?.n))));
+    const order = [], born = [];
+    let quiet = false;
     for (const it of want) {
       let c = box.querySelector(`:scope > [data-key="${CSS.escape(it.key)}"]`);
       const sig = `${it.state}|${it.at}|${it.title}|${it.body}`;
-      if (c && c.dataset.sig !== sig) { c.remove(); c = null; }
-      if (!c) { c = noticeCard(it); c.dataset.sig = sig; }
-      box.append(c);    // oldest first; the newest is last (and the one a phone shows)
+      quiet = false;
+      if (c && c.dataset.sig !== sig) { c.remove(); c = null; quiet = true; }    // the same card, re-rendered: not an appearance
+      if (!c) { c = noticeCard(it); c.dataset.sig = sig; if (!quiet) born.push(c); }
+      else revive(c);
+      order.push(c);    // oldest first; the newest is last (and the one a phone shows)
     }
-    if (asking) box.append(box.querySelector(`:scope > [data-key="${ASK_KEY}"]`) || askCard());
-    const n = box.children.length;
+    if (asking) {
+      let a = box.querySelector(`:scope > [data-key="${ASK_KEY}"]`);
+      if (!a) { a = askCard(); born.push(a); } else revive(a);
+      order.push(a);
+    }
+    if (flashMsg) {
+      let f = box.querySelector(`:scope > [data-key="${FLASH_KEY}"][data-n="${flashMsg.n}"]`);
+      if (!f) { f = flashCard(flashMsg); f.dataset.n = String(flashMsg.n); born.push(f); } else revive(f);
+      order.push(f);    // the newest thing said: last, so a phone shows it
+    }
+    // put the cards in order, moving only what is out of place (a moved node would lose focus)
+    order.forEach((c, i) => {
+      if (c.parentNode === box) return;
+      box.insertBefore(c, order.slice(i + 1).find((x) => x.parentNode === box) || null);
+    });
+    const here = staying().filter((c) => order.includes(c));
+    if (here.some((c, i) => c !== order[i])) order.forEach((c) => box.append(c));
+    const live = [...box.children].filter((c) => !c.inert && !c.classList.contains("notice-out"));
+    const n = live.length;
     box.dataset.more = n > 1 ? String(n - 1) : "";
+    // pinned, only the newest card shows; when it goes, the one under it comes up
+    const top = live[live.length - 1];
+    const shown = box.querySelector(":scope > [data-top]");
+    for (const c of box.children) c.toggleAttribute("data-top", c === top);
+    live.forEach((c, i) => c.toggleAttribute("data-over", i < n - 3));    // docked: three cards at most
     place();
+    const docked = box.classList.contains("docked");
+    // a card that is leaving while another comes in (a new message replacing the last) must not share the flow
+    // with it, or the newcomer shoves it aside: lay it out of the flow, where it was, to fade in place
+    if (born.length) for (const c of [...box.children]) {
+      if (!c.inert || c.classList.contains("notice-out") || !leftAt.has(c)) continue;
+      c.classList.add("notice-out");
+      if (docked) c.style.bottom = `${leftAt.get(c)}px`;
+    }
+    if (window.Anim) {
+      for (const c of born) Anim.enter(c, presetOf(c), { dy: docked ? (c.dataset.key === FLASH_KEY && hadFlash ? 8 : undefined) : -12 });
+      if (!docked && top && shown && shown !== top && !born.includes(top)) Anim.enter(top, presetOf(top), { dy: -12 });
+    }
   }
 
   // First launch of the installed app: offer system notifications. Browsers show their permission
@@ -335,7 +491,7 @@
     const acts = document.createElement("div");
     acts.className = "notice-actions";
     acts.append(later, yes);
-    const done = (msg, opts) => { localStorage.setItem(ASKED, String(Date.now())); paintNotices(); if (msg) window.appShell?.toast(msg, opts); };
+    const done = (msg, opts) => { localStorage.setItem(ASKED, String(Date.now())); paintNotices(); if (msg) flash(msg, opts); };
     const notNow = () => done("You can turn them on any time in Settings, under Notifications.");
     later.addEventListener("click", notNow);
     yes.addEventListener("click", async () => {
@@ -347,6 +503,8 @@
     card.append(lead, text, acts);
     return card;
   }
+  // the app's own short messages (app.js `appShell.toast` comes here)
+  window.Notices = { flash, clear: () => flashMsg && unflash(flashMsg.n) };
   wide.addEventListener("change", place);
   addEventListener("resize", () => { if (box && !box.classList.contains("docked")) place(); });
 
@@ -485,7 +643,7 @@
       await sub.unsubscribe();
     },
     allPrefs,
-    // channel "inapp" or "system"; kind "waiting", "chat", "code" or "image"
+    // channel "inapp" or "system"; kind "waiting", "chat", "code", "image" or "reminder"
     async setPref(channel, kind, value) {
       const all = allPrefs();
       all[channel] = { ...all[channel], [kind]: !!value };

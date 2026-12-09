@@ -30,10 +30,8 @@
 .cc-planblock summary { cursor: pointer; list-style: none; min-height: 1.75rem; }
 .cc-planblock summary::-webkit-details-marker { display: none; }
 .cc-planblock summary::after { content: ""; margin-left: auto; width: .4rem; height: .4rem; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate var(--dur-2) var(--ease); }
-.cc-planblock[open] summary::after { rotate: 45deg; }
+.cc-planblock[open]:not([data-closing]) summary::after { rotate: 45deg; }   /* data-closing: Disclose is collapsing it */
 .cc-planblock .cc-plan { margin-top: var(--s2); font-size: var(--t-sm); }
-.cc-planblock[open] > .cc-plan { animation: cc-plan-in var(--dur-1) var(--ease) both; }
-@keyframes cc-plan-in { from { opacity: 0; translate: 0 .25rem; } }
 
 .cc-findings ol { list-style: none; margin: 0; padding: 0; }
 .cc-findings li { padding: var(--s2) 0; }
@@ -54,7 +52,7 @@
 .cc-todos summary { display: flex; align-items: center; gap: var(--s2); min-height: 2.5rem; padding: 0 var(--s4); cursor: pointer; list-style: none; font: 500 var(--t-sm)/1.4 var(--font); letter-spacing: var(--track-body); }
 .cc-todos summary::-webkit-details-marker { display: none; }
 .cc-todos summary::after { content: ""; width: .4rem; height: .4rem; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate var(--dur-2) var(--ease); }
-.cc-todos[open] summary::after { rotate: 45deg; }
+.cc-todos[open]:not([data-closing]) summary::after { rotate: 45deg; }
 .cc-todos-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-todos-count { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 400; }
 .cc-todos ul { list-style: none; margin: 0; padding: var(--s1) var(--s4) var(--s3); max-height: min(14rem, 30vh); overflow-y: auto; }

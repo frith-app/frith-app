@@ -6,7 +6,7 @@
   box-shadow: inset 0 0 0 1px var(--line);
   transition: box-shadow var(--dur-1) var(--ease);
 }
-.sa-card.waiting { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 40%, transparent); }
+.sa-card.waiting { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ask) 40%, transparent); }
 .sa-card.failed { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .sa-sum {
   display: flex; align-items: center; gap: .5rem; min-width: 0; min-height: 2.25rem; padding: .25rem .75rem;
@@ -26,8 +26,8 @@
   transition: color var(--dur-1) var(--ease);
 }
 .sa-task:not(.live-text) { color: var(--ink-2); }
-.sa-card[open] > .sa-sum .sa-task:not(.live-text), .sa-sum:hover .sa-task:not(.live-text) { color: var(--ink); }
-.sa-card.waiting .sa-task, .sa-card.waiting .sa-meta { color: var(--signal-text); }
+.sa-card[open]:not([data-closing]) > .sa-sum .sa-task:not(.live-text), .sa-sum:hover .sa-task:not(.live-text) { color: var(--ink); }
+.sa-card.waiting .sa-task, .sa-card.waiting .sa-meta { color: var(--ask-text); }
 .sa-tag { flex: none; color: var(--muted); font-size: var(--t-xs); }
 .sa-meta { flex: none; color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sa-stop {
@@ -45,3 +45,9 @@
 .sa-report > :first-child { margin-top: 0; }
 .sa-report > :last-child { margin-bottom: 0; }
 @media (max-width: 640px) { .sa-tag { display: none; } }
+
+/* touch: Stop stays small in its row but takes a finger-sized tap */
+@media (pointer: coarse) {
+  .sa-stop { position: relative; }
+  .sa-stop::after { content: ""; position: absolute; inset: -.625rem -.375rem; }
+}

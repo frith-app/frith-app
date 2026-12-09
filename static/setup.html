@@ -33,6 +33,10 @@
     <span class="brand-sub">Set up</span>
   </h1>
   <span class="top-where" id="topWhere"></span>
+  <span class="segmented on-ground view-toggle" id="viewToggle" role="group" aria-label="Detail level">
+    <button type="button" data-view="simple" aria-pressed="true">Simple</button>
+    <button type="button" data-view="technical" aria-pressed="false">Technical</button>
+  </span>
 </header>
 
 <div class="layout" id="layout">
@@ -46,14 +50,14 @@
   </main>
 
   <aside class="side" id="side" aria-label="Plan">
-    <section class="budget" aria-label="Memory plan">
-      <h2 class="side-title">Memory plan</h2>
+    <section class="budget" aria-label="Will it run well?">
+      <h2 class="side-title">Will it run well?</h2>
       <p class="budget-sub" id="budgetSub"></p>
       <div class="pools" id="pools"></div>
       <ul class="legend" id="legend"></ul>
     </section>
-    <section class="dl" aria-label="Download">
-      <h2 class="side-title">Download</h2>
+    <section class="dl" aria-label="Download size">
+      <h2 class="side-title">Download size</h2>
       <p class="dl-big figure" id="dlBig" aria-live="polite"></p>
       <dl class="dl-rows" id="dlRows"></dl>
     </section>
@@ -78,6 +82,10 @@
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
 </svg>
 
+<script src="touch.js"></script>
+<script src="anim.js"></script>
+<script src="disclose.js"></script>
+<script src="segmented.js"></script>
 <script src="browse.js"></script>
 <script src="setup.js"></script>
 </body>

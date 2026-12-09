@@ -16,7 +16,7 @@
         ["Choose that zip below. Or zip your ", code(".hermes"), " folder yourself and choose that."],
         ["Only want your chats? Run ", code("hermes sessions export hermes-chats.jsonl"), " and choose the file it writes."],
       ],
-      note: "Keys and passwords in the backup are never read. Chats, notes, skills, and MCP servers in config.yaml are imported; scheduled jobs, plugins, and scripts are skipped.",
+      note: "Keys and passwords in the backup are never read. Chats, notes, skills, and MCP servers in config.yaml are imported. Scheduled prompts come in as routines waiting to start; plugins, scripts, and scheduled commands are skipped.",
       accept: ".zip,.tar.gz,.tgz,.jsonl,.db",
       path: (host) => (host === "mac" ? "/Users/name/.hermes" : "/home/name/.hermes"),
     },
@@ -37,7 +37,9 @@
   const LABEL = { new: "New", updated: "Updated", unchanged: "Already here", kept: "Kept your copy", deleted: "Deleted here",
     too_large: "Too large", skipped: "Unsupported", matched: "Goes to", known: "Already remembered", waiting: "Pending review" };
   const KINDS = [["chats", "Chats"], ["notes", "Notes"], ["skills", "Skills"], ["commands", "Commands"],
-    ["servers", "MCP servers"], ["profiles", "Profiles"], ["files", "Attached files"]];
+    ["servers", "MCP servers"], ["profiles", "Profiles"], ["routines", "Routines"], ["files", "Attached files"]];
+  // this device's time zone: imported schedules without one of their own use it
+  const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } };
 
   let info = null;              // GET /api/import: {sources, job, admin}
   let app = "hermes";
@@ -138,7 +140,7 @@
       go.onclick = async () => {
         if (!path.value.trim()) { path.focus(); return; }
         go.disabled = true;
-        try { info.job = (await api("POST", "/api/import/path", { source: app, path: path.value.trim() })).job; uploadError = ""; paint(); }
+        try { info.job = (await api("POST", "/api/import/path", { source: app, path: path.value.trim(), tz: zone() })).job; uploadError = ""; paint(); }
         catch (e) { uploadError = e.message; paint(); }
         finally { go.disabled = false; }
       };
@@ -155,7 +157,7 @@
     uploadError = "";
     const xhr = new XMLHttpRequest();
     uploading = { xhr, pct: 0, total: file.size };
-    xhr.open("POST", `/api/import/upload?source=${encodeURIComponent(app)}`);
+    xhr.open("POST", `/api/import/upload?source=${encodeURIComponent(app)}&tz=${encodeURIComponent(zone())}`);
     xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && uploading) { uploading.pct = Math.round(e.loaded / e.total * 100); paintBar(uploading.pct); } };
@@ -203,7 +205,7 @@
     paint();
   }
   const STAGES = { reading: "Reading your file", starting: "Starting", profiles: "Setting up profiles", chats: "Bringing in chats",
-    notes: "Adding notes for you to review", skills: "Adding skills for you to review", commands: "Adding commands for you to review", servers: "Adding MCP servers" };
+    notes: "Adding notes for you to review", skills: "Adding skills for you to review", commands: "Adding commands for you to review", servers: "Adding MCP servers", routines: "Adding routines for you to start" };
   function readingView(j) {   // reading, then the preview going through it: a bar once it knows how much there is
     const p = j.progress || {};
     if (!p.total || p.stage === "reading") return progressView("Reading your file…", null, null, stop);
@@ -218,6 +220,7 @@
 
   // ------------------------------------------------------------ 2. preview
   const n = (rep, kind, ...st) => st.reduce((a, s) => a + (rep.counts?.[kind]?.[s] || 0), 0);
+  const routineCount = (rep) => n(rep, "routines", "new", "updated", "waiting") || (typeof rep.summary?.routines === "number" ? rep.summary.routines : 0);
   function headline(rep, past) {
     const bits = [];
     const chats = n(rep, "chats", "new", "updated");
@@ -230,6 +233,8 @@
     if (servers) bits.push(`${plural(servers, "MCP server")}, switched off`);
     const profs = n(rep, "profiles", "new");
     if (profs) bits.push(plural(profs, "new profile"));
+    const routines = routineCount(rep);
+    if (routines) bits.push(`${plural(routines, "routine")} ${past ? "waiting to start" : "to start"}`);
     return bits;
   }
   function list(items) {
@@ -238,6 +243,8 @@
       const li = el("li");
       li.append(el("span", "imp-name", it.name || "Untitled"), el("span", "imp-status", LABEL[it.status] || it.status));
       if (it.reason) li.append(el("span", "imp-why", it.reason));
+      if (it.describe) li.append(el("span", "imp-why", it.describe));   // a routine's schedule, in words
+      for (const w of Array.isArray(it.warnings) ? it.warnings : []) li.append(el("span", "imp-why", w));
       ul.append(li);
     }
     return ul;
@@ -306,7 +313,7 @@
     const go = el("button", "btn-primary", bits.length ? "Import" : "Import anyway"); go.type = "button";
     go.onclick = async () => {
       go.disabled = true;
-      try { info.job = (await api("POST", "/api/import/start", { job: j.id, ...(accounts ? { accounts } : {}) })).job; }
+      try { info.job = (await api("POST", "/api/import/start", { job: j.id, tz: zone(), ...(accounts ? { accounts } : {}) })).job; }
       catch (e) { window.appShell?.toast(e.message, { error: true }); go.disabled = false; return; }
       paint();
     };
@@ -348,6 +355,9 @@
     const servers = n(rep, "servers", "new", "updated");
     if (servers) add(`${plural(servers, "MCP server")} ${servers === 1 ? "was" : "were"} added disabled. Review ${servers === 1 ? "it" : "each"}, add any required keys, then enable.`, "Open Connectors",
       () => window.Connectors?.open());
+    const routines = routineCount(rep);
+    if (routines) add(`${plural(routines, "routine")} ${routines === 1 ? "is" : "are"} waiting to start, switched off. Nothing runs until you start ${routines === 1 ? "it" : "them"}.`, "Review routines",
+      () => window.SettingsView?.show?.('.set-page[data-sec="routines"] > h2'));
     if (rep.profiles?.length) add(`New ${rep.profiles.length === 1 ? "profile" : "profiles"}: ${rep.profiles.join(", ")}. Pick one when you start a chat.`);
     if (rep.stopped) add("Import stopped early. Run it again to import the rest—items already imported are skipped.");
     if (next.children.length) box.append(next);
@@ -367,7 +377,7 @@
     const row = el("div", "btn-row");
     if (j.state === "interrupted" || j.state === "stopped") {
       const b = el("button", "btn-primary", "Import again"); b.type = "button";
-      b.onclick = async () => { try { info.job = (await api("POST", "/api/import/start", { job: j.id })).job; } catch (e) { window.appShell?.toast(e.message, { error: true }); } paint(); };
+      b.onclick = async () => { try { info.job = (await api("POST", "/api/import/start", { job: j.id, tz: zone() })).job; } catch (e) { window.appShell?.toast(e.message, { error: true }); } paint(); };
       row.append(b);
     }
     const again = el("button", j.state === "error" ? "btn-primary" : "btn-quiet", "Choose another file"); again.type = "button"; again.onclick = discard;

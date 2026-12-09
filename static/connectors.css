@@ -17,8 +17,6 @@
   display: flex; flex-direction: column; overflow: hidden;
 }
 #view-connectors { overflow: visible; }
-@keyframes cx-in { from { opacity: 0; transform: translateY(.5rem); } }
-@keyframes cx-fade { from { opacity: 0; } }
 
 /* head: the title (the tab as its quieter second voice), what this is, close */
 .cx-head {
@@ -304,8 +302,8 @@
   background: var(--tile); color: var(--ink);
   display: none; flex-direction: column; overflow: hidden;
 }
-.cx-sk[open] { display: flex; animation: cx-in var(--dur-2) var(--ease); }
-.cx-sk::backdrop { background: var(--scrim); animation: cx-fade var(--dur-2) var(--ease); }
+.cx-sk[open] { display: flex; }
+.cx-sk::backdrop { background: var(--scrim); }
 .cx-sk .cx-head { padding: var(--s8) var(--s8) 0; }
 /* flex-basis: auto (not 0% from `flex: 1`), so WebKit/Safari <dialog> (height: fit-content) grows to fit the body */
 .cx-sk-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s6) var(--s8) var(--s8); }
@@ -353,7 +351,7 @@
 .slash-menu {
   position: absolute; z-index: 50; left: 0; bottom: calc(100% + 1.625rem + 2 * var(--gap));
   width: min(26rem, 100%); max-height: min(20rem, 44vh);
-  overflow-y: auto; overscroll-behavior: contain;
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
   padding: .25rem;
   font-family: var(--font);
 }
@@ -400,11 +398,36 @@
   .slash-hint { display: none; }
 }
 
-/* the /name a sent message starts with */
+/* the /name a message starts with, as one item. In the box it sits over the first line, which is indented to
+   make room; its height is 1.5rem and its ends are half-circles of 12px: the box's 20px corner less the chip's
+   8px inset from the top (5px box padding + 3px), so the ends nest in the corners. */
+.box > .slash-chip {
+  grid-column: 2; grid-row: 2; align-self: start; justify-self: start; z-index: 1;
+  margin: .1875rem 0 0 .25rem; max-width: calc(100% - .25rem);
+  display: inline-flex; align-items: center; height: 1.5rem; padding: 0 .625rem;
+  border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-text);
+  font: 500 var(--t-sm)/1.5rem var(--font); letter-spacing: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+.box > .slash-chip[hidden] { display: none; }
+.box textarea.has-chip { text-indent: calc(var(--chip-w, 0px) + .375rem); }
+@media (pointer: coarse) {
+  .box > .slash-chip { margin-top: .234375rem; }
+}
+/* phones: the message is on its own row of the composer's grid (chat.css), padded .5rem; the chip's centre
+   is on the first line's centre (.5rem padding + half of a 1.45 line of --t-md, less half the chip) */
+@media (max-width: 860px) {
+  .box > .slash-chip { grid-column: 1 / -1; grid-row: 5; margin: .5rem 0 0 .5rem; }
+}
+
+/* and in the sent message: the same pill, inline. Alone, it fills the bubble with an even 6px all round, and
+   its 12px ends are the bubble's 18px corner less that 6px, so they nest. */
+.bubble.slash-only { padding: .375rem; }
+.bubble.slash-only .slash-tok { display: block; height: 1.5rem; line-height: 1.5rem; font-size: var(--t-sm); }
 .bubble .slash-tok {
-  padding: .05em .35em; border-radius: var(--r-sm);
+  display: inline-block; padding: 0 .625rem; border-radius: var(--r-pill);
   background: var(--accent-soft); color: var(--accent-text);
-  font-family: var(--mono); font-size: .88em; letter-spacing: 0;
+  font-weight: 500; font-size: .875em; line-height: 1.5; letter-spacing: 0;
 }
 
 /* ======================================================================== steps in replies */
@@ -456,11 +479,11 @@
 }
 .approve-head { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .approve-dot {
-  flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--signal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ask);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 55%, transparent);
   animation: cx-halo 1.8s ease-out infinite;
 }
-.approve-label { color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); }
+.approve-label { color: var(--ask-text); font: 500 var(--t-sm)/1.3 var(--font); }
 .approve-app {
   display: inline-flex; align-items: center; gap: .4rem; min-width: 0; margin-left: auto;
   color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font);
@@ -477,8 +500,8 @@
 .approve.answered .approve-dot { background: var(--faint); animation: none; box-shadow: none; }
 .approve.answered .approve-label { color: var(--muted); }
 @keyframes cx-halo {
-  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--signal) 0%, transparent); }
-  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 0%, transparent); }
+  70% { box-shadow: 0 0 0 .35rem color-mix(in srgb, var(--ask) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 0%, transparent); }
 }
 @media (pointer: coarse) {
   .approve-acts .btn-primary.small, .approve-acts .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }

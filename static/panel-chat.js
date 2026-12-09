@@ -87,6 +87,7 @@
         len("About you", p.about_chars), len("Notes", p.notes_chars));
     }
     if (s.model) rows.append(row("Model", s.model));
+    if (s.mode) rows.append(row("Answers", cap(String(s.mode))));
     if (s.thinking != null) rows.append(row("Thinking", EFFORT[String(s.thinking).toLowerCase()] || cap(String(s.thinking))));
     if (s.web != null) rows.append(row("Web search", s.web ? "On" : "Off", { muted: !s.web }));
     if (s.memory != null) {
@@ -100,7 +101,7 @@
   function memories(d) {
     const m = d.memories;
     const sec = (count, ...kids) => collapsible("memories", "Memories", count, kids, { open: false });
-    if (!m || m.enabled === false) { destroyGraph(); return sec(null, empty("Memory is off, so nothing is remembered between chats.")); }
+    if (!m || m.enabled === false) return sec(null, empty("Memory is off, so nothing is remembered between chats."));
     const items = Array.isArray(m.items) ? m.items.filter((x) => x && x.text) : [];
     const count = isNum(m.count) ? m.count : items.length;
     const kids = [];
@@ -112,7 +113,6 @@
       kids.push(w);
     }
     if (!count || !items.length) {
-      destroyGraph();
       kids.push(empty(count ? `${count} remembered, none shown.` : "Nothing remembered yet."));
       return sec(count || null, ...kids);
     }
@@ -137,79 +137,7 @@
       kids.push(more);
     }
     if (isNum(m.chars) && m.chars > 0) kids.push(el("p", "pc-note", `${fmtChars(m.chars)} added to every reply`));
-    const card = graphCard(d);
-    if (card) kids.push(card);
     return sec(count, ...kids);
-  }
-
-  // ---------------------------------------------------------------- memory graph (inline)
-  // A compact graph of this profile's memories under the list (graph/shiel-graph.js;
-  // the data comes from the memories API, not this panel's 50-item list). It follows
-  // writes live (shiel:memory-written / -forgotten / -cleared from settings.js and
-  // learning.js) and re-reads the server on every panel reload, so memories saved
-  // during a reply show up when it finishes.
-  const G = { view: null, pid: null, box: null, nodes: [], profiles: [], stats: null, unTheme: null, seq: 0 };
-
-  function destroyGraph() {
-    G.seq++;
-    G.unTheme?.(); G.unTheme = null;
-    G.view?.destroy(); G.view = null;
-    G.pid = null; G.box = null; G.stats = null; G.nodes = []; G.profiles = [];
-  }
-
-  function paintGraphStats() {
-    if (!G.view || !G.stats) return;
-    const s = G.view.getStats();
-    G.stats.textContent = `${s.totalNodes} memories · ${s.links} links`;
-  }
-
-  function graphCard(d) {
-    const m = d.memories, prof = d.profile;
-    if (!window.ShielGraph || !window.ShielMemoryGraph || !prof?.id || !m || m.enabled === false) { destroyGraph(); return null; }
-    const count = isNum(m.count) ? m.count : (Array.isArray(m.items) ? m.items.filter((x) => x && x.text).length : 0);
-    if (!count) { destroyGraph(); return null; }
-    if (G.view && G.pid === prof.id && G.box) { reloadGraph(prof.id); return G.box; }
-    destroyGraph();
-    const M = window.ShielMemoryGraph;
-    const pid = prof.id, seq = ++G.seq;
-    const box = el("div", "pc-graph");
-    const head = el("div", "mg-head");
-    const stats = el("span", "pc-note mg-stats"); stats.textContent = "Loading graph…";
-    const fit = el("button", "sp-more", "Fit"); fit.type = "button";
-    fit.onclick = () => G.view?.fitToView({ animate: true });
-    head.append(stats, fit);
-    const stage = el("div", "mg-graph mg-graph-inline");
-    box.append(head, stage);
-    G.pid = pid; G.box = box; G.stats = stats;
-    (async () => {
-      let r = null;
-      try { r = await M.loadProfile(pid); } catch { /* offline */ }
-      if (seq !== G.seq || !G.box) return;
-      if (!r) { stats.textContent = "Couldn't load the graph."; return; }
-      G.nodes = r.nodes; G.profiles = r.profiles;
-      const view = window.ShielGraph.createGraphView(stage, { mode: "inline", palette: M.paletteFor(), theme: M.resolvedTheme() });
-      G.view = view;
-      G.unTheme = M.watchTheme((t) => view.setTheme(t));
-      view.setData(r, { prewarmTicks: 90, fit: false });
-      requestAnimationFrame(() => { if (seq === G.seq) view.fitToView({ animate: false }); });
-      paintGraphStats();
-    })();
-    return box;
-  }
-
-  // Re-read this profile's memories, keeping the laid-out nodes where they are.
-  function reloadGraph(pid) {
-    const seq = G.seq, M = window.ShielMemoryGraph;
-    (async () => {
-      let r = null;
-      try { r = await M.loadProfile(pid); } catch { return; }
-      if (seq !== G.seq || !G.view || !G.box) return;
-      if (r) {
-        G.nodes = r.nodes; G.profiles = r.profiles;
-        G.view.setData(r, { reheat: 0.3, prewarmTicks: 0, fit: false });
-      }
-      paintGraphStats();
-    })();
   }
 
   function knowledge(d) {
@@ -260,6 +188,95 @@
     return section("Skills & apps", sk.length, ...kids);
   }
 
+  // ---------------------------------------------------------------- up next (routines.js)
+  // Reminders due in the next 24 hours, then the open to-dos with checkboxes and an Add field. Not about this
+  // chat: the same list on every chat. Built once and kept, so a repaint doesn't lose what's being typed.
+  const U = { box: null, list: null, input: null, reminders: [], todos: null, error: "", seq: 0 };
+  function upNextBox() {
+    const R = window.Routines;
+    if (!R) return null;
+    if (!U.box) {
+      U.list = el("div", "pc-upnext");
+      const form = el("form", "pc-todo-add");
+      U.input = el("input", "input"); U.input.type = "text"; U.input.maxLength = 200; U.input.placeholder = "Add a to-do";
+      U.input.setAttribute("aria-label", "New to-do");
+      const add = el("button", "btn-quiet small", "Add"); add.type = "submit";
+      form.append(U.input, add);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const text = U.input.value.trim();
+        if (!text) return;
+        add.disabled = true;
+        try { await R.todos.add(text); U.input.value = ""; }
+        catch (err) { U.error = err.message; paintUpNext(); }
+        finally { add.disabled = false; U.input.focus(); }
+      });
+      U.box = section("Up next", null, U.list, form);
+      paintUpNext();
+      R.todos.on(() => loadUpNext());
+      R.on((d) => { setReminders(d); paintUpNext(); });
+    }
+    return U.box;
+  }
+  function setReminders(d) {
+    const R = window.Routines, now = Date.now();
+    U.reminders = ((d && d.reminders) || []).filter((r) => r.enabled && R.toMs(r.upcoming?.[0] ?? r.next_at) != null)
+      .map((r) => ({ r, at: R.toMs(r.upcoming?.[0] ?? r.next_at) })).filter((x) => x.at - now < 864e5)
+      .sort((a, b) => a.at - b.at);
+  }
+  function paintUpNext() {
+    const R = window.Routines;
+    if (!U.list || !R) return;
+    const out = [];
+    if (U.error) { const p = el("p", "pc-error", U.error); p.setAttribute("role", "status"); out.push(p); }
+    if (U.reminders.length) {
+      const ul = el("ul", "sp-list");
+      for (const { r, at } of U.reminders) {
+        const li = el("li", "sp-item");
+        li.append(el("span", null, r.title || "Reminder"), el("span", null, R.soon(at, r.tz)));
+        ul.append(li);
+      }
+      out.push(ul);
+    }
+    const todos = U.todos || [];
+    if (todos.length) {
+      const ul = el("ul", "pc-todos");
+      for (const t of todos) {
+        const li = el("li");
+        const lab = el("label", "pc-check");
+        const box = el("input"); box.type = "checkbox";
+        box.addEventListener("change", async () => {
+          box.disabled = true;
+          try { await R.todos.set(t.id, box.checked); }
+          catch (e) { box.checked = !box.checked; box.disabled = false; U.error = e.message; paintUpNext(); }
+        });
+        lab.append(box, el("span", null, t.text));
+        li.append(lab);
+        ul.append(li);
+      }
+      out.push(ul);
+    }
+    if (!U.reminders.length && !todos.length && U.todos) out.push(empty("No reminders in the next 24 hours and nothing on your to-do list."));
+    if (!U.todos && !U.error) out.push(empty("Loading…"));
+    U.list.replaceChildren(...out);
+  }
+  async function loadUpNext() {
+    const R = window.Routines;
+    if (!R || !S.active) return;
+    const n = ++U.seq;
+    try {
+      const [d, t] = await Promise.all([R.load(true), R.todos.list()]);
+      if (n !== U.seq) return;
+      setReminders(d);
+      U.todos = (t && t.open) || [];
+      U.error = "";
+    } catch (e) {
+      if (n !== U.seq) return;
+      U.error = e.signedOut ? "You've been signed out." : "Couldn't load reminders and to-dos.";
+    }
+    paintUpNext();
+  }
+
   // ---------------------------------------------------------------- paint
   function paint() {
     if (!S.body) return;
@@ -278,7 +295,13 @@
         try { const n = f(d); if (n) out.push(n); } catch (e) { console.error("panel-chat", e); }
       }
     }
+    const up = upNextBox();
+    if (up) out.push(up);
+    // Up next is kept between repaints: put the cursor back if it was typing there
+    const typing = up && up.contains(document.activeElement) ? document.activeElement : null;
+    const sel = typing && typeof typing.selectionStart === "number" ? [typing.selectionStart, typing.selectionEnd] : null;
     S.body.replaceChildren(...out);
+    if (typing?.isConnected) { typing.focus({ preventScroll: true }); if (sel) typing.setSelectionRange(...sel); }
   }
 
   // ---------------------------------------------------------------- loading
@@ -325,29 +348,6 @@
     schedule(400);
   });
 
-  // The memory graph follows writes (settings.js, learning.js): a new memory is
-  // ingested with its similarity links and pulses in; a forgotten one reloads the
-  // card; a cleared profile rebuilds it from the server (or drops it).
-  addEventListener("shiel:memory-written", (e) => {
-    const d = e.detail || {};
-    if (!G.view || !d.memory || d.profile !== G.pid) return;
-    const prof = G.profiles.find((p) => p.id === d.profile);
-    if (!prof) return;
-    const M = window.ShielMemoryGraph;
-    const node = M.nodeFor(prof, d.memory);
-    G.view.ingest({ memory: node, links: M.linksFor(node, G.nodes) });
-    G.nodes = G.nodes.filter((n) => n.id !== node.id).concat([node]);
-    paintGraphStats();
-  });
-  addEventListener("shiel:memory-forgotten", (e) => {
-    if (G.view && e.detail?.profile === G.pid) reloadGraph(G.pid);
-  });
-  addEventListener("shiel:memory-cleared", (e) => {
-    if (!G.view || e.detail?.profile !== G.pid) return;
-    destroyGraph();
-    schedule(0);
-  });
-
   // ---------------------------------------------------------------- register
   const provider = {
     title: "Context",
@@ -358,6 +358,7 @@
       if (cur && (cur.id !== S.chat.id || cur.profile !== S.chat.profile)) { S.chat = { id: cur.id || null, profile: cur.profile || null, busy: !!cur.busy }; S.data = null; }
       paint();
       load();
+      loadUpNext();
     },
     hide() { S.active = false; clearTimeout(S.timer); S.ctrl?.abort(); S.seq++; },
     refresh() { schedule(0); },

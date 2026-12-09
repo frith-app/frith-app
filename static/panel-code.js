@@ -11,6 +11,8 @@
   const C = window.PanelCommon;
   const { el, isNum, fmtN, full, clampPct, fmtPct, section, row, num, chip, empty, meter, collapsible, line, plural } = C;
   const tidy = (p) => String(p || "").replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
+  // on a phone the panel is a card over the session: an action that shows something in the session closes it first
+  const closeCard = () => { if (!matchMedia("(min-width: 861px)").matches) window.SidePanel?.close(); };
   // a long path keeps its start and its end: ~/Developer/…/projects/shiel
   function midTrunc(s, max = 40) {
     if (s.length <= max) return s;
@@ -111,7 +113,7 @@
         stop.setAttribute("aria-label", `Stop ${t.label}`);
         stop.onclick = async () => {
           stop.disabled = true;
-          try { await window.Api.req("POST", `/api/code/sessions/${encodeURIComponent(S.code.sid)}/cancel`, { task: t.id, project: S.code.project }); schedule(300); }
+          try { await window.Api.req("POST", window.CodeRoute?.path(`/api/code/sessions/${encodeURIComponent(S.code.sid)}/cancel`) || `/api/code/sessions/${encodeURIComponent(S.code.sid)}/cancel`, { task: t.id, project: S.code.project }); schedule(300); }
           catch (e) { window.appShell?.toast?.(e.message, { error: true }); stop.disabled = false; }
         };
         top.append(stop);
@@ -151,7 +153,7 @@
     // a file is clickable only when the transcript really shows its diff
     const canJump = !!window.CodeView?.hasFile?.(path);
     const r = el(canJump ? "button" : "div", "pc-file-row");
-    if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => window.CodeView.revealFile(path); }
+    if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => { closeCard(); window.CodeView.revealFile(path); }; }
     else r.title = path;
     const s = el("span", "pc-st s-" + (st === "?" ? "q" : st), st);
     s.title = (STATUS[st] || "") + (f.staged ? ", staged" : "");
@@ -220,7 +222,7 @@
       const b = el("button", "sp-more", "Compact now");
       b.type = "button";
       b.disabled = !!S.code.busy || S.code.alive === false;
-      b.onclick = () => window.CodeView?.prefill?.("/compact ");
+      b.onclick = () => { closeCard(); window.CodeView?.prefill?.("/compact "); };
       sec.append(b);
     }
     return sec;
@@ -304,7 +306,7 @@
     const k = key(S.code);
     try {
       const url = `/api/code/sessions/${encodeURIComponent(S.code.sid)}/environment?project=${encodeURIComponent(S.code.project || "")}`;
-      const data = await window.Api.req("GET", url, undefined, { signal: ctrl.signal });
+      const data = await window.Api.req("GET", window.CodeRoute?.path(url) || url, undefined, { signal: ctrl.signal });
       if (seq !== S.seq || k !== key(S.code)) return;
       S.data = data && typeof data === "object" ? data : null; S.error = null;
     } catch (e) {
@@ -342,7 +344,12 @@
   // ---------------------------------------------------------------- register
   const provider = {
     title: "Environment",
-    mount(body) { S.body = body; body.classList.add("pc-code"); paint(); },
+    mount(body) {
+      if (document.body.classList.contains("shiel-desktop") && window.LocalTerminal) {
+        S.body = window.LocalTerminal.mount(body);
+      } else S.body = body;
+      S.body.classList.add("pc-code"); paint();
+    },
     show() {
       S.active = true;
       const cur = window.CodeView?.state?.();
@@ -350,8 +357,9 @@
       if (S.forKey !== key(S.code)) { S.data = null; S.error = null; S.loaded = false; }
       paint();
       load();
+      window.LocalTerminal?.show();
     },
-    hide() { S.active = false; clearTimeout(S.timer); S.ctrl?.abort(); S.seq++; },
+    hide() { S.active = false; clearTimeout(S.timer); S.ctrl?.abort(); S.seq++; window.LocalTerminal?.hide(); },
     refresh() { schedule(0); },
   };
   function register() { window.SidePanel.register("code", provider); }

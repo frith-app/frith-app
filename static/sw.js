@@ -1,9 +1,46 @@
-// Service worker: shows push notifications and opens the right chat or session when one is tapped.
-// It does not cache anything; the app always loads fresh from the server.
+// Service worker: shows push notifications and opens the right chat or session when one is tapped, and
+// shows offline.html instead of the browser's error page when the server can't be reached at all.
+// The app itself is never cached: every page and file loads fresh from the server. The only copies kept
+// are the offline page and what it needs, refreshed each time this worker installs.
 "use strict";
 
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+const OFFLINE_CACHE = "shiel-offline-1";
+const OFFLINE = "/offline.html";
+const OFFLINE_FILES = [OFFLINE, "/offline.js", "/shiel.css", "/login.css", "/shiel-mark-light.svg", "/shiel-mark-dark.svg", "/icon.svg"];
+
+self.addEventListener("install", (e) => {
+  self.skipWaiting();
+  // best effort: a worker without the offline page still does its other jobs
+  e.waitUntil(caches.open(OFFLINE_CACHE)
+    .then((c) => c.addAll(OFFLINE_FILES.map((u) => new Request(u, { cache: "reload" }))))
+    .catch(() => {}));
+});
+self.addEventListener("activate", (e) => e.waitUntil((async () => {
+  for (const k of await caches.keys()) if (k.startsWith("shiel-offline-") && k !== OFFLINE_CACHE) await caches.delete(k);
+  // start each page's request while this worker wakes up, so pages don't wait on it
+  if (self.registration.navigationPreload) await self.registration.navigationPreload.enable().catch(() => {});
+  await self.clients.claim();
+})()));
+
+// Pages only, and only when the network fails outright: any answer from the server (an error page, a
+// sign-in redirect) goes to the browser untouched.
+// The offline page's own files (asked for without a version stamp) fall back the same way.
+self.addEventListener("fetch", (e) => {
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  const page = req.mode === "navigate";
+  if (!page && !(url.origin === self.location.origin && !url.search && OFFLINE_FILES.includes(url.pathname))) return;
+  e.respondWith((async () => {
+    try {
+      return (page && await e.preloadResponse) || await fetch(req);
+    } catch (err) {
+      const kept = await caches.match(page ? OFFLINE : url.pathname, { cacheName: OFFLINE_CACHE });
+      if (kept) return kept;
+      throw err;
+    }
+  })());
+});
 
 async function setBadge(n) {
   if (!("setAppBadge" in self.navigator) || typeof n !== "number") return;

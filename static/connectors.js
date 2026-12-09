@@ -118,7 +118,7 @@
     if (!dlg) return;
     shown = true;
     const which = pendingTab; pendingTab = null;
-    setTab(which || (loaded && !data.servers.length && !data.skills.length ? "apps" : "yours"));
+    setTab(which || (loaded && !data.servers.length && !data.skills.some((k) => !k.builtin) ? "apps" : "yours"));
     load();
   }
   function hide() {
@@ -235,7 +235,7 @@
     if (tab !== "yours" || detailId) return;
     const frag = [];
     if (!loaded) { body.replaceChildren(loadingLine()); return; }
-    if (!data.servers.length && !data.skills.length && !data.plugins.length) {
+    if (!data.servers.length && !data.skills.some((k) => !k.builtin) && !data.plugins.length) {   // built-in skills are always there
       body.replaceChildren(empty("Nothing connected yet",
         "Add an app like Notion or Linear, or a skill like PDF, and Shiel can use it in any chat.",
         [button("btn-primary", "Browse apps", () => setTab("apps")), button("btn-quiet", "Browse skills", () => setTab("skills"))]));
@@ -306,8 +306,12 @@
     const row = el("div", "cx-row");
     const src = k.source?.repo ? `from ${k.source.repo}` : k.source?.distilled ? "saved from a chat" : k.source?.pasted ? "added manually" : "";
     row.append(glyph(k.kind === "command" ? ICON.cmd : ICON.book), rowText(`/${k.name}`, [k.description, src].filter(Boolean).join(" · ")));
-    if (!k.enabled) row.append(el("span", "cx-state", "Off"));
-    row.append(sw(k.enabled, `Use ${k.name}`, async (v) => { await req("PUT", `/api/connectors/skills/${k.id}`, { enabled: v }); await load(); }, `swk-${k.id}`));
+    // Built-in skills ship with Shiel: always on, so no switch and no Remove
+    if (k.builtin) row.append(el("span", "cx-state", "Built in"));
+    else {
+      if (!k.enabled) row.append(el("span", "cx-state", "Off"));
+      row.append(sw(k.enabled, `Use ${k.name}`, async (v) => { await req("PUT", `/api/connectors/skills/${k.id}`, { enabled: v }); await load(); }, `swk-${k.id}`));
+    }
     if (k.kind === "skill") {
       // a .zip of the skill's folder, to unzip into ~/.claude/skills (or another app's skills folder)
       const ex = el("button", "icon-btn cx-export"); ex.type = "button"; ex.innerHTML = ICON.down;
@@ -327,7 +331,7 @@
       if (!await Dialog.confirm(`Remove ${k.name}?`, { ok: "Remove", danger: true })) return;
       try { await req("DELETE", `/api/connectors/skills/${k.id}`); await load(); } catch (e) { toast(e.message, { error: true }); }
     };
-    row.append(rm);
+    if (!k.builtin) row.append(rm);
     return row;
   }
 
@@ -918,6 +922,7 @@
     const box = form?.querySelector(".box");
     if (!input || !box) return { close() {}, update() {} };
     const idPrefix = opts.idPrefix || "slash";
+    const narrow = matchMedia("(max-width: 860px)");
     const menuId = `${idPrefix}Menu`;
     const menu = el("div", "slash-menu pop"); menu.setAttribute("role", "listbox"); menu.setAttribute("aria-label", "Skills and apps");
     menu.id = menuId; menu.hidden = true;
@@ -935,7 +940,7 @@
     const GROUP = { Skill: "Skills", Command: "Commands", App: "Apps", Prompt: "Prompts", "Built-in": "Built-in" };
     function all() {
       const out = [];
-      for (const k of data.skills) if (k.enabled) out.push({ name: k.name, desc: k.description || "", kind: k.kind === "command" ? "Command" : "Skill", hint: k.argument_hint, icon: k.kind === "command" ? ICON.cmd : ICON.book });
+      for (const k of data.skills) if (k.enabled) out.push({ name: k.name, desc: k.description || "", kind: k.builtin ? "Built-in" : k.kind === "command" ? "Command" : "Skill", hint: k.argument_hint, icon: k.kind === "command" ? ICON.cmd : ICON.book });
       for (const s of data.servers) {
         if (!s.enabled) continue;
         out.push({ name: s.id, desc: s.status === "ok" ? `Use ${s.title} for this message` : `${s.title}: ${statusText(s)}`, kind: "App", icon_p: s.icon_p, title: s.title });
@@ -946,8 +951,58 @@
       const extra = (opts.extra?.() || []).filter((x) => !out.some((o) => o.name === x.name) && !BUILTIN.some((b) => b.name === x.name));
       return out.concat(extra.map((x) => ({ icon: ICON.cmd, ...x })), BUILTIN);
     }
+    // The /name a message starts with becomes one item (a chip) inside the box. The textarea keeps only the
+    // rest; its `value` still reads and writes the whole "/name rest", so sending, drafts and queues are untouched.
+    const nativeValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    const chip = el("span", "slash-chip"); chip.hidden = true; chip.setAttribute("aria-hidden", "true");
+    box.append(chip);
+    const baseHold = input.placeholder, baseLabel = input.getAttribute("aria-label");
+    let chipName = null;
+    const known = (name) => all().find((i) => !i.run && i.name.toLowerCase() === name.toLowerCase());
+    function setChip(item) {
+      chipName = item ? item.name : null;
+      chip.hidden = !item;
+      input.classList.toggle("has-chip", !!item);
+      if (item) {
+        chip.textContent = `/${item.name}`;
+        input.style.setProperty("--chip-w", chip.getBoundingClientRect().width + "px");
+        input.placeholder = "Add details";
+        input.setAttribute("aria-label", `${baseLabel}, starting with /${item.name}`);
+      } else {
+        input.style.removeProperty("--chip-w");
+        input.placeholder = baseHold;
+        if (baseLabel) input.setAttribute("aria-label", baseLabel);
+      }
+    }
+    Object.defineProperty(input, "value", {
+      configurable: true,
+      get() { return chipName ? `/${chipName} ${nativeValue.get.call(input)}` : nativeValue.get.call(input); },
+      set(v) {
+        v = v == null ? "" : String(v);
+        const m = loaded && !opts.disabled?.() ? /^\/([\w.:-]+)(?:\s+|$)/.exec(v) : null, it = m && known(m[1]);
+        nativeValue.set.call(input, it ? v.slice(m[0].length) : v);
+        setChip(it || null);
+      },
+    });
+    // typing "/name " (or picking it) turns it into the chip; Backspace at the very start takes it back out
+    function adopt() {
+      if (chipName || opts.disabled?.()) return;
+      const v = nativeValue.get.call(input), m = /^\/([\w.:-]+)\s+/.exec(v), it = m && known(m[1]);
+      if (!it) return;
+      const at = Math.max(0, (input.selectionStart ?? v.length) - m[0].length);
+      nativeValue.set.call(input, v.slice(m[0].length));
+      setChip(it);
+      input.setSelectionRange(at, at);
+      input.dispatchEvent(new Event("input", { bubbles: true }));   // the box's height follows the new indent
+    }
+    input.addEventListener("keydown", (e) => {
+      if (!chipName || e.key !== "Backspace" || e.isComposing || input.selectionStart || input.selectionEnd) return;
+      e.preventDefault();
+      setChip(null);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     function query() {
-      if (opts.disabled?.()) return null;
+      if (opts.disabled?.() || chipName) return null;
       const caret = input.selectionStart ?? input.value.length;
       const m = /^\/([\w.:-]*)$/.exec(input.value.slice(0, caret));
       return m ? m[1].toLowerCase() : null;
@@ -997,16 +1052,42 @@
           tx.append(nameNode(it.name), el("span", "slash-desc", it.desc));
           o.append(ic, tx);
           if (it.hint) o.append(el("span", "slash-hint", it.hint));
-          o.addEventListener("pointerdown", (e) => { e.preventDefault(); choose(i); });
-          o.addEventListener("pointermove", () => { if (active !== i) setActive(i); });
+          // Pick on click, never on press: a finger that lands on a row and then scrolls the list must
+          // scroll it, not pick that row. Holding back the mousedown (sent for a mouse press and for a
+          // finished tap, never for a scroll) keeps the caret and the keyboard in the message box.
+          o.addEventListener("mousedown", (e) => e.preventDefault());
+          o.addEventListener("click", () => choose(i));
+          o.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" && active !== i) setActive(i); });
           g.append(o);
         });
         menu.replaceChildren(...groups);
         input.setAttribute("aria-activedescendant", `${idPrefix}-${active}`);
       }
+      const fresh = !shown;
       menu.hidden = false; shown = true;
+      fit();
+      // only a fresh open animates, from the composer; re-filtering the open menu leaves it alone. Typing
+      // again while it was leaving counts as fresh: Anim.enter brings it back from where it had got to.
+      if (fresh) { Anim.origin(menu, input.getBoundingClientRect(), { up: true }); Anim.enter(menu, "pop"); }
       input.setAttribute("aria-controls", menuId);
       document.getElementById(`${idPrefix}-${active}`)?.scrollIntoView({ block: "nearest" });
+    }
+    // Phones: the composer tile can also hold Code's checklist and a waiting card, so the menu sits right
+    // above the text itself (over those) and is never taller than the room between it and the view's top.
+    function fit() {
+      menu.style.bottom = ""; menu.style.maxHeight = "";
+      const cb = menu.offsetParent;
+      if (!narrow.matches || !cb) return;
+      const gap = 8, pr = cb.getBoundingClientRect(), ir = input.getBoundingClientRect();
+      // the ceiling: the view's top, or the bottom of the sticky title bar inside it (Chat's .chat-title, Code's
+      // .code-session) when one is showing, plus a gap, so the first rows never end up under it
+      const view = input.closest(".view");
+      const bar = [...(view?.querySelectorAll(".chat-title, .code-session") ?? [])].find((b) => !b.hidden && b.offsetParent);
+      const top = Math.max(view?.getBoundingClientRect().top ?? 0, bar ? bar.getBoundingClientRect().bottom + 4 : 0, window.visualViewport?.offsetTop ?? 0);
+      const at = ir.top - pr.top < 24 ? pr.top : ir.top;   // nothing over the text: above the whole tile, as on wide screens
+      menu.style.bottom = Math.round(pr.bottom - at + gap) + "px";
+      const css = parseFloat(getComputedStyle(menu).maxHeight) || Infinity;
+      menu.style.maxHeight = Math.round(Math.max(120, Math.min(css, at - gap - top))) + "px";
     }
     function setActive(i) {
       document.getElementById(`${idPrefix}-${active}`)?.classList.remove("active");
@@ -1019,7 +1100,9 @@
     }
     function close() {
       if (!shown) return;
-      menu.hidden = true; shown = false; items = []; active = 0;
+      shown = false; items = []; active = 0;
+      if (window.Anim) Anim.leave(menu, "pop", { then: () => { menu.hidden = true; menu.inert = false; } });
+      else menu.hidden = true;
       input.removeAttribute("aria-activedescendant");
     }
     function choose(i) {
@@ -1039,7 +1122,11 @@
       input.dispatchEvent(new Event("input", { bubbles: true }));
       if (!it.run) input.focus();
     }
-    input.addEventListener("input", () => { if (!loaded && input.value.startsWith("/")) load().then(update); update(); });
+    input.addEventListener("input", (e) => {
+      if (!loaded && input.value.startsWith("/")) load().then(update);
+      if (!e.isComposing) adopt();
+      update();
+    });
     input.addEventListener("click", update);
     input.addEventListener("blur", () => setTimeout(close, 120));
     // capture on the form: runs before the message box's own Enter-to-send
@@ -1058,7 +1145,7 @@
     }, true);
     const api = { close, update };
     slashMenus.add(api);
-    listeners.add(() => { if (shown) update(); });
+    listeners.add(() => { adopt(); if (shown) update(); });
     return api;
   }
   attachSlash(document.getElementById("input"), document.getElementById("composer"));
@@ -1182,7 +1269,7 @@
   async function closeDraft() {
     if (sk.dirty && !await Dialog.confirm("Discard this draft? It hasn't been saved.", { ok: "Discard", danger: true })) return;
     sk.dirty = false;
-    sk.dlg.close();
+    window.Anim ? Anim.closeDialog(sk.dlg, "modal") : sk.dlg.close();
   }
 
   function draftSkillFromChat(chatId) {
@@ -1190,7 +1277,8 @@
     if (!sk.dlg) buildDraft();
     sk.source = { chat_id: String(chatId) };
     sk.dirty = false;
-    if (!sk.dlg.open) sk.dlg.showModal();
+    if (window.Anim) Anim.openDialog(sk.dlg, "modal");   // reopened mid-exit: it springs back and stays
+    else if (!sk.dlg.open) sk.dlg.showModal();
     runDraft();
   }
 
@@ -1278,7 +1366,7 @@
         const content = `---\nname: ${n}\ndescription: "${desc}"\n---\n\n${body}\n`;
         const k = await req("POST", "/api/connectors/skills", { content, distilled: sk.source });
         sk.dirty = false;
-        sk.dlg.close();
+        window.Anim ? Anim.closeDialog(sk.dlg, "modal") : sk.dlg.close();
         await load();
         toast(`Saved /${k.name}. Shiel will use it when a request fits.`);
       } catch (err) {

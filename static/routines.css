@@ -1,0 +1,114 @@
+/* Routines, reminders and the to-do list (routines.js): the confirm card and the to-do line in a reply, a
+   routine chat's scheduled runs and title bar, Settings → Routines, and Up next in the chat side panel.
+   Shared components only (shiel.css .field / .input / .segmented / .switch / .btn-*, chat.css .learn-card);
+   this file lays them out. */
+
+/* ======================================================================== in a reply */
+.steps > :is(.rt-card, .rt-done, .rt-todo) { margin: var(--s2) 0; }
+.steps > .rt-done + .rt-done, .steps > .rt-todo + .rt-todo { margin-top: 0; }
+
+/* the form: the card's, and Settings' New / Edit */
+.rt-form { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+.rt-form [hidden] { display: none; }
+.rt-form .field-label { font-size: var(--t-sm); }
+.rt-form .switch-row .field-label { font-size: var(--t-base); }
+.rt-kind { gap: var(--s2); }
+.rt-kind-hint { margin: 0; }
+/* the words start folded to two lines; focusing (or a flagged card) shows them all */
+.rt-form .field textarea.rt-text { min-height: 0; resize: none; overflow-y: auto; }
+.rt-form .field:not(.open) > textarea.rt-text { max-height: calc(3em + 1.2rem); }
+.rt-left:empty { display: none; }
+
+.rt-when-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); }
+.rt-describe { color: var(--ink); font: 500 var(--t-base)/1.4 var(--font); letter-spacing: var(--track-body); overflow-wrap: anywhere; }
+.rt-describe.unset { color: var(--muted); }
+.rt-next { margin: 0; font-variant-numeric: tabular-nums; }
+.rt-next[hidden] { display: none; }
+
+/* the time picker: under the description, divided by a hairline, not boxed */
+.rt-picker { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s1); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.rt-pick-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
+.rt-pick-row > .field { flex: 0 1 auto; }
+.rt-pick-row .input { width: auto; max-width: 100%; }
+.rt-pick-row select.input { min-width: 0; }
+.rt-days { gap: 2px; }
+.rt-days button { min-width: 2.25rem; padding: .4rem .55rem; text-align: center; }
+
+.rt-routine-opts { display: flex; flex-direction: column; gap: var(--s3); }
+.rt-note { margin: 0; }
+.rt-push { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); }
+.rt-push[hidden] { display: none; }
+.rt-push .field-hint { flex: 1 1 14rem; }
+
+/* a to-do change and its Undo: one quiet line */
+.rt-todo { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+.rt-todo-ico { display: inline-grid; place-items: center; color: var(--ok); }
+.rt-todo-ico svg { width: 1rem; height: 1rem; }
+.rt-todo-text { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rt-todo-acts { display: inline-flex; align-items: center; gap: var(--s2); }
+.rt-undone { color: var(--muted); }
+
+/* ======================================================================== a routine's chat */
+/* a scheduled run: one compact line, the prompt behind it */
+.msg.user.routine-run { align-items: stretch; }
+.rt-run { margin: 0; color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+.rt-run summary, p.rt-run { display: flex; align-items: center; gap: var(--s2); min-height: var(--step-h, 1.5rem); list-style: none; }
+.rt-run summary { cursor: pointer; border-radius: var(--r-sm); }
+.rt-run summary::-webkit-details-marker { display: none; }
+.rt-run summary:hover { color: var(--ink-2); }
+.rt-run-ico, .rt-run-chev { display: inline-grid; place-items: center; flex: none; }
+.rt-run-ico svg, .rt-run-chev svg { width: 1rem; height: 1rem; }
+.rt-run-chev { transition: transform var(--dur-1) var(--ease); }
+.rt-run[open]:not([data-closing]) .rt-run-chev { transform: rotate(90deg); }
+.rt-run-text { min-width: 0; overflow-wrap: anywhere; }
+.rt-run-prompt { margin: var(--s2) 0 0; padding: var(--s3) var(--s4); border-radius: var(--r-card); background: var(--raised); color: var(--ink); font: 400 var(--t-base)/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rt-quiet { margin: 0; color: var(--muted); }
+
+/* the title bar: its schedule and Pause / Resume */
+.chat-routine { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
+.chat-routine-when { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 400 var(--t-sm)/1.4 var(--font); }
+@container (max-width: 30rem) { .chat-routine-when { display: none; } }
+
+/* the sidebar: a small clock before a routine chat's name */
+.chat-routine-mark { display: inline-block; margin-right: .375rem; color: var(--muted); vertical-align: -.125em; }
+.chat-routine-mark svg { display: block; width: .875rem; height: .875rem; }
+
+/* ======================================================================== Settings → Routines */
+#view-settings .rt-about-row { display: flex; align-items: flex-start; gap: var(--s3); }
+#view-settings .rt-about-row .btn-quiet { flex: none; }
+#view-settings .rt-zone { display: flex; flex-direction: column; gap: var(--s3); }
+#view-settings .rt-zone[hidden], #view-settings .rt-push[hidden] { display: none; }
+#view-settings .rt-sub { margin: 0; color: var(--muted); font: 500 var(--t-sm)/1.3 var(--font); }
+#view-settings .rt-sub[hidden] { display: none; }
+#view-settings .rt-new:empty { display: none; }
+#view-settings .rt-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+#view-settings .rt-list:empty, #view-settings .rt-list[hidden] { display: none; }
+#view-settings .rt-row { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+#view-settings .rt-row-top { display: flex; align-items: flex-start; gap: var(--s4); }
+#view-settings .rt-row-top .switch { flex: none; margin-top: .1rem; }
+#view-settings .rt-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
+#view-settings .rt-row-title { color: var(--ink); font: 500 var(--t-base)/1.4 var(--font); overflow-wrap: anywhere; }
+#view-settings .rt-row.off .rt-row-title { color: var(--ink-2); }
+#view-settings .rt-row-meta { color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); }
+#view-settings .rt-row-meta.failed { color: var(--signal-text); }
+#view-settings .rt-row-acts .rt-del:hover { background: var(--danger-soft); color: var(--danger); }
+#view-settings .rt-edit { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s1) 0; }
+#view-settings .rt-new .rt-edit { padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+#view-settings .rt-todos[hidden] { display: none; }
+#view-settings .rt-check { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding: var(--s1) 0; cursor: pointer; overflow-wrap: anywhere; }
+#view-settings .rt-check input, .pc-check input { flex: none; width: 1.125rem; height: 1.125rem; margin: 0; accent-color: var(--accent); }
+#view-settings .rt-todos.done .rt-check span { color: var(--muted); text-decoration: line-through; }
+#view-settings .rt-todos .icon-btn { width: 2rem; height: 2rem; margin-right: -.375rem; }
+#view-settings .rt-todos .icon-btn svg { width: 1rem; height: 1rem; }
+#view-settings .rt-todos .icon-btn:hover { color: var(--danger); background: var(--danger-soft); }
+@media (pointer: coarse) {
+  #view-settings .rt-todos .icon-btn { width: 2.5rem; height: 2.5rem; margin-right: -.5rem; }
+  #view-settings .rt-row-acts .btn-quiet.small, #view-settings .rt-row-acts .btn-primary.small, .rt-form .btn-quiet.small, .rt-todo .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }
+}
+
+/* ======================================================================== Up next (side panel) */
+.pc-todos { display: flex; flex-direction: column; margin: var(--s2) 0 0; padding: 0; list-style: none; }
+.pc-check { display: flex; align-items: center; gap: var(--s2); padding: .3rem 0; color: var(--ink); font: 400 var(--t-sm)/1.4 var(--font); cursor: pointer; overflow-wrap: anywhere; }
+.pc-todo-add { display: flex; align-items: stretch; gap: var(--s2); margin-top: var(--s3); }
+.pc-todo-add .input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 2.25rem; padding: .4rem .65rem; font-size: var(--t-sm); }
+@media (pointer: coarse) { .pc-todo-add .input { font-size: 1rem; } }

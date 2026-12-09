@@ -21,7 +21,7 @@
   ].join(", ");
   const NO_HOVER_MQ = "(hover: none), (pointer: coarse)";
 
-  let tip = null, timer = 0, cur = null, lastHide = 0, touchInput = false;
+  let tip = null, timer = 0, cur = null, lastHide = 0, lastFor = null, touchInput = false;
 
   const isTouchEnv = () => {
     try { return window.matchMedia?.(NO_HOVER_MQ).matches ?? false; }
@@ -92,11 +92,20 @@
     return text;
   }
 
-  function hide() {
+  // The tip fades out (Anim "tip") instead of vanishing; `fast` removes it at once, which show() uses so a
+  // tip re-shown on the next button never stacks on the one still fading.
+  const leaving = new Set();
+  function hide(fast) {
     clearTimeout(timer); timer = 0;
-    if (tip) { tip.remove(); tip = null; lastHide = Date.now(); }
+    if (tip) {
+      const t = tip;
+      tip = null; lastHide = Date.now(); lastFor = t._for || null;
+      if (fast === true || !window.Anim) t.remove();
+      else { leaving.add(t); Anim.leave(t, "tip").then(() => leaving.delete(t)); }
+    }
     cur = null;
   }
+  const purge = () => { for (const n of leaving) { Anim.cancel?.(n); n.remove(); } leaving.clear(); };
 
   function place(el) {
     const r = el.getBoundingClientRect(), m = 6;
@@ -113,15 +122,30 @@
     if (isTouchEnv() || touchInput || !el.isConnected || !isIconOnlyButton(el)) { hide(); return; }
     const text = (el.getAttribute("data-tooltip") || "").trim();
     if (!text) { hide(); return; }
-    hide();
+    // re-hovering the button whose tip is still fading out: reverse that same tip from where it is
+    const back = [...leaving].find((n) => n._for === el);
+    if (back && window.Anim) {
+      hide(true);
+      leaving.delete(back); purge();
+      cur = el; tip = back;
+      tip.textContent = text;
+      place(el);
+      Anim.enter(tip, "tip");
+      return;
+    }
+    hide(true); purge();
     cur = el;
     tip = document.createElement("div");
+    tip._for = el;
     tip.className = "tooltip";
     tip.setAttribute("role", "tooltip");
     tip.textContent = text;
-    if (Date.now() - lastHide < WARM) tip.classList.add("instant");
+    if (Date.now() - lastHide < WARM && lastFor !== el) tip.classList.add("instant");
     (el.closest("dialog:modal") || document.querySelector("dialog:modal") || document.body).append(tip);
     place(el);
+    // hopping to a different neighbouring button within the warm window swaps at once; a first tip, or the same
+    // button's tip coming back after it finished fading, fades in
+    if (!tip.classList.contains("instant")) window.Anim?.enter(tip, "tip");
   }
 
   function arm(el, delay) {
@@ -198,5 +222,5 @@
   addEventListener("scroll", hide, true);
   addEventListener("resize", hide);
 
-  window.Tooltip = { hide, set, isIconOnlyButton };
+  window.Tooltip = { hide: () => hide(), set, isIconOnlyButton };
 })();

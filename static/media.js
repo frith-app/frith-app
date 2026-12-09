@@ -39,20 +39,33 @@
       <button type="button" class="lb-btn lb-next" aria-label="Next photo" data-tooltip="Next">${ICON.next}</button>
       <button type="button" class="lb-btn lb-close" aria-label="Close" data-tooltip="Close">${ICON.close}</button>`;
     document.body.append(box);
-    box.querySelector(".lb-prev").onclick = () => show(at - 1);
-    box.querySelector(".lb-next").onclick = () => show(at + 1);
-    box.querySelector(".lb-close").onclick = () => box.close();
-    box.addEventListener("click", (e) => { if (e.target === box || e.target.classList.contains("lb-stage")) box.close(); });
+    box.querySelector(".lb-prev").onclick = () => show(at - 1, "left");
+    box.querySelector(".lb-next").onclick = () => show(at + 1, "right");
+    // the black stage fades; the photo itself scales in and out like a dialog card (Esc goes the same way)
+    const shut = () => {
+      if (!window.Anim) return box.close();
+      Anim.leave(box.querySelector(".lb-img"), "modal", { then() {} });
+      return Anim.closeDialog(box, "fade");
+    };
+    box.addEventListener("cancel", (e) => { e.preventDefault(); shut(); });
+    box.querySelector(".lb-close").onclick = shut;
+    box.addEventListener("click", (e) => { if (e.target === box || e.target.classList.contains("lb-stage")) shut(); });
     box.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowLeft") show(at - 1);
-      if (e.key === "ArrowRight") show(at + 1);
+      if (e.key === "ArrowLeft") show(at - 1, "left");
+      if (e.key === "ArrowRight") show(at + 1, "right");
     });
-    let x0 = null;
-    box.addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+    // a one-finger sideways swipe changes the photo; a mostly vertical drag, a pinch, or a drag while
+    // the page is zoomed in (pinch zoom, to look closer) does not
+    let p0 = null;
+    box.addEventListener("touchstart", (e) => {
+      p0 = e.touches.length === 1 && (window.visualViewport?.scale ?? 1) <= 1.01 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+    }, { passive: true });
+    box.addEventListener("touchmove", (e) => { if (e.touches.length > 1) p0 = null; }, { passive: true });
+    box.addEventListener("touchcancel", () => { p0 = null; }, { passive: true });
     box.addEventListener("touchend", (e) => {
-      if (x0 == null) return;
-      const dx = e.changedTouches[0].clientX - x0; x0 = null;
-      if (Math.abs(dx) > 50) show(at + (dx < 0 ? 1 : -1));
+      if (!p0 || e.touches.length) { if (!e.touches.length) p0 = null; return; }
+      const dx = e.changedTouches[0].clientX - p0.x, dy = e.changedTouches[0].clientY - p0.y; p0 = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) show(at + (dx < 0 ? 1 : -1), dx < 0 ? "right" : "left");
     });
     const im = box.querySelector(".lb-img");
     im.addEventListener("load", () => { box.querySelector(".lb-wait").hidden = true; im.classList.remove("waiting"); });
@@ -64,7 +77,8 @@
     });
     return box;
   }
-  function show(i) {
+  // from: the side the photo slides in from when stepping to a neighbour; none = it is opening (the caller animates)
+  function show(i, from) {
     if (!list.length) return;
     at = (i + list.length) % list.length;
     const it = list[at], b = ensureBox();
@@ -74,6 +88,7 @@
     const wait = b.querySelector(".lb-wait");
     wait.hidden = false; wait.textContent = "Loading…";
     im.src = it.src; im.alt = it.caption || "";
+    if (from && window.Anim) Anim.enter(im, "slideX", { dir: from });
     b.querySelector(".lb-cap").textContent = it.caption || "";
     const link = b.querySelector(".lb-link");
     link.hidden = !it.link;
@@ -84,7 +99,8 @@
   function openViewer(items, index = 0) {
     list = items; ensureBox();
     show(index);
-    if (!box.open) box.showModal();
+    if (window.Anim) { Anim.openDialog(box, "fade"); Anim.enter(box.querySelector(".lb-img"), "modal"); }   // reopened mid-exit: both spring back
+    else if (!box.open) box.showModal();
   }
 
   // Photos inside reply text open in the viewer too (with every photo of that reply).
@@ -197,7 +213,21 @@
       row.append(card);
     }
     wrap.append(player, row);
+    fadeEnd(row);
     return wrap;
+  }
+  // The row fades at its right edge while it scrolls on: .at-end lifts the fade (chat.css .vrow). The class flips
+  // only when the answer changes, so a scroll is a passive listener and a cheap compare, not an animation.
+  function fadeEnd(row) {
+    let end = null;
+    const paint = () => {
+      const now = row.scrollWidth - row.clientWidth - row.scrollLeft < 2;
+      if (now !== end) { end = now; row.classList.toggle("at-end", now); }
+    };
+    row.addEventListener("scroll", paint, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(paint).observe(row);
+    new MutationObserver(paint).observe(row, { childList: true });
+    paint();
   }
 
   // ------------------------------------------------------------ sources

@@ -154,7 +154,16 @@ function Install-Archive {
     try {
         $ZipUrl = "https://github.com/$RepoOwner/$RepoName/archive/$RepoBranch.zip"   # a branch or a tag
         Note "Fetching $ZipUrl"
-        Invoke-WebRequest -UseBasicParsing -Uri $ZipUrl -OutFile $TmpZip
+        for ($try = 1; $try -le 5; $try++) {
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri $ZipUrl -OutFile $TmpZip
+                break
+            } catch {
+                if ($try -eq 5) { throw }
+                Note "Download failed ($($_.Exception.Message)). Trying again ($try of 5)."
+                Start-Sleep -Seconds 3
+            }
+        }
         Expand-Archive -Path $TmpZip -DestinationPath $TmpDir -Force
         $Inner = Get-ChildItem -Path $TmpDir -Directory | Select-Object -First 1
         if (-not $Inner -or -not (Test-Path (Join-Path $Inner.FullName "server.py"))) {
@@ -209,10 +218,18 @@ if (-not $UvCmd) {
     try {
         $env:UV_INSTALL_DIR = $BinDir
         $env:UV_NO_MODIFY_PATH = "1"
-        Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
+        for ($try = 1; $try -le 3; $try++) {
+            try {
+                Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
+                break
+            } catch {
+                if ($try -eq 3) { throw }
+                Start-Sleep -Seconds 3
+            }
+        }
         $UvCmd = Get-Command uv -ErrorAction SilentlyContinue
     } catch {
-        Note "Could not install uv; falling back to system Python 3.11+."
+        Note "Could not install uv; falling back to system Python 3.11+. Reason: $($_.Exception.Message)"
     }
 }
 

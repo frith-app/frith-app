@@ -204,6 +204,15 @@ def llama_ctx_tokens(ctx, parallel):
     return int(ctx) * 1024 * max(1, int(parallel))
 
 
+def runtime_overhead_gb(tokens):
+    """Compute buffers and runtime overhead on top of the KV cache: 1.2 GB at 16K tokens or more.
+
+    llama-server's compute buffers grow with the context it is started with, so a small context
+    (the 4K and 8K Express uses on 8 GB computers) needs less: half of the 1.2 GB is a fixed
+    cost, the other half scales with the context up to 16K. Contexts of 16K and up are unchanged."""
+    return 0.6 + 0.6 * min(1.0, max(0, int(tokens)) / 16384.0)
+
+
 def kv_cache_gb(model, ctx, parallel):
     """KV cache + compute buffer estimate in GB.
 
@@ -221,16 +230,22 @@ def kv_cache_gb(model, ctx, parallel):
         if kv.get("swaBytesPerToken"):
             swa_tokens = min(tokens, win * int(parallel) + 512) if win else tokens
             b += swa_tokens * float(kv["swaBytesPerToken"])
-        return b / (1024.0 ** 3) + 1.2
-    return float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0 + 1.2
+        return b / (1024.0 ** 3) + runtime_overhead_gb(tokens)
+    return (float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0
+            + runtime_overhead_gb(llama_ctx_tokens(ctx, parallel)))
 
 
-def _ctx_candidates(choices, catalog):
+_SMALL_CTX = (4, 8)
+
+
+def _ctx_candidates(choices, catalog, small_ctx=False):
     """(ctx, parallel) settings to try, roomiest first, starting from the choices' own.
 
     Keeps at least 32K per chat by going to one chat at once before cutting context further.
+    `small_ctx` (Express on a computer with 10 GB or less) also tries 8K and 4K at the end.
     """
-    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])})
+    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])}
+                   | (set(_SMALL_CTX) if small_ctx else set()))
     ctx0, par0 = int(choices.get("ctx", 64)), int(choices.get("parallel", 2))
     ladder = sorted([x for x in sizes if x <= ctx0] or [sizes[0]], reverse=True)
     roomy, short = [x for x in ladder if x >= 32] or ladder[:1], [x for x in ladder if x < 32]
@@ -331,7 +346,8 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
             pool["segs"].append({"k": kind, "gb": round(gb, 2)})
             pool["used"] = round(pool["used"] + gb, 2)
 
-    gpu = next((p for p in pools if p["id"] == "vram"), None)
+    # cpuOnly: run on the processor (ngl 0) with everything in system RAM; the GPU is not used.
+    gpu = None if choices.get("cpuOnly") else next((p for p in pools if p["id"] == "vram"), None)
     ram = next((p for p in pools if p["id"] == "ram"), None)
     main = next((p for p in pools if p["id"] == "main"), None) or (ram if not gpu else None)
 
@@ -409,6 +425,10 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
 def fit_of_quant(probe, choices, catalog, quant):
     shared = not any(p["id"] == "vram" for p in probe.get("pools") or [])
     lay = fit_layout(probe, choices, catalog, quant=quant, with_images=shared)
+    return _state_of_layout(lay)
+
+
+def _state_of_layout(lay):
     if any(p["state"] == "no" for p in lay["pools"]):
         return "no"
     if lay["mode"] != "ok":
@@ -458,6 +478,14 @@ def express_choices(probe, catalog, use_ollama=False):
     Images are left off in Express so beginners never hit license-gate or 20+ GB surprise waits;
     they can always enable Images or Code mode in Customize or later via `shiel setup`.
     """
+    choices = _express_base(probe, catalog, use_ollama)
+    if choices["backend"] == "managed":
+        choices.update(express_model_choice(probe, choices, catalog))
+    return choices
+
+
+def _express_base(probe, catalog, use_ollama=False):
+    """Express choices before the chat model, quant and context are picked."""
     defaults = probe.get("defaults") or {}
     ollama_tags = probe.get("ollamaTags") or []
     model_id = defaults.get("model", "qwen3-8b")
@@ -465,7 +493,7 @@ def express_choices(probe, catalog, use_ollama=False):
     parallel = int(defaults.get("parallel", 1))
     model = _find_model(model_id, {}, catalog)
 
-    choices = {
+    return {
         "access": "local",
         "backend": "ollama" if (use_ollama and ollama_tags) else "managed",
         "engine": "auto",
@@ -503,9 +531,6 @@ def express_choices(probe, catalog, use_ollama=False):
         "cfAud": "",
         "cfAdmin": "",
     }
-    if choices["backend"] == "managed":
-        choices.update(express_model_choice(probe, choices, catalog))
-    return choices
 
 
 # Chat models Express never picks on its own (still offered in Customize). Gemma 3 27B is
@@ -519,6 +544,18 @@ _EXPRESS_SKIP = frozenset({"gemma3-27b"})
 # Q6_K would put so much in RAM that a smaller quant fully on the GPU side is the better trade.
 _OFFLOAD_QUANTS = frozenset({"Q5_K_M", "Q4_K_M", "Q3_K_M", "IQ2_M"})
 
+# Express limits (the Customize path has none of these).
+_EXPRESS_SMALL_GB = 10.0       # at or under this, Express may use 8K and 4K contexts
+_EXPRESS_COMFORT_GB = 0.8      # free memory a small computer must keep after loading the model
+_EXPRESS_SMALL_QUANTS = ("Q4_K_M", "Q3_K_M")
+_EXPRESS_Q5_MAX_GB = 5.0       # Q5_K_M only when the model download is under this
+_EXPRESS_RAM_FLOOR_GB = 2.0    # free system RAM an offload pick must leave
+_EXPRESS_MAX_DL_GB = 10.0      # download cap away from the Mac (Mac memory is unified, so it can hold more)
+_EXPRESS_MAX_DL_BUDGET_GB = 16.0  # ...and only on computers with this much model memory or less
+_EXPRESS_DISK_MARGIN_GB = 5.0  # free disk to keep after the download
+_EXPRESS_CTX_CAP_GB = 16.0     # at or under this much memory, Express uses at most 16K context
+_EXPRESS_MIN_NEED_GB = 8       # "needs at least N GB" never says less than this
+
 
 def express_models(catalog):
     """Chat models Express may pick, best first (catalog order)."""
@@ -526,23 +563,75 @@ def express_models(catalog):
             if m.get("express", True) is not False and m["id"] not in _EXPRESS_SKIP]
 
 
-def _express_fit(probe, base, catalog, model, quants, states, local_tight=False):
+def _express_limits(probe, base, catalog):
+    """Express limits for this computer (see the _EXPRESS_* constants)."""
+    pools = probe.get("pools") or []
+    gpu = next((p for p in pools if p["id"] == "vram"), None)
+    main = next((p for p in pools if p["id"] == "main"), None)
+    ram = next((p for p in pools if p["id"] == "ram"), None)
+    mem = float((main or ram or {"gb": 16.0})["gb"])
+    cpu = probe.get("accel", "cpu") == "cpu" or bool(base.get("cpuOnly"))
+    budget = float(gpu["gb"]) if (gpu and not base.get("cpuOnly")) else mem
+    disk = float(probe.get("disk") or 0.0)
+    return {
+        "small": budget <= _EXPRESS_SMALL_GB,
+        "max_ctx": 16 if mem <= _EXPRESS_CTX_CAP_GB else None,
+        "max_dl": (None if probe.get("osKind") == "mac" or budget > _EXPRESS_MAX_DL_BUDGET_GB
+                   else _EXPRESS_MAX_DL_GB),
+        "disk": disk if disk > 0 else None,
+        "cpu": cpu,
+    }
+
+
+def _express_eval(probe, t, catalog, model, q, lim):
+    """(state, layout, download GB) for one Express candidate, or ("no", ...) when a limit rejects it."""
+    shared = not any(p["id"] == "vram" for p in probe.get("pools") or [])
+    lay = fit_layout(probe, t, catalog, quant=q, with_images=shared)
+    state = _state_of_layout(lay)
+    local = match_local_gguf(probe, model, q) if t.get("useLocal", True) else None
+    parts = llm_parts(model, q, int(t["ctx"]), int(t["parallel"]), bool(t.get("vision")), False, catalog, local=local)
+    dl = 0.0 if local else parts["w"]
+    if lim and state != "no":
+        ram = next((p for p in lay["pools"] if p["id"] == "ram"), None)
+        has_gpu = any(p["id"] == "vram" for p in lay["pools"]) and not t.get("cpuOnly")
+        if lim["max_dl"] and dl > lim["max_dl"]:
+            state = "no"
+        elif lim["disk"] and dl + _EXPRESS_DISK_MARGIN_GB > lim["disk"]:
+            state = "no"
+        elif has_gpu and state in ("offload", "slow") and ram and ram["free"] < _EXPRESS_RAM_FLOOR_GB:
+            state = "no"
+    return state, lay, dl
+
+
+def _express_quant_ok(model, q, catalog, lim):
+    """Express never goes above Q4_K_M, except Q5_K_M when the model download is small."""
+    if not lim or q not in ("Q8_0", "Q6_K", "Q5_K_M"):
+        return True
+    if q != "Q5_K_M":
+        return False
+    return llm_parts(model, q, 16, 1, False, False, catalog)["file"] < _EXPRESS_Q5_MAX_GB
+
+
+def _express_fit(probe, base, catalog, model, quants, states, local_tight=False, lim=None):
     """First (ctx, parallel, quant) for `model`, roomiest context first, whose fit is in `states`.
 
     A quant already on disk wins over a download at the same setting (as in recommend_quant),
-    and with `local_tight` it may also be "tight". Returns a choices update or None.
+    and with `local_tight` it may also be "tight". With `lim` (Express limits) quants above
+    Q4_K_M, large downloads, too little disk and too little spare RAM are skipped. Returns a
+    choices update or None.
     """
     c = dict(base, model=model["id"], vision=bool(model.get("vision")), lora=False, quant=None)
     use_local = c.get("useLocal", True) and bool(local_gguf_entries(probe))
+    quants = [q for q in quants if _express_quant_ok(model, q, catalog, lim)]
 
     def accepts(q, st, local):
-        if st == "offload" and q not in _OFFLOAD_QUANTS:
+        if st == "offload" and (q not in _OFFLOAD_QUANTS or not model.get("moe")):
             return False
         return st in states or (local and local_tight and st == "tight")
 
-    for ctx, par in _ctx_candidates(c, catalog):
+    for ctx, par in _ctx_candidates(c, catalog, small_ctx=bool(lim and lim["small"])):
         t = dict(c, ctx=ctx, parallel=par)
-        st = {q: fit_of_quant(probe, t, catalog, q) for q in quants}
+        st = {q: _express_eval(probe, t, catalog, model, q, lim)[0] for q in quants}
         if use_local:
             for q in quants:
                 if accepts(q, st[q], True) and match_local_gguf(probe, model, q):
@@ -553,51 +642,169 @@ def _express_fit(probe, base, catalog, model, quants, states, local_tight=False)
     return None
 
 
-def express_model_choice(probe, choices, catalog):
+def _express_small_fit(probe, base, catalog, models, lim):
+    """Pick for computers with 10 GB or less: Q4_K_M, then Q3_K_M, at the roomiest context that
+    leaves _EXPRESS_COMFORT_GB free in every memory pool. 4K is only for the smallest model, so a
+    bigger model never trades its usefulness for a context too short to chat in, and a computer
+    with a separate GPU skips 4K because the processor can still run a roomier context."""
+    smallest = min(models, key=lambda m: float(m.get("params") or 0)) if models else None
+    has_gpu = any(p["id"] == "vram" for p in probe.get("pools") or [])
+    for q in _EXPRESS_SMALL_QUANTS:
+        for m in models:
+            c = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, quant=None)
+            for ctx, par in _ctx_candidates(c, catalog, small_ctx=True):
+                if ctx < 8 and (m is not smallest or (has_gpu and not base.get("cpuOnly"))):
+                    continue
+                t = dict(c, ctx=ctx, parallel=par)
+                state, lay, _ = _express_eval(probe, t, catalog, m, q, lim)
+                if state not in ("ok", "tight") or lay["mode"] != "ok":
+                    continue
+                if min(p["free"] for p in lay["pools"]) >= _EXPRESS_COMFORT_GB:
+                    return dict(t, quant=q)
+    return None
+
+
+def _express_search(probe, base, catalog, models, strict=False, low_pass=False):
+    """Run the Express passes (see express_model_choice) over `models`; a choices update or None.
+    `low_pass` runs only the Q3_K_M and IQ2_M passes, otherwise the others."""
+    quants = [x["q"] for x in (catalog.get("quants") or [])] or ["Q4_K_M"]
+    good, low = quants[:4], quants[4:]
+    lim = _express_limits(probe, base, catalog)
+    if lim["max_ctx"]:
+        base = dict(base, ctx=min(int(base.get("ctx", 32)), lim["max_ctx"]))
+    if lim["cpu"]:
+        # No graphics card to help: the smaller model answers noticeably faster.
+        models = [m for m in models if float(m.get("params") or 0) <= 5] or models
+    if low_pass:
+        passes = [([q], ("ok", "offload", "tight"), False) for q in low]
+    else:
+        passes = [(good, ("ok", "offload"), True)]
+        if not strict:
+            passes += [(good, ("tight",), False)]
+    for _ in (0, 1):  # the second round ignores disk, so a full disk is reported as a disk problem
+        if lim["small"] and not strict and not low_pass:
+            hit = _express_small_fit(probe, base, catalog, models, lim)
+            if hit:
+                return hit
+        for qs, states, local_tight in passes:
+            for m in models:
+                hit = _express_fit(probe, base, catalog, m, qs, states, local_tight, lim)
+                if hit:
+                    return hit
+        if not lim["disk"]:
+            break
+        lim = dict(lim, disk=None)
+    return None
+
+
+def express_model_choice(probe, choices, catalog, models=None, strict=False):
     """Pick Express's chat model, quant and context: a smaller model at good quality beats a
     bigger one at poor quality.
 
-    Passes, each walking the Express models best first and shrinking context (then chats at
-    once) before stepping down a model:
+    Express is more careful than Customize. It never goes above Q4_K_M (Q5_K_M only for a
+    download under 5 GB), uses at most 16K context on 16 GB or less, skips candidates whose
+    download plus 5 GB would not fit on the disk, caps the download at 10 GB away from the Mac,
+    leaves at least 2 GB of RAM free when part of the model sits there, and on a computer with
+    no graphics card prefers the smaller, faster model.
+
+    On 10 GB or less the first pass is Q4_K_M, then Q3_K_M, at 8K or 4K context with at least
+    0.8 GB left over. Then, walking the Express models best first and shrinking context (then
+    chats at once) before stepping down a model:
       1. a good quant (Q4_K_M or better) that fits comfortably ("ok", or MoE experts in RAM
          on a separate GPU; a good quant already on disk may be "tight");
       2. a good quant that fits "tight";
-      3. Q3_K_M, then 4. IQ2_M (last resort) -- reached only when not even the smallest
+      3. with a separate GPU too small for the model: passes 1 and 2 on the processor alone
+         (`cpuOnly`, ngl 0, everything in system RAM);
+      4. Q3_K_M, then 5. IQ2_M (last resort) -- reached only when not even the smallest
          model fits at Q4_K_M;
-      5. anything that runs at all, smallest model first (e.g. a dense model spilling to RAM).
+      6. anything that runs at all, smallest model first (e.g. a dense model spilling to RAM).
     If nothing fits, returns the smallest model with `tooSmall` and a readable `tooSmallMsg`
     (validate_choices surfaces it) instead of a plan that can't load.
+
+    `models` limits the candidates and `strict` runs only pass 1 and returns None when nothing
+    fits; express_tiers uses both.
     """
     base = dict(choices, tooSmall=False, tooSmallMsg="")
-    models = express_models(catalog) or (catalog.get("chat_models") or [])[-1:]
+    all_models = express_models(catalog) or (catalog.get("chat_models") or [])[-1:]
+    models = models if models is not None else all_models
     quants = [x["q"] for x in (catalog.get("quants") or [])] or ["Q4_K_M"]
-    good, low = quants[:4], quants[4:]
-    passes = [
-        (models, good, ("ok", "offload"), True),
-        (models, good, ("tight",), False),
-    ] + [(models, [q], ("ok", "offload", "tight"), False) for q in low] + [
-        (list(reversed(models)), good + low, ("ok", "offload", "tight", "slow"), False),
-    ]
-    for ms, qs, states, local_tight in passes:
-        for m in ms:
-            hit = _express_fit(probe, base, catalog, m, qs, states, local_tight)
-            if hit:
-                return hit
+    hit = _express_search(probe, base, catalog, models, strict)
+    if hit or strict:
+        return hit
+    if any(p["id"] == "vram" for p in probe.get("pools") or []):
+        # The graphics card is too small: running on the processor beats a lower quant on the card.
+        hit = _express_search(probe, dict(base, cpuOnly=True, autoBench=False), catalog, models)
+        if hit:
+            return hit
+    hit = _express_search(probe, base, catalog, models, low_pass=True)
+    if hit:
+        return hit
+    for m in reversed(models):
+        hit = _express_fit(probe, base, catalog, m, quants, ("ok", "offload", "tight", "slow"))
+        if hit:
+            return hit
     # Nothing fits: report it rather than return a plan validate_choices would reject.
     m = models[-1]
-    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16])})
-    out = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, ctx=sizes[0], parallel=1, quant=quants[-1])
-    lay = fit_layout(probe, out, catalog, quant=quants[-1], with_images=False)
-    short = max((-p["free"] for p in lay["pools"]), default=0.0)
-    tags = probe.get("ollamaTags") or []
-    alt = (f"use the model you already have in Ollama ({tags[0]['tag']})" if tags
-           else "use a model you already have in Ollama")
+    sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16])} | set(_SMALL_CTX))
+    out = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, ctx=sizes[0], parallel=1,
+               quant=_EXPRESS_SMALL_QUANTS[0])
+    lay = fit_layout(probe, out, catalog, quant=out["quant"], with_images=False)
+    sys_gb = max((float(p.get("sys", 0.0)) for p in lay["pools"] if p["id"] != "vram"), default=3.0)
+    parts = llm_parts(m, out["quant"], sizes[0], 1, False, False, catalog)
+    need = max(_EXPRESS_MIN_NEED_GB, 2 * int(-(-(sys_gb + parts["w"] + parts["ctx"]) // 2)))
     out["tooSmall"] = True
     out["tooSmallMsg"] = (
-        f"This computer doesn't have enough free memory to run a chat model here: even "
-        f"{m.get('name') or m['id']} needs about {max(0.1, round(short, 1)):g} GB more than is free after "
-        f"the system's share. In Customize, {alt}, or connect to another Shiel server or model server."
+        "This computer doesn't have enough memory to run Shiel's AI model. Closing other apps "
+        f"won't free enough. Shiel needs a computer with at least {need} GB of memory."
     )
+    return out
+
+
+_TIER_COPY = {
+    "faster": ("Faster", "Quick replies, lighter on this computer"),
+    "balanced": ("Balanced", "Good answers at a comfortable speed"),
+    "smarter": ("Smarter", "Better answers, slower and a bigger download"),
+}
+
+
+def express_tiers(probe, catalog):
+    """Up to three Express speed choices, faster to smarter, as a list of
+    {"tier", "label", "blurb", "recommended", "choices"} (the caller adds the plan and download size).
+
+    balanced is exactly express_choices(). faster is the best smaller model that fits with
+    plenty of headroom; smarter the largest bigger model that does, both under the Express
+    limits. Identical picks collapse into one, a computer that fits only one model gets one
+    tier, and the list is empty when nothing fits (or Express would use Ollama's model).
+    """
+    base = _express_base(probe, catalog)
+    if base["backend"] != "managed":
+        return []
+    bal = express_choices(probe, catalog)
+    if bal.get("tooSmall"):
+        return []
+    models = express_models(catalog)
+    bal_model = _find_model(bal["model"], {}, catalog)
+    size = float(bal_model.get("params") or 0)
+
+    def pick(group):
+        hit = express_model_choice(probe, base, catalog, models=group, strict=True) if group else None
+        return dict(base, **hit) if hit else None
+
+    smaller = sorted([m for m in models if float(m.get("params") or 0) < size],
+                     key=lambda m: -float(m.get("params") or 0))
+    larger = sorted([m for m in models if float(m.get("params") or 0) > size],
+                    key=lambda m: -float(m.get("params") or 0))
+    out, seen = [], set()
+    for tier, choices in (("faster", pick(smaller)), ("balanced", bal), ("smarter", pick(larger))):
+        if not choices:
+            continue
+        key = (choices["model"], choices["quant"], bool(choices.get("cpuOnly")))
+        if key in seen:
+            continue
+        seen.add(key)
+        label, blurb = _TIER_COPY[tier]
+        out.append({"tier": tier, "label": label, "blurb": blurb, "recommended": tier == "balanced",
+                    "choices": choices})
     return out
 
 
@@ -710,10 +917,10 @@ def build_plan(probe, choices, catalog):
         llama_info = probe.get("llama") or {"build": probe.get("llamaTarget", "cpu"), "mb": 35}
         lay = fit_layout(probe, c, catalog, quant=quant, with_images=False)
         n_cpu_moe = (int(lay.get("nCpuMoe", 12)) if lay["mode"] == "offload" else 0)
-        ngl = 0 if accel == "cpu" else (30 if lay["mode"] == "slow" else 999)
+        ngl = 0 if (accel == "cpu" or c.get("cpuOnly")) else (30 if lay["mode"] == "slow" else 999)
 
         # On Linux NVIDIA/AMD GPUs, bundle eligible multi-engine candidates and auto-benchmark.
-        if engine_bench and os_kind == "linux" and accel in ("cuda", "rocm"):
+        if engine_bench and os_kind == "linux" and accel in ("cuda", "rocm") and not c.get("cpuOnly"):
             cands = engine_bench.eligible_engines(probe, model["id"], catalog, choices=c)
             req_eng = str(c.get("engine") or "auto").strip()
             if req_eng and req_eng != "auto":

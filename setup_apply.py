@@ -11,13 +11,16 @@ Runs the action plan produced by `setup_plan.build_plan()`:
 
 Standard library only.
 """
+import errno
 import hashlib
+import http.client
 import json
 import os
 import plistlib
 import queue
 import re
 import secrets
+import socket
 import shutil
 import stat
 import subprocess
@@ -177,6 +180,209 @@ def _http_json(url, headers=None, timeout=20, catalog=None):
         return json.loads(r.read().decode("utf-8", errors="replace"))
 
 
+# ------------------------------------------------------------------ Automatic retry & plain-language errors
+
+GB = 1024 ** 3
+DISK_MARGIN_BYTES = GB
+RETRY_ATTEMPTS = 6
+RETRY_DELAYS = (2, 4, 8, 16, 32)
+
+
+def _sleep(seconds):
+    """Wait between retries. Tests patch this."""
+    time.sleep(seconds)
+
+
+_retry_ctx = threading.local()   # .notify(msg) is set per install thread to show "Trying again in..." notes
+
+
+class SetupError(RuntimeError):
+    """A step failure with a known kind ("network" | "disk" | "port" | "engine" | "busy" | "other")."""
+    kind = "other"
+
+    def __init__(self, message, kind=None, need_gb=None):
+        super().__init__(message)
+        if kind:
+            self.kind = kind
+        self.need_gb = need_gb
+
+
+class DiskSpaceError(SetupError):
+    kind = "disk"
+
+
+class DownloadInterrupted(ConnectionError):
+    """The connection closed before the whole file arrived. The .part file is kept to resume."""
+
+
+def _is_rate_limited(exc):
+    if not isinstance(exc, urllib.error.HTTPError):
+        return False
+    try:
+        hdrs = exc.headers or {}
+        if str(hdrs.get("X-RateLimit-Remaining", "")).strip() == "0" or hdrs.get("Retry-After"):
+            return True
+    except Exception:
+        pass
+    return "rate limit" in str(exc).lower()
+
+
+def _is_busy_http(exc):
+    return isinstance(exc, urllib.error.HTTPError) and (
+        exc.code == 429 or exc.code >= 500 or (exc.code == 403 and _is_rate_limited(exc)))
+
+
+def is_retryable(exc):
+    """True for dropped connections, timeouts, HTTP 429/5xx and rate limits; never for 404, other 403,
+    disk errors or checksum mismatches."""
+    if isinstance(exc, SetupError):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return _is_busy_http(exc)
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)):
+        return True
+    if isinstance(exc, OSError):
+        return getattr(exc, "errno", None) not in (errno.ENOSPC, errno.EACCES, errno.EPERM, errno.ENOENT, errno.EROFS)
+    return False
+
+
+def with_retries(fn, attempts=RETRY_ATTEMPTS, delays=RETRY_DELAYS, notify=None, log=None):
+    """Call `fn()`, retrying retryable failures with 2, 4, 8, 16, 32 s backoff (6 attempts)."""
+    notify = notify or getattr(_retry_ctx, "notify", None)
+    log = log or getattr(_retry_ctx, "log", None)
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if attempt >= attempts or not is_retryable(e):
+                raise
+            delay = delays[min(attempt - 1, len(delays) - 1)]
+            busy = _is_busy_http(e)
+            lead = "The download site is busy." if busy else "Connection lost."
+            msg = f"{lead} Trying again in {delay} s ({attempt + 1} of {attempts})"
+            if notify:
+                try:
+                    notify(msg)
+                except Exception:
+                    pass
+            if log:
+                try:
+                    log(f"  {msg}: {e}")
+                except Exception:
+                    pass
+            _sleep(delay)
+            if notify:
+                try:
+                    notify("")
+                except Exception:
+                    pass
+
+
+def _http_json_retry(url, headers=None, timeout=20, catalog=None):
+    """_http_json with automatic retry; used for the lookups an install makes."""
+    return with_retries(lambda: _http_json(url, headers=headers, timeout=timeout, catalog=catalog))
+
+
+def _http_text(url, catalog=None, timeout=20):
+    return with_retries(lambda: engine_bench._http_text(url, catalog=catalog, timeout=timeout))
+
+
+_http_json._shiel_real = True
+_http_json_retry._shiel_real = True
+
+
+def _chain(exc):
+    seen = []
+    while exc is not None and exc not in seen and len(seen) < 8:
+        seen.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return seen
+
+
+def _rc_ok(r):
+    rc = getattr(r, "returncode", 0)
+    return not isinstance(rc, int) or rc == 0
+
+
+def _cmd_text(*results):
+    for r in results:
+        if not _rc_ok(r):
+            out = getattr(r, "stderr", "") or getattr(r, "stdout", "") or ""
+            if isinstance(out, bytes):
+                out = out.decode("utf-8", "replace")
+            return (str(out).strip()[-200:] or f"exit code {getattr(r, 'returncode', '?')}")
+    return ""
+
+
+def _port_in_use(host, port, timeout=1.0):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _answers_json(url, timeout=3.0):
+    """True when `url` answers with JSON (Shiel's web app and the model server both do)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as r:
+            json.loads(r.read(1024 * 1024).decode("utf-8", errors="replace"))
+            return True
+    except urllib.error.HTTPError as e:
+        return e.code in (401, 403)   # protected, but a real app
+    except Exception:
+        return False
+
+
+def friendly_error(exc, item=None):
+    """Return (errKind, plain message, raw detail) for a failed step.
+
+    The plain message is free of jargon and ends with one obvious next step."""
+    raw = (str(exc) or exc.__class__.__name__).strip()
+    chain = _chain(exc)
+    kind, need = "other", None
+    for e in chain:
+        if isinstance(e, SetupError):
+            kind, need = e.kind, e.need_gb
+            break
+        if isinstance(e, OSError) and getattr(e, "errno", None) == errno.ENOSPC:
+            kind = "disk"
+            break
+        if _is_busy_http(e):
+            kind = "busy"
+            break
+        if isinstance(e, urllib.error.HTTPError):
+            continue   # a real answer such as 404: not a connection problem
+        if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)):
+            kind = "network"
+            break
+    else:
+        low = raw.lower()
+        if "rate limit" in low:
+            kind = "busy"
+        elif any(w in low for w in ("timed out", "connection", "name or service", "network is unreachable", "temporary failure")):
+            kind = "network"
+    if kind == "network":
+        msg = ("The download stopped because the internet connection dropped. Check your Wi-Fi, then press "
+               "Try again. It picks up where it stopped.")
+    elif kind == "busy":
+        msg = "The download site is busy right now. Wait a minute, then press Try again."
+    elif kind == "disk":
+        if need:
+            msg = f"This computer is out of free space. Free up about {need:g} GB, then press Try again."
+        else:
+            msg = "This computer is out of free space. Free up some space, then press Try again."
+    elif kind == "port":
+        msg = "Another app is using what Shiel needs to start. Restart your computer, then press Try again."
+    elif kind == "engine":
+        msg = ("Shiel's AI engine didn't start on this computer. Press Try again. If it fails again, "
+               "choose a smaller model.")
+    else:
+        msg = "This step didn't finish. Press Try again."
+    return kind, msg, raw
+
+
 # ------------------------------------------------------------------ GitHub & Hugging Face resolution
 
 def match_release_asset(assets, patterns):
@@ -205,6 +411,7 @@ def resolve_llama_release(target, catalog, fetch_json=_http_json):
             fetch_json,
             fallback_tag=lc.get("fallback_tag", "b13043"),
             extra_patterns=t_info.get("cudart_patterns"),
+            fetch_text=_http_text if getattr(fetch_json, "_shiel_real", False) else None,
         )
     except Exception as e:
         raise RuntimeError(f"Could not find a prebuilt llama.cpp archive for {target}: {e}") from e
@@ -524,8 +731,25 @@ class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
+def _free_bytes(path):
+    d = path
+    while d and not os.path.isdir(d):
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return shutil.disk_usage(d or ".").free
+
+
 def download_file(url, dest, expected_sha256=None, token="", on_progress=None, catalog=None, timeout=60):
-    """Download `url` to `dest` with HTTP Range resume and optional SHA-256 verification."""
+    """Download `url` to `dest` with HTTP Range resume, SHA-256 verification and automatic retry.
+
+    A dropped connection (including one that closes early) keeps the `.part` file and is retried
+    up to 6 times, each time resuming from what is already on disk."""
+    return with_retries(lambda: _download_once(url, dest, expected_sha256, token, on_progress, catalog, timeout))
+
+
+def _download_once(url, dest, expected_sha256=None, token="", on_progress=None, catalog=None, timeout=60):
     if catalog and not setup_plan.check_allowed_url(url, catalog):
         raise ValueError(f"Refusing download from non-allowlisted host: {url}")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -554,8 +778,8 @@ def download_file(url, dest, expected_sha256=None, token="", on_progress=None, c
             # Server says range not satisfiable -> file may already be complete
             if expected_sha256 and _sha256_file(part).lower() != expected_sha256.lower():
                 os.remove(part)
-                return download_file(url, dest, expected_sha256=expected_sha256, token=token,
-                                     on_progress=on_progress, catalog=catalog, timeout=timeout)
+                return _download_once(url, dest, expected_sha256=expected_sha256, token=token,
+                                      on_progress=on_progress, catalog=catalog, timeout=timeout)
             os.replace(part, dest)
             if on_progress:
                 on_progress(1.0)
@@ -573,15 +797,37 @@ def download_file(url, dest, expected_sha256=None, token="", on_progress=None, c
             total = int(resp.headers.get("Content-Length") or 0)
 
         done = offset
-        with open(part, mode) as f:
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if on_progress and total > 0:
-                    on_progress(min(0.99, done / total))
+        if total > 0:
+            remaining = max(0, total - done)
+            try:
+                free = _free_bytes(os.path.dirname(dest))
+            except OSError:
+                free = None
+            if free is not None and free < remaining + DISK_MARGIN_BYTES:
+                need = (remaining + DISK_MARGIN_BYTES - free) / GB
+                raise DiskSpaceError(
+                    f"Not enough free disk space for {os.path.basename(dest)}: need {remaining / GB:.1f} GB "
+                    f"plus 1 GB spare, {free / GB:.1f} GB free", need_gb=round(max(0.1, need), 1))
+        try:
+            with open(part, mode) as f:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if on_progress and total > 0:
+                        on_progress(min(0.99, done / total))
+        except OSError as e:
+            if getattr(e, "errno", None) == errno.ENOSPC:
+                raise DiskSpaceError(f"Disk full while writing {os.path.basename(dest)}: {e}",
+                                     need_gb=round(max(0.1, (max(0, total - done) + DISK_MARGIN_BYTES) / GB), 1)) from e
+            raise
+
+    if total > 0 and done < total:
+        # http.client does not raise when the server closes early: keep the .part and let the retry resume
+        raise DownloadInterrupted(
+            f"Connection closed early: received {done} of {total} bytes of {os.path.basename(dest)}")
 
     if expected_sha256:
         actual = _sha256_file(part)
@@ -905,6 +1151,9 @@ def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s
 
 # ------------------------------------------------------------------ Install runner
 
+LLAMA_MARKER = ".shiel-llama-complete"
+
+
 class InstallJob:
     """Executes a `setup_plan.build_plan()` action list in a background thread with SSE updates."""
 
@@ -919,7 +1168,7 @@ class InstallJob:
         self.catalog = catalog
         self.paths = paths or default_paths()
         self.run_cmd = run_cmd or subprocess.run
-        self.fetch_json = fetch_json or _http_json
+        self.fetch_json = fetch_json or _http_json_retry
         self.downloader = downloader or download_file
         self.bench_fn = bench_fn
         self.fetch_text = fetch_text
@@ -936,6 +1185,9 @@ class InstallJob:
                 "state": "wait",
                 "p": 0.0,
                 "err": "",
+                "errDetail": "",
+                "errKind": "",
+                "note": "",
                 "tries": 0,
             }
             for a in plan["actions"]
@@ -944,7 +1196,8 @@ class InstallJob:
             self.items.insert(0, {
                 "id": "runtime", "kind": "runtime", "what": "Prepare Shiel runtime",
                 "detail": "Shiel's private Python environment (no admin needed)", "gb": 0.0,
-                "params": {}, "state": "wait", "p": 0.0, "err": "", "tries": 0,
+                "params": {}, "state": "wait", "p": 0.0, "err": "", "errDetail": "", "errKind": "",
+                "note": "", "tries": 0,
             })
         self.log = []
         self.state_ctx = {}   # shared artifacts produced by earlier steps (llama_bin, model_path, mmproj_path...)
@@ -1012,7 +1265,8 @@ class InstallJob:
             if self._running or index < 0 or index >= len(self.items):
                 return False
             self.items[index]["state"] = "wait"
-            self.items[index]["err"] = ""
+            self.items[index].update(err="", errDetail="", errKind="", note="")
+            self.items[index].pop("errNeedGb", None)
             self._running = True
         self._thread = threading.Thread(target=self._run_from, args=(index,), daemon=True, name="shiel-retry")
         self._thread.start()
@@ -1024,17 +1278,28 @@ class InstallJob:
                 if self.items[i]["state"] == "done":
                     continue
                 item = self.items[i]
-                self._update_item(i, state="run", err="", tries=item["tries"] + 1)
+                with self.lock:
+                    item.pop("errNeedGb", None)
+                self._update_item(i, state="run", err="", errDetail="", errKind="", note="", tries=item["tries"] + 1)
                 self._log(f"{item['what']}: {item['detail']}")
+                _retry_ctx.notify = lambda msg, i=i: self._update_item(i, note=msg)
+                _retry_ctx.log = self._log
                 try:
                     self._execute(i, item)
                     self._update_item(i, state="done", p=1.0)
                     self._log("  done")
                 except Exception as e:
-                    err = str(e) or e.__class__.__name__
-                    self._update_item(i, state="fail", err=err)
-                    self._log(f"error: {err}")
+                    kind, plain, raw = friendly_error(e, item)
+                    patch = {"state": "fail", "err": plain, "errDetail": raw, "errKind": kind, "note": ""}
+                    need = next((x.need_gb for x in _chain(e) if isinstance(x, SetupError) and x.need_gb), None)
+                    if kind == "disk" and need:
+                        patch["errNeedGb"] = float(need)
+                    self._update_item(i, **patch)
+                    self._log(f"error: {raw}")
                     return
+                finally:
+                    _retry_ctx.notify = None
+                    _retry_ctx.log = None
         finally:
             with self.lock:
                 self._running = False
@@ -1064,10 +1329,13 @@ class InstallJob:
         exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
         bench_name = "llama-bench.exe" if sys.platform == "win32" else "llama-bench"
         exe_path = os.path.join(bin_dir, exe_name)
-        if os.path.isfile(exe_path) and os.access(exe_path, os.X_OK):
+        marker = os.path.join(bin_dir, LLAMA_MARKER)
+        if os.path.isfile(exe_path) and os.access(exe_path, os.X_OK) and self._llama_extract_complete(bin_dir, marker):
             self.state_ctx["llama_bin"] = exe_path
             self._log(f"  already installed at {exe_path}")
             return
+        if os.path.isfile(marker):
+            os.remove(marker)
 
         rel = resolve_llama_release(p["target"], self.catalog, fetch_json=self.fetch_json)
         self._log(f"  release {rel['tag']} ({rel['name']})")
@@ -1124,7 +1392,26 @@ class InstallJob:
             except OSError:
                 pass
 
+        with open(marker, "w", encoding="utf-8") as mf:
+            mf.write(f"{rel.get('tag', '')}\n")
         self.state_ctx["llama_bin"] = found_exe
+
+    @staticmethod
+    def _llama_extract_complete(bin_dir, marker):
+        """True when an earlier install finished. Folders from before the marker existed count as
+        finished unless an extract folder or archive is still lying around (an interrupted install)."""
+        if os.path.isfile(marker):
+            return True
+        if os.path.isdir(os.path.join(bin_dir, "_extract")) or os.path.isdir(os.path.join(bin_dir, "_cudart")):
+            return False
+        if any(n.endswith((".zip", ".tar.gz", ".tgz", ".part")) for n in os.listdir(bin_dir)):
+            return False
+        try:
+            with open(marker, "w", encoding="utf-8") as mf:
+                mf.write("legacy\n")
+        except OSError:
+            pass
+        return True
 
     def _do_node_install(self, idx, p):
         """Bundle official standalone Node.js 22 LTS into `<app_dir>/node` (no sudo)."""
@@ -2089,6 +2376,7 @@ class InstallJob:
         autostart = bool(p.get("autostart", True))
         py = _python_bin(self.paths["app_dir"])
         app_dir = self.paths["app_dir"]
+        self._check_ports(stack, p)   # before anything is written or started
         os.makedirs(self.paths["logs_dir"], exist_ok=True)
 
         services = []
@@ -2111,6 +2399,7 @@ class InstallJob:
                              {}, app_dir))
 
         base_env = {"SHIEL_CONFIG_DIR": self.paths["config_dir"]}
+        autostart_failed = False
         if autostart and os_kind == "mac" and shutil.which("launchctl"):
             os.makedirs(self.paths["launch_agents"], exist_ok=True)
             uid = os.getuid()
@@ -2119,11 +2408,18 @@ class InstallJob:
                 with open(plist_path, "wb") as f:
                     f.write(render_launchd_plist(label, argv, logf, working_dir=wdir, env={**base_env, **extra_env}))
                 self.run_cmd(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True, check=False)
-                self.run_cmd(["launchctl", "bootstrap", f"gui/{uid}", plist_path], capture_output=True, check=False)
-                self.run_cmd(["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"], capture_output=True, check=False)
-            return
+                r1 = self.run_cmd(["launchctl", "bootstrap", f"gui/{uid}", plist_path], capture_output=True, text=True, check=False)
+                r2 = self.run_cmd(["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"], capture_output=True, text=True, check=False)
+                if not (_rc_ok(r1) and _rc_ok(r2)):
+                    autostart_failed = True
+                    self._log(f"  couldn't register {label} to start with this computer: {_cmd_text(r1, r2)}")
+                    break
+            if not autostart_failed:
+                return
+            for _, label, _, _, _, _, _, _ in services:   # undo partial registration before starting directly
+                self.run_cmd(["launchctl", "bootout", f"gui/{uid}/{label}"], capture_output=True, check=False)
 
-        if autostart and os_kind == "linux" and shutil.which("systemctl"):
+        elif autostart and os_kind == "linux" and shutil.which("systemctl"):
             os.makedirs(self.paths["systemd_user"], exist_ok=True)
             unit_names = []
             for _, _, unit, desc, argv, _, extra_env, wdir in services:
@@ -2132,24 +2428,32 @@ class InstallJob:
                 with open(upath, "w", encoding="utf-8") as f:
                     f.write(render_systemd_unit(desc, exec_s, wdir, env={**base_env, **extra_env}))
                 unit_names.append(f"{unit}.service")
-            self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
-            self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, check=False)
-            # user services stop at logout (and don't start at boot) unless the account lingers
-            if shutil.which("loginctl"):
-                r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False)
-                if getattr(r, "returncode", 0) != 0:
-                    self._log("  couldn't turn on lingering; Shiel stops when you log out. "
-                              "Run: sudo loginctl enable-linger $USER")
-            return
+            r0 = self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, check=False)
+            r1 = self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, text=True, check=False)
+            if _rc_ok(r0) and _rc_ok(r1):
+                # user services stop at logout (and don't start at boot) unless the account lingers
+                if shutil.which("loginctl"):
+                    r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False)
+                    if getattr(r, "returncode", 0) != 0:
+                        self._log("  couldn't turn on lingering; Shiel stops when you log out. "
+                                  "Run: sudo loginctl enable-linger $USER")
+                return
+            autostart_failed = True
+            self._log(f"  couldn't register Shiel to start with this computer: {_cmd_text(r0, r1)}")
+            self.run_cmd(["systemctl", "--user", "disable", "--now", *unit_names], capture_output=True, check=False)
 
-        # Windows or autostart=False: start directly via detached background processes (and write logon task on Windows)
+        # Windows, autostart=False, or autostart registration failed: start directly via detached background processes
         pid_file = os.path.join(self.paths["config_dir"], "pids.json")
         pids = {}
         for role, _, _, _, argv, logf, extra_env, wdir in services:
             with open(logf, "ab") as lf:
                 proc_env = {**os.environ, **base_env, **extra_env}
                 kwargs = {"cwd": wdir, "stdout": lf, "stderr": lf, "env": proc_env}
-                if sys.platform != "win32":
+                if os.name == "nt":
+                    # no console window a user could close; the processes outlive this one
+                    kwargs["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                                               | getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+                else:
                     kwargs["start_new_session"] = True
                 proc = subprocess.Popen(argv, **kwargs)
                 pids[role] = proc.pid
@@ -2158,20 +2462,100 @@ class InstallJob:
         if autostart and os_kind == "windows":
             shiel_cmd = os.path.join(os.path.dirname(self.paths["logs_dir"]), "bin", "shiel.cmd")
             if os.path.isfile(shiel_cmd):
-                self.run_cmd(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", "Shiel", "/TR", f'"{shiel_cmd}" start'],
-                             capture_output=True, check=False)
+                r = self.run_cmd(["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", "Shiel", "/TR", f'"{shiel_cmd}" start'],
+                                 capture_output=True, text=True, check=False)
+                if not _rc_ok(r):
+                    autostart_failed = True
+                    self._log(f"  couldn't register Shiel to start with this computer: {_cmd_text(r)}")
+            else:
+                autostart_failed = True
+        if autostart_failed:
+            self._log("  Shiel is running now but will not start by itself when you turn on the computer")
+            self._update_item(idx, note="Shiel will not start by itself when you turn on the computer")
+
+    @staticmethod
+    def _port_of(url, default):
+        try:
+            return urllib.parse.urlsplit(url).port or default
+        except ValueError:
+            return default
+
+    def _check_ports(self, stack, p):
+        """Raise a "port" error early when the web app or model port is held by something other than Shiel."""
+        health = next((it["params"] for it in self.items if it["kind"] == "health_check"), {})
+        web_url = (health.get("webui_url") or "http://127.0.0.1:8090").rstrip("/")
+        checks = [("Shiel", web_url, "/api/config", self._port_of(web_url, 8090))]
+        if stack.get("backend") == "managed" and stack.get("model_path"):
+            up = (stack.get("upstream") or health.get("upstream") or "http://127.0.0.1:8080").rstrip("/")
+            checks.append(("model", up, "/v1/models", self._port_of(up, 8080)))
+        for label, base, probe_path, port in checks:
+            host = urllib.parse.urlsplit(base).hostname or "127.0.0.1"
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                continue
+            if not _port_in_use(host, port):
+                continue
+            if _answers_json(base + probe_path):
+                continue   # already Shiel's own (an earlier install or a restart)
+            raise SetupError(f"Port {port} ({label}) is already used by another program on this computer",
+                             kind="port")
+
+    HEALTH_WEB_SECONDS = 45
+    HEALTH_MODEL_SECONDS = 180
 
     def _do_health_check(self, idx, p):
         webui_url = p["webui_url"].rstrip("/") + "/api/config"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        deadline = time.time() + 45
+        deadline = time.time() + self.HEALTH_WEB_SECONDS
         last_err = "no response"
-        while time.time() < deadline:
+        while True:
             try:
                 with opener.open(webui_url, timeout=2) as r:
                     if r.status < 500:
-                        return
+                        break
             except Exception as e:
                 last_err = str(e)
+            if time.time() >= deadline:
+                raise SetupError(f"Shiel did not answer at {webui_url} within {self.HEALTH_WEB_SECONDS} s ({last_err}). "
+                                 "Check the logs and retry.")
             time.sleep(1.0)
-        raise RuntimeError(f"Shiel did not answer at {webui_url} within 45 s ({last_err}). Check the logs and retry.")
+        self._update_item(idx, p=0.4)
+
+        upstream = (p.get("upstream") or "").rstrip("/")
+        if not (p.get("managed_llama") and upstream):
+            return
+        models_url = upstream + "/v1/models"
+        deadline = time.time() + self.HEALTH_MODEL_SECONDS
+        started = time.time()
+        last_err = "no response"
+        while True:
+            try:
+                with opener.open(models_url, timeout=3) as r:
+                    if r.status < 500:
+                        return
+            except urllib.error.HTTPError as e:
+                if e.code < 500:
+                    return   # answering (a protected or older server)
+                last_err = f"HTTP {e.code} (still loading)"
+            except Exception as e:
+                last_err = str(e)
+            if time.time() >= deadline:
+                break
+            self._update_item(idx, p=round(0.4 + 0.55 * min(1.0, (time.time() - started) / self.HEALTH_MODEL_SECONDS), 3))
+            time.sleep(2.0)
+        tail = self._log_tail(os.path.join(self.paths["logs_dir"], "llama-server.log"), 20)
+        raise SetupError(
+            f"The model server did not answer at {models_url} within {self.HEALTH_MODEL_SECONDS} s ({last_err})."
+            + (f"\nLast lines of its log:\n{tail}" if tail else ""),
+            kind="engine")
+
+    @staticmethod
+    def _log_tail(path, n=20):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 64 * 1024))
+                data = f.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+        return "\n".join(data.splitlines()[-n:])

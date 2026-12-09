@@ -73,6 +73,20 @@
       ip: "192.168.1.52", ollamaTags: [],
       defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
     },
+    win: {
+      name: "Windows laptop, no GPU, 16 GB RAM", os: "Windows 11", osKind: "windows", host: "laptop",
+      facts: [["System", "Windows 11 (x64)"], ["Processor", "Intel Core i5-1235U, 10 cores"], ["Memory", "16 GB RAM"],
+        ["Graphics", "Integrated (models run on the processor)"], ["Free disk", "212 GB on C:"]],
+      pools: [{ id: "ram", label: "System RAM", gb: 16, sys: 4 }], disk: 212,
+      found: [{ ok: false, t: "No GPU for models", d: "Models run on the processor" }, NO_NODE, NO_DOCKER, LLAMA_NOTE,
+        { k: "tailscale", t: "No Tailscale", d: "Only needed to reach Shiel from your phone", fixT: "Tailscale", fixD: "Signed in" }],
+      has: {}, accel: "cpu",
+      llama: { build: "Windows x64, CPU", mb: 28 }, torch: "PyTorch for CPU",
+      svc: "Windows scheduled task", svcPath: "Task Scheduler, Shiel", paths: [["Settings", "%APPDATA%\\shiel"], ["App and data", "%LOCALAPPDATA%\\shiel-app"],
+        ["Models", "%LOCALAPPDATA%\\shiel-app\\models"], ["Logs", "%LOCALAPPDATA%\\shiel-app\\logs"]],
+      ip: "192.168.1.60", ollamaTags: [],
+      defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
+    },
   };
 
   // Install help for anything the user installs themselves: steps per OS, then official docs.
@@ -181,8 +195,27 @@
   let EMBEDDED = false;
   let LIVE_EXPRESS = null;
   let LIVE_EXPRESS_OLLAMA = null;
+  let LIVE_TIERS = null;    // setup state "expressTiers": speed choices for Express (absent on older servers)
   let SSE = null;
   let S;
+  // Simple / Technical detail level, shared with the other Shiel pages
+  const VIEW_KEY = "shiel.view";
+  let TECH = false;
+  const readView = () => { try { return localStorage.getItem(VIEW_KEY) === "technical"; } catch (_) { return false; } };
+  TECH = readView();
+  function setView(tech, save = true) {
+    TECH = !!tech;
+    if (save) { try { localStorage.setItem(VIEW_KEY, TECH ? "technical" : "simple"); } catch (_) {} }
+    document.querySelectorAll("#viewToggle button").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.view === "technical") === TECH)));
+    if (S) render();
+  }
+  const WAIT_TIPS = [
+    "Attach a photo or a file to a message, then ask about it.",
+    "Answers has three settings: Fast, Balanced and Quality. Pick Quality for harder questions.",
+    "Your chats stay on this computer. Nothing is sent to anyone.",
+    "Web search is optional. You can turn it on or off for any message.",
+    "You can set up picture making later, whenever you want.",
+  ];
   const M = () => MACHINES[S.machine];
 
   function fresh(machine) {
@@ -204,6 +237,9 @@
       customAgentId: "my-agent", customAgentLabel: "My Coding Agent", customAgentCmd: "", customAgentArgs: "--acp",
       search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null, accessUrl: "http://127.0.0.1:8090", installErr: "",
+      // novice path: Express is the default; "custom" turns on the technical views and the side panel
+      express: false, custom: false, tier: "", showDetails: null, autoDone: 0, fails: {}, copied: false, checkingAgain: false,
+      accessKnown: false, rate: null, diskErr: false, tipI: 0,
     };
     fitContext(d.ctx, d.parallel);
     S.quant = recommend();
@@ -216,7 +252,7 @@
       "ollamaTag", "serverUrl", "serverKey", "serverModel", "wantImages", "comfy", "dt", "dtPath", "dtLoras",
       "comfyDir", "comfyUrl", "hfToken", "code", "codeHarness", "claudeProvider", "claudeApiKey",
       "customAgentId", "customAgentLabel", "customAgentCmd", "customAgentArgs",
-      "search", "braveKey", "searxUrl", "api", "autostart", "useLocal"];
+      "search", "braveKey", "searxUrl", "api", "autostart", "useLocal", "cpuOnly"];
     for (const k of keys) {
       if (k in c && c[k] !== undefined) S[k] = c[k];
     }
@@ -229,7 +265,7 @@
     return {
       access: S.access, cfDomain: S.cfDomain, cfAud: S.cfAud, cfAdmin: S.cfAdmin,
       backend: S.backend, engine: S.engine, autoBench: S.autoBench, benchProfile: S.benchProfile, radianceVulkan: S.radianceVulkan,
-      model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel,
+      model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel, cpuOnly: !!S.cpuOnly,
       vision: S.vision, lora: S.lora, customModel: S.customModel, useLocal: S.useLocal,
       ollamaTag: S.ollamaTag, serverUrl: S.serverUrl, serverKey: S.serverKey, serverModel: S.serverModel,
       wantImages: S.wantImages, images: Array.from(S.images), comfy: S.comfy,
@@ -598,37 +634,103 @@
     return a;
   }
   const downloadGb = () => actions().reduce((s, x) => s + (x.gb || 0), 0);
+  // Plain-language names for install steps. The technical wording stays as the step's detail.
+  function plainLabel(x) {
+    const id = String(x.id || ""), sz = x.gb ? ` (${fmtSize(x.gb)})` : "";
+    if (id === "rocm-runtime") return "Set up graphics card support";
+    if (id.startsWith("engine-") || id === "llama") return "Download the chat engine";
+    if (id === "model") return /^Use /.test(x.what) ? "Use the AI model already on this computer" : `Download the AI model${sz}`;
+    if (id.startsWith("model-")) return /^Convert/.test(x.what) ? "Prepare the AI model" : `Download the AI model${sz}`;
+    if (id === "mmproj") return "Download picture reading";
+    if (id === "lora") return "Download the extra add-on";
+    if (id === "key") return "Set up a private key";
+    if (id === "bench") return "Find the fastest setup";
+    if (id === "ollama") return "Connect to Ollama";
+    if (id === "server") return "Connect to your model server";
+    if (id === "comfy" || id === "dt") return "Set up image tools";
+    if (id === "claude" || id === "code" || id === "node") return "Set up Code mode";
+    if (id === "api") return "Turn on the model API";
+    if (id === "cf" || id === "ts") return "Set up remote access";
+    if (id === "save") return "Save your settings";
+    if (id === "svc") return /^Set up /.test(x.what) ? "Make Shiel start with your computer" : "Start Shiel in the background";
+    if (id === "start") return "Start Shiel and check it works";
+    if (/search|searx/i.test(id)) return "Set up web search";
+    return x.what;
+  }
 
-  // Express summary helper (matches setup_plan.express_choices)
-  function expressSummary() {
-    if (LIVE && LIVE_EXPRESS) {
-      const c = LIVE_EXPRESS.choices, p = LIVE_EXPRESS.plan;
-      const m = CHAT_MODELS.find((x) => x.id === c.model) || CHAT_MODELS[0];
-      return {
-        modelLabel: `${m.name} (${c.quant})`,
-        gb: p.total_gb,
-        choices: c,
-        ollama: LIVE_EXPRESS_OLLAMA,
-      };
-    }
+
+  // Express summary helpers (match setup_plan.express_choices and the "expressTiers" list of the setup state)
+  function mockExpress(modelId) {
     const mc = M(), d = mc.defaults;
-    const m = CHAT_MODELS.find((x) => x.id === d.model) || CHAT_MODELS[0];
-    const q = withState({ backend: "managed", model: d.model, ctx: d.ctx, parallel: d.parallel, vision: !!m.vision, lora: false, wantImages: false }, () => recommend());
-    const gb = withState({ backend: "managed", model: d.model, quant: q, ctx: d.ctx, parallel: d.parallel, vision: !!m.vision, lora: false, wantImages: false, code: false, search: "builtin", access: "local", autostart: true }, () => downloadGb());
-    const oTags = ollamaTags();
+    const m = CHAT_MODELS.find((x) => x.id === modelId) || CHAT_MODELS[0];
+    const q = withState({ backend: "managed", model: m.id, ctx: d.ctx, parallel: d.parallel, vision: !!m.vision, lora: false, wantImages: false }, () => recommend());
+    const gb = withState({ backend: "managed", model: m.id, quant: q, ctx: d.ctx, parallel: d.parallel, vision: !!m.vision, lora: false, wantImages: false, code: false, search: "builtin", access: "local", autostart: true }, () => downloadGb());
     return {
-      modelLabel: `${m.name} (${q})`,
-      gb,
-      choices: {
-        access: "local", backend: "managed", model: d.model, quant: q, ctx: d.ctx, parallel: d.parallel,
-        vision: !!m.vision, lora: false, wantImages: false, images: [], code: false, search: "builtin", api: false, autostart: true,
-      },
-      ollama: oTags.length ? {
-        choices: { access: "local", backend: "ollama", ollamaTag: oTags[0].tag, wantImages: false, images: [], code: false, search: "builtin", api: false, autostart: true },
-        plan: { total_gb: 0, model_name: oTags[0].tag },
-      } : null,
+      gb, plan: { total_gb: gb, model_name: m.name },
+      choices: { access: "local", backend: "managed", model: m.id, quant: q, ctx: d.ctx, parallel: d.parallel,
+        vision: !!m.vision, lora: false, wantImages: false, images: [], code: false, search: "builtin", api: false, autostart: true },
     };
   }
+  const TIER_BLURB = {
+    faster: "Answers quickly and uses less memory. Best for short questions.",
+    balanced: "A good mix of speed and quality for everyday use.",
+    smarter: "Writes better answers and handles harder questions, but replies more slowly.",
+  };
+  function mockTiers() {
+    const d = M().defaults;
+    const spec = M().accel === "cpu" ? [["faster", "qwen3-4b"], ["balanced", d.model]]
+      : [["faster", "qwen3-8b"], ["balanced", "qwen3-30b-a3b"], ["smarter", d.model]];
+    const seen = new Set(), out = [];
+    for (const [tier, model] of spec) {
+      if (seen.has(model)) continue;
+      seen.add(model);
+      const e = mockExpress(model);
+      out.push({ tier, label: tier[0].toUpperCase() + tier.slice(1), blurb: TIER_BLURB[tier], recommended: tier === "balanced", choices: e.choices, plan: e.plan, gb: e.gb });
+    }
+    return out;
+  }
+  // Speed choices for Express: live from the server, mocked in the prototype, [] when the server doesn't send any.
+  function expressTiers() {
+    if (LIVE) return Array.isArray(LIVE_TIERS) ? LIVE_TIERS.filter((t) => t && t.choices && t.tier) : [];
+    return mockTiers();
+  }
+  function expressSummary() {
+    const list = expressTiers();
+    const pick = list.length ? (list.find((t) => t.tier === S.tier) || list.find((t) => t.recommended) || list[0]) : null;
+    let choices, plan, gb;
+    if (pick) { choices = pick.choices; plan = pick.plan || {}; gb = pick.gb ?? plan.total_gb ?? 0; }
+    else if (LIVE && LIVE_EXPRESS) { choices = LIVE_EXPRESS.choices; plan = LIVE_EXPRESS.plan || {}; gb = plan.total_gb || 0; }
+    else { const e = mockExpress(M().defaults.model); choices = e.choices; plan = e.plan; gb = e.gb; }
+    const m = CHAT_MODELS.find((x) => x.id === choices.model) || CHAT_MODELS[0];
+    const oTags = ollamaTags();
+    const ollama = LIVE ? LIVE_EXPRESS_OLLAMA : (oTags.length ? {
+      choices: { access: "local", backend: "ollama", ollamaTag: oTags[0].tag, wantImages: false, images: [], code: false, search: "builtin", api: false, autostart: true },
+      plan: { total_gb: 0, model_name: oTags[0].tag },
+    } : null);
+    return { modelName: m.name, modelLabel: `${m.name} (${choices.quant})`, gb, choices, plan, ollama, tiers: list, tier: pick ? pick.tier : "" };
+  }
+  const tierTech = (t) => {
+    const c = t.choices || {}, m = CHAT_MODELS.find((x) => x.id === c.model);
+    return [m ? m.name : c.model, c.quant].filter(Boolean).join(" · ");
+  };
+  // Friendly download time at about 50 Mbit/s
+  function dlTime(gb) {
+    const min = gb / 0.375;
+    if (min < 6) return "a few minutes";
+    if (min < 20) return "about 15 minutes";
+    if (min < 40) return "about 30 minutes";
+    if (min < 90) return "about an hour";
+    return `about ${Math.round(min / 60)} hours`;
+  }
+  // The address the desktop app should open once setup ends, when the plan says which port the web app uses.
+  function webUrl() {
+    const cands = [S.accessKnown ? S.accessUrl : "", S.express ? expressSummary().plan?.access_url : ""];
+    for (const c of cands) {
+      try { const u = new URL(c); if (u.port) return `http://127.0.0.1:${u.port}`; } catch (_) {}
+    }
+    return "";
+  }
+  const setExpressFlag = (on) => { try { on ? localStorage.setItem("shielSetupExpress", "1") : localStorage.removeItem("shielSetupExpress"); } catch (_) {} };
 
   // ------------------------------------------------------------------ building blocks
   const choice = (name, value, title, desc, { checked, disabled, tag, tagCls, type = "radio", more = "", why = "" } = {}) => `
@@ -700,39 +802,63 @@
     machine() {
       const mc = M();
       const ex = expressSummary();
+      const detailed = S.custom || TECH;
       const ollamaBtn = ex.ollama
-        ? `<button type="button" class="btn" data-act="express-ollama">Use Ollama (${esc(ex.ollama.choices.ollamaTag)}, 0 GB)</button>`
+        ? `<details class="howto more-ways"><summary>Other ways to set up</summary><div class="howto-body">
+            <p class="muted">Already run models with Ollama? Shiel can use one of yours instead of downloading a model.</p>
+            <p><button type="button" class="btn" data-act="express-ollama">Use Ollama (${esc(ex.ollama.choices.ollamaTag)}, 0 GB)</button></p></div></details>`
         : "";
-      const expressCard = `<section class="express" aria-label="Express one-click setup">
-        <div class="express-head">
-          <h3 class="express-title">One-click Express Setup</h3>
-          <span class="tag accent">Recommended</span>
-        </div>
+      const tiers = ex.tiers.length > 1
+        ? `<fieldset class="tiers"><legend class="sr-only">Pick a speed</legend>${ex.tiers.map((t) => `
+          <label class="tier"><input class="mk" type="radio" name="tier" value="${esc(t.tier)}" data-k="tier" ${t.tier === ex.tier ? "checked" : ""}>
+            <span class="tier-label">${esc(t.label)}${t.recommended ? ` <span class="tag accent">Recommended</span>` : ""}</span>
+            <span class="tier-size num">About ${fmt(t.gb ?? t.plan?.total_gb ?? 0)}</span>
+            <span class="tier-blurb">${esc(t.blurb || "")}</span>
+            ${TECH ? `<span class="tier-tech">${esc(tierTech(t))}</span>` : ""}</label>`).join("")}</fieldset>`
+        : "";
+      const bits = [`It's about ${fmt(ex.gb)}`, `which takes ${dlTime(ex.gb)} on a typical home connection`];
+      const eng = M().llama?.build ? "llama.cpp" : "";
+      const techLine = TECH ? `<p class="express-tech num">${esc([ex.modelName, ex.choices.quant, eng].filter(Boolean).join(" · "))}</p>`
+        : `<p class="express-quiet">Uses ${esc(ex.modelName)}</p>`;
+      const expressCard = `<section class="express" aria-label="Set up Shiel for me">
+        <h3 class="express-title">Set up Shiel for me</h3>
         ${ex.choices.tooSmall
           ? `<p class="express-desc">${esc(ex.choices.tooSmallMsg || "This computer doesn't have enough memory for a chat model.")}</p>`
-          : `<p class="express-desc">Installs <b>${esc(ex.modelLabel)}</b>, llama.cpp, and built-in web search for this computer (${fmt(ex.gb)} download). You can add images, Code mode, or remote access anytime later.</p>`}
+          : `<p class="express-desc">Shiel will download a private AI model that runs only on this computer. ${bits.join(", ")}. You can add more later.${ex.gb > 10 ? " Keep this computer plugged in and on Wi-Fi." : ""}</p>
+            ${tiers}${techLine}`}
         <div class="express-actions">
-          ${ex.choices.tooSmall ? "" : `<button type="button" class="btn-primary" data-act="express">Install now (1 click)</button>`}
-          ${ollamaBtn}
-          <button type="button" class="btn-quiet" data-goto="1">Customize step by step</button>
+          ${ex.choices.tooSmall
+            ? `<button type="button" class="btn" data-act="express-recheck" ${S.checkingAgain ? 'aria-busy="true" disabled' : ""}>${ico("retry")} ${S.checkingAgain ? "Checking" : "Check again"}</button>`
+            : `<button type="button" class="btn-primary" data-act="express">Start setup</button>`}
+          <button type="button" class="btn-quiet" data-goto="1">Choose options myself</button>
         </div>
-      </section>`;
-      const warn = mc.accel === "rocm" && !hasRocm()
+      </section>${ollamaBtn}`;
+      const warn = mc.accel === "rocm" && !hasRocm() && detailed
         ? `<div class="notice">${ico("alert")}<div><p><b>No system ROCm found — Shiel bundles ROCm libraries automatically.</b> Setup bundles user-space ROCm libraries via pip for ROCm inference and ComfyUI, and benchmarks ROCm vs Vulkan to keep whichever is faster.</p>
             <p class="muted">Make sure your user is in the <code>render</code> and <code>video</code> groups so the GPU device is accessible without sudo.</p>
             ${howto("rocm", { open: false, after: `<p>${recheck("rocm")}</p>` })}</div></div>`
-        : mc.accel === "rocm" ? `<div class="notice ok">${ico("found")}<div><p><b>ROCm ready.</b> Setup can benchmark ROCm vs Vulkan engines (including Radiance) and run ComfyUI on the GPU.</p></div></div>`
-          : mc.accel === "cpu" ? `<div class="notice">${ico("alert")}<div><p><b>No GPU found.</b> Small models still answer at a few words a second.
-            Images are off by default here, because one picture would take many minutes.</p></div></div>` : "";
-      return head("Let's set up", "Here's what setup found on this computer. Nothing has been installed or changed yet.", "this computer") + expressCard + warn + `
+        : mc.accel === "rocm" && detailed ? `<div class="notice ok">${ico("found")}<div><p><b>ROCm ready.</b> Setup can benchmark ROCm vs Vulkan engines (including Radiance) and run ComfyUI on the GPU.</p></div></div>`
+          : mc.accel === "cpu" ? (detailed
+            ? `<div class="notice">${ico("alert")}<div><p><b>No GPU found.</b> Small models still answer at a few words a second.
+            Images are off by default here, because one picture would take many minutes.</p></div></div>`
+            : `<p class="express-calm">This computer has no graphics card for AI, so setup picked a model that runs well without one. Replies appear a little more slowly, word by word.</p>`) : "";
+      const NOT_NEEDED = /node|docker|tailscale|llama|draw things|rocm|comfy|searx|claude|gpu/i;
+      const found = mc.found.filter((f) => {
+        const isOk = f.ok || (f.k && has(f.k));
+        return detailed || isOk || !(NOT_NEEDED.test(f.k || "") || NOT_NEEDED.test(f.t || ""));
+      });
+      const lead = detailed ? "Here's what setup found on this computer. Nothing has been installed or changed yet."
+        : "Shiel is a private AI assistant that runs on this computer. Your chats stay here.";
+      return head(detailed ? "Let's set up" : "Set up Shiel", lead, detailed ? "this computer" : "") + expressCard + warn + `
+        <details class="howto found-details" ${detailed ? "open" : ""}><summary>What setup found on this computer</summary><div class="howto-body">
         <section class="group"><h3 class="group-title">Hardware</h3><dl class="facts">${mc.facts.map(([k, v]) => `<div class="kv"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl></section>
-        <section class="group"><h3 class="group-title">Already here</h3><ul class="found">${mc.found.map((f) => {
+        <section class="group"><h3 class="group-title">Already here</h3><ul class="found">${found.map((f) => {
           const fixed = f.k && has(f.k), isOk = f.ok || fixed;
           const help = f.k && !fixed && f.k !== "rocm" && HOWTO[f.k] ? howto(f.k, { after: `<p>${recheck(f.k)}</p>` }) : "";
           return `<li class="${isOk ? "is-found" : "missing"}"><span class="found-ico">${ico(isOk ? "found" : "missing")}</span>
             <span class="found-text"><span class="found-title">${esc(fixed && f.fixT ? f.fixT : f.t)}</span><small>${esc(fixed && f.fixD ? f.fixD : f.d)}</small>${help}</span>
             <span class="found-state">${isOk ? "Found" : "Not found"}</span></li>`;
-        }).join("")}</ul></section>`;
+        }).join("")}</ul></section></div></details>`;
     },
 
     access() {
@@ -956,6 +1082,16 @@
 
     review() {
       if (S.install) return installView();
+      if (S.express) {
+        const dErr = S.diskErr
+          ? `<div class="notice bad">${ico("fail")}<div><p><b>Not enough free disk space.</b> ${esc(S.installErr)}</p>
+              <p><button type="button" class="btn-quiet" data-act="leave-express">Choose options myself</button></p></div></div>`
+          : S.installErr
+            ? `<div class="notice bad">${ico("fail")}<div><p><b>Setup couldn't start.</b> ${esc(S.installErr)}</p>
+              <p><button type="button" class="btn" data-act="express-again">${ico("retry")} Try again</button> <button type="button" class="btn-quiet" data-act="leave-express">Choose options myself</button></p></div></div>`
+            : "";
+        return head("Setting up Shiel", "Getting ready. This takes a moment.") + dErr;
+      }
       const acts = actions(), dl = downloadGb(), m = chatModel();
       const accessText = { local: "Only this computer", cloudflare: `Cloudflare Access, ${esc(S.cfDomain)}`, tailscale: "My Tailscale network" }[S.access] || "Only this computer";
       const engPlan = selectedEngines();
@@ -970,7 +1106,7 @@
       let extras = [hLabel, wantsApi && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
-      const errBanner = S.installErr ? `<div class="notice bad">${ico("fail")}<div><p><b>Could not start install.</b> ${esc(S.installErr)}</p></div></div>` : "";
+      const errBanner = S.installErr ? `<div class="notice bad">${ico("fail")}<div><p><b>${S.diskErr ? "Not enough free disk space." : "Could not start install."}</b> ${esc(S.installErr)}</p></div></div>` : "";
       return head("Review", "Check the plan. Nothing changes on this computer until you press Install.", "and install") + errBanner + `
         <section class="group"><dl class="summary">
           ${row("Who can use it", accessText, 1)}${row("Chat model", chatText, 2)}${row("Images", imgText, 3)}${row("Extras", extras || "None", 4)}
@@ -999,45 +1135,60 @@
         (S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy")) && ["Model API", "port 8081"],
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
+      const technical = `<div class="done-facts">
+          <section class="group"><h3 class="group-title">Running now</h3><dl class="services">${svcs.map(([n, w]) => `<div class="kv"><dt><span class="on" aria-hidden="true"></span>${esc(n)}</dt><dd class="num">${esc(w)}</dd></div>`).join("")}</dl></section>
+          <section class="group"><h3 class="group-title">Where things live</h3><dl class="paths">${mc.paths.map(([k, v]) => `<div class="kv"><dt>${esc(k)}</dt><dd><code>${esc(v)}</code></dd></div>`).join("")}</dl></section>
+        </div>${EMBEDDED ? "" : `<p class="group-hint">Anytime you want to open Shiel again, change models, or add features, run <code>shiel</code> or <code>shiel setup</code>.</p>`}`;
       return `<div class="done-hero">
-          <span class="done-door" aria-hidden="true"><img src="shiel-glyph-light.svg" alt="" width="132" height="162"></span>
-          <h2 class="display hero">Shiel <span class="dim">is running</span></h2>
+          <span class="done-door" aria-hidden="true"><img src="shiel-glyph-light.svg" alt="" width="132" height="162"><span class="done-check">${ico("check")}</span></span>
+          <h2 class="display hero">Shiel is ready</h2>
           <p class="lead">${EMBEDDED
-            ? "Your local Shiel workspace is ready right inside this app."
-            : `Open it at <code>${esc(host)}</code>. ${S.access === "local" ? "Bookmark it, or add it to your Dock or Home Screen from the browser's menu." : "Share that address with the people who'll use it."}`}</p>
+            ? "Your private assistant is set up and runs on this computer."
+            : TECH || S.access !== "local"
+              ? `Open it at <code>${esc(host)}</code>. ${S.access === "local" ? "Bookmark it, or add it to your Dock or Home Screen from the browser's menu." : "Share that address with the people who'll use it."}`
+              : "Your private assistant runs on this computer. Press Open Shiel, then bookmark the page so it's easy to find next time."}</p>
           <p class="done-go">${EMBEDDED
             ? `<button type="button" class="btn-ground btn-lg" data-act="open-embedded">Open Shiel ${ico("arrow")}</button>`
             : `<a class="btn-ground btn-lg" href="${esc(host)}" target="_blank" rel="noopener">Open Shiel ${ico("ext")}</a>`}</p>
         </div>
-        <div class="done-facts">
-          <section class="group"><h3 class="group-title">Running now</h3><dl class="services">${svcs.map(([n, w]) => `<div class="kv"><dt><span class="on" aria-hidden="true"></span>${esc(n)}</dt><dd class="num">${esc(w)}</dd></div>`).join("")}</dl></section>
-          <section class="group"><h3 class="group-title">Where things live</h3><dl class="paths">${mc.paths.map(([k, v]) => `<div class="kv"><dt>${esc(k)}</dt><dd><code>${esc(v)}</code></dd></div>`).join("")}</dl></section>
-        </div>
-        <p class="group-hint">Anytime you want to open Shiel again, change models, or add features, run <code>shiel</code> or <code>shiel setup</code>.</p>`;
+        <details class="logbox done-tech" ${TECH ? "open" : ""}><summary>Technical details</summary>${technical}</details>`;
     },
   };
 
   // ------------------------------------------------------------------ install view + live SSE / mock runner
+  const showDet = () => (S.showDetails === null ? (S.custom || TECH) : S.showDetails);
   function installView() {
     const I = S.install;
     const all = I.items.length > 0 && I.items.every((x) => x.state === "done");
-    const failed = I.items.some((x) => x.state === "fail");
-    const P = installProgress();
-    return head(all ? "Installed" : failed ? "Paused" : "Installing", all ? "Everything is in place and answering."
-      : failed ? "One step didn't finish. What's done stays done; retry the step to carry on."
-        : "You can leave this page open while downloads finish. Progress updates live.") + `
+    const fi = I.items.findIndex((x) => x.state === "fail"), failed = fi >= 0;
+    const P = installProgress(), det = showDet();
+    const downloading = !failed && !all && I.items.some((x) => x.gb && x.state === "run");
+    const tries = (i) => Math.max(I.items[i]?.tries || 0, (S.fails[i] || 0) + 1);
+    const failBox = failed ? `<div class="notice bad fail-box">${ico("fail")}<div>
+        <p><b>${esc(plainLabel(I.items[fi]))} didn't finish.</b> ${esc(I.items[fi].err || "Something went wrong.")}</p>
+        <p class="fail-acts"><button type="button" class="btn-primary" data-act="retry" data-i="${fi}">${ico("retry")} Try again</button>
+          ${tries(fi) >= 2 ? `<button type="button" class="btn-quiet" data-act="copy-log">${S.copied ? "Copied" : "Still stuck? Copy details"}</button>` : ""}</p></div></div>` : "";
+    return head(all ? (S.express ? "Shiel is installed" : "Installed") : failed ? "Setup paused" : S.express ? "Setting up Shiel" : "Installing",
+      all ? "Everything is in place and answering."
+        : failed ? "One step didn't finish. What's done stays done, and trying again carries on from there."
+          : "Keep this window open until it says Shiel is ready. If you close it by accident, open Shiel again and setup picks up where it left off.") + failBox + `
       <div class="progress${failed ? " failed" : all ? " complete" : ""}">
-        <div class="progress-head"><span class="num" id="progSteps">${P.steps}</span><span class="num" id="progGb">${P.gb}</span></div>
+        <div class="progress-big"><span class="num" id="progPct">${Math.round(P.frac * 100)}%</span><span class="progress-eta" id="progEta" aria-live="off">${esc(P.eta)}</span></div>
         <div class="pbar" role="progressbar" aria-label="Install progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(P.frac * 100)}"><i id="progBar" style="width:${(P.frac * 100).toFixed(1)}%"></i></div>
+        <div class="progress-head"><span class="num" id="progSteps">${P.steps}</span><span class="num" id="progGb">${P.gb}</span></div>
+        ${downloading ? `<p class="tip" id="waitTip"><b>While you wait</b> ${esc(WAIT_TIPS[S.tipI % WAIT_TIPS.length])}</p>` : ""}
       </div>
-      <ol class="actions" id="actionList">${I.items.map((x, i) => `<li class="${x.state}" data-i="${i}">
+      <p class="det-row"><button type="button" class="btn-quiet small" data-act="toggle-details" aria-expanded="${det}">${det ? "Hide details" : "Show details"}</button></p>
+      <ol class="actions${det ? "" : " det-off"}" id="actionList">${I.items.map((x, i) => `<li class="${x.state}" data-i="${i}">
         <span class="st">${x.state === "done" ? ico("check") : x.state === "run" ? '<span class="door live" aria-hidden="true"></span>' : x.state === "fail" ? ico("fail") : '<span class="pending-dot"></span>'}</span>
-        <span class="what${x.state === "run" ? " live-text" : ""}">${esc(x.what)}</span>
-        <span class="amt num">${x.state === "fail" ? `<button type="button" class="btn small" data-act="retry" data-i="${i}">${ico("retry")} Retry</button>` : itemAmount(x)}</span>
-        <span class="detail">${esc(x.state === "fail" ? x.err : x.detail)}</span>
+        <span class="what${x.state === "run" ? " live-text" : ""}">${esc(plainLabel(x))}</span>
+        <span class="amt num">${itemAmount(x)}</span>
+        ${x.state === "run" ? `<span class="note">${esc(x.note || "")}</span>` : ""}
+        ${x.state === "fail" ? `<span class="err-line">${esc(x.err || "")}</span>${TECH && x.errDetail ? `<span class="err-detail">${esc(x.errDetail)}</span>` : ""}` : ""}
+        <span class="detail tech">${esc([x.what, x.detail].filter(Boolean).join(": "))}${x.state === "fail" && !TECH && x.errDetail ? `<br>${esc(x.errDetail)}` : ""}</span>
         ${x.gb && (x.state === "run" || x.state === "fail") ? `<span class="bar"><i style="width:${((x.p || 0) * 100).toFixed(1)}%"></i></span>` : ""}
       </li>`).join("")}</ol>
-      <details class="logbox"><summary>Show the log</summary><pre class="log" id="log">${logHtml(I.log)}</pre></details>`;
+      ${det ? `<details class="logbox"><summary>Show the log</summary><pre class="log" id="log">${logHtml(I.log)}</pre></details>` : ""}`;
   }
 
   const logHtml = (lines) => lines.map((ln) => {
@@ -1048,17 +1199,38 @@
   const itemAmount = (x) => (x.gb ? (x.state === "run" ? `${fmtSize(x.gb * (x.p || 0))} of ` : "") + fmtSize(x.gb) : "");
 
   function installProgress() {
-    const its = S.install.items, n = Math.max(1, its.length);
+    const its = S.install.items;
     const done = its.filter((x) => x.state === "done").length;
-    const frac = its.reduce((s, x) => s + (x.state === "done" ? 1 : x.p || 0), 0) / n;
+    const w = (x) => Math.max(x.gb || 0, 0.1);
+    const W = its.reduce((s, x) => s + w(x), 0) || 1;
+    const frac = its.reduce((s, x) => s + w(x) * (x.state === "done" ? 1 : x.p || 0), 0) / W;
     const total = its.reduce((s, x) => s + (x.gb || 0), 0), got = its.reduce((s, x) => s + (x.gb || 0) * (x.state === "done" ? 1 : x.p || 0), 0);
-    return { frac, steps: `${done} of ${its.length} steps done`, gb: total ? `${fmt(got)} of ${fmt(total)} downloaded` : "" };
+    return { frac, steps: `${done} of ${its.length} steps done`, gb: total ? `${fmt(got)} of ${fmt(total)} downloaded` : "", eta: etaText(total, got, its) };
+  }
+  // Time left from the live download rate (downloaded GB over elapsed time, smoothed); hidden for the first ~10 s.
+  function etaText(total, got, its) {
+    if (its.some((x) => x.state === "fail") || its.every((x) => x.state === "done") || !total) return "";
+    const now = Date.now(), R = S.rate || (S.rate = { t0: now, last: { t: now, g: got }, ema: 0 });
+    const dt = (now - R.last.t) / 1000;
+    if (dt >= 1) {
+      const inst = Math.max(0, got - R.last.g) / dt;
+      R.ema = R.ema ? R.ema * 0.8 + inst * 0.2 : inst;
+      R.last = { t: now, g: got };
+    }
+    if (now - R.t0 < 10000 || !(R.ema > 0)) return "";
+    const rem = total - got;
+    if (rem <= 0.02) return "Finishing up";
+    const secs = rem / R.ema, mins = secs / 60;
+    if (secs < 60) return "Less than a minute left";
+    if (mins <= 3) return "A few minutes left";
+    if (mins < 90) return `About ${mins > 20 ? Math.round(mins / 5) * 5 : Math.round(mins)} minutes left`;
+    return `About ${Math.round(mins / 60)} hours left`;
   }
 
   function applySnapshot(snap) {
     if (!snap) return;
     S.install = { items: snap.items || [], log: snap.log || [] };
-    if (snap.access_url) S.accessUrl = snap.access_url;
+    if (snap.access_url) { S.accessUrl = snap.access_url; S.accessKnown = true; }
     paintInstall();
   }
 
@@ -1085,7 +1257,7 @@
   }
 
   async function startInstall() {
-    S.installErr = "";
+    S.installErr = ""; S.diskErr = false;
     if (!LIVE) {
       S.install = { items: actions().map((x) => ({ ...x, state: "wait", p: 0, tries: 0 })), log: [] };
       render(); tickMock();
@@ -1100,6 +1272,7 @@
       const data = await r.json();
       if (!r.ok) {
         S.installErr = data.error || "Could not start installation.";
+        S.diskErr = data.code === "disk";
         render();
         return;
       }
@@ -1119,12 +1292,14 @@
     const x = I.items.find((y) => y.state === "run") || I.items.find((y) => y.state === "wait");
     if (!x) { render(); return; }
     if (I.items.some((y) => y.state === "fail")) return;
-    if (x.state === "wait") { x.state = "run"; x.tries++; I.log.push(`[${stamp()}] ${x.what}: ${x.detail}`); }
+    if (x.state === "wait") { x.state = "run"; x.tries++; x.note = ""; I.log.push(`[${stamp()}] ${x.what}: ${x.detail}`); }
     const total = x.gb ? Math.min(4.5, 0.8 + x.gb * 0.12) : 0.5 + Math.random() * 0.6;
     x.p = Math.min(1, x.p + 0.1 / total);
-    if (M().flaky && x.id === "model" && x.tries === 1 && x.p >= 0.61) {
-      x.state = "fail"; x.err = `Connection reset at ${fmt(x.gb * x.p)} of ${fmt(x.gb)}. Retry picks up where it stopped.`;
-      I.log.push(`[${stamp()}] error: ${x.err}`);
+    if (M().accel === "cpu" && x.id === "model" && x.tries === 1) x.note = x.p > 0.3 && x.p < 0.45 ? "Connection lost. Trying again in 8 s (2 of 6)" : "";
+    if (M().flaky && x.id === "model" && x.tries <= 2 && x.p >= 0.61) {
+      x.state = "fail"; x.err = "The internet connection dropped. Check that you're online, then try again. The download picks up where it stopped.";
+      x.errKind = "network"; x.errDetail = `ConnectionResetError: [Errno 104] Connection reset by peer at ${fmt(x.gb * x.p)} of ${fmt(x.gb)}`;
+      I.log.push(`[${stamp()}] error: ${x.errDetail}`);
       render(); return;
     }
     if (x.p >= 1) { x.state = "done"; I.log.push(`[${stamp()}]   ${x.gb ? "sha256 ok, " : ""}done`); }
@@ -1146,11 +1321,13 @@
         const li = $(`#actionList li[data-i="${i}"]`);
         if (!li) return;
         $(".amt", li).textContent = itemAmount(x);
+        const nt = $(".note", li); if (nt) nt.textContent = x.note || "";
         const bar = $(".bar i", li);
         if (bar) bar.style.width = ((x.p || 0) * 100).toFixed(1) + "%";
       });
       const P = installProgress();
       $("#progSteps").textContent = P.steps; $("#progGb").textContent = P.gb;
+      $("#progPct").textContent = Math.round(P.frac * 100) + "%"; $("#progEta").textContent = P.eta;
       $("#progBar").style.width = (P.frac * 100).toFixed(1) + "%";
       $("#progBar").parentElement.setAttribute("aria-valuenow", Math.round(P.frac * 100));
       const l = $("#log");
@@ -1283,21 +1460,34 @@
       if (S.search === "brave" && S.braveKey.length < 8) return "Paste your Brave Search API key, or pick another search.";
       if (S.search === "searxng" && !has("docker") && !/^https?:\/\//.test(S.searxUrl)) return "Install Docker, or enter the address of a SearXNG you run.";
     }
-    if (id === "review" && M().disk > 0 && downloadGb() > M().disk - 5) return "Not enough free disk space.";
+    if (id === "review" && M().disk > 0 && downloadGb() > M().disk - 5) return `Not enough free disk space. This needs ${fmt(downloadGb())} and ${fmtDisk(M().disk)} is free.`;
     return "";
   }
 
+  const installRunning = () => !!S.install && !S.install.items.some((x) => x.state === "fail") && S.install.items.some((x) => x.state !== "done");
   function paintNav() {
     const id = STEPS[S.step].id, b = blocker();
     const installing = id === "review" && S.install && S.install.items.some((x) => x.state !== "done");
     const installed = id === "review" && S.install && !installing;
-    $("#stepNav").hidden = id === "done";
-    $("#side").hidden = id === "done";
+    const navOff = id === "done" || (id === "machine" && !(S.custom || TECH)) || (S.express && id === "review");
+    const sideOff = id === "done" || S.express || (id === "machine" && !(S.custom || TECH));
+    $("#stepNav").hidden = navOff;
+    $("#side").hidden = sideOff;
+    // Simple view on the Express path: no step rail either, just the one task on screen
+    const railOff = !TECH && !S.custom && (id === "done" || S.express || id === "machine");
+    document.body.dataset.rail = railOff ? "off" : "on";
     document.body.dataset.step = id;
+    document.body.dataset.side = sideOff ? "off" : "on";
+    document.body.dataset.nav = navOff ? "off" : "on";
     $("#back").hidden = S.step === 0 || !!S.install;
     $("#next").textContent = id === "review" ? (installed ? "Finish" : installing ? "Installing…" : "Install") : "Continue";
     $("#next").disabled = !!b || installing;
     $("#navNote").textContent = installing && S.install.items.some((x) => x.state === "fail") ? "One step needs a retry." : b;
+    const back = $("#backToApp");
+    if (back) back.hidden = installRunning();
+    if (S.express && installed && !S.autoDone) {
+      S.autoDone = setTimeout(() => { S.autoDone = 0; if (STEPS[S.step].id === "review") go(6); }, 1500);
+    }
   }
 
   function renderSteps() {
@@ -1308,13 +1498,28 @@
         <span class="n num">${done && !cur ? ico("check") + `<span class="sr-only">Done: </span>` : i + 1}</span><span class="t">${s.title}</span></button></li>`;
     }).join("");
     const installed = S.install && S.install.items.every((x) => x.state === "done");
-    $("#stepsMobile").innerHTML = `<span class="sm-text"><span class="num">Step ${S.step + 1} of ${STEPS.length}</span> · <b>${STEPS[S.step].title}</b></span>
+    const settingUp = S.express && S.install && STEPS[S.step].id === "review" && !installed;
+    $("#stepsMobile").innerHTML = `<span class="sm-text">${settingUp ? `<b>Setting up…</b>` : `<span class="num">Step ${S.step + 1} of ${STEPS.length}</span> · <b>${STEPS[S.step].title}</b>`}</span>
       <span class="sm-line">${STEPS.map((s, i) => `<i class="${i < S.step || (s.id === "review" && installed) ? "done" : i === S.step ? "cur" : ""}"></i>`).join("")}</span>`;
     $("#topWhere").textContent = M().name;
     $("#topWhere").title = M().name;
   }
 
-  function render(enter = false) {
+  // The done screen's arrival: the doorway mark settles in, its check pops, then the words and the button
+  // follow. (The slow grey-to-dawn colour change of the mark is an authored moment and stays in CSS: dawn-up.)
+  function doneArrival(body) {
+    const img = $(".done-door img", body), check = $(".done-check", body);
+    const words = [$(".done-hero .display.hero", body), $(".done-hero .lead", body), $(".done-go", body)].filter(Boolean);
+    Anim.enter(img, "modal");
+    if (check && !Anim.reduced() && check.animate && typeof Anim.spring === "function") {
+      // scale .4 to 1 with a small overshoot, after .4s: a native animation on `scale` / `opacity` (nothing left inline)
+      const { ms, frames } = Anim.spring({ visualDuration: .4, bounce: .3 });
+      check.animate(frames.map(([offset, p]) => ({ offset, scale: .4 + .6 * p, opacity: Math.min(1, p), easing: "linear" })), { duration: ms, delay: 400, fill: "backwards" });
+    }
+    return Anim.stagger(words, "item", { each: .08, delay: .5 });
+  }
+
+  function render(enter = false, dir = 0) {
     renderSteps();
     const body = $("#stepBody");
     const focusId = document.activeElement?.id;
@@ -1323,7 +1528,12 @@
     delete body.dataset.sig;
     if (logOpen && $(".logbox", body)) { $(".logbox", body).open = true; const l = $("#log"); l.scrollTop = l.scrollHeight; }
     S.reveal = null;
-    if (enter) { body.classList.remove("enter"); void body.offsetWidth; body.classList.add("enter"); }
+    // Motion: only a step change the person made (go) carries a direction; the first paint, a restart and
+    // every live re-render of the same step draw without any.
+    if (dir) {
+      Anim.enter(body, "slideX", { dir: dir > 0 ? "right" : "left" });   // forward comes in from the right, back from the left
+      if (STEPS[S.step].id === "done") doneArrival(body);
+    }
     if (focusId && !enter) $("#" + CSS.escape(focusId))?.focus();
     renderBudget();
     renderDownload();
@@ -1331,8 +1541,10 @@
   }
 
   function go(i) {
+    if (i > 0 && !S.express) S.custom = true;
+    const dir = Math.sign(i - S.step);   // forward +1, back -1, same step 0 (no motion)
     S.step = i; S.maxStep = Math.max(S.maxStep, i);
-    render(true);
+    render(true, dir);
     $("#pane").focus({ preventScroll: true });
     const smooth = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     $("#pane").scrollTo({ top: 0, behavior: "auto" });
@@ -1430,9 +1642,35 @@
       const chosen = (name === "express-ollama" && ex.ollama) ? ex.ollama.choices : ex.choices;
       if (chosen.tooSmall) return; // nothing fits: the card explains the alternatives instead
       applyChoices(chosen);
+      S.express = true; setExpressFlag(true);
       S.maxStep = 5;
       go(5);
       startInstall();
+      return;
+    }
+    if (name === "express-again") { startInstall(); return; }
+    if (name === "leave-express") { S.express = false; S.cpuOnly = false; S.install = null; S.installErr = ""; S.diskErr = false; setExpressFlag(false); go(1); return; }
+    if (name === "toggle-details") { S.showDetails = !showDet(); render(); return; }
+    if (name === "copy-log") {
+      const I = S.install;
+      const txt = [`Shiel setup details`, ...I.items.map((x) => `${x.state}: ${x.what}${x.err ? ` | ${x.err}` : ""}${x.errDetail ? ` | ${x.errDetail}` : ""}`), "", ...I.log].join("\n");
+      try { await navigator.clipboard.writeText(txt); S.copied = true; } catch (_) { S.copied = false; $("#navNote").textContent = "Couldn't copy. Open the details and select the log instead."; }
+      render();
+      return;
+    }
+    if (name === "express-recheck") {
+      S.checkingAgain = true; render();
+      try {
+        if (LIVE) {
+          try { await apiPost("/api/setup/recheck", { what: "all" }); } catch (_) {}
+          const r = await fetch("/api/setup/state", { cache: "no-store" });
+          if (r.ok) {
+            const data = await r.json();
+            if (data.probe) { MACHINES.live = data.probe; LIVE_EXPRESS = data.express || null; LIVE_EXPRESS_OLLAMA = data.expressOllama || null; LIVE_TIERS = data.expressTiers || null; }
+          }
+        } else await new Promise((r) => setTimeout(r, 600));
+      } catch (_) {}
+      S.checkingAgain = false; render();
       return;
     }
     if (name === "browse") {
@@ -1456,6 +1694,7 @@
             MACHINES.live = data.probe;
             LIVE_EXPRESS = data.express;
             LIVE_EXPRESS_OLLAMA = data.expressOllama;
+            LIVE_TIERS = data.expressTiers || null;
           }
         } catch (_) {}
         S.checking = "";
@@ -1524,13 +1763,15 @@
     });
     if (name === "open-embedded") {
       try {
-        await apiPost("/_desktop/setup/complete", { server_url: "http://127.0.0.1:8090" });
+        const url = webUrl();
+        await apiPost("/_desktop/setup/complete", url ? { url, server_url: url } : { server_url: "http://127.0.0.1:8090" });
       } catch (_) {}
       location.href = "/";
       return;
     }
     if (name === "retry") {
       const idx = Number(el.dataset.i);
+      S.fails[idx] = (S.fails[idx] || 0) + 1; S.copied = false;
       if (LIVE) {
         const res = await apiPost("/api/setup/retry", { index: idx });
         if (res.snapshot) applySnapshot(res.snapshot);
@@ -1567,6 +1808,7 @@
         backBtn.className = "btn-ground-quiet small";
         backBtn.textContent = "Back to Shiel";
         backBtn.addEventListener("click", () => { location.href = "/"; });
+        backBtn.hidden = installRunning();
         top.append(backBtn);
       }
       document.addEventListener("click", (e) => {
@@ -1600,11 +1842,14 @@
             if (data.catalog?.inference_engines) INFERENCE_ENGINES = data.catalog.inference_engines;
             LIVE_EXPRESS = data.express || null;
             LIVE_EXPRESS_OLLAMA = data.expressOllama || null;
+            LIVE_TIERS = data.expressTiers || null;
             fresh("live");
             if (data.draft) applyChoices(data.draft);
             if (data.install) {
               applySnapshot(data.install);
               S.step = S.maxStep = 5;
+              let flag = null; try { flag = localStorage.getItem("shielSetupExpress"); } catch (_) {}
+              S.express = flag === "1" || (flag === null && EMBEDDED && !data.draft);
               if (data.install.running) connectSSE();
             }
             render(true);
@@ -1616,9 +1861,15 @@
       const pane = $("#pane");
       if (pane) {
         pane.innerHTML = `<div class="pane-col setup-unreachable"><h2 class="title">Can't reach the setup service</h2>
-          <p>Shiel's setup wizard runs on this computer. Start it with <code>shiel setup</code> (or reopen Shiel Desktop), then try again.</p>
-          <button type="button" class="btn-ground" id="setupRetry">Try again</button></div>`;
-        $("#setupRetry").addEventListener("click", () => location.reload());
+          ${EMBEDDED ? `<p>Setup isn't running. Press Try again to restart it.</p>`
+            : `<p>Shiel's setup wizard runs on this computer. Start it with <code>shiel setup</code> (or reopen Shiel Desktop), then try again.</p>`}
+          <button type="button" class="btn-ground btn-lg" id="setupRetry">Try again</button></div>`;
+        $("#setupRetry").addEventListener("click", async (e) => {
+          if (!EMBEDDED) { location.reload(); return; }
+          e.currentTarget.disabled = true; e.currentTarget.textContent = "Starting…";
+          try { await apiPost("/_desktop/setup/launch", {}); } catch (_) {}
+          setTimeout(() => location.reload(), 2500);
+        });
       }
       return;
     }
@@ -1635,6 +1886,25 @@
     S.step = S.maxStep = Math.min(STEPS.length - 2, Math.max(0, Number(qs.get("step")) || 0));
     render(true);
   }
+
+  // Simple / Technical toggle in the header, and the other open Shiel pages
+  $("#viewToggle")?.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-view]");
+    if (b) { if (S) S.showDetails = null; setView(b.dataset.view === "technical"); }
+  });
+  window.addEventListener("storage", (e) => { if (e.key === VIEW_KEY) { if (S) S.showDetails = null; setView(readView(), false); } });
+  setView(TECH, false);
+  // one "While you wait" tip at a time
+  setInterval(() => {
+    const t = $("#waitTip");
+    if (!t || !S) return;
+    S.tipI = (S.tipI || 0) + 1;
+    t.innerHTML = `<b>While you wait</b> ${esc(WAIT_TIPS[S.tipI % WAIT_TIPS.length])}`;
+  }, 12000);
+
+  // spring the setup disclosures open and closed (static/disclose.js)
+  window.Disclose?.register(".howto");
+  window.Disclose?.register(".logbox");
 
   boot();
 })();

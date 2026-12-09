@@ -6,7 +6,11 @@
 // shiel.panel.chat / shiel.panel.code keys: "1" if either was "1"). Switching mode while the panel is wanted
 // does not move the column: the track stays open and only the content cross-fades (the outgoing pane stays
 // in the DOM, pointer-events none, until its fade ends; the incoming one fades in with a 6px rise; the
-// header title does the same; prefers-reduced-motion: instant).
+// header title does the same; Anim "item" drives both; prefers-reduced-motion: instant). The track itself opens
+// and closes with a CSS transition on grid-template-columns: a short tween (--sp-dur, 280 ms, on the design
+// --ease; sidepanel.css), not a spring, because a layout property never runs on the compositor and every
+// frame re-lays out the work area, so a spring's long tail would only add main-thread frames. Interruptible,
+// no bounce. The phone card uses Anim "sheet".
 //
 // AVAILABILITY. The panel (and #panelToggle, and on phones the round #panelInfo button) only exists when there
 // is a subject to show:
@@ -65,7 +69,6 @@
 
   const KEYS = { sidebar: "shiel.sidebar", panel: "shiel.panel" };
   const wide = matchMedia("(min-width: 861px)");
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const MOD = isMac ? "⌘" : "Ctrl+";
   const read = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -87,7 +90,8 @@
   const panes = {};         // mode -> its container
   const mounted = {};       // mode -> true once mount() ran
   const titles = {};        // mode -> title set with setTitle()
-  const leaving = new Map();   // mode -> fallback timer, for panes still fading out
+  const leaving = new Set();   // modes whose pane is still fading out (Anim.leave)
+  const A = window.Anim;
   let showing = null;       // the mode whose provider is visible right now, or null
   const MODES = ["chat", "code", "image"];
 
@@ -103,10 +107,11 @@
   };
   // the mode whose panel can exist right now: it needs a subject (see the header), and never in Settings
   const availableMode = () => {
-    if (body.dataset.page === "settings" || body.dataset.page === "archive" || body.dataset.page === "connectors") return null;
+    if (body.dataset.page === "settings" || body.dataset.page === "archive" || body.dataset.page === "connectors" || body.dataset.page === "memory") return null;
     const m = panelMode();
     if (m === "chat") return subject.chat ? m : null;
-    if (m === "code") return subject.code ? m : null;
+    // The desktop terminal is useful even before a Code session exists.
+    if (m === "code") return subject.code || body.classList.contains("shiel-desktop") ? m : null;
     if (m === "image") return wide.matches && body.dataset.imgSection === "create" ? m : null;
     return null;
   };
@@ -149,17 +154,15 @@
   function setTitleText(text, swap) {
     const cur = titleText.textContent;
     if (text === cur) return;
-    els.title.querySelectorAll(":scope > .sp-title-ghost").forEach((g) => g.remove());
+    els.title.querySelectorAll(":scope > .sp-title-ghost").forEach((g) => { A?.cancel(g); g.remove(); });
     if (swap) {
       const g = document.createElement("span");
       g.className = "sp-title-text sp-title-ghost";
       g.setAttribute("aria-hidden", "true");
       g.textContent = cur;
       els.title.append(g);
-      setTimeout(() => g.remove(), 500);
-      titleText.classList.remove("sp-in");
-      void titleText.offsetWidth;
-      titleText.classList.add("sp-in");
+      if (A) A.leave(g, "item"); else g.remove();
+      A?.enter(titleText, "item", { dy: 6 });
     }
     titleText.textContent = text;
   }
@@ -177,27 +180,19 @@
     if (!pane || pane.hidden) return;
     pane.style.setProperty("--sp-y", els.body.scrollTop + "px");   // it keeps looking scrolled while it fades
     els.body.scrollTop = 0;
-    pane.classList.remove("sp-in");
     pane.classList.add("sp-leaving");
-    clearTimeout(leaving.get(mode));
-    leaving.set(mode, setTimeout(() => endLeave(mode), 450));
+    leaving.add(mode);
+    if (A) A.leave(pane, "item", { then: () => endLeave(mode) }); else endLeave(mode);
   }
   function endLeave(mode) {
     const pane = panes[mode];
     if (!leaving.has(mode)) return;
-    clearTimeout(leaving.get(mode));
     leaving.delete(mode);
     if (!pane) return;
     pane.classList.remove("sp-leaving");
     pane.style.removeProperty("--sp-y");
     if (showing !== mode) pane.hidden = true;
   }
-  els.body.addEventListener("animationend", (e) => {
-    const pane = e.target;
-    if (!(pane instanceof HTMLElement) || pane.parentElement !== els.body) return;
-    if (e.animationName === "sp-pane-out" && pane.classList.contains("sp-leaving")) endLeave(pane.dataset.mode);
-    else if (e.animationName === "sp-pane-in") pane.classList.remove("sp-in");
-  });
 
   // ------------------------------------------------------------------ sync: make the DOM and the provider match the state
   function sync() {
@@ -226,16 +221,16 @@
     root.dataset.panel = want ? "open" : "closed";
     root.dataset.panelAvail = avail ? "1" : "0";
     if (want) {
-      const swap = !!swapFrom && !reduced.matches;
+      const swap = !!swapFrom;
       if (swap) startLeave(swapFrom);
       for (const [m, pane] of Object.entries(panes)) if (m !== want && !leaving.has(m)) pane.hidden = true;
-      if (leaving.has(want)) endLeave(want);   // came straight back
+      const cameBack = leaving.has(want);   // came straight back: Anim.enter below reverses its fade from where it is
+      if (cameBack) { leaving.delete(want); panes[want]?.classList.remove("sp-leaving"); panes[want]?.style.removeProperty("--sp-y"); }
       paintHeader(want, swap);
       placeholder(want);
       const pane = ensurePane(want);
       pane.hidden = false;
-      if (swap) { pane.classList.remove("sp-in"); void pane.offsetWidth; pane.classList.add("sp-in"); }
-      else pane.classList.remove("sp-in");
+      if (swap || cameBack) A?.enter(pane, "item", { dy: 6 });
       if (showing !== want) {
         if (providers[want] && !mounted[want]) { mounted[want] = true; call(want, "mount"); }
         showing = want;
@@ -245,6 +240,10 @@
     }
 
     syncCard(!!want && !w);
+    // the phone's flags pill under the card (CSS shows it): rise in when it appears
+    const flags = $(".sp-flags"), flagsOn = !w && !!flags && flags.getClientRects().length > 0;
+    if (flagsOn && !flagsWas) A?.enter(flags, "sheet", { dy: "60%" });
+    flagsWas = flagsOn;
 
     // the buttons
     const pb = els.panelBtn;
@@ -273,10 +272,9 @@
   }
 
   // The phone card: the scrim, dialog semantics, the rest of the app inert behind it, focus in and back out.
-  let cardWas = false;
+  let cardWas = false, flagsWas = false;
   function syncCard(card) {
     els.info.setAttribute("aria-expanded", String(card));
-    els.scrim.hidden = !card;
     if (card) {
       els.panel.setAttribute("role", "dialog");
       els.panel.setAttribute("aria-modal", "true");
@@ -288,6 +286,10 @@
     }
     if (card === cardWas) return;
     cardWas = card;
+    const rel = cardRelease;   // a drag-to-dismiss hands over where and how fast it let go
+    cardRelease = null;
+    cardMotion(card, rel);
+    scrimMotion(card, rel);   // after the card: its exit measures the distance the scrim's fade follows
     for (const el of BACKGROUND) if (el) el.inert = card;
     if (card) {
       els.body.scrollTop = 0;   // a card always opens at its top, whatever the tile had scrolled to
@@ -298,6 +300,23 @@
       const a = document.activeElement;
       if ((!a || a === body || els.panel.contains(a)) && els.info.getClientRects().length) els.info.focus({ preventScroll: true });
     }
+  }
+
+  // The phone card slides up as a sheet and slides back down; .sp-closing keeps it visible until that ends.
+  // the dimming behind it: fades in with the card, and out as the card goes (also from where a drag left it)
+  function scrimMotion(card, rel) {
+    if (!A) { els.scrim.hidden = !card; return; }
+    if (card) { els.scrim.hidden = false; A.enter(els.scrim, "scrim"); return; }
+    if (els.scrim.hidden || !els.scrim.getClientRects().length) { A.cancel(els.scrim); els.scrim.hidden = true; return; }
+    A.leave(els.scrim, "scrim", { then: () => { els.scrim.hidden = true; }, velocity: rel?.velocity, fromY: rel?.fromY });
+  }
+  let cardRelease = null;   // { velocity, fromY } of a drag-to-dismiss, for the exit that follows
+  function cardMotion(card, rel) {
+    if (!A) return;
+    if (card) { els.panel.classList.remove("sp-closing"); A.enter(els.panel, "sheet"); return; }
+    if (!els.panel.getClientRects().length || wide.matches) { A.cancel(els.panel); els.panel.classList.remove("sp-closing"); return; }
+    els.panel.classList.add("sp-closing");
+    A.leave(els.panel, "sheet", { then: () => els.panel.classList.remove("sp-closing"), velocity: rel?.velocity, fromY: rel?.fromY });
   }
 
   // ------------------------------------------------------------------ actions
@@ -366,6 +385,9 @@
   els.sidebarBtn.addEventListener("click", () => setSidebar(!sidebarShown));
   els.info.addEventListener("click", () => window.SidePanel.toggle());
   els.scrim.addEventListener("click", () => setOpen(false));
+  // the phone card follows a downward drag (head, or the body at its top) and dismisses past a threshold or on a flick
+  if (window.SheetDrag) SheetDrag.attach(els.panel, { scrim: els.scrim, handle: ".sp-head", enabled: () => !wide.matches && cardWas,
+    dismiss: (velocity, fromY) => { cardRelease = { velocity, fromY }; setOpen(false); } });
   els.panelBtn.addEventListener("click", () => window.SidePanel.toggle());
   els.close.addEventListener("click", () => setOpen(false));
   els.refresh.addEventListener("click", refresh);
@@ -403,7 +425,7 @@
   // the mode or page changed (app.js sets body[data-mode] and body[data-page]), Image mode switched section
   // (image.js sets body[data-img-section]), the open chat / session appeared or went away, or the window
   // crossed 861px
-  new MutationObserver(sync).observe(body, { attributes: true, attributeFilter: ["data-mode", "data-page", "data-img-section"] });
+  new MutationObserver(sync).observe(body, { attributes: true, attributeFilter: ["data-mode", "data-page", "data-img-section", "data-code-warn"] });
   wide.addEventListener("change", sync);
   window.addEventListener("modechange", sync);
   window.addEventListener("imagesection", sync);

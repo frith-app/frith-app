@@ -131,8 +131,50 @@ def _windows_memory():
         return None
 
 
-def _mac_metal_budget_gb(total_ram_gb, sysctl_fn=None):
-    """Return macOS Metal wired limit in GiB from `iogpu.wired_limit_mb`, else 72% of RAM."""
+_METAL_WORKING_SET = []  # cached MTLDevice.recommendedMaxWorkingSetSize (bytes), 0 when unreadable
+
+
+def _metal_recommended_working_set_bytes():
+    """`MTLDevice.recommendedMaxWorkingSetSize` of the default Metal device, or 0.
+
+    This is the GPU working-set limit llama.cpp and other Metal engines actually get when
+    `iogpu.wired_limit_mb` is unset (about 81% of RAM on a 64 GB M1 Max, not the 72% guess).
+    Read once through the Objective-C runtime with ctypes, then cached.
+    """
+    if _METAL_WORKING_SET:
+        return _METAL_WORKING_SET[0]
+    value = 0
+    if sys.platform == "darwin":
+        try:
+            metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+            objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+            metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+            metal.MTLCreateSystemDefaultDevice.argtypes = []
+            objc.sel_registerName.restype = ctypes.c_void_p
+            objc.sel_registerName.argtypes = [ctypes.c_char_p]
+            msg_u64 = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(
+                ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value)
+            msg_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(
+                ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value)
+            device = metal.MTLCreateSystemDefaultDevice()
+            if device:
+                try:
+                    value = int(msg_u64(device, objc.sel_registerName(b"recommendedMaxWorkingSetSize")))
+                finally:
+                    msg_void(device, objc.sel_registerName(b"release"))
+        except (OSError, AttributeError, TypeError, ValueError):
+            value = 0
+    _METAL_WORKING_SET.append(max(0, value))
+    return _METAL_WORKING_SET[0]
+
+
+def _mac_metal_budget_gb(total_ram_gb, sysctl_fn=None, metal_fn=None):
+    """Return the macOS Metal GPU budget in GiB.
+
+    Order: `iogpu.wired_limit_mb` when set; else the Metal device's
+    `recommendedMaxWorkingSetSize` (`metal_fn`, defaulting to the real device only when
+    `sysctl_fn` is not injected, so tests stay hermetic); else 72% of RAM.
+    """
     mb = 0
     try:
         if sysctl_fn is not None:
@@ -146,6 +188,16 @@ def _mac_metal_budget_gb(total_ram_gb, sysctl_fn=None):
         mb = 0
     if mb > 0:
         return round(mb / 1024.0, 3)
+    if metal_fn is None and sysctl_fn is None:
+        metal_fn = _metal_recommended_working_set_bytes
+    if metal_fn is not None:
+        try:
+            ws = int(metal_fn() or 0)
+        except (OSError, TypeError, ValueError):
+            ws = 0
+        # Trust it only when plausible: no more than physical RAM.
+        if ws > 0 and (total_ram_gb <= 0 or ws / _GIB <= float(total_ram_gb)):
+            return round(ws / _GIB, 3)
     return round(_DEFAULT_METAL_FRACTION * max(0.0, float(total_ram_gb)), 3)
 
 
@@ -300,6 +352,7 @@ def can_fit(
     extra_used_ram_gb=0.0,
     committed_vram_gb=0.0,
     committed_ram_gb=0.0,
+    metal_fraction=None,
 ):
     """Determine whether a model requiring `(need_vram_gb, need_ram_gb)` fits safely.
 
@@ -307,8 +360,8 @@ def can_fit(
     - `committed_*`: everything the caller holds, loading ones included. `snap` may or may not
       show it (macOS unwires an idle model's buffers), so it is never added to measured usage:
       it only has to fit the capacity alongside the new need.
-    - Unified memory (macOS): checks both `0.85 * metal_budget_gb` minus the larger of wired and
-      committed, and `avail_ram_gb + 0.8 * cached_gb - safety_margin`.
+    - Unified memory (macOS): checks both `metal_fraction * metal_budget_gb` (default 0.85) minus the
+      larger of wired and committed, and `avail_ram_gb + 0.8 * cached_gb - safety_margin`.
     - Discrete GPU (Linux/Windows): checks dedicated `vram_free_gb - vram_margin` and
       `avail_ram_gb - ram_margin`, then committed against the totals. On Windows, strictly uses
       dedicated VRAM and never counts WDDM shared system RAM as VRAM.
@@ -329,7 +382,12 @@ def can_fit(
         need = need_vram + need_ram
         pending = extra_vram + extra_ram
         in_use = max(snap.wired_gb + pending, held_vram + held_ram)
-        metal_headroom = max(0.0, 0.85 * snap.metal_budget_gb - in_use)
+        try:
+            frac = float(metal_fraction) if metal_fraction is not None else 0.85
+        except (TypeError, ValueError):
+            frac = 0.85
+        frac = min(0.98, max(0.5, frac))
+        metal_headroom = max(0.0, frac * snap.metal_budget_gb - in_use)
         if need > metal_headroom:
             return (
                 False,

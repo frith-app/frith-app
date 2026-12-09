@@ -9,6 +9,8 @@
   const MAX_CHARS = 300;
   const EDIT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';   // as app.js
 
+  // reminders and routines waiting to be confirmed share the proposals queue; Settings → Routines lists them
+  const isRoutine = (p) => p?.kind === "routine" || p?.kind === "reminder";
   let list = [];                 // waiting proposals, all profiles: {id, profile, kind, text, flagged, source_chat, source_title, …}
   let total = 0, loaded = false, loading = null;
   const answered = new Map();    // id -> {status: "approved"|"dismissed", kind, usedNow}: answers given on this page
@@ -50,7 +52,8 @@
     if (!link) return;
     let b = link.querySelector(".learn-badge");
     const skills = list.filter((p) => p.kind === "skill").length;
-    const what = skills === total ? (total === 1 ? "skill" : "skills") : skills ? "suggestions" : total === 1 ? "note" : "notes";
+    const other = list.some((p) => isRoutine(p));
+    const what = skills === total ? (total === 1 ? "skill" : "skills") : skills || other ? "suggestions" : total === 1 ? "note" : "notes";
     const label = total ? `${total} ${what} pending review` : "";
     if (!total) { b?.remove(); link.removeAttribute("aria-label"); }
     else {
@@ -67,13 +70,6 @@
     const r = await window.Api.approveProposal(p.id, text);
     drop(p.id);
     answered.set(p.id, { status: "approved", kind: p.kind });
-    // the memory graph (graph/shiel-graph.js) follows along: every approval of a
-    // memory suggestion is a write, every approved "forget" removes one
-    if (p.kind === "memory" && r?.result) {
-      document.dispatchEvent(new CustomEvent("shiel:memory-written", { detail: { profile: p.profile, memory: r.result } }));
-    } else if (p.kind === "forget" && r?.result?.forgotten) {
-      document.dispatchEvent(new CustomEvent("shiel:memory-forgotten", { detail: { profile: p.profile, id: p.target_id } }));
-    }
     // the reply's step line now says what was kept (app.js)
     if (r?.chat) window.appShell?.proposalAnswered?.(r.chat, p.id);
     return r;
@@ -92,6 +88,7 @@
   // approved); opts.source: say which chat it came from, as a link; opts.onDone(p, status, result).
   function card(p, opts = {}) {
     if (p.kind === "skill") return skillCard(p, opts);
+    if (isRoutine(p) && window.Routines) return window.Routines.card(p, opts);   // a reminder or routine to confirm (routines.js)
     const forget = p.kind === "forget";
     const box = el("div", "learn-card" + (p.flagged ? " flagged" : ""));
     box.dataset.pid = p.id; box.dataset.state = "pending"; box.dataset.key = p.id + ":pending";
@@ -423,7 +420,8 @@
 
   // ------------------------------------------------------------ under a reply, and in Settings
   // the suggestions a reply's step made: one for remember/forget, many for review_memories
-  const rowsOf = (st) => (st.proposal ? [st.proposal] : st.proposals || []).filter((p) => p?.id);
+  // (a schedule step's reminder or routine draws its own card where the step is: routines.js)
+  const rowsOf = (st) => (st.name === "schedule" ? [] : st.proposal ? [st.proposal] : st.proposals || []).filter((p) => p?.id && !isRoutine(p));
 
   // Fills box with the cards for these suggestions ({id, kind, text}), or lines for those answered on this
   // page; nothing for one answered elsewhere. opts: as card's.
@@ -473,7 +471,8 @@
     takeJump() { const j = jump; jump = false; return j; },
     jump() { jump = true; },
     get total() { return total; },
-    forProfile: (pid) => list.filter((p) => p.profile === pid && p.kind !== "skill"),
+    forProfile: (pid) => list.filter((p) => p.profile === pid && p.kind !== "skill" && !isRoutine(p)),
+    forRoutines: () => list.filter(isRoutine),   // Settings → Routines
     forAccount: () => list.filter((p) => p.kind === "skill"),
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };

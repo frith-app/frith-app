@@ -135,6 +135,8 @@ body.shiel-desktop .sp-scrim {
 .desk-pop[hidden] {
   display: none;
 }
+/* Grows out of the status pill and shrinks back (Anim "pop" in desktop.js); `hidden` is only set once the
+   exit has finished. */
 .desk-pop-head {
   display: flex;
   align-items: baseline;
@@ -483,4 +485,28 @@ dialog.desk-dlg:not([open]) {
   border-top: 1px solid var(--line);
   font-size: var(--t-xs);
   color: var(--muted);
+}
+
+/* Plain-language error text with the raw detail tucked behind a disclosure */
+.desk-note-more {
+  margin-top: var(--s2);
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+}
+.desk-note-more > summary {
+  cursor: pointer;
+}
+.desk-setup-log {
+  margin: var(--s2) 0 0;
+  max-height: 10rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono, monospace);
+  font-size: var(--t-xs, var(--t-sm));
+}
+
+.desk-view-row {
+  display: flex;
+  justify-content: flex-end;
 }

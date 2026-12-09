@@ -184,11 +184,10 @@
   flex: none; width: 1rem; height: 1rem; background: var(--muted); transition: transform var(--dur-1) var(--ease);
   -webkit-mask: var(--chevron) center / 1rem no-repeat; mask: var(--chevron) center / 1rem no-repeat;
 }
-#view-settings .pf-group.open > .pf-head .pf-chev { transform: rotate(180deg); }
+#view-settings .pf-group.open:not([data-closing]) > .pf-head .pf-chev { transform: rotate(180deg); }   /* data-closing: Disclose is collapsing it */
 #view-settings .pf-body { display: none; flex-direction: column; gap: var(--s5); padding: var(--s1) 0 var(--s6); }
-#view-settings .pf-group.open > .pf-body { display: flex; animation: pf-body-in var(--dur-2) var(--ease) both; }
-@keyframes pf-body-in { from { opacity: 0; } }
-@container settings (min-width: 44rem) { #view-settings .pf-group.open > .pf-head .pf-sum { display: none; } }
+#view-settings .pf-group.open > .pf-body { display: flex; }   /* opening and closing: Disclose (settings.js) */
+@container settings (min-width: 44rem) { #view-settings .pf-group.open:not([data-closing]) > .pf-head .pf-sum { display: none; } }
 #view-settings .pf-head:focus-visible { outline-offset: 2px; border-radius: var(--r-ctl); }
 
 /* documents and memories: plain rows between hairlines */
@@ -214,7 +213,7 @@
 /* notes waiting for your OK (learning.js cards), above what's already remembered */
 #view-settings .mem-waiting { display: flex; flex-direction: column; gap: var(--s3); }
 #view-settings .mem-waiting[hidden] { display: none; }
-#view-settings .mem-waiting-head { margin: 0; color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body); }
+#view-settings .mem-waiting-head { margin: 0; color: var(--ask-text); font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body); }
 #view-settings .mem-waiting-list { display: flex; flex-direction: column; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
 #view-settings .memory-box .btn-row:has(> [hidden]:only-child) { display: none; }
 /* a button row whose buttons are all hidden (e.g. notifications unsupported) takes no space */
@@ -280,7 +279,7 @@
   /* two levels. Menu: the grouped rows. Page: one section, with the header's back button going up. */
   #view-settings .set-layout { --set-pad: var(--s4); --set-head-h: 3.5rem; display: flex; flex-direction: column; align-items: stretch; padding-left: 0; padding-right: 0; }
   #view-settings .set-col { display: contents; }
-  #view-settings .set-head { order: 0; z-index: 100; top: 0; padding: var(--s2) var(--set-pad); background: var(--tile); box-shadow: none; }
+  #view-settings .set-head { order: 0; z-index: 10; top: 0; padding: var(--s2) var(--set-pad); background: var(--tile); box-shadow: none; }
   #view-settings .settings.scrolled .set-head { box-shadow: 0 1px 0 var(--line); }
   #view-settings .set-head h1 { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
   #view-settings .set-back { margin-left: -.375rem; width: 2.5rem; height: 2.5rem; }
@@ -332,7 +331,7 @@
   #view-settings .settings[data-sub="knowledge"] .pf-group[data-group="knowledge"],
   #view-settings .settings[data-sub="memory"] .pf-group[data-group="memory"] { display: block; }
   #view-settings .settings[data-sub] .pf-group > .pf-head { display: none; }
-  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; animation: pf-body-in var(--dur-2) var(--ease) both; }
+  #view-settings .settings[data-sub] .pf-group > .pf-body { display: flex; padding: 0; }   /* the group slides in (Anim slideX, settings.js) */
   #view-settings .settings[data-sub] .set-page[data-group] > .profile-tabs,
   #view-settings .settings[data-sub] .profile-tabs, #view-settings .settings[data-sub] .profile-delete,
   #view-settings .settings[data-sub] .set-section > .field, #view-settings .settings[data-sub] .set-section > .field-hint { display: none; }
@@ -399,7 +398,7 @@
   -webkit-mask: var(--chevron) center / 1rem no-repeat; mask: var(--chevron) center / 1rem no-repeat;
   transform: rotate(-90deg); transition: transform var(--dur-1) var(--ease);
 }
-#view-settings .imp-detail[open] > summary::before { transform: none; }
+#view-settings .imp-detail[open]:not([data-closing]) > summary::before { transform: none; }   /* data-closing: Disclose is collapsing it */
 #view-settings .imp-n { margin-left: auto; color: var(--muted); font: 400 var(--t-sm)/1 var(--font); font-variant-numeric: tabular-nums; }
 #view-settings .imp-items { display: flex; flex-direction: column; margin: 0 0 var(--s3); padding: 0; list-style: none; }
 #view-settings .imp-items li {

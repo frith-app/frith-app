@@ -83,6 +83,33 @@ body {
 .tabs a[aria-current="page"] { background: var(--ground-pill); color: var(--ground-ink); }
 .tabs a:focus-visible { outline-offset: -2px; }
 
+/* the loaded model, with one dot for its state: green loaded, yellow loading / unloading / sleeping,
+   red when a load failed, gray when none is loaded. Links to the hot-swap table. */
+.model-status {
+  display: inline-flex; align-items: center; gap: .5rem; min-width: 0; max-width: 20rem;
+  min-height: 2rem; padding: 0 .8rem; border-radius: var(--r-pill);
+  color: var(--on-ground); font: 500 var(--t-sm)/1.3 var(--font); text-decoration: none; white-space: nowrap;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.model-status:hover { background: var(--ground-fill); }
+.model-status:focus-visible { outline: 2px solid var(--accent-on-ground); outline-offset: 2px; }
+.model-status .status-dot {
+  flex: none; width: .5rem; height: .5rem; border-radius: 50%;
+  background: var(--on-ground-muted);
+  transition: background var(--dur-2) var(--ease);
+}
+.model-status.ok .status-dot { background: var(--ok-dot); }
+/* amber: the hue wheel's step 5, lifted to read on the black ground */
+.model-status.wait .status-dot { background: oklch(.82 var(--wheel-c) calc(var(--wheel-h) + 180)); }
+.model-status.error .status-dot { background: var(--syn-del); }
+.model-status-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-status.idle .model-status-name, .model-status.unknown .model-status-name { color: var(--on-ground-muted); }
+@media (min-width: 701px) and (max-width: 1180px) {
+  /* room for every tab: the model stays, the "Updated" time gives way (Live still shows the page is current) */
+  .model-status { max-width: 11rem; padding: 0 .6rem; }
+  .updated { display: none; }
+}
+
 /* live refresh: a lit doorway while the page keeps itself current */
 .live-toggle {
   position: relative; justify-self: end;
@@ -182,7 +209,7 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
 .ground-note a:hover { text-decoration-thickness: 2px; }
 
 /* segmented on the stage: the chosen option is the light pill */
-.tile.stage .segmented { background: var(--c-fill); }
+.tile.stage .segmented { background: var(--c-fill); --seg-bg: var(--on-stage); --seg-sh: none; }
 .tile.stage .segmented button { color: var(--on-stage-muted); }
 .tile.stage .segmented button:hover { color: var(--on-stage); }
 .tile.stage .segmented button[aria-checked="true"] { background: var(--on-stage); color: var(--stage); box-shadow: none; }
@@ -284,6 +311,8 @@ body[data-tab="sessions"] #range, body[data-tab="activity"] #range, body[data-ta
 
 /* ------------------------------------------------------------------ tables */
 .table-wrap { overflow-x: auto; margin: 0 calc(-1 * var(--s6)); padding: 0 var(--s6); }
+/* the Unfiltered LoRA switcher in the loaded-models table keeps its options on one line */
+.table-wrap .segmented { flex-wrap: nowrap; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--t-sm); }
 th {
   padding: 0 var(--s3) var(--s2); border-bottom: 1px solid var(--c-line-2);
@@ -453,6 +482,11 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s2); }
   .strip-id { flex: 1 1 0; min-height: var(--bar-h); }
   .live-toggle { min-height: 2.5rem; }
+  .model-status { min-height: 2.5rem; max-width: 100%; padding: 0 .6rem; }
+  /* the title keeps its width; the model's name truncates, and the Updated time gives way to it */
+  .strip-id { flex: 1 0 auto; }
+  .strip-status { flex: 0 1 auto; justify-content: flex-end; }
+  .strip-status .updated { display: none; }
   .tabs {
     order: 3; flex: 0 0 calc(100% + 2 * var(--gap)); min-width: 0; width: 0;
     margin: 0 calc(-1 * var(--gap)); padding: 0 var(--gap) var(--s2);
@@ -522,4 +556,19 @@ tbody tr.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .auth-sso-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
 @media (max-width: 700px) {
   .auth-search { width: 100%; }
+}
+
+/* Touch: every control gets a 40px hit area (desktop keeps its dense layout). Sort headers grow their button,
+   text links become inline-flex rows so the whole line is tappable. */
+@media (pointer: coarse) {
+  .strip .back, .segmented button, .filters .segmented button, .panel-head .segmented button, .btn.small, .btn-quiet.small, .btn-danger.small, .btn-primary.small,
+  .auth-role { min-height: 2.5rem; }
+  .strip .back { min-width: 2.5rem; }
+  .auth-search { min-height: 2.5rem; }
+  th .sort { min-height: 2.5rem; }
+  .linkish, .panel-head .more, .ground-note a, .more-row a, .who-link {
+    display: inline-flex; align-items: center; min-height: 2.5rem;
+  }
+  .bars .who-link { display: block; line-height: 2.5rem; }
+  .auth-check { min-height: 2.5rem; }
 }

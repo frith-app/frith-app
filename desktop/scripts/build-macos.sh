@@ -42,7 +42,7 @@ BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable
 # Count first: with pipefail, `nm | grep -q` reports failure (nm gets SIGPIPE when grep
 # exits on the first match), which silently skipped this fallback.
 LOCAL_SYMS=$(nm "$BIN" 2>/dev/null | grep -c ' t ' || true)
-if [ "${LOCAL_SYMS:-0}" -gt 0 ]; then
+if [ "${LOCAL_SYMS:-0}" -gt 0 ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   echo "==> binary still has local symbols; running strip"
   before=$(stat -f%z "$BIN")
   /usr/bin/strip "$BIN"
@@ -50,11 +50,24 @@ if [ "${LOCAL_SYMS:-0}" -gt 0 ]; then
   echo "    $before -> $after bytes"
 fi
 
+# Tauri signs and notarizes the app during bundling when credentials are present.
+# Never alter it afterwards: even stripping symbols invalidates the signature and ticket.
+if [ -n "${SHIEL_REQUIRE_NOTARIZATION:-}" ]; then
+  : "${APPLE_SIGNING_IDENTITY:?Developer ID signing identity is required}"
+  codesign --verify --deep --strict --verbose=2 "$APP"
+  xcrun stapler validate "$APP"
+  spctl --assess --type execute --verbose=2 "$APP"
+fi
+
 # Without a signing identity Tauri leaves only the linker's ad-hoc signature on
 # the executable, which `codesign -v` rejects for the bundle (and Gatekeeper
 # reports as "damaged" once quarantined). Give the bundle a proper ad-hoc
 # signature; a real identity (APPLE_SIGNING_IDENTITY) is applied by Tauri itself.
 if ! codesign -v "$APP" 2>/dev/null; then
+  if [ -n "${SHIEL_REQUIRE_NOTARIZATION:-}" ]; then
+    echo "error: release app has an invalid signature" >&2
+    exit 1
+  fi
   if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
     codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
   else
@@ -72,6 +85,19 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
 hdiutil create -volname "$PRODUCT" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+
+if [ -n "${SHIEL_REQUIRE_NOTARIZATION:-}" ]; then
+  MOUNT="$STAGE/mounted"
+  mkdir -p "$MOUNT"
+  hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG" >/dev/null
+  # Always detach before removing the temporary staging directory.
+  trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true; rm -rf "$STAGE"' EXIT
+  codesign --verify --deep --strict --verbose=2 "$MOUNT/$PRODUCT.app"
+  xcrun stapler validate "$MOUNT/$PRODUCT.app"
+  spctl --assess --type execute --verbose=2 "$MOUNT/$PRODUCT.app"
+  hdiutil detach "$MOUNT" >/dev/null
+  trap 'rm -rf "$STAGE"' EXIT
+fi
 
 app_kb=$(du -sk "$APP" | cut -f1)
 bin_b=$(stat -f%z "$BIN")

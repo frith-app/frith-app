@@ -5,7 +5,16 @@
 <title>Shiel</title>
 <style>
   html, body { margin: 0; height: 100%; background: #0A0A0B; color: #F2F2F0; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Inter", sans-serif; display: grid; place-items: center; }
+  .boot { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
+  .spin { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(242,242,240,.2); border-top-color: #F2F2F0; animation: spin .9s linear infinite; }
+  .late { margin: 0; opacity: 0; transition: opacity .4s; }
+  .late.on { opacity: .7; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: rgba(242,242,240,.2); } .late { transition: none; } }
 </style>
 </head>
-<body data-tauri-drag-region="deep">Starting Shiel…</body>
+<body data-tauri-drag-region="deep">
+<div class="boot"><div class="spin" aria-hidden="true"></div><div>Starting Shiel…</div><p class="late" id="late" role="status">Still starting…</p></div>
+<script>setTimeout(function () { var e = document.getElementById("late"); if (e) e.classList.add("on"); }, 20000);</script>
+</body>
 </html>

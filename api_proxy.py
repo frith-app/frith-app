@@ -8,7 +8,10 @@ Coding agents let you pick a model by name but can't add llama-server's per-requ
 and lists the extra names on GET /v1/models. A request that sets "lora" itself keeps it.
 This works on the OpenAI API (/v1/chat/completions, /v1/completions). llama-server's Anthropic
 API (/v1/messages) ignores per-request adapters, so names that need one are refused there.
-Everything else (paths, headers, streaming) passes through untouched.
+Everything else (paths, headers, streaming) passes through untouched, except that the context guard
+(shiel/guard) rewrites chat and Messages requests before they reach the model: special tokens in text
+can't break out of their message, harness noise is cleaned up, long agent runs get task anchors, and an
+over-full prompt is masked or summarized ("context_guard" in this file's config; see shiel/guard/__init__.py).
 
 Keys: a request with llama-server's own key (admins) goes through as it is, and llama-server
 checks it. A request with an account key (shiel/accounts/api_keys.py, made in the web UI's Settings) has it
@@ -24,6 +27,11 @@ Standard library only. Config: ~/.config/shiel/api-proxy.json (SHIEL_API_PROXY_C
      "qwen4-35b-a3b": {"lora": [{"id": 0, "scale": 0.0}]},
      "qwen4-35b-a3b-unfiltered": {"model": "qwen4-35b-a3b", "lora": [{"id": 0, "scale": 1.0}]}}}
 Adapter ids are the ones llama-server lists on GET /lora-adapters.
+
+With the Model Broker, a model in models.json may declare several named LoRA adapters
+(registry.lora_adapters). Adapter id 0 in a request then means "the Unfiltered adapter": the
+proxy rewrites it to whichever adapter is active, at its configured strength. Admin picks the
+active one with POST /api/runtime/models/lora {"model": id, "adapter": adapter id}; no reload.
 """
 import copy
 import http.client
@@ -41,6 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
 from shiel.accounts import api_keys  # noqa: E402  (per-account keys)
 import hostos  # noqa: E402  (config dir per OS)
 from shiel.ops import telemetry  # noqa: E402  (token usage for the admin dashboard)
+from shiel.guard import proxy as guard_proxy  # noqa: E402  (context guard)
 from shiel.runtime import (  # noqa: E402  (multi-model broker & registry)
     BrokerError,
     LeaseTimeoutError,
@@ -322,18 +331,29 @@ class Handler(BaseHTTPRequestHandler):
         if body and self.command == "POST":
             try:
                 doc = json.loads(body)
-            except ValueError:
+            except (ValueError, RecursionError):
                 doc = None
+            if doc is None and guard_proxy.fmt_for(path) and getattr(self.server, "guard", None) is not None:
+                # The context guard can't check what it can't parse: don't pass it on unchecked.
+                return self._error(400, "Request body must be a JSON object.", anthropic=anthropic)
             if self._meter and isinstance(doc, dict) and isinstance(doc.get("model"), str):
                 self._meter["model"] = doc["model"][:100]
 
         if broker is not None:
             return self._proxy_with_broker(path, body, doc, cfg, key, master, broker, anthropic)
 
+        ofilter = None
         if body and self.command == "POST":
             new, err = rewrite_request(doc, cfg["models"], lora_mode(path))
             if err:
                 return self._error(400, err, anthropic=anthropic)
+            ghost = getattr(self.server, "guard", None)
+            if ghost is not None and isinstance(new, dict):
+                gp = ghost.prepare(path, new, self.headers, cfg, cfg["upstream"],
+                                   master if self._account else (key or master))
+                if gp.error:
+                    return self._json_response(*gp.error)
+                new, ofilter = gp.doc, gp.filter
             if new is not doc:
                 body = json.dumps(new, ensure_ascii=False).encode()
 
@@ -341,11 +361,14 @@ class Handler(BaseHTTPRequestHandler):
         if self._account:
             headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
             headers["Authorization"] = f"Bearer {master}"
+        if ofilter is not None:
+            headers = {k: v for k, v in headers.items() if k.lower() != "x-shiel-guard"}
+            headers["X-Shiel-Guard"] = "off"   # already guarded: a second Shiel proxy upstream leaves it
         if body or self.command in ("POST", "PUT", "PATCH"):
             headers["Content-Length"] = str(len(body))
-        self._forward_http(cfg["upstream"], self.path, path, body, headers)
+        self._forward_http(cfg["upstream"], self.path, path, body, headers, ofilter=ofilter)
 
-    def _forward_http(self, endpoint_url, req_path, clean_path, body, headers):
+    def _forward_http(self, endpoint_url, req_path, clean_path, body, headers, ofilter=None):
         conn, base_path = _open_http_connection(endpoint_url, timeout=10)
         target_path = (base_path + req_path) if base_path else req_path
         try:
@@ -366,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._start(resp, length=len(data))
                 self.wfile.write(data)
             else:
-                self._relay(resp)
+                self._relay(resp, ofilter)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True  # closing upstream below makes llama-server stop the reply
         finally:
@@ -461,9 +484,14 @@ class Handler(BaseHTTPRequestHandler):
         add_aliases(listing, cfg.get("models") or {})
         return self._json_response(200, listing)
 
-    def _write_sse_error_and_close(self, message, code=503):
-        payload = ("data: " + json.dumps({"error": {"message": message, "code": code}}, ensure_ascii=False)
-                   + "\n\n").encode("utf-8")
+    def _write_sse_error_and_close(self, message, code=503, anthropic=False):
+        if anthropic:   # Anthropic's own stream error event, so clients like Claude Code read the message
+            kind = "invalid_request_error" if code in (400, 413) else "overloaded_error" if code == 503 else "api_error"
+            payload = ("event: error\ndata: " + json.dumps({"type": "error", "error": {"type": kind, "message": message}},
+                                                           ensure_ascii=False) + "\n\n").encode("utf-8")
+        else:
+            payload = ("data: " + json.dumps({"error": {"message": message, "code": code}}, ensure_ascii=False)
+                       + "\n\n").encode("utf-8")
         try:
             self.wfile.write(b"%x\r\n%s\r\n" % (len(payload), payload))
             self.wfile.write(b"0\r\n\r\n")
@@ -502,19 +530,31 @@ class Handler(BaseHTTPRequestHandler):
                 turn_target = fallback_id
                 preserve_client_model = True
             else:
+                ofilter = None
+                ghost = getattr(self.server, "guard", None)
+                if ghost is not None:
+                    gp = ghost.prepare(path, new_doc, self.headers, cfg, cfg["upstream"], master)
+                    if gp.error:
+                        return self._json_response(*gp.error)
+                    new_doc, ofilter = gp.doc, gp.filter
                 fwd_body = json.dumps(new_doc, ensure_ascii=False).encode("utf-8")
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
+                if ofilter is not None:
+                    headers = {k: v for k, v in headers.items() if k.lower() != "x-shiel-guard"}
+                    headers["X-Shiel-Guard"] = "off"
                 if self._account and master:
                     headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
                     headers["Authorization"] = f"Bearer {master}"
                 headers["Content-Length"] = str(len(fwd_body))
-                return self._forward_http(cfg["upstream"], self.path, path, fwd_body, headers)
+                return self._forward_http(cfg["upstream"], self.path, path, fwd_body, headers, ofilter=ofilter)
 
         chat_key = (
             self.headers.get("X-Shiel-Chat-Id")
             or self.headers.get("X-Shiel-Session-Id")
             or ""
         ).strip() or None
+        # One chat reply's requests share a job id, so the reply keeps its model between tool rounds.
+        job_id = (self.headers.get("X-Shiel-Job-Id") or "").strip()[:128] or None
 
         policy = broker.registry.policy()
         turn_timeout_s = float(cfg.get("acquire_timeout_s") or policy.get("acquire_timeout_s") or 300.0)
@@ -529,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
             if is_stream:
                 sse_lock = threading.Lock()
                 last_ka = [time.monotonic()]
+                last_msg = [f"Loading {requested_model or turn_target}"]
                 done_event = threading.Event()
                 box = {"lease": None, "exc": None}
 
@@ -540,6 +581,8 @@ class Handler(BaseHTTPRequestHandler):
                         now_t = time.monotonic()
                         if sse_started and not force and (now_t - last_ka[0]) < (keepalive_s * 0.8):
                             return
+                        if force:
+                            last_msg[0] = msg
                         try:
                             if not sse_started:
                                 self.send_response(200)
@@ -564,6 +607,7 @@ class Handler(BaseHTTPRequestHandler):
                             on_wait=lambda m: _emit_keepalive(m, force=True),
                             chat_key=chat_key,
                             cancel_event=cancel_event,
+                            job_id=job_id,
                         )
                     except Exception as exc:
                         box["exc"] = exc
@@ -573,7 +617,7 @@ class Handler(BaseHTTPRequestHandler):
                 acq_thread = threading.Thread(target=_acquire_worker, name="shiel-turn-acquire", daemon=True)
                 acq_thread.start()
                 while not done_event.wait(timeout=keepalive_s):
-                    _emit_keepalive(f"loading {requested_model or turn_target}")
+                    _emit_keepalive(last_msg[0])
                 acq_thread.join()
 
                 lease = box["lease"]
@@ -586,6 +630,7 @@ class Handler(BaseHTTPRequestHandler):
                     turn_target,
                     timeout_s=turn_timeout_s,
                     chat_key=chat_key,
+                    job_id=job_id,
                 )
         except ModelNotFoundError as exc:
             if sse_started:
@@ -607,10 +652,53 @@ class Handler(BaseHTTPRequestHandler):
                     fwd_doc["lora"] = lease.lora
                 elif isinstance(getattr(lease.spec, "lora", None), dict) and lease.spec.lora.get("default_lora") is not None:
                     fwd_doc["lora"] = lease.spec.lora["default_lora"]
+            if mode == "send" and "lora" in fwd_doc and callable(getattr(broker, "route_lora", None)):
+                # Adapter id 0 means "the Unfiltered adapter": point it at the one picked in Admin.
+                fwd_doc["lora"] = broker.route_lora(lease, fwd_doc["lora"])
+            # The guard sees the request as it will be sent (resolved model, LoRA), so a summary it asks
+            # for reuses this request's cached prefix.
+            ofilter = None
+            ghost = getattr(self.server, "guard", None)
+            if ghost is not None:
+                def _guard_keepalive(msg):
+                    # A summary can take a minute: keep a streaming client's connection alive meanwhile.
+                    nonlocal sse_started
+                    if not is_stream or cancel_event.is_set():
+                        return
+                    try:
+                        if not sse_started:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/event-stream")
+                            self.send_header("Cache-Control", "no-cache")
+                            self.send_header("Transfer-Encoding", "chunked")
+                            self.end_headers()
+                            sse_started = True
+                        payload = f": {msg}\n\n".encode("utf-8")
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(payload), payload))
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        cancel_event.set()
+                        self.close_connection = True
+
+                gp = ghost.prepare(path, fwd_doc, self.headers, cfg, lease.endpoint_url or cfg["upstream"],
+                                   lease.api_key or master, _guard_keepalive)
+                if cancel_event.is_set():
+                    return
+                if gp.error:
+                    status, err_body = gp.error
+                    if sse_started:
+                        self._write_sse_error_and_close(err_body["error"]["message"] if anthropic
+                                                        else err_body["error"].get("message", ""), status, anthropic)
+                        return
+                    return self._json_response(status, err_body)
+                fwd_doc, ofilter = gp.doc, gp.filter
             fwd_body = json.dumps(fwd_doc, ensure_ascii=False).encode("utf-8")
 
             headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
             headers.setdefault("Content-Type", "application/json")
+            if ghost is not None:
+                headers = {k: v for k, v in headers.items() if k.lower() != "x-shiel-guard"}
+                headers["X-Shiel-Guard"] = "off"   # already guarded: a second Shiel proxy upstream leaves it
             if self._account:
                 headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "x-api-key")}
                 up_key = lease.api_key or master
@@ -655,14 +743,23 @@ class Handler(BaseHTTPRequestHandler):
                         self._write_sse_error_and_close(err_msg, resp.status)
                         return
                     while chunk := resp.read1(65536):
-                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                        self.wfile.flush()
-                        self._watch(chunk)
+                        if ofilter is not None:
+                            chunk = ofilter.feed(chunk)
+                        if chunk:
+                            self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                            self.wfile.flush()
+                            self._watch(chunk)
+                        if ofilter is not None and ofilter.stopped:
+                            break   # the reply was looping: it ended cleanly; closing upstream stops the model
+                    tail = ofilter.flush() if ofilter is not None else b""
+                    if tail:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(tail), tail))
+                        self._watch(tail)
                     self._watch(b"", done=True)
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()
                 else:
-                    self._relay(resp)
+                    self._relay(resp, ofilter)
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
             finally:
@@ -690,6 +787,10 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 return self._error(403, "Runtime control endpoints are loopback-only when no master key is set.",
                                    kind="permission_error")
+
+        if self.command in ("GET", "HEAD") and path == "/api/runtime/guard":
+            ghost = getattr(self.server, "guard", None)
+            return self._json_response(200, ghost.stats() if ghost is not None else {"enabled": False})
 
         if broker is None:
             return self._error(503, "Model broker is not enabled.")
@@ -747,6 +848,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, f"Failed to save models configuration: {exc}")
             return self._json_response(200, broker.status())
 
+        if self.command == "POST" and path == "/api/runtime/models/lora":
+            # {"model": id, "adapter": adapter id}: which LoRA the Unfiltered switch applies. No reload.
+            if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not isinstance(doc.get("adapter"), str):
+                return self._error(400, "Expected {\"model\": …, \"adapter\": …}.")
+            try:
+                broker.registry.set_active_lora(doc["model"].strip(), doc["adapter"].strip())
+            except KeyError as exc:
+                return self._error(404, str(exc.args[0] if exc.args else exc))
+            except (ValueError, OSError) as exc:
+                return self._error(409 if isinstance(exc, ValueError) else 500, f"Couldn't switch the LoRA: {exc}")
+            return self._json_response(200, broker.status())
+
         if self.command == "POST" and path == "/api/runtime/models/load":
             if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():
                 return self._error(400, "Missing 'model' field.")
@@ -782,6 +895,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, str(exc))
             except BrokerError as exc:
                 return self._error(503, str(exc))
+
+        if self.command == "POST" and path == "/api/runtime/jobs/release":
+            job = doc.get("job") if isinstance(doc, dict) else None
+            if not isinstance(job, str) or not job.strip():
+                return self._error(400, "Expected {\"job\": \"<id>\"}.")
+            return self._json_response(200, {"released": broker.release_job(job.strip())})
 
         if self.command == "POST" and path == "/api/runtime/models/discover":
             extra_dirs = doc.get("extra_dirs") if isinstance(doc, dict) else None
@@ -920,11 +1039,39 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         self.end_headers()
 
-    def _relay(self, resp):
+    def _relay(self, resp, ofilter=None):
+        """Pass the upstream reply on. With a guard OutputFilter, model replies lose the guard's invisible
+        separators (a JSON reply is read whole first, so its Content-Length stays right)."""
         no_body = self.command == "HEAD" or resp.status in (204, 304) or 100 <= resp.status < 200
         cl = resp.getheader("Content-Length")
         if no_body:
             self._start(resp, length=cl)
+            return
+        if ofilter is not None and resp.status == 200:
+            if cl is not None:
+                data = ofilter.feed(resp.read()) + ofilter.flush()
+                if self._meter is not None and "json" in (resp.getheader("Content-Type") or ""):
+                    self._meter["json"] = b""
+                self._start(resp, length=len(data))
+                self.wfile.write(data)
+                self._watch(data)
+                self._watch(b"", done=True)
+                return
+            self._start(resp, chunked=True)
+            while chunk := resp.read1(65536):
+                chunk = ofilter.feed(chunk)
+                if chunk:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                    self._watch(chunk)
+                if ofilter.stopped:
+                    break   # the reply was looping: it ended cleanly; the caller closes upstream
+            tail = ofilter.flush()
+            if tail:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(tail), tail))
+                self._watch(tail)
+            self._watch(b"", done=True)
+            self.wfile.write(b"0\r\n\r\n")
             return
         if self._meter is not None and resp.status != 200:
             self._meter = None
@@ -959,6 +1106,7 @@ def make_server(host, port, cfg, broker=None, cfg_path=None):
     httpd._gpu_leases = {}
     httpd._gpu_leases_lock = threading.Lock()
     httpd._single_upstream_fallback = False
+    httpd.guard = guard_proxy.GuardHost()   # in-memory summaries; main() keeps them on disk
     return httpd
 
 
@@ -977,6 +1125,7 @@ def main():
     httpd = make_server(cfg["listen"], cfg["port"], cfg, broker=broker, cfg_path=cfg_path)
     httpd._single_upstream_fallback = not os.path.exists(reg.config_path)
     httpd.tele = telemetry.get(cfg.get("telemetry_db"))
+    httpd.guard = guard_proxy.GuardHost(guard_proxy.default_store_dir(), probe=True)
     httpd.keys = api_keys.KeyFile(os.path.expanduser(cfg["keys_path"]) if cfg.get("keys_path") else api_keys.PATH)
     models_desc = ", ".join(m.id for m in reg.list_models()) or ", ".join(cfg["models"]) or "no model names"
     print(f"shiel-api-proxy on http://{cfg['listen']}:{cfg['port']} -> {cfg['upstream']} "

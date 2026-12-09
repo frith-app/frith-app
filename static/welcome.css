@@ -9,10 +9,6 @@
   box-shadow: none;
 }
 .welcome::backdrop { background: var(--scrim); }
-.welcome[open] { animation: welcome-in var(--dur-2) var(--ease); }
-.welcome[open]::backdrop { animation: welcome-fade var(--dur-2) var(--ease); }
-@keyframes welcome-in { from { opacity: 0; transform: translateY(.5rem) scale(.985); } }
-@keyframes welcome-fade { from { opacity: 0; } }
 .welcome:focus-visible { outline: none; }
 
 /* the doorway, ~56px tall. The 216 artwork keeps room for its shadow around a 132×162 doorway:
@@ -32,6 +28,16 @@
 .welcome-def .shiel-def-pos { margin-left: auto; }
 .welcome-def .shiel-def-gloss { max-width: none; }
 .welcome-lead { margin: 0 0 var(--s5); max-width: 60ch; color: var(--ink-2); font-size: var(--t-base); line-height: 1.5; letter-spacing: var(--track-body); }
+
+/* what else it does: closed by default, then a plain list between hairlines */
+.welcome-more { margin: 0; }
+.welcome-more summary {
+  display: inline-flex; align-items: center; min-height: 2rem; cursor: pointer;
+  color: var(--accent-text); font: 500 var(--t-sm)/1.3 var(--font);
+}
+.welcome-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+.welcome-more[open] summary { margin-bottom: var(--s2); }
+.welcome-more-note { margin: 0 0 var(--s3); color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
 
 /* what else it does: a plain list between hairlines */
 .welcome-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
@@ -65,8 +71,18 @@
 .welcome-link:hover { text-decoration-color: currentColor; }
 .welcome-link:active { opacity: .75; }
 
-.welcome-foot { display: flex; justify-content: flex-end; margin-top: var(--s6); }
+.welcome-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); margin-top: var(--s6); }
 .welcome-foot .btn-primary { min-height: 2.75rem; padding: 0 var(--s6); font-size: var(--t-base); }
+
+/* touch: every control in the sheet is a finger-sized target (the Simple / Technical toggle and the buttons
+   already are, from shiel.css and .btn) */
+@media (pointer: coarse) {
+  .welcome-more summary { min-height: 2.5rem; }
+  .welcome-link { min-height: 2.5rem; }
+}
+
+/* the grab bar (shiel.css) belongs to the phone sheet only */
+@media (min-width: 561px) { .welcome::before { display: none; } }
 
 /* phones: a bottom sheet tile, inset by the gutter */
 @media (max-width: 560px) {
@@ -75,7 +91,6 @@
     margin: auto var(--gap) calc(var(--gap) + env(safe-area-inset-bottom));
     padding: var(--s6) var(--s5) var(--s5);
   }
-  .welcome[open] { animation-name: welcome-rise; }
   .welcome .display { font-size: var(--t-xl); letter-spacing: var(--track-xl); }
   .welcome-lead { font-size: var(--t-base); margin-bottom: var(--s5); }
   .welcome-link { min-height: 2.5rem; }
@@ -83,5 +98,12 @@
   .welcome-foot { margin-top: var(--s5); }
   .welcome-foot .btn-primary { flex: 1; min-height: 3rem; }
 }
-@keyframes welcome-rise { from { opacity: .4; transform: translateY(100%); } }
-@media (prefers-reduced-motion: reduce) { .welcome[open], .welcome[open]::backdrop { animation: none; } }
+
+/* first-use starters: three larger buttons, one per line on narrow screens */
+.starters.first .btn-quiet.small { min-height: 2.75rem; padding: 0 1.125rem; font-size: var(--t-base); }
+.starters.first { gap: var(--s3); }
+
+/* the raw error text behind a plain sentence (static/app.js): collapsed unless the detail level is Technical */
+.error-details { flex: 1 1 100%; min-width: 0; }
+.error-details summary { cursor: pointer; color: var(--muted); font-size: var(--t-sm); min-height: 1.75rem; }
+.error-details pre { margin: var(--s2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 var(--t-xs)/1.5 var(--mono); font-variant-ligatures: none; }

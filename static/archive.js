@@ -1,8 +1,9 @@
 // The Archive page (the button under Connectors in the sidebar, route #archive): chats and Code sessions you
 // put away, newest first, in groups by the day they were archived, each group with its count. It is a full
 // page: it takes the place of the chat / Code / Image work area and the right-hand panel; the sidebar stays.
-// Two layouts, saved in this browser: a list (one row each) and a grid (a card with a taste of the chat),
-// like a Notion database. Restore brings an item back to the sidebar; Delete removes it for good.
+// Two layouts, saved in this browser: a grid (a card with a taste of the chat, the default) and a list
+// (one row each), like a Notion database. Filters: All / Chats / Code, and, with more than one profile,
+// the profile whose chats to show (Code sessions have no profile, so picking one shows chats only). Restore brings an item back to the sidebar; Delete removes it for good.
 // Select rows with ⌘/Ctrl-click or Shift-click, or right-click for the menu. Styles: archive.css.
 (() => {
   "use strict";
@@ -18,19 +19,22 @@
     code: '<svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>',
   };
 
-  let root = null, built = false, listEl, searchEl, noteEl, filterEl, viewEl, countEl, sel = null;
+  let root = null, built = false, listEl, searchEl, noteEl, filterEl, profEl, viewEl, countEl, sel = null;
+  const fine = matchMedia("(hover: hover) and (pointer: fine)");   // a mouse: ⌘/Shift-click selection is there
   let code = [];            // archived Code sessions, from the server
   let codeOk = false;       // Code mode answered: show its filter
   let digest = {};          // archived chats: {id: {turns, snippet}}
   let filter = "all";       // all | chat | code
-  let layout = "list";      // list | grid
-  try { if (localStorage.getItem("shiel.archiveView") === "grid") layout = "grid"; } catch {}
+  let profile = "";         // "" (every profile) or a profile id: chats in that profile only
+  let layout = "grid";      // grid | list
+  try { if (localStorage.getItem("shiel.archiveView") === "list") layout = "list"; } catch {}
   let busy = false, shown = false;
 
   async function api(method, path, body) {
     const init = { method, cache: "no-store", headers: {} };
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-    const r = await fetch(path, init);
+    // Code sessions live where Code runs: on the desktop's local service when that is selected.
+    const r = await fetch(window.CodeRoute?.path(path) || path, init);
     let data = null;
     try { data = await r.json(); } catch {}
     if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status });
@@ -55,6 +59,7 @@
 
   const allEntries = () => [
     ...(window.ChatList?.archived() || []).map((c) => ({ kind: "chat", id: c.id, title: c.title || "New chat", at: c.archived,
+      profile: window.ChatList.profileOf?.(c) || "",
       turns: digest[c.id]?.turns, snippet: digest[c.id]?.snippet || "", where: "" })),
     ...code.map((s) => ({ kind: "code", id: s.id, title: s.title || "New session", at: s.archived, project: s.project,
       snippet: "", where: folder(s.project) })),
@@ -63,6 +68,7 @@
     const q = searchEl?.value.trim().toLowerCase() || "";
     return allEntries()
       .filter((e) => filter === "all" || e.kind === filter)
+      .filter((e) => !profile || (e.kind === "chat" && e.profile === profile))
       .filter((e) => !q || e.title.toLowerCase().includes(q) || e.snippet.toLowerCase().includes(q) || e.where.toLowerCase().includes(q)
         || (e.kind === "chat" ? "chat" : "code").includes(q))
       .sort((a, b) => b.at - a.at);
@@ -147,17 +153,36 @@
     }
     if (!es.length) {
       const q = searchEl.value.trim();
-      listEl.append(el("p", "arch-none", total && (q || filter !== "all") ? "Nothing archived matches."
+      listEl.append(el("p", "arch-none", total && (q || filter !== "all" || profile) ? "Nothing archived matches."
         : "Nothing archived yet. Right-click a chat and choose Archive to put it away without deleting it."));
     }
     filterEl.hidden = !codeOk;
     for (const b of filterEl.children) b.setAttribute("aria-checked", String(b.dataset.v === filter));
+    paintProfiles();
     for (const b of viewEl.children) b.setAttribute("aria-checked", String(b.dataset.v === layout));
     countEl.textContent = String(total);
     countEl.hidden = !total;
-    noteEl.textContent = es.length ? (es.length === total ? plural(total, "item") : `${es.length} of ${total}`) + ". Select several with ⌘-click or Shift-click." : "";
+    noteEl.textContent = es.length ? (es.length === total ? plural(total, "item") : `${es.length} of ${total}`) + (fine.matches ? ". Select several with ⌘-click or Shift-click." : "") : "";
     sel.paint();
     listEl.scrollTop = keep;
+  }
+
+  // the profile buttons, next to the layout switch: only with more than one profile, and not while showing
+  // Code sessions (they have none). Picking a profile shows that profile's chats.
+  function paintProfiles() {
+    const ps = window.ChatList?.profiles?.() || [];
+    if (profile && !ps.some((p) => p.id === profile)) profile = "";
+    profEl.hidden = ps.length < 2 || filter === "code";
+    if (profEl.hidden) return;
+    const sig = ps.map((p) => p.id + "\t" + p.name).join("\n");
+    if (profEl.dataset.sig !== sig) {
+      profEl.replaceChildren();
+      seg(profEl, [["", "All profiles"], ...ps.map((p) => [p.id, p.name])], "Profile", (v) => {
+        profile = v; if (v) filter = "chat"; sel.clear(); paint();
+      });
+      profEl.dataset.sig = sig;
+    }
+    for (const b of profEl.children) b.setAttribute("aria-checked", String(b.dataset.v === profile));
   }
 
   function actions(e) {
@@ -174,7 +199,7 @@
     a.href = e.kind === "chat" ? "#c=" + e.id : "#code=" + e.id;
     return a;
   }
-  const kindTag = (e) => { const t = el("span", "arch-kind"); t.insertAdjacentHTML("beforeend", e.kind === "chat" ? ICON.chat : ICON.code); t.append(e.kind === "chat" ? "Chat" : "Code"); return t; };
+  const kindTag = (e) => { const t = el("span", `tag arch-kind arch-kind-${e.kind}`); t.insertAdjacentHTML("beforeend", e.kind === "chat" ? ICON.chat : ICON.code); t.append(e.kind === "chat" ? "Chat" : "Code"); return t; };
   const turnsText = (e) => (e.turns ? plural(e.turns, "message") : "");
 
   // list: title and a line of its words on the left, then what it is, how long, when; the tools get a column of their own
@@ -192,17 +217,17 @@
     return r;
   }
 
-  // grid: a card; its words fill it, the footer holds what it is and the tools
+  // grid: a card; what it is (a colored tag) on top, then its title and words; the footer holds when and the tools
   function card(e) {
     const c = el("div", "arch-item arch-card");
     c.dataset.id = keyOf(e);
     const t = el("h3", "arch-card-title"); t.append(link(e));
-    c.append(t);
+    c.append(kindTag(e), t);
     const snip = e.snippet || (e.kind === "code" ? e.where && `Code session in ${e.where}` : "");
     c.append(el("p", "arch-card-snip" + (snip ? "" : " empty"), snip || "No messages yet."));
     const foot = el("div", "arch-card-foot");
     const facts = el("span", "arch-card-facts");
-    facts.append(kindTag(e), el("span", "arch-when", [e.kind === "code" ? "" : turnsText(e), dateOf(e.at)].filter(Boolean).join(" · ")));
+    facts.append(el("span", "arch-when", [e.kind === "code" ? "" : turnsText(e), dateOf(e.at)].filter(Boolean).join(" · ")));
     foot.append(facts, actions(e));
     c.append(foot);
     return c;
@@ -240,13 +265,17 @@
     searchEl.addEventListener("input", paint);
     sw.append(searchEl);
     filterEl = el("div", "segmented arch-filter");
-    seg(filterEl, [["all", "All"], ["chat", "Chats"], ["code", "Code"]], "Show", (v) => { filter = v; paint(); });
+    seg(filterEl, [["all", "All"], ["chat", "Chats"], ["code", "Code"]], "Show", (v) => { filter = v; if (v !== "chat") profile = ""; paint(); });
+    profEl = el("div", "segmented arch-profiles");
+    profEl.hidden = true;
     viewEl = el("div", "segmented arch-view");
     seg(viewEl, [["list", "List view", ICON.list], ["grid", "Grid view", ICON.grid]], "Layout", (v) => {
       layout = v; try { localStorage.setItem("shiel.archiveView", v); } catch {}
       sel.clear(); paint();
     });
-    bar.append(sw, filterEl, viewEl);
+    const end = el("div", "arch-bar-end");   // the profile buttons and the layout switch share a row, at its end
+    end.append(profEl, viewEl);
+    bar.append(sw, filterEl, end);
 
     listEl = el("div", "arch-body");
     noteEl = el("p", "arch-note");
@@ -284,7 +313,7 @@
     if (!built) build();
     if (!built) return;
     shown = true;
-    searchEl.value = ""; filter = "all";
+    searchEl.value = ""; filter = "all"; profile = "";
     paint();
     addEventListener("archive:changed", paint);
     // what the server has now, then the Code sessions (only if Code mode answers)

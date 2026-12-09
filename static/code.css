@@ -67,14 +67,6 @@
 .code-session:not([hidden]) + .column { padding-top: var(--s5); }
 
 /* ======================================================================== empty and loading */
-/* which coding agent a new session runs on, in a line, when there is a choice */
-.code-empty > p.code-agent-note {
-  margin-top: var(--s5);
-  color: color-mix(in srgb, var(--ink) 50%, var(--ink-2));
-  font-size: var(--t-sm);
-  letter-spacing: var(--track-body);
-}
-
 /* prompt suggestion chip above the composer */
 .code-suggest { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
 .code-suggest-btn {
@@ -114,16 +106,16 @@
 #view-code .msg .error svg { width: 1.125rem; height: 1.125rem; flex: none; }
 
 /* ======================================================================== agent steps */
-/* Rows are chat's .step rows. A step waiting for you carries the signal colour. */
+/* Rows are chat's .step rows. A step waiting for you carries the ask colour. */
 .code-wait-dot {
   flex: none; width: .5rem; height: .5rem; margin: 0 .25rem; border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  background: var(--ask);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 55%, transparent);
   animation: act-halo 1.8s ease-out infinite;
 }
-.step.waiting > summary .step-label { color: var(--signal-text); font-weight: 500; }
-.step.waiting > summary .step-meta { color: var(--signal-text); }
-.step.waiting > summary:hover .step-label { color: var(--signal-text); }
+.step.waiting > summary .step-label { color: var(--ask-text); font-weight: 500; }
+.step.waiting > summary .step-meta { color: var(--ask-text); }
+.step.waiting > summary:hover .step-label { color: var(--ask-text); }
 /* a failed step without a reason under it keeps its label on the row */
 #view-code .step.failed > summary:not(:has(.step-error)) { flex-wrap: nowrap; }
 
@@ -235,6 +227,10 @@
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--on-stage); font: 400 var(--t-sm)/1.3 var(--mono); letter-spacing: 0;
 }
+/* folders give way first, then the file's own name */
+.code-path.split { display: flex; }
+.code-path-dir { flex: 0 1 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-path-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-unified {
   overflow: auto; overscroll-behavior-x: contain; padding: .375rem 0;
   font: 400 var(--t-sm)/1.6 var(--mono);
@@ -274,24 +270,22 @@
 
 /* ======================================================================== approval card */
 /* Needs your OK: the one moment Shiel waits for you. A raised block pinned above the message box,
-   the signal dot breathing, the request in plain words, the exact command or change on a stage. */
+   the ask dot breathing, the request in plain words, the exact command or change on a stage. */
 .code-pending { max-width: calc(var(--col) + 2rem); margin: 0 auto var(--s2); }
 .code-card {
   display: flex; flex-direction: column; gap: var(--s3);
   padding: var(--s4) var(--s4) var(--s3);
   border-radius: var(--r-card); background: var(--raised); color: var(--ink);
-  box-shadow: var(--shadow-raise), 0 0 0 1px color-mix(in srgb, var(--signal) 30%, transparent);
-  animation: code-card-in var(--dur-2) var(--ease);
+  box-shadow: var(--shadow-raise), 0 0 0 1px color-mix(in srgb, var(--ask) 30%, transparent);
 }
-@keyframes code-card-in { from { opacity: 0; translate: 0 .375rem; } }
 .code-card-head {
   display: flex; align-items: center; gap: .5rem; min-height: 1.25rem;
-  color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font);
+  color: var(--ask-text); font: 500 var(--t-sm)/1.3 var(--font);
 }
 .code-card-dot {
   flex: none; width: .5rem; height: .5rem; border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  background: var(--ask);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ask) 55%, transparent);
   animation: act-halo 1.8s ease-out infinite;
 }
 .code-card-more {
@@ -409,6 +403,13 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 .code-cloning .door { margin-right: .1rem; }
 .code-clone-mark { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--danger); }
 .code-repo.failed .code-repo-branch { color: var(--danger); font-family: var(--font); font-size: var(--t-xs); }
+/* why it failed: a muted line under the name, wrapped (the git message can be long) */
+.code-repo.failed { flex-wrap: wrap; }
+.code-clone-why {
+  flex: 1 1 100%; margin: 0; padding: 0 var(--row-inset, .75rem) var(--s1) calc(var(--row-inset, .75rem) + .9rem);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
+  color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); overflow-wrap: anywhere;
+}
 .code-repo-none { padding-top: var(--s1); padding-bottom: var(--s2); }
 /* grouped by date, a row also says which repo */
 .code-row-title, .code-row-repo { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -442,6 +443,8 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
 .pill-env-label { color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); }
 .pill-env { display: flex; align-self: stretch; }
 .pill-env button { flex: 1; min-height: 1.75rem; padding: .25rem .65rem; text-align: center; }
+.pill-env-wrap .switch-text { display: flex; flex: 1; flex-direction: column; gap: var(--s1); font-size: var(--t-sm); }
+.pill-env-wrap .switch { flex: none; }
 .pill-env-hint { color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
 @media (min-width: 861px) {
   .pill-env-wrap { gap: .25rem; padding: .2rem .5rem .375rem; margin-bottom: .25rem; }
@@ -489,6 +492,8 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
   .code-where-pill > svg:first-child,
   .code-branch-pill > svg:first-child,
   .code-agent-pill > svg:first-child { width: 1rem; height: 1rem; }
+  /* Thinking leads the row, as it does in Chat */
+  #view-code .composer-bar .tools > .code-effort-pill { order: -1; }
   #view-code .code-mode-pill.spicy { background: var(--signal-soft); box-shadow: none; }
   #view-code .code-mode-pill.spicy:hover, #view-code .code-mode-pill.spicy[aria-expanded="true"] { background: color-mix(in srgb, var(--signal) 18%, transparent); box-shadow: none; }
 }
@@ -545,4 +550,16 @@ button.code-session-prot { border: 0; cursor: pointer; font-family: var(--font);
 @media (prefers-reduced-motion: reduce) {
   .code-sk, .code-card-dot, .code-wait-dot, .code-card { animation: none; }
   .code-repo-toggle svg { transition: none; }
+}
+
+/* ======================================================================== touch */
+@media (pointer: coarse) {
+  .pill-env button, .code-share-choice button { min-height: 2.5rem; }
+  .edit-opt { min-height: 2.5rem; }
+}
+@media (max-width: 860px) {
+  /* a diff in the thread is part of the thread: it scrolls sideways only, so a drag on it moves the thread */
+  .code-detail .code-unified { max-height: none; }
+  /* the waiting card leaves the session in view, also with the keyboard up (the app's height, not the screen's) */
+  .code-card { max-height: calc(var(--app-h, 100dvh) * .45); }
 }

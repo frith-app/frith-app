@@ -25,11 +25,22 @@
     return n;
   }
   const toast = (t, o) => window.appShell?.toast ? window.appShell.toast(t, o) : console.log(t);
+  const localCode = () => document.body.classList.contains("shiel-desktop") && localStorage.getItem("shiel.code.location") === "desktop";
+  const codePath = (path) => localCode() && path.startsWith("/api/code/") ? path.replace("/api/code/", "/_desktop/local-code/") : path;
+  // Starts the desktop's local Code service when it is selected (a no-op otherwise). Throws with
+  // the service's own message if it can't start; callers never fall back to the server.
+  async function ensureLocal() {
+    if (!localCode()) return;
+    const response = await fetch("/_desktop/local-code-start", { method: "POST", headers: { "X-Shiel-Local-Code": "1" } });
+    const info = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(info.error || "Could not start local Code.");
+  }
+  window.CodeRoute = { path: codePath, isLocal: localCode, ensure: ensureLocal };
   async function api(method, path, body) {
     const init = { method, cache: "no-store", headers: {} };
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
     let r;
-    try { r = await fetch(path, init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
+    try { r = await fetch(codePath(path), init); } catch { throw new Error("Couldn't reach the server. Check your connection and try again."); }
     if (r.status === 401) {
       dispatchEvent(new Event("shiel:signedout"));
       throw Object.assign(new Error("You've been signed out."), { status: 401, signedOut: true });
@@ -86,11 +97,9 @@
                    ["high", "High", "Thorough thinking"],
                    ["xhigh", "Extra high", "Deep thinking"],
                    ["max", "Max", "Maximum thinking"]];
-  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false };
+  const DEFAULT_PREFS = { mode: "manual", effort: "xhigh", unfiltered: false, restricted: false, sandbox: true };
   const ENVS = [["local", "Local", "Edits your project folder directly."],
                 ["worktree", "Worktree", "Works on its own branch in a separate folder; your project stays untouched."]];
-  const RESTRICTED_OPTS = [["standard", "Standard", "Built-in tools and project settings stay available."],
-                           ["restricted", "Restricted", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings."]];
   const ADD_REPO = "__add_repo__", ADD_FOLDER = "__add_folder__";
   const MAX_FILE = 8 * 1024 * 1024;
   const base = (p) => String(p || "").split("/").filter(Boolean).pop() || p || "";
@@ -101,6 +110,7 @@
   // ---------------------------------------------------------------- layout
   const els = {};
   let sel = null;       // ⌘/Shift-click selection in the session list (ctxmenu.js)
+  let following = true, followTop = 0;   // the thread follows new output (see build)
   const side = document.getElementById("drawerCode");
   function build() {
     // sidebar: same pieces and classes as the chat list. Grouped by repo (like Claude Code) or by date.
@@ -109,8 +119,20 @@
     els.newBtn.append("New session");
     els.search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", autocomplete: "off" });
     els.list = h("nav", { class: "chat-list", "aria-label": "Code sessions" });
-    side.replaceChildren(els.newBtn,
-      h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list);
+    let locationPicker = null;
+    if (document.body.classList.contains("shiel-desktop")) {
+      const choice = h("select", { class: "input", "aria-label": "Code execution location" },
+        h("option", { value: "server", text: "Shiel server" }), h("option", { value: "desktop", text: "This computer" }));
+      choice.value = localCode() ? "desktop" : "server";
+      choice.onchange = () => {
+        localStorage.setItem("shiel.code.location", choice.value);
+        location.hash = "#code";
+        location.reload();
+      };
+      locationPicker = h("label", { class: "field" }, h("span", { class: "field-label", text: "Run Code on" }), choice);
+    }
+    side.replaceChildren(...[els.newBtn, locationPicker,
+      h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list].filter(Boolean));
     els.search.addEventListener("input", paintSessions);
     sel = window.RowSelect.create({ container: els.list, row: ".chat-item", onMenu: (ids, at) => sessionMenu(ids, at) });
     els.group.addEventListener("keydown", (e) => {
@@ -144,20 +166,38 @@
       els.headProtWhy);
     els.emptyTitle = h("h1", {}, "What are you working on?");
     els.emptyText = h("p");
-    els.emptyAgent = h("p", { class: "code-agent-note", hidden: true });
+    // phones (chat.css shows these only at ≤ 860px): where a new session starts, ways to start, the
+    // sessions touched last (greeting-home.js)
+    els.emptyWhere = h("button", { type: "button", class: "greet-where", hidden: true, "aria-haspopup": "listbox" });
+    els.emptyWhere.onclick = () => els.wherePill?.click();
+    els.emptyStarters = h("div", { class: "starters scroll-x code-starters", role: "group", "aria-label": "Ways to start" });
+    els.emptyRecent = h("section", { class: "greet-recent", hidden: true });
     els.empty = h("div", { class: "empty code-empty" },
-      h("img", { class: "empty-mark brand-light", src: "shiel-mark-light.svg", alt: "", width: "216", height: "216" }),
-      h("img", { class: "empty-mark brand-dark", src: "shiel-mark-dark.svg", alt: "", width: "216", height: "216" }),
-      els.emptyTitle, els.emptyText, els.emptyAgent);
+      h("div", { class: "empty-door", "aria-hidden": "true" }, h("div", { class: "empty-door-light" })),
+      els.emptyTitle, els.emptyText, els.emptyWhere, els.emptyStarters, els.emptyRecent);
+    window.GreetHome?.fadeRow(els.emptyStarters);
     paintGreeting();
     window.addEventListener("shiel:greeting", (e) => paintGreeting(e.detail));
     els.thread = h("section", { class: "thread", "aria-live": "polite" }, els.head, els.msgs, els.empty);
+    window.GreetingDoor?.attach(els.empty);
     els.thread.addEventListener("scroll", paintScrolled, { passive: true });
+    // follow new output while the reader is at the end; any move up lets go until they come back down
+    els.thread.addEventListener("scroll", () => {
+      const t = els.thread, gap = t.scrollHeight - t.scrollTop - t.clientHeight;
+      if (t.scrollTop < followTop - 1) following = gap < 2;
+      else if (gap < 120) following = true;
+      followTop = t.scrollTop;
+    }, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
     els.todos = h("div", { class: "code-todos", hidden: true });
     els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, or type / for skills and apps", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
+    // a reply is running and there is a draft: stop moves out beside send, which becomes "queue"
+    els.stopSend = h("button", { type: "button", class: "icon-btn stop-inline", "aria-label": "Stop", "data-tooltip": "Stop", hidden: true,
+      html: '<svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
+    els.stopSend.onclick = () => stop();
+    els.queued = h("section", { class: "chat-queue", "aria-label": "Queued messages", hidden: true });
     // which repo a new session starts in; fixed once the session exists
     els.wherePill = h("button", { type: "button", class: "pill menu-pill code-where-pill", "aria-label": "Repository for this session", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
@@ -201,7 +241,7 @@
       svg(ICON.shield), h("span", { class: "menu-val", text: "Manual" }), svg(ICON.chev));
     els.modeMenu = window.appShell.pillMenu(els.modePill, {
       heading: "Permission mode",
-      top: restrictedPicker,
+      top: permissionsToggles,
       options: MODES.map(([v, t, d]) => ({ value: v, label: t, desc: d, spicy: v === "full" })),
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
@@ -231,8 +271,9 @@
       els.suggest,
       h("div", { class: "composer-bar" },
         h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.unf)),
-      h("div", { class: "box" }, els.files, els.attach, els.input, els.send));
-    root.replaceChildren(els.banner, els.thread, els.form);
+      h("div", { class: "box" }, els.files, els.attach, els.input,
+        h("div", { class: "box-actions" }, els.stopSend, els.send)));
+    root.replaceChildren(els.banner, els.thread, els.queued, els.form);
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) { e.preventDefault(); addFiles(files); }
@@ -247,7 +288,13 @@
     els.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
-    els.form.addEventListener("submit", (e) => { e.preventDefault(); st.sending ? null : st.busy ? stop() : send(); });
+    els.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (st.sending || st.loading) return;
+      // a reply is running: a draft queues for the next turn, an empty composer stops it
+      if (st.busy) { hasDraft() ? queueDraft() : stop(); }
+      else send();
+    });
     window.Connectors?.attachSlash?.(els.input, els.form, {
       idPrefix: "code-slash",
       newDesc: "Start a new session",
@@ -276,6 +323,13 @@
                groupBy: localStorage.getItem("code.groupBy") === "recent" ? "recent" : "repo",
                collapsed: new Set(JSON.parse(localStorage.getItem("code.collapsed") || "[]")) };
   let browseOk = false;   // whether the server can open the OS folder chooser (for "Add local folder…")
+  // messages drafted while a reply is running, per session; sent in order once the session goes idle
+  const queues = new Map();
+  let flushBusy = false;    // a queued send is in flight; don't re-enter
+  const queuePaused = new Set();
+  let flushFailedAt = 0;    // last failed flush; back off briefly so a rejected prompt isn't retried in a loop
+  let queuedSid = null;     // the session the queue strip was last drawn for
+  let queuedSig = null;    // last painted queue signature; render() runs every frame, the strip must not rebuild needlessly
 
   function topSegmented(label, options, getVal, setVal) {
     const hint = h("div", { class: "pill-env-hint" });
@@ -306,11 +360,20 @@
     if (!canEnv()) return null;
     return topSegmented("Work in", ENVS, () => envChoice, setEnv);
   }
-  function restrictedPicker() {
-    if (!capsNow()?.restricted) return null;
-    return topSegmented("Tool scope", RESTRICTED_OPTS,
-      () => (st.prefs.restricted ? "restricted" : "standard"),
-      (v) => setPrefs({ restricted: v === "restricted" }));
+  function permissionsToggles() {
+    const caps = capsNow();
+    if (!caps?.restricted && !caps?.sandbox) return null;
+    const wrap = h("div", { class: "pill-env-wrap" });
+    function add(label, hint, key, checked) {
+      const input = h("input", { type: "checkbox", class: "switch", "data-pm-focus": "" });
+      input.checked = checked;
+      input.addEventListener("change", () => setPrefs({ [key]: input.checked }));
+      wrap.append(h("label", { class: "switch-row" },
+        h("span", { class: "switch-text" }, h("span", { text: label }), h("span", { class: "pill-env-hint", text: hint })), input));
+    }
+    if (caps.sandbox) add("Sandbox", "Limits access to files and the network. Changes apply on the next turn.", "sandbox", st.prefs.sandbox !== false);
+    if (caps.restricted) add("Restricted tool scope", "Removes Bash and WebFetch, confines files to the workspace, and ignores project settings.", "restricted", !!st.prefs.restricted);
+    return wrap;
   }
 
   // the branch picker: only for a new session in a git project
@@ -338,6 +401,7 @@
       els.branchPill.dataset.env = envChoice;
     }
     paintRowEnd();
+    paintGreetWhere();
   }
   // a project's branches, fetched when it is picked (and again after a session started, which may have moved them)
   async function loadBranches(p) {
@@ -360,6 +424,7 @@
 
   async function refreshStatus() {
     try {
+      await ensureLocal();
       const s = await api("GET", "/api/code/status");
       st.up = s.up; st.host = s.host; st.projects = s.projects; st.cloning = s.cloning || [];
       st.people = s.people || []; st.me = s.me || null;
@@ -388,9 +453,6 @@
     els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: a.description || "" })));
     els.agentMenu.setValue(st.agent || "");
     els.agentPill.hidden = !many || !!st.sid;
-    const a = agentOf(st.agent);
-    els.emptyAgent.hidden = !many || !a?.description;
-    els.emptyAgent.textContent = a ? `${a.label}: ${a.description}` : "";
     paintRowEnd();
   }
   // what the session (or the agent picked for a new one) can do
@@ -427,12 +489,72 @@
   }
   function paintGreeting(detail) {
     if (!els.emptyTitle) return;
-    const g = detail || window.appShell?.greeting?.() || { title: "What are you working on?", sub: "" };
+    // the shell's Code greeting: its line is always Normal's, never Unfiltered's
+    const g = detail?.code || window.appShell?.codeGreeting?.() || { title: "What are you working on?", sub: "" };
     els.emptyTitle.textContent = g.title || "What are you working on?";
     els.emptyText.textContent = st.up && !st.projects.length
       ? "No projects configured yet. Add a local folder in Settings → Code, or select “Add GitHub repo…” below."
       : (g.sub || "");
     els.emptyText.hidden = !els.emptyText.textContent;
+    paintGreetWhere();
+    paintCodeStarters();
+  }
+  // the repository (and branch) a new session starts in; a tap opens the composer's repository menu
+  function paintGreetWhere() {
+    if (!els.emptyWhere) return;
+    const p = projectOf(st.project);
+    els.emptyWhere.hidden = !p;
+    if (!p) return;
+    // the branch the composer's branch pill shows, and only a name it knows (a stale saved choice shows none)
+    const known = new Set((st.branches[st.project]?.branches || []).map((b) => b.name));
+    const cur = currentBranch(st.project), sel = chosenBranch(st.project);
+    const ok = (b) => typeof b === "string" && b && b !== "null" && (known.has(b) || b === cur);
+    const branch = p.git === true ? (ok(sel) ? sel : ok(cur) ? cur : "") : "";
+    els.emptyWhere.setAttribute("aria-label", `Repository: ${repoLabel(p)}${branch ? `, branch ${branch}` : ""}. Change repository`);
+    els.emptyWhere.replaceChildren(svg(ICON.repo), h("span", { class: "greet-where-repo", text: repoLabel(p) }),
+      ...(branch ? [h("span", { class: "greet-where-branch" }, svg(ICON.branch), h("code", { text: branch }))] : []),
+      svg(ICON.chev));
+  }
+  // Ways to start a session: a tap fills the message box to finish; nothing is sent. With no project
+  // yet, the ways to add one instead.
+  const CODE_STARTERS = [
+    ["Explain this project", "Give me a short tour of this project: what it does, how it is laid out, and where to start reading."],
+    ["Fix a bug", "Find and fix this bug. What happens, and what should happen instead: "],
+    ["Review my changes", "Review my uncommitted changes. Point out bugs and anything risky before I commit.", (p) => p?.git === true],
+    ["Write tests", "Write tests for "],
+    ["Plan a feature", "Plan this feature before changing any code. Ask what you need to know first. The feature: "],
+  ];
+  let codeStartersFor = null;
+  function paintCodeStarters() {
+    if (!els.emptyStarters) return;
+    const p = projectOf(st.project);
+    const none = st.up && !st.projects.length;
+    const folder = !!(window.ShielDesktop?.pickFolder || browseOk);
+    const key = none ? `none|${folder}` : `p|${p?.git === true}`;
+    if (codeStartersFor === key) return;
+    codeStartersFor = key;
+    els.emptyStarters.scrollLeft = 0;
+    const b = (label, run) => h("button", { type: "button", class: "btn-quiet small", text: label, onclick: run });
+    els.emptyStarters.replaceChildren(...(none
+      ? [b("Add GitHub repo", () => addRepo()), folder ? b("Add local folder", () => addFolder()) : null]
+      : CODE_STARTERS.filter(([, , ok]) => !ok || ok(p)).map(([label, text]) => b(label, () => window.CodeView.prefill(text)))));
+  }
+  // the sessions touched last, newest first, across projects
+  function paintGreetRecent() {
+    if (!els.emptyRecent || !window.GreetHome) return;
+    const many = st.projects.length > 1;
+    const items = st.list
+      .filter((s) => !(s.archived > 0) && s.id !== st.sid)
+      .map((s) => ({ s, at: Date.parse(s.updatedAt) || 0 }))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 3)
+      .map(({ s, at }) => ({
+        id: s.id, title: s.title || "New session", href: "#code=" + s.id, at, kind: "session",
+        sub: many ? shortRepo(projectOf(s.project) || { name: base(s.project) }) : "",
+        mark: window.Activity?.mark("code:" + s.id) || (s.busy && !window.Activity?.get("code:" + s.id) ? "running" : null),
+        onOpen: () => { nav("code=" + s.id); open(s.id); },
+      }));
+    window.GreetHome.recent(els.emptyRecent, { items, allLabel: "All sessions", onAll: () => window.appShell?.openDrawer() });
   }
   function paintWhere() {
     const opts = st.projects.length
@@ -462,7 +584,7 @@
     els.headBranch.replaceChildren(svg(ICON.branch), h("span", { text: branch || "" }));
     els.headBranch.title = branch ? `Branch ${branch}${wt ? " (worktree)" : ""}` : "";
     els.headPath.textContent = tidyPath(p.path);
-    els.headPath.title = p.container ? `GitHub repo in a temporary container: ${p.path}` : p.path;
+    els.headPath.title = p.container ? `GitHub repo in a server cache folder: ${p.path}` : p.path;
     const mode = MODES.find(([v]) => v === st.prefs.mode) || MODES[0];
     els.headMode.textContent = mode[1]; els.headMode.title = mode[2];
     els.headMode.classList.toggle("signal", st.prefs.mode === "full");
@@ -563,11 +685,11 @@
       const connect = h("button", { type: "button", class: "btn", text: "Connect GitHub", hidden: true });
       d.append(h("form", { class: "dlg-card", method: "dialog" },
         h("h2", { class: "dlg-title", text: "Add GitHub repo" }),
-        h("p", { class: "dlg-msg", text: "Cloned into a temporary container, not into your local folders." }),
+        h("p", { class: "dlg-msg", text: "Cloned into a cache folder on the Shiel server. The folder is not an isolated computer." }),
         h("label", { class: "field" }, search), note, list,
         h("div", { class: "btn-row dlg-acts" }, connect, cancel)));
       let repos = [], done = false;
-      const finish = (v) => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
+      const finish = (v) => { if (done) return; done = true; resolve(v); window.Anim ? Anim.closeDialog(d, "modal").then(() => d.remove()) : (d.close(), d.remove()); };
       const rel = (iso) => { const t = Date.parse(iso); if (!t) return ""; const days = Math.floor((Date.now() - t) / 864e5);
         return days < 1 ? "today" : days < 31 ? `${days}d ago` : days < 365 ? `${Math.floor(days / 30)}mo ago` : `${Math.floor(days / 365)}y ago`; };
       function paint() {
@@ -609,8 +731,12 @@
       cancel.onclick = () => finish(null);
       connect.onclick = () => { finish(null); window.Connectors?.open("apps"); };
       d.addEventListener("cancel", (e) => { e.preventDefault(); finish(null); });
-      d.addEventListener("mousedown", (e) => { if (e.target === d) finish(null); });
-      document.body.append(d); d.showModal(); search.focus();
+      Dialog.backdrop(d, () => finish(null));
+      // a phone's keyboard would cover the list it's about to show: there the field waits for a tap
+      // (showModal focuses the field by itself: the dialog takes the focus instead)
+      document.body.append(d);
+      if (window.Anim) { Anim.guardDialog(d, "modal"); Anim.openDialog(d, "modal"); } else d.showModal();
+      if (!matchMedia("(pointer: coarse)").matches) search.focus(); else { d.tabIndex = -1; d.focus(); }
       note.textContent = "Loading your repositories…";
       api("GET", "/api/connectors/github/repos").then((r) => {
         if (done) return;
@@ -716,15 +842,15 @@
       st.files = st.files.filter((x) => x !== a); paintFiles(); paintSend();
     })));
   }
-  async function uploadFiles(sid) {
+  async function uploadFiles(sid, files = st.files, project = st.project) {
     const ids = [];
-    for (const a of st.files) {
+    for (const a of files) {
       a.state = "uploading"; a.progress = "Uploading…"; paintFiles();
       let r, data = null;
       try {
-        r = await fetch(`/api/code/sessions/${encodeURIComponent(sid)}/attachments`, { method: "POST", body: a.blob,
+        r = await fetch(codePath(`/api/code/sessions/${encodeURIComponent(sid)}/attachments`), { method: "POST", body: a.blob,
           headers: { "Content-Type": a.type || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name),
-                     "X-Code-Project": encodeURIComponent(st.project || "") } });
+                     "X-Code-Project": encodeURIComponent(project || "") } });
         try { data = await r.json(); } catch {}
       } catch { r = null; }
       if (!r?.ok) { a.state = "error"; a.error = data?.error || "Couldn't upload"; paintFiles(); throw new Error(`${a.name}: ${a.error}`); }
@@ -760,15 +886,18 @@
       : "No sessions yet. Start one with New session; it will appear here." }));
     els.list.replaceChildren(...out);
     sel?.paint();
+    paintGreetRecent();
   }
   function byRepo(shown, q) {
     const out = [];
     for (const j of st.cloning || []) {
       const failed = j.state === "error";
-      out.push(h("div", { class: "code-repo" + (failed ? " failed" : "") }, h("span", { class: "code-repo-toggle code-cloning", title: j.error || "" },
+      // a failed clone says why on a line of its own: a tooltip can't be reached by touch
+      out.push(h("div", { class: "code-repo" + (failed ? " failed" : "") }, h("span", { class: "code-repo-toggle code-cloning" },
         h("span", { class: failed ? "code-clone-mark" : "door sm live", "aria-hidden": "true" }),
         h("span", { class: "code-repo-name" + (failed ? "" : " live-text"), text: j.repo }),
-        h("span", { class: "code-repo-branch", text: failed ? "couldn't clone" : "cloning…" }))));
+        h("span", { class: "code-repo-branch", text: failed ? "couldn't clone" : "cloning…" })),
+        failed && j.error ? h("p", { class: "code-clone-why", text: String(j.error).trim() }) : null));
     }
     for (const p of st.projects) {
       const items = shown.filter((s) => s.project === p.path).sort((a, b) => !!b.pinned - !!a.pinned);
@@ -898,6 +1027,13 @@
     const active = s.id === st.sid;
     const row = h("div", { class: "chat-item" + (active ? " active" : "") + (withRepo ? "" : " code-in-repo") + (s.pinned ? " pinned" : ""), "data-id": s.id });
     const a = h("a", { href: "#code=" + s.id, "aria-current": active ? "page" : null });
+    a.onclick = (e) => {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      window.appShell?.closeDrawer();
+      nav("code=" + s.id);
+      open(s.id);
+    };
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, "data-tooltip": "Delete" });
@@ -979,9 +1115,10 @@
 
   function showEmpty() {
     close();
+    settledSid = null; motionOn = false;
     st.sid = null; st.loading = false; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
-    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintSessions(); paintWhere();
+    els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintQueued(); paintSessions(); paintWhere();
     emitCode("close");
   }
 
@@ -1015,6 +1152,8 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
+    following = true;
+    settledSid = null; motionOn = false;
     Object.assign(st, { sid, epoch: "", lastN: 0, loading: true, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null, todos: [], status: "", suggestion: null });
     const item = st.list.find((x) => x.id === sid);
     if (item?.project) st.project = item.project;
@@ -1027,7 +1166,7 @@
       h("span", { class: "sr-only", text: "Opening session…" }),
       h("span", { class: "skeleton code-sk user", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk", "aria-hidden": "true" }),
       h("span", { class: "skeleton code-sk", "aria-hidden": "true" }), h("span", { class: "skeleton code-sk short", "aria-hidden": "true" })));
-    els.empty.hidden = true; paintPending(); paintSend();
+    els.empty.hidden = true; paintPending(); paintSend(); paintQueued();
     connect();
     window.Activity?.view("code", "code:" + sid);
     emitCode("open");
@@ -1036,14 +1175,14 @@
   function connect() {
     const sid = st.sid;
     let replayUntil = null;
-    const es = new EventSource(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}&epoch=${st.epoch}`);
+    const es = new EventSource(codePath(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(st.project || "")}&from=${st.lastN}&epoch=${st.epoch}`));
     st.es = es;
     es.addEventListener("state", (e) => {
       if (st.es !== es) return;
       try {
         const s = JSON.parse(e.data);
         // a different copy of the session on the server: redraw from the frames that follow
-        if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; st.todos = []; st.status = ""; }
+        if (s.reset || (st.epoch && s.epoch !== st.epoch)) { st.items = []; st.tools = new Map(); st.trimmed = false; st.lastN = 0; st.todos = []; st.status = ""; settledSid = null; motionOn = false; st.loading = true; }
         st.epoch = s.epoch; st.busy = s.busy || st.sending; st.alive = s.alive;
         if (s.agent && s.agent !== st.sessAgent) { st.sessAgent = s.agent; }
         if (s.environment) { st.sessEnv = envOf(s) || st.sessEnv; }
@@ -1052,7 +1191,8 @@
         paintPrefs();
         if (s.project && projectOf(s.project) && s.project !== st.project) { st.project = s.project; paintWhere(); }
         replayUntil = typeof s.replay_until === "number" ? s.replay_until : st.lastN;
-        if (st.lastN >= replayUntil) { st.loading = false; paintSend(); }
+        if (st.lastN >= replayUntil) st.loading = false;
+        paintSend();
       } catch {}
       emitCode("state");
       schedule();
@@ -1132,6 +1272,7 @@
       case "suggestion": st.suggestion = f.text || null; paintSuggest(); return;
       case "busy": case "turn_start": st.busy = true; st.suggestion = null; paintSuggest(); return;
       case "turn_end":
+        if ((f.reason === "cancelled" || f.reason === "error" || f.stop_reason === "cancelled") && queues.get(st.sid)?.length) queuePaused.add(st.sid);
         st.busy = false;
         st.turns++;
         st.compacting = false;
@@ -1191,6 +1332,9 @@
   // patched in place. (Replacing the whole thread every frame reset scroll position, momentum
   // scrolling, open output boxes' own scroll, hover and text selection.)
   const nodeCache = new Map();   // item (or a fixed string) -> { sig, node }
+  let settledSid = null;         // the session whose first render is done (what appears after it may animate)
+  let motionOn = false;          // may a change animate now? false while a session opens or replays; render() makes it true once the session shows
+  const motionNow = () => motionOn && !st.loading;   // read by paintPending and paintQueued, also between renders
   function sigOf(...parts) {
     try { return JSON.stringify(parts); } catch { return String(Math.random()); }   // unserializable: never reuse
   }
@@ -1206,13 +1350,24 @@
 
   function render() {
     if (st.loading) return;
-    const nearBottom = els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
-    const out = [], seen = new Set();
+    const nearBottom = following && els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
+    const out = [], seen = new Set(), fresh = [];
+    // Motion: only an item that is new since the first render of this session enters (the history that opens
+    // with a session never does). A node rebuilt under the same key (streamed text) is the same item: it takes
+    // over any animation still running on the node it replaces, so it neither replays nor jumps.
+    const settled = settledSid === st.sid;
+    motionOn = settled;   // during this render: the first render of a session never animates
+    settledSid = st.sid;
     // the node for `key`, built by `make` only when `sig` differs from the last render
     const keep = (key, sig, make) => {
       seen.add(key);
       let c = nodeCache.get(key);
-      if (!c || c.sig !== sig) { c = { sig, node: make() }; nodeCache.set(key, c); }
+      if (!c || c.sig !== sig) {
+        const node = make();
+        if (c) { try { for (const a of c.node.getAnimations()) a.effect.target = node; } catch {} }
+        else if (settled && typeof key === "object") fresh.push(node);
+        c = { sig, node }; nodeCache.set(key, c);
+      }
       out.push(c.node);
     };
     if (st.trimmed) keep("trimmed", "", () => h("p", { class: "note", text: "Earlier steps of this session aren't shown." }));
@@ -1238,7 +1393,9 @@
         const ticking = !!window.Subagents?.running(run);
         const seconds = ticking && (run.length === 1 || st.openSteps.has("g:" + it.id)) ? Math.floor(Date.now() / 1000) : 0;
         keep(it, sigOf(run, run.map((t) => st.openOut.has(t.id)), seconds), () => {
-          const rows = run.map((t) => window.Subagents?.isAgent(t) ? window.Subagents.row(t, subEnv()) : stepRow(t));
+          // a subagent card added to a group that is already on screen enters; in a group that is itself new, the group enters
+          const motion = settled && nodeCache.has(it);
+          const rows = run.map((t) => window.Subagents?.isAgent(t) ? window.Subagents.row(t, { ...subEnv(), motion }) : stepRow(t));
           const cls = run.length === 1 && window.Subagents?.isAgent(it) ? "sa-group" : "steps code-steps";
           return h("div", { class: "msg assistant" }, h("div", { class: cls },
             window.StepGroup.build(rows, { key: it.id, cats: STEP_CATS, open: st.openSteps, quiet: true })));
@@ -1256,7 +1413,10 @@
           if (raw) {
             const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(raw);
             const bubble = h("div", { class: "bubble" });
-            if (slash) bubble.append(h("span", { class: "slash-tok", text: slash[0] }), raw.slice(slash[0].length));
+            if (slash) {
+              bubble.append(h("span", { class: "slash-tok", text: slash[0] }), raw.slice(slash[0].length));
+              bubble.classList.toggle("slash-only", raw.length === slash[0].length);   // just the chip: it fills the bubble evenly
+            }
             else bubble.textContent = raw;
             m.append(bubble);
           }
@@ -1313,14 +1473,18 @@
       : "This session has ended. Send a message to resume it." }));
     for (const k of nodeCache.keys()) if (!seen.has(k)) nodeCache.delete(k);
     patch(els.msgs, out);
+    if (fresh.length) window.Anim.stagger(fresh, "item", { each: .04 });
     els.empty.hidden = st.items.length > 0 || st.busy;
     paintTodos();
     paintPending();
     paintSuggest();
     paintSend();
+    paintQueued();
     paintHead();
+    motionOn = true;   // the session is showing: a change made before the next render may animate
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;
     paintScrolled();
+    flushQueued();
   }
 
   // the checklist's own bookkeeping isn't a step to read, unless it went wrong
@@ -1539,8 +1703,16 @@
       h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: `${f.rows.length - MAX_ROWS} more lines` })));
     const path = f.path || fallbackPath || "";
     return h("div", { class: "code-diff", style: `--nw: ${widest}ch` },
-      h("div", { class: "code-file-head" }, h("span", { class: "code-path", title: path, text: path || "Changes" }), counts(f)),
+      h("div", { class: "code-file-head" }, pathLabel(path), counts(f)),
       h("div", { class: "code-unified" }, h("div", { class: "code-lines" }, ...rows)));
+  }
+  // a file's path that, cut short, loses its folders and keeps the file's name (touch has no tooltip to show the rest)
+  function pathLabel(path) {
+    if (!path) return h("span", { class: "code-path", text: "Changes" });
+    const i = path.lastIndexOf("/");
+    return h("span", { class: "code-path split", title: path },
+      i > 0 ? h("span", { class: "code-path-dir", text: path.slice(0, i + 1) }) : null,
+      h("span", { class: "code-path-name", text: path.slice(i + 1) }));
   }
   // several files: a compact list of what changed, then each file's block
   function diffView(files, fallbackPath) {
@@ -1654,19 +1826,58 @@
       onError: (e) => toast(e.message, { error: true }),
     });
   }
+  // the approval card showing now (one that is fading out stays in the area, inert, until it is gone)
+  const liveCard = () => [...els.pending.children].find((c) => !c.inert) || null;
+  function settlePending() { if (!els.pending.children.length) els.pending.hidden = true; if (!els.pending.querySelector(":scope > [inert]")) els.pending.style.position = ""; }
   function paintPending() {
     const waiting = [...st.tools.values()].filter((t) => t.perm?.state === "pending");
-    els.pending.hidden = !waiting.length;
-    if (!waiting.length) { els.pending.replaceChildren(); return; }
+    // An answered card leaves with "item" and a new request enters with it, but only once the session is
+    // showing (a card already waiting when a session opens just appears). A repaint of the same request
+    // (the "+N more" count) rebuilds the card without motion.
+    if (!waiting.length) {
+      const gone = liveCard();
+      if (!gone && els.pending.firstElementChild) return;   // already on its way out
+      if (gone && motionNow()) {
+        window.Anim.leave(gone, "item", { then: () => { gone.remove(); settlePending(); } });
+        return;
+      }
+      els.pending.hidden = true; els.pending.replaceChildren(); els.pending.style.position = "";
+      return;
+    }
+    els.pending.hidden = false;
+    // A card for another request while one is showing: the answered one fades out where it was (lifted out of
+    // the flow, lined up with its old viewport rect) as the next enters, so the area never blanks.
+    const enterCard = (card, was) => {
+      const next = was?.perm !== card.perm;
+      if (next && was && motionNow()) {
+        const r0 = was.getBoundingClientRect();
+        was.style.cssText = `position:absolute;width:${was.offsetWidth}px`;
+        els.pending.style.position = "relative";
+        els.pending.append(card);
+        const c = els.pending.getBoundingClientRect();
+        was.style.left = `${r0.left - c.left}px`; was.style.top = `${r0.top - c.top}px`;
+        window.Anim.leave(was, "item", { then: () => { was.remove(); settlePending(); } });
+        window.Anim.enter(card, "item");
+        return;
+      }
+      for (const k of [...els.pending.children]) if (k !== was) k.remove();
+      els.pending.replaceChildren(card);
+      els.pending.style.position = "";
+      if (motionNow() && next) window.Anim.enter(card, "item");
+    };
     const t = waiting[0];
     if (t.perm.questions || (t.perm.ui && window.CodeCards)) {
       // left in place while the same request waits, so a repaint doesn't take the focus out of it
-      const old = els.pending.firstElementChild, more = waiting.length - 1;
+      const old = liveCard(), more = waiting.length - 1;
       if (old?.perm === t.perm && old.more === more) return;
       const card = Object.assign((t.perm.questions ? questionCard : askCard)(t, more), { perm: t.perm, more });
-      els.pending.replaceChildren(card);
+      enterCard(card, old);
       return;
     }
+    // the same request still waiting: keep the card as it is (repaints come every second while a
+    // subagent runs; rebuilding threw a long diff back to its top and replayed the card's entrance)
+    { const old = liveCard();
+      if (old?.perm === t.perm && old.more === waiting.length - 1) return; }
     const [title, what] = cardTitle(t);
     const body = h("div", { class: "code-card-body" });
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
@@ -1689,12 +1900,13 @@
     };
     allow.onclick = () => answer(true);
     reject.onclick = () => answer(false);
-    els.pending.replaceChildren(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Approval needed: ${title}` },
+    const was = liveCard();
+    enterCard(Object.assign(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Approval needed: ${title}` },
       h("div", { class: "code-card-head" },
         h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Approval needed" }),
         waiting.length > 1 ? h("span", { class: "code-card-more", text: `+${waiting.length - 1} more` }) : null),
       h("p", { class: "code-card-what" }, h("span", { text: title }), what ? h("code", { text: what }) : null),
-      body, h("div", { class: "code-card-actions" }, reject, allow)));
+      body, h("div", { class: "code-card-actions" }, reject, allow)), { perm: t.perm, more: waiting.length - 1 }), was);
   }
 
   // ---------------------------------------------------------------- message tools: copy, edit, rewind, fork
@@ -1785,12 +1997,15 @@
           opt(both, "Conversation and code", n ? `Also puts back ${plural(n, "file")} changed since (+${point.insertions} −${point.deletions} lines)` : "No files changed since, so nothing to put back"),
           opt(chat, "Conversation only", "Leaves your files as they are now")),
         h("div", { class: "btn-row dlg-acts" }, cancel, go)));
-    const done = (v) => { d.close(); d.remove(); if (v) run(chat.checked ? false : true); };
-    cancel.onclick = () => { d.close(); d.remove(); };
+    const shut = () => (window.Anim ? Anim.closeDialog(d, "modal").then(() => d.remove()) : (d.close(), d.remove()));
+    const done = (v) => { shut(); if (v) run(chat.checked ? false : true); };
+    cancel.onclick = shut;
     d.addEventListener("cancel", (e) => { e.preventDefault(); cancel.onclick(); });
-    d.addEventListener("mousedown", (e) => { if (e.target === d) cancel.onclick(); });
+    Dialog.backdrop(d, () => cancel.onclick());
     d.querySelector("form").onsubmit = (e) => { e.preventDefault(); done(true); };
-    document.body.append(d); d.showModal(); go.focus();
+    document.body.append(d);
+    if (window.Anim) { Anim.guardDialog(d, "modal"); Anim.openDialog(d, "modal"); } else d.showModal();
+    go.focus();
     async function run(files) {
       st.rewinding = true;
       try {
@@ -1845,13 +2060,25 @@
   }
 
   // ---------------------------------------------------------------- sending
+  const hasDraft = () => !!(els.input.value.trim() || st.files.some((a) => a.state !== "error"));
   function paintSend() {
-    els.send.classList.toggle("busy", st.busy);
-    els.send.setAttribute("aria-label", st.busy ? "Stop" : "Send");
-    window.Tooltip?.set(els.send, st.busy ? "Stop" : "Send");
-    const files = st.files.filter((a) => a.state !== "error");
+    const busy = st.busy;
+    const draft = hasDraft();
     const waiting = st.files.some((a) => a.state === "uploading");
-    els.send.disabled = st.loading || st.sending || (!st.busy && ((!els.input.value.trim() && !files.length) || waiting || !st.project || (st.sid && st.final)));
+    const split = busy && draft;                    // a reply runs and there's a draft: send becomes "queue", stop moves beside it
+    els.stopSend.hidden = !split;
+    els.send.classList.toggle("busy", busy && !draft);
+    if (busy && !draft) {
+      els.send.setAttribute("aria-label", "Stop");
+      window.Tooltip?.set(els.send, "Stop");
+    } else if (split) {
+      els.send.setAttribute("aria-label", "Queue message");
+      window.Tooltip?.set(els.send, "Queue");
+    } else {
+      els.send.setAttribute("aria-label", "Send");
+      window.Tooltip?.set(els.send, "Send");
+    }
+    els.send.disabled = st.loading || st.sending || (busy ? draft && waiting : !draft || waiting || !st.project || (st.sid && st.final));
     els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
   }
   // until the model names the session: the first line, cut short at a word
@@ -1861,14 +2088,18 @@
     const cut = line.slice(0, 40);
     return (cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")) : cut) + "…";
   }
-  async function send() {
-    const text = els.input.value.trim();
-    st.files = st.files.filter((a) => a.state !== "error"); paintFiles();
-    if ((!text && !st.files.length) || st.sending || st.loading) return;
+  // A queued item carries its own files and leaves the composer untouched.
+  // Returns whether the prompt was accepted.
+  async function send(from = null) {
+    const text = from ? String(from.text || "") : els.input.value.trim();
+    if (!from) { st.files = st.files.filter((a) => a.state !== "error"); paintFiles(); }
+    const files = from ? from.files : st.files;
+    if ((!text && !files.length) || st.sending || st.loading) return false;
     const isCompact = /^\s*\/(?:compact|compress)(?:\s|$)/i.test(text);
-    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return; }
+    if (isCompact && !st.sid) { toast("Nothing to compact yet."); return false; }
     st.compacting = isCompact;
     st.sending = true; paintSend();
+    let ok = false;
     try {
       if (!st.sid) {
         const r = await api("POST", "/api/code/sessions", { project: st.project, prefs: st.prefs, ...(st.agent ? { agent: st.agent } : {}),
@@ -1882,25 +2113,189 @@
       }
       // show the processing indicator now: a cold agent can take seconds to accept the prompt
       st.busy = true; st.alive = true; emitCode("state"); render();
-      const attachments = st.files.length ? await uploadFiles(st.sid) : [];
+      const sid = st.sid, project = st.project;
+      const attachments = files.length ? await uploadFiles(sid, files, project) : [];
       const turns = st.turns;
-      await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/prompt`, { text, attachments, project: st.project });
-      for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
-      st.files = []; paintFiles();
+      await api("POST", `/api/code/sessions/${encodeURIComponent(sid)}/prompt`, { text, attachments, project });
+      for (const a of files) if (a.preview) URL.revokeObjectURL(a.preview);
+      if (sid !== st.sid) { ok = true; return true; }
+      if (!from) { st.files = st.files.filter((a) => !files.includes(a)); paintFiles(); }
       // a command like /usage can be over before this returns: don't call it working again
       st.busy = st.turns === turns; st.alive = true; emitCode("state");
-      els.input.value = ""; autosize();
+      if (!from) { els.input.value = ""; autosize(); }
       if (!st.es) connect();
-    } catch (e) { st.busy = false; st.compacting = false; emitCode("state"); toast(e.message, { error: true }); }
+      ok = true;
+    } catch (e) { if (!from || from.sid === st.sid) { st.busy = false; st.compacting = false; emitCode("state"); } toast(e.message, { error: true }); }
     finally { st.sending = false; render(); }
+    return ok;
   }
   async function stop() {
     try { await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/cancel`, {}); } catch (e) { toast(e.message, { error: true }); }
   }
 
+  // ---------------------------------------------------------------- queue (drafts made while a reply runs)
+  function filesSummary(files) {
+    if (!files?.length) return "";
+    if (files.length === 1) return files[0].name || "1 attachment";
+    return `${files.length} attachments`;
+  }
+  function queueDraft() {
+    if (st.files.some((a) => a.state === "uploading")) { toast("Wait for the attachments to finish uploading."); return; }
+    const text = els.input.value.trim();
+    const files = st.files.filter((a) => a.state !== "error");
+    if (!text && !files.length) return;
+    if (!st.sid) { send(); return; }   // no session yet: this is a first message, not a queue
+    const q = queues.get(st.sid) || [];
+    q.push({ id: Math.random().toString(36).slice(2), text, files });
+    queues.set(st.sid, q);
+    st.files = [];
+    els.input.value = "";
+    paintFiles(); autosize(); paintSend(); paintQueued();
+  }
+  function paintQueued() {
+    const q = st.sid ? queues.get(st.sid) || [] : [];
+    // queued items are immutable once added, so their ids are a sufficient change signature
+    const paused = queuePaused.has(st.sid);
+    const sig = st.sid + "|" + paused + "|" + st.busy + "|" + flushBusy + "|" + q.map((x) => x.id).join(",");
+    els.queued.classList.toggle("is-paused", paused);
+    if (sig === queuedSig) return;
+    queuedSig = sig;
+    // Like Chat's queue: the strip and its rows animate only for changes made in the open session; a row is
+    // reused by id, so a repaint never replays; the rows left over close up as a removed one fades out.
+    const A = window.Anim, same = queuedSid === st.sid && motionNow();
+    queuedSid = st.sid;
+    if (!q.length) {
+      const clear = () => { els.queued.hidden = true; els.queued.replaceChildren(); };
+      if (same && !els.queued.hidden) A.leave(els.queued, "item", { then: clear });
+      else { A.cancel(els.queued); clear(); }
+      return;
+    }
+    const appearing = els.queued.hidden || els.queued.inert;
+    els.queued.hidden = false;
+    if (appearing) { if (same) A.enter(els.queued, "item"); else A.cancel(els.queued); }
+    const head = h("div", { class: "cq-head" },
+      h("div", { class: "cq-status" },
+        h("span", { class: "cq-dot", "aria-hidden": "true" }),
+        h("span", { text: paused ? `Paused · ${q.length} ${q.length === 1 ? "message" : "messages"}` : q.length === 1 ? "Up next" : `Queued · ${q.length}` })),
+      paused && !st.busy && h("button", { type: "button", class: "btn-quiet small cq-head-btn", text: "Resume", onclick: () => { queuePaused.delete(st.sid); flushFailedAt = 0; paintQueued(); flushQueued(); } }));
+    const list = els.queued.querySelector(":scope > .cq-list") || h("div", { class: "cq-list", role: "list" });
+    if (!same) list.replaceChildren();
+    const prevRows = new Map();
+    for (const r of list.children) if (r.dataset.k && !r.inert) prevRows.set(r.dataset.k, r);
+    const rows = [];
+    q.forEach((item, idx) => {
+      const old = prevRows.get(item.id);
+      if (old) { old.firstElementChild.textContent = String(idx + 1); rows.push([item.id, old]); return; }
+      const clean = String(item.text || "").replace(/\s+/g, " ").trim();
+      const tx = h("div", { class: "cq-text" },
+        h("div", { class: "cq-preview", text: clean || filesSummary(item.files) || "Message" }));
+      if (clean && item.files?.length) tx.append(h("div", { class: "cq-meta", text: filesSummary(item.files) }));
+      const tools = h("div", { class: "cq-tools" },
+        h("button", { type: "button", class: "cq-btn", "aria-label": "Edit queued message", "data-tooltip": "Edit", html: ICON.edit, onclick: () => editQueued(item) }),
+        h("button", { type: "button", class: "cq-btn danger", "aria-label": "Remove queued message", "data-tooltip": "Remove", html: ICON.trash, onclick: () => removeQueued(item) }),
+        h("button", { type: "button", class: "cq-btn cq-more", "aria-label": "Queued message actions", "aria-haspopup": "menu", "data-tooltip": "Actions", html: ICON.more, onclick: (e) => openQueuedMenu(e, item) }));
+      const row = h("div", { class: "cq-item", role: "listitem" }, h("span", { class: "cq-num", text: String(idx + 1) }), tx, tools);
+      row.dataset.k = item.id;
+      rows.push([item.id, row]);
+    });
+    const keep = new Set(rows.map(([k]) => k));
+    const gone = [...prevRows].filter(([k]) => !keep.has(k)).map(([, r]) => r);
+    const kept = rows.filter(([k]) => prevRows.has(k)).map(([, r]) => r);
+    const animate = same && !appearing;
+    const rects = new Map(); if (animate) for (const r of gone) rects.set(r, r.getBoundingClientRect());
+    const mutate = () => {
+      for (const r of gone) {
+        if (!animate) { r.remove(); continue; }
+        r.style.cssText = `position:absolute;left:0;top:${r.offsetTop}px;width:${r.offsetWidth}px`;
+        // the strip shrinks under the row: let it fade where it was instead of being clipped away
+        els.queued.style.overflow = list.style.overflow = "visible";
+        A.leave(r, "item", { then: () => { r.remove(); if (!list.querySelector(":scope > [inert]")) els.queued.style.overflow = list.style.overflow = ""; } });
+      }
+      list.append(...rows.map(([, r]) => r));
+      const oldHead = els.queued.querySelector(":scope > .cq-head");
+      if (oldHead) oldHead.replaceWith(head); else els.queued.prepend(head);
+      if (list.parentNode !== els.queued) els.queued.append(list);
+      // the strip is bottom-anchored and shrinks: a leaving row stays at its old viewport position
+      if (animate && gone.length) { const lr = list.getBoundingClientRect(); for (const r of gone) r.style.top = `${rects.get(r).top - lr.top + list.scrollTop}px`; }
+    };
+    if (animate) {
+      A.flip(kept, mutate);
+      A.stagger(rows.filter(([k]) => !prevRows.has(k)).map(([, r]) => r), "item", { each: .04 });
+    } else mutate();
+  }
+  function openQueuedMenu(e, item) {
+    const r = e.currentTarget.getBoundingClientRect();
+    window.ContextMenu?.show?.({ x: r.right, y: r.bottom + 4 }, [
+      { label: "Edit", icon: ICON.edit, run: () => editQueued(item) },
+      { separator: true },
+      { label: "Remove", icon: ICON.trash, danger: true, run: () => removeQueued(item) },
+    ], { label: "Queued message" });
+  }
+  async function editQueued(item) {
+    if (hasDraft() && !await Dialog.confirm("Replace your current draft with this queued message?", { ok: "Replace" })) return;
+    const q = st.sid && queues.get(st.sid);
+    if (!q || flushBusy) return;
+    const i = q.indexOf(item);
+    if (i < 0) return;
+    q.splice(i, 1);
+    if (!q.length) queues.delete(st.sid);
+    restoreDraft(item);
+    paintQueued();
+  }
+  function removeQueued(item) {
+    const q = st.sid && queues.get(st.sid);
+    if (!q || flushBusy) return;
+    const i = q.indexOf(item);
+    if (i < 0) return;
+    q.splice(i, 1);
+    for (const a of item.files || []) if (a.preview) URL.revokeObjectURL(a.preview);
+    if (!q.length) { queues.delete(st.sid); queuePaused.delete(st.sid); }
+    paintQueued(); paintSend();
+  }
+  // put a queued message back in the composer to edit or send normally
+  function restoreDraft(item) {
+    for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
+    st.files = item.files || [];
+    els.input.value = item.text || "";
+    paintFiles(); autosize(); paintSend();
+    els.input.focus({ preventScroll: true });
+    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+  }
+  // the session went idle: send the next queued message (its files travel with it; the composer is untouched)
+  async function flushQueued() {
+    if (flushBusy || !st.sid || st.busy || st.sending || st.loading || !st.alive || st.final) return;
+    if (queuePaused.has(st.sid) || Date.now() - flushFailedAt < 3000) return;
+    const q = queues.get(st.sid);
+    if (!q?.length) return;
+    flushBusy = true;
+    paintQueued();
+    const sid = st.sid, item = q[0];
+    let ok = false;
+    try { ok = await send({ text: item.text, files: item.files || [], sid }); }
+    finally { flushBusy = false; }
+    {
+      if (ok) {
+        const i = q.indexOf(item);
+        if (i >= 0) q.splice(i, 1);
+        if (!q.length) queues.delete(sid);
+        paintQueued();
+      } else {
+        flushFailedAt = Date.now();
+        queuePaused.add(sid);
+        paintQueued();
+      }
+    }
+    paintFiles(); paintSend(); paintQueued();
+    if (sid !== st.sid) schedule();
+    if (ok && !st.busy && queues.get(sid)?.length) schedule();   // an instant command: keep draining the queue
+  }
+
   // ---------------------------------------------------------------- routing
   function route() {
     if (!location.hash.startsWith("#code")) { close(); return; }
+    const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
+    if (st.started && sid && st.list.some((s) => s.id === sid)) { open(sid); return; }
+    if (st.started && !sid) { if (st.sid) showEmpty(); return; }
     start().then(() => {
       const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
       if (sid && (sid !== st.sid || !st.es)) open(sid);

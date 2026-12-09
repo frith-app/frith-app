@@ -32,8 +32,9 @@ FAST_S = 5
 SLOW_S = 30
 VIEW_S = 120
 KEEP_S = 24 * 3600
-# history row: (t, cpu %, gpu %, memory used bytes, rx B/s, tx B/s, disk read B/s, disk write B/s)
-FIELDS = ("t", "cpu", "gpu", "mem", "rx", "tx", "read", "write")
+# history row: (t, cpu %, gpu %, memory used bytes, rx B/s, tx B/s, disk read B/s, disk write B/s,
+#               then resident bytes of LLM servers, image engines and Shiel's own services; see process_memory())
+FIELDS = ("t", "cpu", "gpu", "mem", "rx", "tx", "read", "write", "mem_llm", "mem_img", "mem_svc")
 # interfaces that carry no traffic of their own (loopback, VPN tunnels, bridges, AirDrop, containers)
 VIRTUAL_IF = re.compile(r"^(lo|utun|awdl|llw|bridge|gif|stf|anpi|ap\d|veth|docker|br-|virbr|vnet|tun|tap|wg|tailscale|zt|cni|flannel|cali|kube)")
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs", "vfat", "exfat", "ntfs",
@@ -124,6 +125,83 @@ def memory():
             return parse_meminfo(f.read())
     except OSError:
         return None
+
+
+# ------------------------------------------------------------------ memory by kind of process
+APP_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROCESS_KINDS = ("llm", "img", "svc")
+LLM_EXES = {"llama-server", "llama-cli", "ollama", "ollama_llama_server", "strata-server", "basalt", "radiance",
+            "vllm", "lms"}
+IMAGE_EXES = {"draw-things-cli", "Draw Things"}
+_SVC_ARGS = re.compile(r"\bqwen\b.*\bserve\b|searx|cloudflared\b.*\btunnel\b")
+
+
+def classify_process(exe, args, app_dir=APP_DIR):
+    """'llm' (a language-model server), 'img' (an image engine), 'svc' (Shiel's own services: the web UI,
+    API proxy, Code agents' server, web search, tunnel), or None for anything else."""
+    base = os.path.basename(exe or "")
+    a = args or ""
+    if base in LLM_EXES or "mlx_lm" in a:
+        return "llm"
+    if base in IMAGE_EXES or "mlx_engine.py" in a or "ComfyUI" in a or re.search(r"main\.py\b.*--listen", a):
+        return "img"
+    if (app_dir and re.search(re.escape(app_dir) + r"[/\\][\w./\\-]+\.py\b", a)) or _SVC_ARGS.search(a):
+        return "svc"
+    return None
+
+
+def parse_ps(rss_text, args_text):
+    """[(pid, ppid, rss bytes, exe, args)] from `ps -axo pid=,ppid=,rss=,comm=` and `ps -axo pid=,args=`."""
+    args = {}
+    for line in args_text.splitlines():
+        parts = line.strip().split(None, 1)
+        if parts and parts[0].isdigit():
+            args[int(parts[0])] = parts[1] if len(parts) > 1 else ""
+    out = []
+    for line in rss_text.splitlines():
+        parts = line.strip().split(None, 3)
+        if len(parts) < 4 or not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
+            continue
+        pid = int(parts[0])
+        out.append((pid, int(parts[1]), int(parts[2]) * 1024, parts[3], args.get(pid, parts[3])))
+    return out
+
+
+def group_processes(procs, app_dir=APP_DIR):
+    """Resident bytes and process counts per kind. A process the rules don't place inherits its nearest
+    placed ancestor's kind, so a Code agent started by the web UI counts as a Shiel service."""
+    kind = {pid: classify_process(exe, args, app_dir) for pid, _pp, _r, exe, args in procs}
+    parent = {pid: pp for pid, pp, *_ in procs}
+
+    def resolve(pid):
+        seen = 0
+        cur = pid
+        while cur in kind and seen < 64:
+            if kind[cur]:
+                return kind[cur]
+            cur = parent.get(cur)
+            seen += 1
+        return None
+
+    out = {k: {"bytes": 0, "count": 0} for k in PROCESS_KINDS}
+    for pid, _pp, rss, *_ in procs:
+        k = resolve(pid)
+        if k:
+            out[k]["bytes"] += rss
+            out[k]["count"] += 1
+    return out
+
+
+def process_memory():
+    """Resident memory of LLM servers, image engines and Shiel's services, or None where `ps` is missing
+    (Windows). Resident size counts the model weights a server has mapped and touched, so it can overlap
+    what vm_stat calls cached files."""
+    if os.name == "nt":
+        return None
+    rss = _run(["ps", "-axo", "pid=,ppid=,rss=,comm="])
+    if not rss.strip():
+        return None
+    return group_processes(parse_ps(rss, _run(["ps", "-axo", "pid=,args="])))
 
 
 # ------------------------------------------------------------------ GPU
@@ -456,6 +534,12 @@ class Monitor:
         net = net_counters()
         io = disk_io()
         mem = memory()
+        try:
+            parts = process_memory()
+        except Exception:  # noqa: BLE001  (the breakdown is optional; never lose the reading for it)
+            parts = None
+        if mem is not None and parts is not None:
+            mem = {**mem, "parts": parts}
         gs = gpus()
         prev = self._prev
         self._prev = {"t": t, "cpu": cpu, "net": net, "io": io}
@@ -481,8 +565,10 @@ class Monitor:
         with self.lock:
             self.current = cur
             if prev:
+                kinds = ((mem or {}).get("parts") or {})
                 self.history.append((t, cur["cpu"], gpu, (mem or {}).get("used"), cur["rx"], cur["tx"],
-                                     cur["read"], cur["write"]))
+                                     cur["read"], cur["write"],
+                                     *((kinds.get(k) or {}).get("bytes") for k in PROCESS_KINDS)))
             while self.history and self.history[0][0] < t - KEEP_S:
                 self.history.popleft()
         return cur

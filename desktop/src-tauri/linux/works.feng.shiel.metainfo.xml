@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>works.feng.shiel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Shiel</name>
+  <summary>Private AI workspace client</summary>
+  <description>
+    <p>Shiel Desktop connects to your private AI workspace, with offline access to chat history, Code sessions, attachments, and the Image Gallery.</p>
+  </description>
+  <launchable type="desktop-id">Shiel.desktop</launchable>
+  <url type="homepage">https://shiel.app</url>
+  <developer id="works.feng"><name>Shiel</name></developer>
+</component>

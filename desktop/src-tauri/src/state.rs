@@ -29,6 +29,8 @@ pub struct AppState {
     pub sync_notify: Arc<Notify>,
     pub setup: Arc<SetupManager>,
     pub app_handle: RwLock<Option<tauri::AppHandle>>,
+    pub terminal: crate::terminal::TerminalManager,
+    pub local_code: crate::local_code::LocalCodeService,
 }
 
 impl AppState {
@@ -65,6 +67,7 @@ impl AppState {
             .map_err(|e| format!("stream client: {e}"))?;
 
         Ok(Arc::new(Self {
+            local_code: crate::local_code::LocalCodeService::new(data_dir.join("local-code")),
             data_dir,
             static_dir,
             auth_token,
@@ -76,6 +79,7 @@ impl AppState {
             sync_notify: Arc::new(Notify::new()),
             setup: SetupManager::new(resource_dir),
             app_handle: RwLock::new(None),
+            terminal: crate::terminal::TerminalManager::default(),
         }))
     }
 

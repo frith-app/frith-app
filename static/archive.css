@@ -1,7 +1,9 @@
 /* The Archive page (archive.js), everything inside #view-archive.
    A full page in the work area: it replaces the chat / Code / Image view and the right-hand panel; the sidebar stays.
-   One tile (.arch-page): a header (back, title, total), a bar (search, filter, list/grid), then the groups,
-   each with its name and count, then a quiet footer line. The list is rows, the grid is cards.
+   One tile (.arch-page): a header (back, title, total), a bar (search, filter, profile, grid/list), then the groups,
+   each with its name and count, then a quiet footer line. The grid is cards (the default), the list is rows.
+   Chat and Code tags are colored from the categorical hue wheel (shiel.css): Chat violet (step 2), Code blue (step 1):
+   neighbours on the wheel, so the two read as a family rather than a clash.
    In both, the Restore / Delete tools have a place of their own (the end of the row, the foot of the card):
    they fade in on hover or focus and never sit over text. */
 
@@ -45,7 +47,13 @@
 .arch-search input:focus-visible { outline: none; }
 .arch-filter[hidden] { display: none; }
 .arch-filter { align-self: center; }
-.arch-view { align-self: center; margin-left: auto; }
+.arch-profiles[hidden] { display: none; }
+/* the profile buttons sit at the end of the bar, just before the layout switch; on a narrow page they scroll */
+.arch-profiles { flex-wrap: nowrap; min-width: 0; align-self: center; overflow-x: auto; scrollbar-width: none; }
+.arch-profiles button { flex: none; }
+.arch-profiles::-webkit-scrollbar { display: none; }
+.arch-bar-end { flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; display: flex; align-items: center; gap: var(--s3); }
+.arch-view { flex: none; align-self: center; }
 .arch-view button { display: grid; place-items: center; padding: .4rem .6rem; }
 .arch-view svg { width: 1.0625rem; height: 1.0625rem; }
 
@@ -76,7 +84,13 @@
 .arch-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
 .arch-item.selected { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
 
-.arch-kind { display: inline-flex; align-items: center; gap: .3rem; color: var(--muted); font-size: var(--t-xs); white-space: nowrap; }
+.arch-kind {
+  --kind: var(--muted);
+  align-self: flex-start; gap: .3rem; padding: .125rem .5rem .125rem .4rem; border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--kind) 15%, transparent); color: color-mix(in oklab, var(--kind) 68%, var(--ink));
+}
+.arch-kind-chat { --kind: oklch(calc(var(--wheel-l) + var(--wheel-lift)) var(--wheel-c) calc(var(--wheel-h) + 45)); }
+.arch-kind-code { --kind: oklch(var(--wheel-l) var(--wheel-c) var(--wheel-h)); }
 .arch-kind svg { width: .875rem; height: .875rem; }
 .arch-when { color: var(--muted); font-size: var(--t-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
@@ -93,10 +107,16 @@
 /* with several selected the menu acts on all of them, so no item shows its own tools */
 .has-selection .arch-item .arch-tools { opacity: 0 !important; pointer-events: none !important; }
 @media (hover: none) { .arch-tools { opacity: 1; } }
+/* touch: finger-sized actions, apart; a long press on a card is the app's, not the browser's link preview */
+@media (pointer: coarse) {
+  .arch-tools { gap: var(--s2); }
+  .arch-act { width: 2.5rem; height: 2.5rem; }
+  .arch-item { -webkit-touch-callout: none; }
+}
 
 /* ------------------------------------------------------------------ list */
 .arch-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 4.25rem 9.5rem 3.75rem; align-items: center; column-gap: var(--s4);
+  display: grid; grid-template-columns: minmax(0, 1fr) 4.75rem 9.5rem 3.75rem; align-items: center; column-gap: var(--s4);
   min-height: 3.25rem; padding: .5rem 0 .5rem var(--s3); border-radius: var(--r-ctl);
   transition: background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
@@ -126,6 +146,7 @@
 }
 .arch-card:hover { background: color-mix(in srgb, var(--ink) 3%, var(--raised)); box-shadow: inset 0 0 0 1px var(--line-2); }
 .arch-card.selected { background: var(--accent-soft); }
+.arch-card .arch-kind { margin-bottom: calc(var(--s1) * -1); }
 .arch-card-title { margin: 0; font: 600 var(--t-base)/1.35 var(--font); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .arch-card-snip {
   flex: 1; margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.45; overflow-wrap: anywhere;

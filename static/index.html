@@ -21,7 +21,10 @@
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="chat.css">
 <link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="routines.css">
+<link rel="stylesheet" href="vault-doc.css">
 <link rel="stylesheet" href="image.css">
+<link rel="stylesheet" href="image-snippets.css">
 <link rel="stylesheet" href="code.css">
 <link rel="stylesheet" href="subagents.css">
 <link rel="stylesheet" href="code-cards.css">
@@ -29,13 +32,13 @@
 <link rel="stylesheet" href="connectors.css">
 <link rel="stylesheet" href="dialog.css">
 <link rel="stylesheet" href="sidepanel.css">
+<link rel="stylesheet" href="vendor/xterm-6.0.0/css/xterm.css">
+<link rel="stylesheet" href="terminal.css">
 <link rel="stylesheet" href="archive.css">
 <link rel="stylesheet" href="panel.css">
 <link rel="stylesheet" href="resize.css">
 <link rel="stylesheet" href="ctxmenu.css">
 <link rel="stylesheet" href="tooltip.css">
-<link rel="stylesheet" href="graph/graph-view.css">
-<link rel="stylesheet" href="graph/host.css">
 </head>
 <body data-mode="chat">
 <div class="shell">
@@ -54,14 +57,13 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="M9.5 4.5v15"/><rect class="sp-fill" x="5" y="6.5" width="3" height="11" rx="1" stroke="none"/></svg>
     </button>
     <nav class="modes" aria-label="Mode">
-      <span class="mode-pill" aria-hidden="true"></span>
       <button type="button" data-mode="chat" aria-current="true">Chat</button>
       <button type="button" data-mode="image" aria-current="false">Image</button>
       <button type="button" data-mode="code" aria-current="false" hidden>Code</button>
     </nav>
     <div class="model chat-only">
       <span class="door unknown" id="statusDot" aria-hidden="true"></span>
-      <span class="model-name" id="modelName">Status</span>
+      <span class="model-name" id="modelName">Starting…</span>
       <span class="model-off" id="modelOff" hidden>Offline</span>
     </div>
     <button class="icon-btn on-ground list-only" id="newChatTop" aria-label="New chat" data-tooltip="New chat">
@@ -102,6 +104,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>
         <span class="drawer-item-label">Archive</span>
       </button>
+      <button type="button" class="drawer-item memory-btn" id="memoryBtn" aria-label="Memory graph: what your profiles remember">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="9" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.4 7.4l7.2 1.2M6.9 9.3l2.2 6.4M16.4 11l-4.8 5.3"/></svg>
+        <span class="drawer-item-label">Memory graph</span>
+      </button>
       <a class="account" href="#settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
         <span class="account-text"><span>Settings</span><span class="account-user" id="userLine"></span></span>
@@ -131,23 +137,33 @@
           </div>
         </header>
         <div class="column" id="messages"></div>
+        <div class="model-loading in-thread" id="modelLoadingThread" role="status" hidden><span class="door sm live" aria-hidden="true"></span><span class="live-text">Loading model…</span></div>
         <div class="empty" id="empty">
-          <img class="empty-mark brand-light" src="shiel-mark-light.svg" alt="" width="216" height="216">
-          <img class="empty-mark brand-dark" src="shiel-mark-dark.svg" alt="" width="216" height="216">
+          <div class="empty-door" aria-hidden="true"><div class="empty-door-light"></div></div>
           <h1 id="greeting">What are you working on?</h1>
           <p id="greetingSub"></p>
+          <div class="model-loading" id="modelLoadingEmpty" role="status" hidden><span class="door sm live" aria-hidden="true"></span><span class="live-text">Loading model…</span></div>
+          <div class="starters scroll-x" id="starters" role="group" aria-label="Ways to start"></div>
+          <section class="greet-recent" id="greetRecent" hidden></section>
         </div>
       </section>
 
       <section class="chat-queue" id="chatQueue" aria-label="Queued messages" hidden></section>
 
       <form class="composer" id="composer" autocomplete="off">
+        <div class="write-acts" id="writeActs" role="group" aria-label="Rewrite this text" hidden></div>
         <div class="composer-bar">
           <div class="tools">
-            <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false">
+            <button type="button" class="pill menu-pill" id="effortBtn" aria-label="Thinking level" aria-haspopup="listbox" aria-expanded="false" hidden>
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
               <span class="lbl">Thinking</span>
               <span class="menu-val">High</span>
+              <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <button type="button" class="pill menu-pill" id="modePill" aria-label="Answers" aria-haspopup="listbox" aria-expanded="false" hidden>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.6 10.8c.6.5 1 1.2 1.1 2V17h5v-1.2c.1-.8.5-1.5 1.1-2A6 6 0 0012 3z"/></svg>
+              <span class="lbl">Answers</span>
+              <span class="menu-val">Balanced</span>
               <svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <button type="button" class="pill toggle" id="webToggle" aria-pressed="true" aria-label="Web search">
@@ -171,7 +187,7 @@
             <input type="file" id="fileInput" multiple hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg>
           </label>
-          <textarea id="input" rows="1" placeholder="Ask Shiel, or type / for skills and apps" enterkeyhint="send" aria-label="Message"></textarea>
+          <textarea id="input" rows="1" placeholder="Ask anything, or type / for more" enterkeyhint="send" aria-label="Message"></textarea>
           <div class="box-actions">
             <button type="button" class="icon-btn stop-inline" id="stopReply" aria-label="Stop" data-tooltip="Stop" hidden>
               <svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
@@ -191,6 +207,8 @@
     <section class="view" data-view="archive" id="view-archive" hidden></section>
     <!-- the Connectors page: connectors.js builds it, the same way -->
     <section class="view" data-view="connectors" id="view-connectors" hidden></section>
+    <!-- the Memory graph page: memory-graph.js builds it, the same way -->
+    <section class="view" data-view="memory" id="view-memory" hidden></section>
 
     <section class="view" data-view="code" id="view-code" hidden></section>
 
@@ -221,9 +239,13 @@
   <!-- behind the panel while it is a card on a phone (sidepanel.js) -->
   <div class="scrim sp-scrim" id="panelScrim" hidden></div>
 </div>
-<p class="toast" id="toast" role="status" hidden></p>
 <script src="vendor/katex-0.19.1/katex.min.js"></script>
 <script src="vendor/highlight-11.12.0.min.js"></script>
+<script src="touch.js"></script>
+<script src="anim.js"></script>
+<script src="disclose.js"></script>
+<script src="segmented.js"></script>
+<script src="sheetdrag.js"></script>
 <script src="api.js"></script>
 <script src="browse.js"></script>
 <script src="dialog.js"></script>
@@ -231,25 +253,30 @@
 <script src="tooltip.js"></script>
 <script src="steps.js"></script>
 <script src="learning.js"></script>
+<script src="routines.js"></script>
 <script src="notify.js"></script>
 <script src="markdown.js"></script>
 <script src="media.js"></script>
 <script src="importer.js"></script>
+<script src="vault-doc.js"></script>
 <script src="settings.js"></script>
 <script src="sidepanel.js"></script>
 <script src="resize.js"></script>
+<script src="greeting-door.js"></script>
+<script src="greeting-home.js"></script>
 <script src="app.js"></script>
 <script src="connectors.js"></script>
 <script src="archive.js"></script>
+<script src="memory-graph.js"></script>
+<script src="image-snippets.js"></script>
 <script src="image.js"></script>
 <script src="subagents.js"></script>
 <script src="code-cards.js"></script>
 <script src="code.js"></script>
 <script src="panel-common.js"></script>
 <script src="panel-chat.js"></script>
+<script src="terminal.js"></script>
 <script src="panel-code.js"></script>
 <script src="welcome.js"></script>
-<!-- memory graph: vendored shiel-graph component + Shiel integration (module: sets window.ShielGraph / window.ShielMemoryGraph) -->
-<script type="module" src="graph/shiel-graph.js"></script>
 </body>
 </html>

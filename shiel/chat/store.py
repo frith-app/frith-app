@@ -174,6 +174,7 @@ class Store:
     def __init__(self, root, *, vault_root=None):
         self.root = root
         self.vault_root = Path(vault_root) if vault_root else Path(root) / "vaults"
+        self._vault_failed = {}   # owner -> when ensure_vault last failed (retried after 5 minutes)
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.umask(0o077)  # chats and uploads are private to this user account
         self.files_dir = os.path.join(root, "files")
@@ -232,6 +233,19 @@ class Store:
                 payload TEXT NOT NULL, target_id TEXT, source_chat TEXT, source_msg TEXT,
                 flagged INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', created REAL NOT NULL, decided REAL);
             CREATE INDEX IF NOT EXISTS proposals_owner ON proposals(owner, status);
+            -- Routines and reminders (shiel/chat/routines.py). doc is the routine document; enabled and
+            -- next_at are copied out for the scheduler. A once reminder that has fired keeps its row,
+            -- enabled 0 and last.status done, so Settings can list it under Earlier.
+            CREATE TABLE IF NOT EXISTS routines (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, doc TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1, next_at REAL, created REAL NOT NULL, updated REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS routines_due ON routines(enabled, next_at);
+            CREATE INDEX IF NOT EXISTS routines_owner ON routines(owner);
+            -- The to-do list, per account. done: when it was checked off (ms), NULL while open.
+            CREATE TABLE IF NOT EXISTS todos (
+                id INTEGER PRIMARY KEY, owner TEXT NOT NULL, text TEXT NOT NULL, done REAL,
+                created REAL NOT NULL, source_chat TEXT);
+            CREATE INDEX IF NOT EXISTS todos_owner ON todos(owner, done);
         """)
         self.fts = self._make_fts()
         if "profile" not in [r[1] for r in self.db.execute("PRAGMA table_info(chats)")]:
@@ -620,7 +634,10 @@ class Store:
             instructions = obsidian.relative(instructions).as_posix()
         with self.lock:
             current = self.vault(owner)
-            if current and current.doc["mode"] != mode:
+            # The private vault every account starts with can give way to one the user already keeps:
+            # its Shiel/Profiles notes are copied across, and the private folder stays on disk.
+            moving = bool(current) and current.doc["mode"] == "managed" and mode == "existing"
+            if current and current.doc["mode"] != mode and not moving:
                 raise obsidian.VaultError("This account already has a vault. You can update its read access here.")
             try:
                 base = Path(self.root).resolve()
@@ -644,7 +661,7 @@ class Store:
                     root = root.resolve(strict=True)
                     if not root.is_dir() or obsidian.overlaps(root, base) or obsidian.overlaps(root, parent):
                         raise obsidian.VaultError("Select an existing vault outside Shiel's data and private vault folders.")
-                if current:
+                if current and not moving:
                     if current.root != root:
                         raise obsidian.VaultError("This account already has a vault. You can update its read access here.")
                     current.check_available()
@@ -662,11 +679,48 @@ class Store:
                         except FileExistsError:
                             if not any(m["id"] == mid and m["text"] == words for m in opened.memories(pid)):
                                 raise obsidian.VaultError("A vault memory conflicts with an existing Shiel memory.") from None
+                if moving:
+                    self._copy_profiles(current.root, root)
                 self.db.execute("INSERT INTO vaults(owner, doc) VALUES(?, ?) ON CONFLICT(owner) "
                                 "DO UPDATE SET doc=excluded.doc", (owner, json.dumps(doc)))
             except (OSError, RuntimeError, UnicodeError) as exc:
                 raise obsidian.VaultError("Shiel could not open or create this vault on the host.") from exc
         return opened
+
+    @staticmethod
+    def _copy_profiles(old_root, new_root):
+        """Copies Shiel/Profiles/**/*.md from one vault to another, keeping any note already there."""
+        src = Path(old_root) / obsidian.MANAGED
+        if not src.is_dir() or src.is_symlink():
+            return
+        for folder, dirs, files in os.walk(src):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not (Path(folder) / d).is_symlink()]
+            rel = Path(folder).relative_to(old_root)
+            for name in files:
+                source = Path(folder) / name
+                if not name.endswith(".md") or name.startswith(".") or source.is_symlink() or not source.is_file():
+                    continue
+                target = Path(new_root) / rel / name
+                if target.exists() or target.is_symlink():
+                    continue
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with source.open("rb") as a, target.open("xb") as b:
+                    b.write(a.read())
+
+    def ensure_vault(self, owner):
+        """The account's vault, creating its private one first if it has none. Profile information is kept
+        there by default; on a host where that fails, None (settings and the database keep it instead)."""
+        vault = self.vault(owner)
+        if vault:
+            return vault
+        failed = self._vault_failed.get(owner)
+        if failed and time.time() - failed < 300:
+            return None
+        try:
+            return self.connect_vault(owner, mode="managed", folders=[])
+        except obsidian.VaultError:
+            self._vault_failed[owner] = time.time()
+            return None
 
     # ------------------------------------------------------------ memories (per account and profile)
     def list_memories(self, owner, profile):
@@ -748,6 +802,18 @@ class Store:
         (the same suggestion is already waiting: that one is returned, flagged if either was) or
         "exists" (a memory with these words is already kept: proposal is that memory, nothing is queued)."""
         payload = dict(payload or {})
+        if kind in ("routine", "reminder"):   # their own document; the same one waiting is found by "dedupe"
+            with self.lock:
+                key = payload.get("dedupe")
+                for p in self.list_proposals(owner) if key else ():
+                    if p["kind"] in ("routine", "reminder") and p["payload"].get("dedupe") == key:
+                        return p, "pending"
+                cur = self.db.execute(
+                    "INSERT INTO proposals(owner, profile, kind, payload, target_id, source_chat, source_msg, flagged, "
+                    "status, created) VALUES(?,?,?,?,?,?,?,?, 'pending', ?)",
+                    (owner, profile, kind, json.dumps(payload, ensure_ascii=False), target_id, source_chat, source_msg,
+                     1 if flagged else 0, time.time()))
+                return self.get_proposal(owner, cur.lastrowid), "new"
         if "text" in payload:
             payload["text"] = re.sub(r"\s+", " ", str(payload["text"] or "")).strip()[:MEMORY_CHARS]
             if not payload["text"] and kind == "memory":
@@ -801,10 +867,12 @@ class Store:
     def _decide(self, owner, pid, status):
         self.db.execute("UPDATE proposals SET status=?, decided=? WHERE owner=? AND id=?", (status, time.time(), owner, pid))
 
-    def approve_proposal(self, owner, pid, text=None):
+    def approve_proposal(self, owner, pid, text=None, edit=None):
         """Does what a waiting proposal suggests and marks it approved. text: the user's edited words for a
-        memory. Returns (proposal, result). LookupError if there's no such waiting proposal; ValueError with
-        a message for the user if it can't be done (too long, memory full), leaving it waiting."""
+        memory; edit: the user's changes to another kind (a routine's card), passed to its approver as
+        p["edit"]. Returns (proposal, result). LookupError if there's no such waiting proposal; ValueError with
+        a message for the user if it can't be done (too long, memory full), leaving it waiting. An approver
+        may change p["payload"] (what was finally kept); it is saved."""
         with self.lock:
             p = self.get_proposal(owner, pid)
             if not p or p["status"] != "pending":
@@ -833,7 +901,14 @@ class Store:
                 result = {"forgotten": bool(gone and self.delete_memory(owner, p["profile"], mid)),
                           "text": gone["text"] if gone else p["text"]}
             elif p["kind"] in self.approvers:
+                before = json.dumps(p["payload"], sort_keys=True)
+                p["edit"] = edit if isinstance(edit, dict) else None
                 result = self.approvers[p["kind"]](owner, p)
+                p.pop("edit", None)
+                if json.dumps(p["payload"], sort_keys=True) != before:
+                    self.db.execute("UPDATE proposals SET payload=? WHERE id=?",
+                                    (json.dumps(p["payload"], ensure_ascii=False), pid))
+                    p["text"] = p["payload"].get("text") if isinstance(p["payload"], dict) else None
             else:
                 raise ValueError("This kind of suggestion can't be approved here yet.")
             self._decide(owner, pid, "approved")
@@ -882,6 +957,139 @@ class Store:
         with self.lock:
             self.db.execute("UPDATE proposals SET status='dismissed', decided=? WHERE owner=? AND profile=? "
                             "AND status='pending'", (time.time(), owner, profile))
+
+    # ------------------------------------------------------------ routines and reminders
+    def _routine_row(self, doc):
+        return (1 if doc.get("enabled") else 0, doc.get("next_at") if doc.get("enabled") else None)
+
+    def add_routine(self, owner, doc):
+        """Stores a new routine or reminder document (it carries its own id)."""
+        now = time.time()
+        doc = dict(doc, created=doc.get("created") or now, updated=now)
+        enabled, next_at = self._routine_row(doc)
+        with self.lock:
+            self.db.execute("INSERT INTO routines(id, owner, kind, doc, enabled, next_at, created, updated) "
+                            "VALUES(?,?,?,?,?,?,?,?)", (doc["id"], owner, doc["kind"], json.dumps(doc, ensure_ascii=False),
+                                                         enabled, next_at, doc["created"], now))
+        return doc
+
+    def get_routine(self, owner, rid):
+        with self.lock:
+            r = self.db.execute("SELECT doc FROM routines WHERE owner=? AND id=?", (owner, str(rid))).fetchone()
+        return json.loads(r[0]) if r else None
+
+    def list_routines(self, owner, kind=None):
+        q, args = "SELECT doc FROM routines WHERE owner=?", [owner]
+        if kind:
+            q += " AND kind=?"
+            args.append(kind)
+        with self.lock:
+            rows = self.db.execute(q + " ORDER BY created", args).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def count_routines(self, owner, kind, enabled=True):
+        with self.lock:
+            return self.db.execute("SELECT count(*) FROM routines WHERE owner=? AND kind=? AND enabled=?",
+                                   (owner, kind, 1 if enabled else 0)).fetchone()[0]
+
+    def update_routine(self, owner, rid, fn):
+        """fn(doc) edits the stored document in place (False: no change). Returns the doc or None."""
+        with self.lock:
+            doc = self.get_routine(owner, rid)
+            if doc is None:
+                return None
+            if fn(doc) is False:
+                return doc
+            doc["updated"] = time.time()
+            enabled, next_at = self._routine_row(doc)
+            self.db.execute("UPDATE routines SET doc=?, enabled=?, next_at=?, updated=? WHERE owner=? AND id=?",
+                            (json.dumps(doc, ensure_ascii=False), enabled, next_at, doc["updated"], owner, doc["id"]))
+            return doc
+
+    def delete_routine(self, owner, rid):
+        with self.lock:
+            return self.db.execute("DELETE FROM routines WHERE owner=? AND id=?", (owner, str(rid))).rowcount > 0
+
+    def due_routines(self, now):
+        """[(owner, doc)] enabled and due by now, earliest first (the scheduler's query)."""
+        with self.lock:
+            rows = self.db.execute("SELECT owner, doc FROM routines WHERE enabled=1 AND next_at IS NOT NULL AND next_at<=? "
+                                   "ORDER BY next_at", (now,)).fetchall()
+        return [(o, json.loads(d)) for o, d in rows]
+
+    def all_routines(self):
+        """[(owner, doc)] every account's routines and reminders."""
+        with self.lock:
+            rows = self.db.execute("SELECT owner, doc FROM routines").fetchall()
+        return [(o, json.loads(d)) for o, d in rows]
+
+    def routine_chats(self, owner):
+        """{chat id: routine id} for the account's routines that have a chat."""
+        return {d["chat"]: d["id"] for d in self.list_routines(owner, "routine") if d.get("chat")}
+
+    # ------------------------------------------------------------ to-dos
+    @staticmethod
+    def _todo(r):
+        return {"id": r[0], "text": r[1], "done": r[2], "created": r[3], "source_chat": r[4]}
+
+    def list_todos(self, owner, keep_done_s=30 * 86400):
+        """{"open": oldest first, "done": checked in the last keep_done_s, newest first}."""
+        cutoff = (time.time() - keep_done_s) * 1000
+        with self.lock:
+            rows = self.db.execute("SELECT id, text, done, created, source_chat FROM todos WHERE owner=? AND "
+                                   "(done IS NULL OR done>=?) ORDER BY id", (owner, cutoff)).fetchall()
+        items = [self._todo(r) for r in rows]
+        return {"open": [t for t in items if t["done"] is None],
+                "done": sorted((t for t in items if t["done"] is not None), key=lambda t: -t["done"])}
+
+    def get_todo(self, owner, tid):
+        with self.lock:
+            r = self.db.execute("SELECT id, text, done, created, source_chat FROM todos WHERE owner=? AND id=?",
+                                (owner, tid)).fetchone()
+        return self._todo(r) if r else None
+
+    def add_todos(self, owner, texts, source_chat=None, limit=500):
+        """Adds items (already cleaned). ValueError when the list would pass limit."""
+        with self.lock:
+            n = self.db.execute("SELECT count(*) FROM todos WHERE owner=?", (owner,)).fetchone()[0]
+            if n + len(texts) > limit:
+                raise ValueError(f"The to-do list is full ({limit} items). Clear checked items first.")
+            now = time.time() * 1000
+            ids = [self.db.execute("INSERT INTO todos(owner, text, done, created, source_chat) VALUES(?,?,NULL,?,?)",
+                                   (owner, t, now, source_chat)).lastrowid for t in texts]
+        return [self.get_todo(owner, i) for i in ids]
+
+    def set_todo(self, owner, tid, done=None, text=None):
+        """done: True/False checks or unchecks; text renames. Returns the item or None."""
+        with self.lock:
+            cur = self.get_todo(owner, tid)
+            if cur is None:
+                return None
+            if done is not None:
+                cur["done"] = (cur["done"] or time.time() * 1000) if done else None
+            if text is not None:
+                cur["text"] = text
+            self.db.execute("UPDATE todos SET done=?, text=? WHERE owner=? AND id=?", (cur["done"], cur["text"], owner, tid))
+        return cur
+
+    def delete_todo(self, owner, tid):
+        with self.lock:
+            return self.db.execute("DELETE FROM todos WHERE owner=? AND id=?", (owner, tid)).rowcount > 0
+
+    def clear_done_todos(self, owner):
+        with self.lock:
+            return self.db.execute("DELETE FROM todos WHERE owner=? AND done IS NOT NULL", (owner,)).rowcount
+
+    def prune_todos(self, keep_done_s=30 * 86400):
+        """Drops items checked off more than keep_done_s ago, for every account."""
+        with self.lock:
+            return self.db.execute("DELETE FROM todos WHERE done IS NOT NULL AND done<?",
+                                   ((time.time() - keep_done_s) * 1000,)).rowcount
+
+    def delete_routines_and_todos(self, owner):
+        with self.lock:
+            self.db.execute("DELETE FROM routines WHERE owner=?", (owner,))
+            self.db.execute("DELETE FROM todos WHERE owner=?", (owner,))
 
     # ------------------------------------------------------------ Code mode installs
     def add_install(self, owner, session, command, target, outcome):

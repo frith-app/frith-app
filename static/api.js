@@ -59,7 +59,6 @@
     profile: { name: "", about: "" },
     instructions: "",
     defaults: {
-      effort: "high",
       web: true,
       lora: false,
       profile: "normal",
@@ -216,7 +215,15 @@
   // on its first turn, so the model server can reuse its cache of the conversation)
   async function startJob(chat, assistantId, web, params, { refreshCtx = false } = {}) {
     try {
-      const body = { chat: clean(chat), rev: chat.rev || 0, assistant_id: assistantId, web, params };
+      const { mode, ...rest } = params || {};   // mode (Fast / Balanced / Quality) is read by the server, never sent upstream
+      const body = { chat: clean(chat), rev: chat.rev || 0, assistant_id: assistantId, web, params: rest };
+      if (mode) body.mode = mode;
+      // this device's time zone and clock: reminders and routines use them (routines.js; the server keeps the zone)
+      try {
+        body.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+        const hc = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle;
+        body.clock = hc === "h11" || hc === "h12" ? "12" : "24";
+      } catch {}
       if (refreshCtx) body.refresh_ctx = true;
       const r = await req("POST", "/api/jobs", body);
       chat.rev = r.rev;

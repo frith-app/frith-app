@@ -14,6 +14,16 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let uid = 0;
 
+  // Close a modal <dialog> from a press on its dimmed backdrop (the <dialog> element itself; the card is a child).
+  // Acts on click, never on the press: closing on pointerdown / mousedown lets the rest of the tap (the mouseup, the
+  // click, on a phone the whole synthesized mouse sequence) land on whatever sat under the backdrop. The press is
+  // remembered only so a drag that starts inside the card and ends on the backdrop does not close it.
+  function backdrop(dlg, close) {
+    let down = false;
+    dlg.addEventListener("pointerdown", (e) => { down = e.target === dlg; });
+    dlg.addEventListener("click", (e) => { const hit = down && e.target === dlg; down = false; if (hit) close(); });
+  }
+
   function open({ title, message, field, ok = "OK", cancel = "Cancel", danger = false, validate = null, confirmOnly = false }) {
     return new Promise((resolve) => {
       const d = el("dialog", "dlg");
@@ -50,14 +60,14 @@
       let done = false;
       const finish = (v) => {
         if (done) return; done = true;
-        d.close();
-        d.remove();
+        // the answer and the focus go back now; only the teardown waits for the exit animation
         try { prev?.focus?.({ preventScroll: true }); } catch {}
         resolve(v);
+        if (window.Anim) Anim.closeDialog(d, "modal").then(() => d.remove()); else { d.close(); d.remove(); }
       };
       no.onclick = () => finish(confirmOnly ? false : null);
       d.addEventListener("cancel", (e) => { e.preventDefault(); finish(confirmOnly ? false : null); });
-      d.addEventListener("mousedown", (e) => { if (e.target === d) finish(confirmOnly ? false : null); });
+      backdrop(d, () => finish(confirmOnly ? false : null));
       form.onsubmit = (e) => {
         e.preventDefault();
         if (!input) return finish(true);
@@ -74,7 +84,7 @@
 
       const prev = document.activeElement;
       document.body.append(d);
-      d.showModal();
+      if (window.Anim) { Anim.guardDialog(d, "modal"); Anim.openDialog(d, "modal"); } else d.showModal();
       // a destructive confirm focuses Cancel, so a stray Enter never deletes anything
       (input || (danger ? no : yes)).focus();
       input?.select();
@@ -82,6 +92,7 @@
   }
 
   window.Dialog = {
+    backdrop,
     confirm(message, opts = {}) {
       return open({ message, ok: "OK", ...opts, confirmOnly: true });
     },

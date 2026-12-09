@@ -109,8 +109,11 @@
     body.hidden = !isOpen;
     body.append(...kidsOf([content]));
     b.addEventListener("click", () => {
-      const on = body.hidden;
-      body.hidden = !on;
+      const on = s.dataset.open !== "1";   // the logical state; the body stays displayed while Disclose springs it shut
+      const D = window.Disclose;
+      if (!D) body.hidden = !on;
+      else if (on) { body.hidden = false; D.open(body); }
+      else D.close(body, () => { if (s.dataset.open !== "1") body.hidden = true; });
       b.setAttribute("aria-expanded", String(on));
       s.dataset.open = on ? "1" : "0";
       writeOpen(key, on);

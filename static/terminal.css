@@ -1,0 +1,12 @@
+/* Desktop terminal, hosted alongside the Code environment panel. */
+.local-term-wrap { display: flex; flex-direction: column; min-height: 100%; gap: var(--s3); }
+.local-term-tabs { align-self: flex-start; }
+.local-term-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: var(--s2); }
+.local-term-panel[hidden], .local-term-environment[hidden] { display: none; }
+.local-term-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.local-term-status { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; margin: 0; }
+.local-term-screen { flex: 1; min-height: 16rem; padding: var(--s2); background: var(--stage); color: var(--on-stage); border-radius: var(--r-sm); overflow: hidden; }
+.local-term-screen .xterm { height: 100%; }
+.local-term-screen .xterm-screen { user-select: text; -webkit-user-select: text; }
+.local-term-draft { min-height: 5rem; resize: vertical; font-family: var(--mono); }
+.local-term-panel > .btn { align-self: flex-start; }

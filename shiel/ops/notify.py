@@ -135,15 +135,17 @@ def encrypt(payload, p256dh, auth, salt=None, server_key=None):
 
 
 # ---------------------------------------------------------------- state
-PUSH_KINDS = ("waiting", "chat", "code", "image")
+PUSH_KINDS = ("waiting", "chat", "code", "image", "reminder")
+ON_BY_DEFAULT = ("waiting", "reminder")   # not covered by an older page's "done" switch
 
 
 def push_prefs(prefs):
     """A device's choices: which events reach it as system notifications. Missing ones are on; a page
-    from before the split sends {"waiting", "done"}, where "done" covers chats, Code and images."""
+    from before the split sends {"waiting", "done"}, where "done" covers chats, Code and images.
+    Reminders are on unless switched off: a reminder is the point of setting one."""
     prefs = prefs if isinstance(prefs, dict) else {}
     done = prefs.get("done", True) is not False
-    return {k: prefs.get(k, True if k == "waiting" else done) is not False for k in PUSH_KINDS}
+    return {k: prefs.get(k, True if k in ON_BY_DEFAULT else done) is not False for k in PUSH_KINDS}
 
 
 def wants(prefs, kind, tag=None):
@@ -152,6 +154,8 @@ def wants(prefs, kind, tag=None):
     if kind == "waiting":
         return prefs.get("waiting", True)
     what = str(tag or "").split(":", 1)[0]
+    if what == "reminder":
+        return prefs.get("reminder", True)
     if what in PUSH_KINDS[1:]:
         return prefs.get(what, prefs.get("done", True))
     return prefs.get("done", True) and any(prefs.get(k, True) for k in PUSH_KINDS[1:])
@@ -259,6 +263,17 @@ class Notifier:
             title_now, url_now = it.get("title") or "Shiel", it.get("url") or "/"
         if push:
             self.push(owner, push, title_now, body or "", url_now, tag=key)
+
+    def clear(self, owner, prefix):
+        """Removes every item whose key starts with prefix ("chat:" for all chats): what they were about is gone."""
+        with self.cond:
+            items = self.items.get(owner) or {}
+            gone = [k for k in items if k.startswith(prefix)]
+            for k in gone:
+                del items[k]
+            if gone:
+                self._bump()
+                self._save_soon()
 
     def retitle(self, owner, key, title):
         """Renames an item already listed (a session named after its work began). Notifies nobody."""
@@ -370,9 +385,11 @@ class Notifier:
             return len(self.subs.get(owner, []))
 
     # -- sending
-    def push(self, owner, kind, title, body, url, tag=None, endpoint=None, force=False):
-        """Queues a notification for the account's devices that want this kind."""
-        if not force and self.in_use(owner):
+    def push(self, owner, kind, title, body, url, tag=None, endpoint=None, force=False, presence=True):
+        """Queues a notification for the account's devices that want this kind. presence False sends it
+        even while the app is in use (a reminder can't wait for the person to look away); force also
+        ignores the devices' choices (a test notification)."""
+        if not force and presence and self.in_use(owner):
             return 0
         with self.cond:
             targets = [dict(s) for s in self.subs.get(owner, [])

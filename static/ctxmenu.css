@@ -1,12 +1,11 @@
 /* The app's right-click menu (ctxmenu.js), selected rows in the sidebar lists (the Archive page, archive.css, has its own) */
 .ctx-menu {
   position: fixed; z-index: 300; min-width: 13.5rem; max-width: min(20rem, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain;
   padding: var(--s1); outline: none;
   display: flex; flex-direction: column;
-  border-radius: var(--r-card);
-  animation: ctx-in var(--dur-1) var(--ease);
+  border-radius: var(--r-card);   /* the open and close motion is Anim's "pop" (ctxmenu.js) */
 }
-@keyframes ctx-in { from { opacity: 0; transform: scale(.98); } }
 .ctx-head { padding: .375rem .625rem .25rem; color: var(--muted); font-size: var(--t-xs); font-weight: 500; }
 .ctx-sep { height: 1px; margin: var(--s1) .375rem; background: var(--line); }
 .ctx-item {
@@ -28,7 +27,6 @@
 .ctx-item.danger .ctx-key { color: inherit; opacity: .7; }
 .ctx-item[aria-disabled="true"] .ctx-key { color: inherit; }
 @media (hover: none) { .ctx-key { display: none; } .ctx-item { min-height: 2.75rem; } }
-@media (prefers-reduced-motion: reduce) { .ctx-menu { animation: none; } }
 
 /* rows: ⌘/Shift-click selects, so the text must not */
 .chat-list .chat-item, .arch-item { user-select: none; -webkit-user-select: none; }

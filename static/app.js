@@ -6,12 +6,12 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const els = {
     drawer: $("#drawer"), scrim: $("#scrim"), chatList: $("#chatList"), modes: $("#profileModes"), search: $("#chatSearch"), userLine: $("#userLine"),
-    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"),
-    form: $("#composer"), input: $("#input"), send: $("#send"), stopReply: $("#stopReply"), queue: $("#chatQueue"), effortBtn: $("#effortBtn"),
+    thread: $("#thread"), messages: $("#messages"), empty: $("#empty"), greeting: $("#greeting"), greetingSub: $("#greetingSub"), greetRecent: $("#greetRecent"),
+    form: $("#composer"), input: $("#input"), send: $("#send"), stopReply: $("#stopReply"), queue: $("#chatQueue"), effortBtn: $("#effortBtn"), modePill: $("#modePill"), starters: $("#starters"), writeActs: $("#writeActs"),
     profilePill: $("#profilePill"), modelPill: $("#modelPill"), web: $("#webToggle"), file: $("#fileInput"), attachments: $("#attachments"),
     dot: $("#statusDot"), model: $("#modelName"),
     drawerStatus: $("#drawerStatus"), drawerDot: $("#drawerStatusDot"), drawerModel: $("#drawerModelName"), drawerOff: $("#drawerModelOff"),
-    toast: $("#toast"), drop: $("#dropHint"),
+    drop: $("#dropHint"),
   };
   // the title bar at the top of the thread (index.html #chatTitle): the chat's name, its profile, "Working"
   const bar = { head: $("#chatTitle"), name: $("#chatTitleName"), busy: $("#chatTitleBusy"), busyText: $("#chatTitleBusy .live-text"), profile: $("#chatTitleProfile") };
@@ -23,6 +23,9 @@
   let current = null;            // open chat (may not be on the server yet)
   let pending = [];              // attachments in the composer
   const QUEUE_KEY = "shiel.chatQueues.v1";
+  const DRAFT_KEY = "shiel.chatDrafts.v1";   // half-written messages, per chat (see "composer drafts")
+  let drafts = {};               // slot (chat id, or "new") -> {text, files, at}: this page's copy of DRAFT_KEY
+  let draftSlot = null;          // the slot the composer's content belongs to (null until the first load)
   const queues = new Map();      // chatId -> [{id, text, files}]
   const queuePaused = new Set(); // chatIds whose queue is paused after stop/error
   const pendingSteers = new Map(); // chatId -> {id, text, files} waiting for active step boundary
@@ -33,6 +36,8 @@
   let multiModel = false;
   let defaultModelId = "";
   let configModelName = "Shiel";
+  let defaultThinks = true;   // false: the default model can't think, so there is no Answers / Thinking choice
+  let effortLevels = {};      // model id -> the thinking levels its template honors ([]: on/off only; missing: unknown)
   let signedOut = false;
   let authMode = "local";
 
@@ -64,12 +69,52 @@
     steer: '<svg viewBox="0 0 24 24"><path d="M9 10l6-6 6 6"/><path d="M4 20h7a4 4 0 004-4V4"/></svg>',
     up: '<svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg>',
     down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+    clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   };
 
   // ---------------------------------------------------------------- profiles & models
   const profilesList = () => { const ps = S().profiles; return Array.isArray(ps) && ps.length ? ps : [{ id: "normal", name: "Normal", lora: 0 }]; };
   const profileById = (id) => { const ps = profilesList(); return ps.find((p) => p.id === id) || ps[0]; };
   const modelById = (id) => modelsList.find((m) => m.id === id) || modelsList.find((m) => m.id === defaultModelId) || modelsList[0] || null;
+  // Composer controls: "simple" shows Answers (Fast / Balanced / Quality, resolved by the server);
+  // "advanced" shows Thinking and Model. Unset: advanced if the account chose a thinking level other than
+  // High, the old default that every account saved with its other settings.
+  function controlsKind() {
+    const d = S().defaults || {};
+    if (d.controls === "simple" || d.controls === "advanced") return d.controls;
+    return d.effort && d.effort !== "high" ? "advanced" : "simple";
+  }
+  // Advanced Thinking: Off plus the levels the chosen model's template renders differently. Many templates
+  // ignore the level (Qwen3): those get Off and On. Unknown (model not loaded, server down): every level.
+  const EFFORT_OPTIONS = [
+    { value: "off", label: "Off", desc: "Fastest, no thinking" },
+    { value: "low", label: "Low", desc: "Brief thinking" },
+    { value: "medium", label: "Medium", desc: "Some thinking" },
+    { value: "high", label: "High", desc: "Thorough thinking" },
+    { value: "xhigh", label: "Max", desc: "Deepest thinking" },
+  ];
+  function effortOptions(mid) {
+    const lv = effortLevels[mid];
+    if (!Array.isArray(lv)) return EFFORT_OPTIONS.filter((o) => o.value !== "medium");
+    if (!lv.length) return [EFFORT_OPTIONS[0], { value: "high", label: "On", desc: "Thinks before answering" }];
+    const known = EFFORT_OPTIONS.filter((o) => o.value !== "off" && lv.includes(o.value));
+    return [EFFORT_OPTIONS[0], ...(known.length ? known : lv.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) })))];
+  }
+  // The saved level, or the nearest one the chosen model offers (a level its template rejects would fail).
+  function effectiveEffort(chat) {
+    const e = S().defaults?.effort || "high";
+    if (e === "off") return e;
+    const opts = effortOptions(chosenModelId(chat));
+    if (opts.some((o) => o.value === e)) return e;
+    return opts.some((o) => o.value === "high") ? "high" : opts[opts.length - 1].value;
+  }
+  function modelThinks(mid) {
+    const m = modelsList.find((x) => x.id === mid);
+    return m ? m.thinking !== false : defaultThinks;
+  }
+  const ANSWER_MODES = ["fast", "balanced", "quality"];
+  const ANSWER_LABELS = { fast: "Fast", balanced: "Balanced", quality: "Quality" };
+  const answerMode = () => (ANSWER_MODES.includes(S().defaults?.mode) ? S().defaults.mode : "balanced");
   function chosenModelId(chat) {
     if (chat?.model && (!modelsList.length || modelsList.some((m) => m.id === chat.model))) return chat.model;
     const def = S().defaults?.model;
@@ -116,6 +161,16 @@
     if (e.key === "Tab" || !e.target.closest?.("input, textarea, [contenteditable]")) document.documentElement.classList.remove("by-pointer");
   }, true);
 
+  // Composer controls and their menus don't care whether the keyboard is up. Pressing a button moves
+  // focus off the message box, which drops the keyboard (and the keyboard layout, leaving an open menu
+  // floating where the box used to be). While a text field has focus, hold back the mousedown (sent for
+  // a mouse press and for a finished tap, never for a scroll) so focus, caret and keyboard stay put;
+  // the action itself is still on click.
+  addEventListener("mousedown", (e) => {
+    if (!e.target.closest?.(".composer button, .composer label.attach, .pill-menu button")) return;
+    if (document.activeElement?.matches?.("textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=file])")) e.preventDefault();
+  }, true);
+
   // iOS also zooms into the small menus (thinking level, profile, image settings) when they open. maximum-scale
   // stops that there while pinch-to-zoom keeps working, as iOS ignores it for gestures. Elsewhere it would
   // turn pinch-to-zoom off, and nothing else zooms on focus, so iOS only.
@@ -123,22 +178,6 @@
     const vp = document.querySelector('meta[name="viewport"]');
     if (vp && !/maximum-scale/.test(vp.content)) vp.content += ", maximum-scale=1";
   }
-
-  // The active mode's pill slides from one mode to the next. It sits under the active button; when the
-  // strip's size changes (fonts load, the Code tab appears, a resize) it jumps there without sliding.
-  const modesNav = $(".modes"), modePill = $(".modes .mode-pill");
-  let pillPlaced = false;
-  function placeModePill() {
-    const b = modesNav?.querySelector('[data-mode][aria-current="true"]:not([hidden])');
-    if (!modePill || !b || !b.offsetWidth) return;
-    if (!pillPlaced) modePill.style.transition = "none";
-    modePill.style.width = b.offsetWidth + "px";
-    modePill.style.transform = `translateX(${b.offsetLeft}px)`;
-    modePill.style.opacity = "1";
-    modesNav.classList.add("ready");
-    if (!pillPlaced) { modePill.getBoundingClientRect(); modePill.style.transition = ""; pillPlaced = true; }
-  }
-  if (modesNav && window.ResizeObserver) new ResizeObserver(() => { pillPlaced = false; placeModePill(); }).observe(modesNav);
 
   let mode = null;
   function setMode(m, { fromRoute = false } = {}) {
@@ -150,7 +189,6 @@
       return;
     }
     for (const b of document.querySelectorAll(".modes [data-mode]")) b.setAttribute("aria-current", String(b.dataset.mode === m));
-    placeModePill();
     if (mode === m) return;
     mode = m;
     document.body.dataset.mode = m;
@@ -172,11 +210,17 @@
   // Besides plain options a menu may carry: `top` (a function returning a node shown under the heading, e.g. a
   // segmented control; its buttons carry data-pm-focus to join the arrow-key ring), `note` (a string or function: a
   // line of help under the list), `search` (show a filter box when there are more options than this).
+  // On a phone (≤ 860px) every menu is a bottom sheet instead (the side panel's card): it slides up over a scrim.
+  // On a touch screen the filter box is not focused for you: that would raise the keyboard before anyone asked.
   function createPillMenu(btn, { heading = "", options = [], value = "", onSelect = () => {}, top = null, note = null, search = 0 } = {}) {
     let opts = options;
     let cur = value;
     let disabled = false;
     let pop = null;
+    let scrim = null;   // behind a phone's bottom sheet
+    let find = null;    // its search field
+    let lastGone = null;   // the menu that is still fading out: { pop, scrim, find, sig }
+    let undrag = null;     // detaches the sheet's drag-to-dismiss (sheetdrag.js)
     const valEl = btn.querySelector(".menu-val");
     const checkSvg = '<svg class="pill-opt-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
     const plusSvg = '<svg class="pill-opt-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
@@ -186,41 +230,80 @@
       if (valEl) valEl.textContent = hit ? (hit.shortLabel ?? hit.label) : (opts.find((o) => !o.separator && !o.action)?.label || "");
     }
 
+    // What a built menu shows, to tell whether a leaving one can come back as it is (null: never, its top is dynamic).
+    function menuSig() {
+      if (typeof top === "function") return null;
+      const help = typeof note === "function" ? note() : note;
+      return JSON.stringify([matchMedia("(max-width: 860px)").matches, heading, cur, help || "",
+        opts.map((o) => [o.label, o.value, o.desc, o.disabled, o.separator, o.action, o.spicy])]);
+    }
+
     function place() {
       if (!pop) return;
+      if (scrim) { pop.style.maxHeight = ""; return; }   // a sheet sits at the bottom of the screen (shiel.css)
       const r = btn.getBoundingClientRect();
       const pad = 8, gap = 6;
-      const w = pop.offsetWidth, h = pop.offsetHeight;
+      // the visible height: an on-screen keyboard is left out, so the menu never sits behind it
+      const vh = Math.min(innerHeight, window.visualViewport ? visualViewport.offsetTop + visualViewport.height : innerHeight);
       const spaceAbove = r.top - pad - gap;
-      const spaceBelow = innerHeight - r.bottom - pad - gap;
-      const up = spaceAbove >= h || spaceAbove >= spaceBelow;
+      const spaceBelow = vh - r.bottom - pad - gap;
+      pop.style.maxHeight = "";
+      const natural = pop.offsetHeight;
+      const up = spaceAbove >= natural || spaceAbove >= spaceBelow;
+      const room = Math.max(160, up ? spaceAbove : spaceBelow);
+      if (natural > room) pop.style.maxHeight = Math.round(room) + "px";
+      const w = pop.offsetWidth, h = pop.offsetHeight;
       pop.dataset.dir = up ? "up" : "down";
-      const top = up ? Math.max(pad, r.top - h - gap) : Math.min(innerHeight - h - pad, r.bottom + gap);
+      const top = up ? Math.max(pad, r.top - h - gap) : Math.min(vh - h - pad, r.bottom + gap);
       const left = Math.max(pad, Math.min(r.left, innerWidth - w - pad));
       pop.style.top = Math.round(top) + "px";
       pop.style.left = Math.round(left) + "px";
+      window.Anim?.origin(pop, r, { up });   // grows from (and shrinks back to) the pill
     }
 
-    function close({ restoreFocus = false } = {}) {
+    function close({ restoreFocus = false, velocity, fromY } = {}) {
       if (!pop) return;
-      pop.remove();
+      if (undrag) { undrag(); undrag = null; }
+      // state changes now; only the picture lingers (Anim.leave makes it inert, then removes it)
+      const gone = pop, goneScrim = scrim, goneFind = find;
       pop = null;
+      scrim = null;
+      find = null;
+      if (window.Anim) {
+        // kept while it fades, so the same button opening it again takes this very element back (see open)
+        const rec = lastGone = { pop: gone, scrim: goneScrim, find: goneFind, sig: menuSig() };
+        const done = (n) => () => { n.remove(); if (lastGone === rec) lastGone = null; };
+        Anim.leave(gone, goneScrim ? "sheet" : "pop", { then: done(gone), velocity, fromY });
+        if (goneScrim) Anim.leave(goneScrim, "scrim", { then: done(goneScrim), velocity, fromY });
+      } else { gone.remove(); goneScrim?.remove(); }
       btn.setAttribute("aria-expanded", "false");
       if (openPillMenu === api) openPillMenu = null;
       removeEventListener("pointerdown", onOutside, true);
       removeEventListener("keydown", onKey, true);
       removeEventListener("resize", onEnv);
       removeEventListener("scroll", onScroll, true);
-      if (restoreFocus) btn.focus({ preventScroll: true });
+      // not when a text field (the message box) kept focus through the pick: moving it to the button
+      // would drop the keyboard
+      const inField = document.activeElement?.matches?.("textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=file])") && !gone.contains(document.activeElement);
+      if (restoreFocus && !inField) btn.focus({ preventScroll: true });
     }
 
     function onOutside(e) {
       if (!pop) return;
       if (pop.contains(e.target) || btn.contains(e.target)) return;
+      if (scrim && e.target === scrim) return;   // the sheet's dimmed backdrop closes it on click (below), so the tap never reaches what is under it
       close();
     }
-    function onScroll(e) { if (pop && !pop.contains(e.target)) close(); }
-    function onEnv() { close(); }
+    // A streaming reply scrolls the thread and a phone keyboard resizes the window: the menu follows its
+    // button then, and closes only when the window turns or the button scrolls out of sight.
+    let w0 = innerWidth;
+    function follow() {
+      if (scrim) return;
+      const r = btn.getBoundingClientRect();
+      if (!r.width || r.bottom < 0 || r.top > innerHeight) close(); else place();
+    }
+    function onScroll(e) { if (pop && !pop.contains(e.target)) follow(); }
+    function onEnv() { if (innerWidth !== w0) close(); else follow(); }
     function focusables() { return pop ? [...pop.querySelectorAll('.pill-opt:not([aria-disabled="true"]):not([hidden]), [data-pm-focus]')] : []; }
     function onKey(e) {
       if (!pop) return;
@@ -240,71 +323,90 @@
       if (disabled || btn.disabled) return;
       if (openPillMenu && openPillMenu !== api) openPillMenu.close();
       if (pop) { close({ restoreFocus: fromKey }); return; }
-      pop = el("div", "pop pill-menu");
-      pop.setAttribute("role", "listbox");
-      if (heading) {
-        pop.setAttribute("aria-label", heading);
-        pop.append(el("div", "pill-menu-head", heading));
-      }
-      let find = null;
-      if (typeof top === "function") { const t = top({ close }); if (t) pop.append(t); }
-      if (search && opts.filter((o) => !o.separator && !o.action).length > search) {
-        find = el("input", "pill-menu-search");
-        find.type = "search"; find.placeholder = "Search"; find.autocomplete = "off"; find.spellcheck = false;
-        find.setAttribute("aria-label", "Search " + (heading || "options").toLowerCase());
-        pop.append(find);
-      }
-      for (const item of opts) {
-        if (item.separator) {
-          const sep = el("div", "pill-sep");
-          sep.setAttribute("role", "separator");
-          pop.append(sep);
-          continue;
+      // The same button opening again while its last menu is still leaving takes that element back: Anim.enter
+      // reverses it from where it is, so the opacity never dips (a fresh element would start at 0 beside the old one).
+      const back = lastGone && lastGone.pop.isConnected && lastGone.sig && lastGone.sig === menuSig() ? lastGone : null;
+      lastGone = null;
+      if (back) {
+        ({ pop, scrim, find } = back);
+        if (find && find.value) { find.value = ""; find.dispatchEvent(new Event("input")); }
+      } else {
+        pop = el("div", "pop pill-menu");
+        pop.setAttribute("role", "listbox");
+        if (matchMedia("(max-width: 860px)").matches) {
+          scrim = el("div", "pill-scrim");
+          scrim.addEventListener("click", () => close());
+          pop.classList.add("pill-sheet");
         }
-        const b = el("button", "pill-opt" + (item.spicy ? " spicy" : "") + (item.action ? " action" : ""));
-        b.type = "button";
-        b.setAttribute("role", "option");
-        const selected = !item.action && item.value === cur;
-        b.setAttribute("aria-selected", String(selected));
-        if (item.disabled) b.setAttribute("aria-disabled", "true");
-        if (item.action) b.insertAdjacentHTML("beforeend", plusSvg);
-        const body = el("span", "pill-opt-body");
-        const lbl = el("span", "pill-opt-label");
-        if (item.spicy) lbl.append(el("span", "pill-opt-dot"));
-        lbl.append(item.label);
-        body.append(lbl);
-        if (item.desc) body.append(el("span", "pill-opt-desc", item.desc));
-        b.append(body);
-        if (!item.action) b.insertAdjacentHTML("beforeend", checkSvg);
-        b.addEventListener("click", () => {
-          if (item.disabled) return;
-          close({ restoreFocus: true });
-          if (!item.action) { cur = item.value; syncLabel(); }
-          onSelect(item.value, item);
+        if (heading) {
+          pop.setAttribute("aria-label", heading);
+          pop.append(el("div", "pill-menu-head", heading));
+        }
+        if (typeof top === "function") { const t = top({ close }); if (t) pop.append(t); }
+        if (search && opts.filter((o) => !o.separator && !o.action).length > search) {
+          find = el("input", "pill-menu-search");
+          find.type = "search"; find.placeholder = "Search"; find.autocomplete = "off"; find.spellcheck = false;
+          find.setAttribute("aria-label", "Search " + (heading || "options").toLowerCase());
+          pop.append(find);
+        }
+        for (const item of opts) {
+          if (item.separator) {
+            const sep = el("div", "pill-sep");
+            sep.setAttribute("role", "separator");
+            pop.append(sep);
+            continue;
+          }
+          const b = el("button", "pill-opt" + (item.spicy ? " spicy" : "") + (item.action ? " action" : ""));
+          b.type = "button";
+          b.setAttribute("role", "option");
+          const selected = !item.action && item.value === cur;
+          b.setAttribute("aria-selected", String(selected));
+          if (item.disabled) b.setAttribute("aria-disabled", "true");
+          if (item.action) b.insertAdjacentHTML("beforeend", plusSvg);
+          const body = el("span", "pill-opt-body");
+          const lbl = el("span", "pill-opt-label");
+          if (item.spicy) lbl.append(el("span", "pill-opt-dot"));
+          lbl.append(item.label);
+          body.append(lbl);
+          if (item.desc) body.append(el("span", "pill-opt-desc", item.desc));
+          b.append(body);
+          if (!item.action) b.insertAdjacentHTML("beforeend", checkSvg);
+          b.addEventListener("click", () => {
+            if (item.disabled) return;
+            close({ restoreFocus: true });
+            if (!item.action) { cur = item.value; syncLabel(); }
+            onSelect(item.value, item);
+          });
+          b.dataset.q = (item.label + " " + (item.desc || "")).toLowerCase();
+          pop.append(b);
+        }
+        const empty = el("div", "pill-menu-note", "No matches");
+        empty.hidden = true;
+        pop.append(empty);
+        if (find) find.addEventListener("input", () => {
+          const q = find.value.trim().toLowerCase();
+          let n = 0;
+          for (const b of pop.querySelectorAll(".pill-opt")) { const hit = !q || b.dataset.q.includes(q); b.hidden = !hit; if (hit) n++; }
+          empty.hidden = n > 0;
         });
-        b.dataset.q = (item.label + " " + (item.desc || "")).toLowerCase();
-        pop.append(b);
+        const help = typeof note === "function" ? note() : note;
+        if (help) pop.append(el("div", "pill-menu-note", help));
+        if (scrim) document.body.append(scrim);
+        document.body.append(pop);
       }
-      const empty = el("div", "pill-menu-note", "No matches");
-      empty.hidden = true;
-      pop.append(empty);
-      if (find) find.addEventListener("input", () => {
-        const q = find.value.trim().toLowerCase();
-        let n = 0;
-        for (const b of pop.querySelectorAll(".pill-opt")) { const hit = !q || b.dataset.q.includes(q); b.hidden = !hit; if (hit) n++; }
-        empty.hidden = n > 0;
-      });
-      const help = typeof note === "function" ? note() : note;
-      if (help) pop.append(el("div", "pill-menu-note", help));
-      document.body.append(pop);
       btn.setAttribute("aria-expanded", "true");
       openPillMenu = api;
       place();
+      // a menu grows from its pill (place() set the origin); a sheet slides up over a scrim that fades as long as it moves
+      if (window.Anim) { Anim.enter(pop, scrim ? "sheet" : "pop"); if (scrim) Anim.enter(scrim, "scrim"); }
+      // a phone sheet follows a downward drag and dismisses past a threshold or on a flick (sheetdrag.js)
+      if (scrim && window.SheetDrag) undrag = SheetDrag.attach(pop, { scrim, handle: ".pill-menu-head", dismiss: (velocity, fromY) => close({ velocity, fromY }) });
+      w0 = innerWidth;
       addEventListener("pointerdown", onOutside, true);
       addEventListener("keydown", onKey, true);
       addEventListener("resize", onEnv);
       addEventListener("scroll", onScroll, true);
-      if (find) find.focus({ preventScroll: true });
+      if (find) { if (!matchMedia("(pointer: coarse)").matches) find.focus({ preventScroll: true }); }
       else if (fromKey) {
         const active = pop.querySelector('.pill-opt[aria-selected="true"]:not([aria-disabled="true"])') || focusables()[0];
         active?.focus({ preventScroll: true });
@@ -341,7 +443,7 @@
                       proposalAnswered: (doc, pid) => proposalAnswered(doc, pid),
                       chatTitle: (id) => list.find((c) => c.id === id)?.title,
                       chatState: () => chatState(),
-                      greeting: () => currentGreeting() };
+                      greeting: () => currentGreeting(), codeGreeting: () => codeGreeting() };
   for (const b of document.querySelectorAll(".modes [data-mode]")) b.addEventListener("click", () => setMode(b.dataset.mode));
 
   function showSettings(on) {
@@ -365,13 +467,23 @@
     if (on) { closeDrawer(); window.Connectors?.show(); } else window.Connectors?.hide();
   }
 
+  // the Memory graph page (memory-graph.js): the same kind of page again
+  function showMemory(on) {
+    if (on) document.body.dataset.page = "memory";
+    else if (document.body.dataset.page === "memory") document.body.dataset.page = "";
+    $("#view-memory").hidden = !on;
+    if (on) { closeDrawer(); window.MemoryGraph?.show(); } else window.MemoryGraph?.hide();
+  }
+
   function route() {
     const h = location.hash;
+    if (h === "#memory") { showSettings(false); showArchive(false); showConnectors(false); showMemory(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
+    showMemory(false);
     if (h === "#connectors") { showSettings(false); showArchive(false); showConnectors(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
     showConnectors(false);
     if (h === "#archive") { showSettings(false); showArchive(true); if (!mode) setMode("chat", { fromRoute: true }); return; }
     showArchive(false);
-    if (h === "#settings") { showSettings(true); return; }
+    if (h === "#settings" || h.startsWith("#settings/")) { showSettings(true); return; }   // #settings/<section> opens that section
     showSettings(false);
     if (h.startsWith("#image")) { setMode("image", { fromRoute: true }); return; }
     if (h.startsWith("#code")) { setMode("code", { fromRoute: true }); return; }
@@ -383,35 +495,54 @@
   }
   addEventListener("hashchange", route);
 
-  let toastTimer = null;
-  function toast(text, { error = false, ms = 3500, action = null } = {}) {
-    els.toast.textContent = text;
-    if (action) {
-      const b = el("button", "toast-action", action.label);
-      b.type = "button";
-      b.addEventListener("click", action.run);
-      els.toast.append(b);
-    }
-    els.toast.classList.toggle("error", error);
-    els.toast.hidden = false;
-    clearTimeout(toastTimer);
-    if (ms !== Infinity) toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+  // Short messages ("Link copied", errors, "Session archived · Undo") show as a card in the notice stack
+  // (notify.js), with the activity cards: docked in the sidebar, or under the top bar on phones.
+  function toast(text, opts = {}) {
+    if (window.Notices) window.Notices.flash(text, opts);
+    else console.log(text);
   }
 
   // ================================================================ server status
   // The strip's lit doorway (and the drawer's foot on phones): lit while the model answers,
   // dawn-animated while a reply is being written here, an outline (and "Offline") when down.
   let modelOnline = null;   // null: not known yet
+  // Simple (default) or Technical detail level, shared with welcome.js: localStorage "shiel.view".
+  const viewLevel = () => { try { return localStorage.getItem("shiel.view") === "technical" ? "technical" : "simple"; } catch { return "simple"; } };
+  let lastModelId = "";
+  const onViewChange = () => {
+    paintStatusTitle();
+    for (const d of document.querySelectorAll(".error-details")) d.open = viewLevel() === "technical";
+  };
+  addEventListener("storage", (e) => { if (e.key === "shiel.view" || e.key === null) onViewChange(); });
+  addEventListener("shiel:view", onViewChange);
+  function paintStatusTitle() {
+    const base = modelOnline ? "Shiel's assistant is ready" : "Shiel's assistant isn't responding";
+    const tip = viewLevel() === "technical" && lastModelId ? `${base} (${lastModelId})` : base;
+    els.dot.title = tip;
+    if (els.drawerDot) els.drawerDot.title = tip;
+  }
+  const PAGE_OPENED = Date.now();
+  const STARTUP_GRACE_MS = 120000;   // offline this soon after opening the page reads as "Starting…", not a fault
   function paintStatus() {
     const off = modelOnline === false;
     const state = modelOnline == null ? " unknown" : off ? " off" : chatBusy(current) ? " live" : "";
     els.dot.className = "door" + state;
     els.dot.closest(".model")?.classList.toggle("off", off);
+    const offText = Date.now() - PAGE_OPENED < STARTUP_GRACE_MS ? "Starting…" : "Not running";
     const label = $("#modelOff");
-    if (label) label.hidden = !off;
+    if (label) { label.hidden = !off; label.textContent = offText; }
+    modelLoading = off && offText === "Starting…";
+    paintLoading();
     if (els.drawerDot) els.drawerDot.className = "door sm" + state;
     if (els.drawerStatus) els.drawerStatus.classList.toggle("off", off);
-    if (els.drawerOff) els.drawerOff.hidden = !off;
+    if (els.drawerOff) { els.drawerOff.hidden = !off; els.drawerOff.textContent = offText; }
+  }
+  // "Loading model…" under the greeting on a new chat, or under the last reply in an open one
+  let modelLoading = false;
+  function paintLoading() {
+    const empty = !$("#empty").hidden;
+    $("#modelLoadingEmpty").hidden = !modelLoading || !empty;
+    $("#modelLoadingThread").hidden = !modelLoading || empty;
   }
   async function refreshConfig() {
     try {
@@ -419,14 +550,15 @@
       authMode = c.auth_mode || "local";
       modelOnline = !!c.online;
       paintStatus();
-      const tip = c.online ? "Model is running" : "Model server is not responding";
+      lastModelId = c.model_id || "";
       const name = c.model || "Shiel";
       configModelName = name;
-      els.dot.title = tip;
+      paintStatusTitle();
       els.model.textContent = name;
-      if (els.drawerDot) els.drawerDot.title = tip;
       if (els.drawerModel) els.drawerModel.textContent = name;
       loraAvailable = !!c.lora_available;
+      defaultThinks = c.thinking !== false;
+      effortLevels = c.effort_levels && typeof c.effort_levels === "object" ? c.effort_levels : {};
       modelsList = Array.isArray(c.models) ? c.models.filter((m) => m && m.id) : [];
       multiModel = !!c.multi_model || modelsList.length >= 2;
       defaultModelId = c.model_id || modelsList[0]?.id || "";
@@ -473,7 +605,7 @@
   }
 
   function upsertMeta(chat) {
-    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, archived: chat.archived > 0 ? chat.archived : 0, rev: chat.rev || 0, profile: chat.profile || null };
+    const meta = { id: chat.id, title: chat.title, created: chat.created, updated: chat.updated, pinned: !!chat.pinned, archived: chat.archived > 0 ? chat.archived : 0, rev: chat.rev || 0, profile: chat.profile || null, routine: chat.routine || null };
     const i = list.findIndex((c) => c.id === chat.id);
     if (i >= 0) list[i] = meta; else list.push(meta);
     saveCache();
@@ -503,6 +635,7 @@
       els.chatList.append(el("p", "chat-none", q ? "No chats match." : separate ? `No ${profileById(mode).name} chats yet.` : "Your chats will appear here."));
     }
     chatSel.paint();
+    paintRecent();
     dispatchEvent(new Event("archive:changed"));
   }
 
@@ -582,6 +715,10 @@
     const a = el("a", null, c.title || "New chat");
     a.href = "#c=" + c.id;
     if (current && c.id === current.id) a.setAttribute("aria-current", "page");
+    // a routine's own chat (routines.js): a small clock before its name, not a tooltip target
+    if (c.routine) { const g = el("span", "chat-routine-mark"); g.innerHTML = icon.clock; g.setAttribute("aria-hidden", "true"); a.prepend(g); }
+    // a half-written message waits here (composer drafts): a label at the end of the row, part of the link
+    if (hasSavedDraft(c.id)) a.append(el("span", "tag chat-draft", "Draft"));
     const tools = el("span", "chat-tools");
     const pin = btn(icon.pin, c.pinned ? `Unpin "${c.title}"` : `Pin "${c.title}"`, () => mutateChat(c.id, (d) => { d.pinned = !d.pinned; }), c.pinned ? "Unpin" : "Pin");
     pin.classList.toggle("on", !!c.pinned);
@@ -660,6 +797,7 @@
     bar.profile.classList.toggle("chat-title-unf", prof.id === "unfiltered");
     const busy = chatBusy(current);
     bar.busy.hidden = !busy;
+    window.Routines?.header(current, bar.busy.parentNode);   // a routine's chat: its schedule and Pause / Resume
     if (bar.busyText) {
       const nextText = (busy && lastMsg(current)?.swapStatus) || "Working";
       if (bar.busyText.textContent !== nextText) bar.busyText.textContent = nextText;
@@ -764,6 +902,7 @@
       list = list.filter((x) => x.id !== id);
       docs.delete(id);
       queues.delete(id); queuePaused.delete(id); pendingSteers.delete(id);
+      dropDraft(id);
       if (current?.id === id) newChat();
     }
     saveQueues();
@@ -776,9 +915,12 @@
     setArchived,
     remove: (ids) => deleteChats(ids, { confirm: false }),
     refresh: () => refreshList(),
+    profiles: () => profilesList(),
+    profileOf: (c) => profileById(c?.profile).id,   // the profile a chat is listed under in the sidebar
   };
 
   let refreshing = null;
+  let listLoaded = false;   // the chat list has come back at least once (an empty one means a first-time user)
   async function refreshList() {
     if (refreshing) return refreshing;
     refreshing = (async () => {
@@ -788,6 +930,7 @@
         // chats only this page knows about (not saved yet) stay
         const localOnly = list.filter((c) => !ids.has(c.id) && current?.id === c.id && !current.rev);
         list = [...server, ...localOnly];
+        if (!listLoaded) { listLoaded = true; updateGreeting(); }
         for (const id of [...docs.keys()]) if (!ids.has(id) && !(current?.id === id && !current.rev)) docs.delete(id);
         // pull chats that changed elsewhere
         for (const meta of server) {
@@ -800,7 +943,9 @@
             if (d === current) { renderThread(); followAll(current); updateBusy(); }
           }
         }
-        if (current && current.rev && !ids.has(current.id)) { toast("This chat was deleted on another device."); newChat(); }
+        if (current && current.rev && !ids.has(current.id)) { toast("This chat was deleted on another device."); dropDraft(current.id); newChat(); }
+        // drafts of chats deleted elsewhere go too (the open one may not be saved yet)
+        clearDrafts(Object.keys(drafts).filter((k) => k !== "new" && k !== current?.id && !ids.has(k)));
         // the server names a new chat after its first reply: show that name in the tab too
         const named = current && server.find((c) => c.id === current.id);
         if (named?.title && current.autoTitle && named.title !== current.title) {
@@ -816,6 +961,7 @@
   // ================================================================ opening chats
   async function openChat(id) {
     const cached = docs.get(id);
+    loadDraft(id);   // the composer saves to the chat it was in, then shows this one's draft
     current = cached || { id, title: list.find((c) => c.id === id)?.title || "", messages: [], _loading: true };
     followMode(current);
     renderThread(); renderList(); closeDrawer(); updateBusy();
@@ -913,24 +1059,52 @@
   });
 
   function newChat({ keepHash = false } = {}) {
+    loadDraft("new");
     current = null;
     greetingSeed = Math.random(); greetingSeed2 = Math.random();
     document.title = "Shiel";
     if (!keepHash && location.hash && !location.hash.startsWith("#image")) history.replaceState(null, "", location.pathname);
-    renderThread(); renderList(); closeDrawer(); updateBusy();
+    renderThread({ greet: !keepHash }); renderList(); closeDrawer(); updateBusy();
     if (!coarse) els.input.focus({ preventScroll: true });
   }
 
   // ================================================================ thread rendering
-  function renderThread() {
+  // renderThread() is a full render and never animates (opening a chat, a remote update, a theme change).
+  // Only a person-visible change says so: { live: Set of the message ids that existed before this turn } when a
+  // send or regenerate adds messages (they enter with "item", the greeting leaves), { greet: true } when "New
+  // chat" brings the greeting back.
+  function renderThread({ live, greet } = {}) {
     els.messages.innerHTML = "";
     const msgs = current?.messages || [];
-    els.empty.hidden = msgs.length > 0 || !!current?._loading || !!current?._error;
+    const lag = showGreeting(!(msgs.length > 0 || !!current?._loading || !!current?._error), !!(live || greet));
     if (!msgs.length) updateGreeting();
+    paintLoading();
     if (current?._loading && !msgs.length) els.messages.append(el("p", "note center", "Opening chat…"));
     if (current?._error) els.messages.append(el("p", "error center", current._error));
     msgs.forEach((m, i) => els.messages.append(safeRender(m, i)));
+    if (live && window.Anim) {
+      const fresh = [...els.messages.children].filter((n) => n.classList.contains("msg") && !live.has(n.dataset.id));
+      // the messages wait for the greeting to finish fading, so the first words never sit on top of the heading
+      window.Anim.stagger(fresh, "item", { each: .06, delay: lag });
+    }
     paintControls();
+  }
+
+  // Shows or hides the empty-chat greeting. Animated only when `fx`: the greeting fades out as the first message
+  // goes in and back in on a new chat; a show during that fade reverses it (Anim.enter). Returns the seconds
+  // the greeting still needs to leave, which the first messages wait out.
+  function showGreeting(show, fx) {
+    const g = els.empty, A = window.Anim;
+    if (!A || !fx) { if (A) A.cancel(g); g.hidden = !show; return 0; }
+    if (show) {
+      const was = g.hidden;
+      g.hidden = false;
+      if (was || g.inert) A.enter(g, "item");
+    } else if (!g.hidden && !g.inert) {
+      A.leave(g, "item", { then: () => { g.hidden = true; } });
+      return A.reduced() ? 0 : .1;
+    }
+    return 0;
   }
 
   function safeRender(m, i) {
@@ -952,15 +1126,22 @@
   }
 
   let greetingSeed = Math.random(), greetingSeed2 = Math.random();
+  const firstName = () => (S().profile?.name || "").trim().split(/\s+/)[0];
   const currentGreeting = () => ({
     title: els.greeting.textContent || "",
     sub: els.greetingSub.textContent || "",
   });
+  // Code mode's greeting: the same title, but its line always comes from the Normal profile (its memories,
+  // never Unfiltered's), whichever profile Chat has picked.
+  const codeGreeting = () => ({
+    title: els.greeting.textContent || "",
+    sub: subline(firstName(), new Date().getHours(), profileById("normal"), { code: true }),
+  });
   function emitGreeting() {
-    window.dispatchEvent(new CustomEvent("shiel:greeting", { detail: currentGreeting() }));
+    window.dispatchEvent(new CustomEvent("shiel:greeting", { detail: { ...currentGreeting(), code: codeGreeting() } }));
   }
   function updateGreeting() {
-    const name = (S().profile?.name || "").trim().split(/\s+/)[0];
+    const name = firstName();
     const h = new Date().getHours();
     const timed = h >= 5 && h < 12
       ? (n) => (n ? `Good morning, ${n}` : "Good morning")
@@ -975,6 +1156,7 @@
     const pick = pool[Math.floor(greetingSeed * pool.length) % pool.length];
     els.greeting.textContent = pick(name);
     els.greetingSub.textContent = subline(name, h);
+    paintStarters();
     emitGreeting();
     loadGreetingMemories();
   }
@@ -982,25 +1164,31 @@
   // A line the model writes from the profile's memories (server: greeting_line). It is asked for once per
   // profile and new chat; until it arrives, and when there is none, the day-and-time line stands.
   const greetLines = new Map();     // profile id -> { seed, line }
+  // Code's line comes from Normal, so Normal's is asked for too when Chat is in another profile.
   function loadGreetingMemories() {
-    const prof = profileById(modeId());
+    for (const id of new Set([modeId(), "normal"])) loadGreetLine(profileById(id));
+  }
+  function loadGreetLine(prof) {
     if (!prof.memory || !window.Api?.greetingLine) return;
     const got = greetLines.get(prof.id);
     if (got && got.seed === greetingSeed2) return;
     greetLines.set(prof.id, { seed: greetingSeed2, line: got?.line || "" });
     window.Api.greetingLine(prof.id).then((line) => {
       greetLines.set(prof.id, { seed: greetingSeed2, line });
-      if (line && modeId() === prof.id) paintGreetingSub();
+      if (!line) return;
+      if (modeId() === prof.id) paintGreetingSub();
+      else if (prof.id === "normal") emitGreeting();
     }).catch(() => {});
   }
   function paintGreetingSub() {
-    const name = (S().profile?.name || "").trim().split(/\s+/)[0];
-    els.greetingSub.textContent = subline(name, new Date().getHours());
+    els.greetingSub.textContent = subline(firstName(), new Date().getHours());
     emitGreeting();
   }
 
   // The quiet line under the greeting: tied to the day and hour, and to the name when there is one.
-  function subline(name, h) {
+  // prof: whose memory line to use (default: the profile Chat has picked); code: for Code mode, which
+  // has no profiles and no chat list, so it gets no "<profile> mode" or first-chat line.
+  function subline(name, h, prof = profileById(modeId()), { code = false } = {}) {
     const d = new Date(), day = d.getDay();
     const dayName = d.toLocaleDateString(undefined, { weekday: "long" });
     const n = name ? `, ${name}` : "";
@@ -1011,8 +1199,8 @@
     else pool.push(`Midweek${n}. What can I take off your plate?`);
     if (h >= 5 && h < 12) pool.push(`Early start${n}? Let's make it count.`);
     else if (h >= 18 || h < 5) pool.push(h >= 23 || h < 5 ? `Burning the midnight oil${n}? I'm here.` : `Winding down${n}? One more thing to sort out?`);
-    const prof = profileById(modeId());
-    if (profilesList().length > 1) pool.push(`${prof.name} mode${n}. What do you need?`);
+    if (!code && profilesList().length > 1) pool.push(`${prof.name} mode${n}. What do you need?`);
+    if (!code && listLoaded && !list.length) return "Type a question below and press Enter. For example: What should I cook tonight?";
     const made = greetLines.get(prof.id)?.line;
     if (made) return made;
     return pool[Math.floor(greetingSeed * 1000) % pool.length];
@@ -1026,6 +1214,11 @@
       const when = current.import.at ? new Date(current.import.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
       wrap.append(el("p", "import-note", `Imported from ${current.import.label}${when ? ` on ${when}` : ""}. Tool steps show what ran there; nothing runs again here.`));
     }
+    if (m.role === "user" && m.routine && window.Routines) {   // a routine's scheduled run (routines.js): one compact line
+      wrap.classList.add("routine-run");
+      wrap.append(window.Routines.runLine(m));
+      return wrap;
+    }
     if (m.role === "user") {
       if (m.files?.length) wrap.append(window.Media.messageFiles(m.files));
       if (m.images?.length) {   // chats saved before files moved to the server
@@ -1035,9 +1228,13 @@
       }
       if (m.text) {
         const bubble = el("div", "bubble");
-        const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(m.text);   // a /skill or /app the user picked
-        if (slash) bubble.append(el("span", "slash-tok", slash[0]), m.text.slice(slash[0].length));
-        else bubble.textContent = m.text;
+        const text = m.text.trimEnd();   // a trailing space or line break would add to the bubble's right padding
+        const slash = /^\/[A-Za-z0-9][\w.:-]*/.exec(text);   // a /skill or /app the user picked
+        if (slash) {
+          bubble.append(el("span", "slash-tok", slash[0]), text.slice(slash[0].length));
+          bubble.classList.toggle("slash-only", text.length === slash[0].length);   // just the chip: it fills the bubble evenly
+        }
+        else bubble.textContent = text;
         wrap.append(bubble);
       }
       const a = el("div", "actions user-actions");
@@ -1092,7 +1289,7 @@
     } else if (d) { d.remove(); d = wrap._think = null; }
 
     // steps and their media
-    const sig = JSON.stringify([d ? [!!m.thinkingLive, m.thinkMs] : 0, (m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.proposals?.map((r) => r.decided)])]);
+    const sig = JSON.stringify([d ? [!!m.thinkingLive, m.thinkMs] : 0, (m.steps || []).map((s) => [s.id, s.running, s.ok, !!s.media, s.image?.id, s.progress, s.download, s.task, !!s.approval, s.decision, s.decided, s.summary, s.file?.id, s.proposals?.map((r) => r.decided)])]);
     if (full || sig !== wrap._stepSig) {
       wrap._stepSig = sig;
       const scrolled = d?.querySelector(".thoughts").scrollTop;   // moving the row would lose the reader's place
@@ -1106,22 +1303,32 @@
     }
 
     // body
-    if (full || (m.content || "").length !== wrap._len) {
+    if (full || (m.content || "").length !== wrap._len || !!m.quiet !== !!wrap._quiet) {
       wrap._len = (m.content || "").length;
-      p.body.innerHTML = window.renderMarkdown(m.content || "", { images: imagesOf(m) });
-      window.enhanceMarkdown(p.body, { final: !m.streaming });
+      wrap._quiet = !!m.quiet;
+      if (m.quiet && !(m.content || "").trim()) p.body.replaceChildren(el("p", "rt-quiet", "Nothing needs you today"));   // a routine run with nothing to report
+      else {
+        p.body.innerHTML = window.renderMarkdown(m.content || "", { images: imagesOf(m) });
+        window.enhanceMarkdown(p.body, { final: !m.streaming });
+      }
     }
     p.body.className = "body" + (m.streaming ? " pending" : "");
 
     // status
     p.status.replaceChildren();
     if (m.reconnecting) p.status.append(el("p", "note", m.reconnecting));
-    else if (m.swapStatus && m.streaming && !m.content && !m.reasoning && !(m.steps?.length)) p.status.append(el("p", "note", m.swapStatus));
+    else if (m.swapStatus && m.streaming) p.status.append(el("p", "note", m.swapStatus));
     if (m.error) {
       // what happened, and (on the latest reply) a way to try again
       const e = el("div", "error");
       e.setAttribute("role", "alert");
       e.append(el("span", "error-text", m.error));
+      if (m.errorDetail && m.errorDetail !== m.error) {
+        const d = el("details", "error-details");
+        d.open = viewLevel() === "technical";
+        d.append(el("summary", "", "Details"), el("pre", "", m.errorDetail));
+        e.append(d);
+      }
       if (isLast && !m.streaming && current?.messages.includes(m)) {
         const again = el("button", "btn-retry", "Try again");
         again.type = "button";
@@ -1133,7 +1340,7 @@
     if (m.truncated && !m.streaming) p.status.append(el("p", "note", "The reply hit the length limit and stopped. Ask Shiel to continue."));
 
     // what it asked to remember or forget, waiting for your OK (learning.js)
-    const learnSig = m.streaming ? "" : (m.steps || []).map((s) => stepRows(s).map((r) => r.id).join(",")).join(",");
+    const learnSig = m.streaming ? "" : (m.steps || []).filter((s) => s.name !== "schedule").map((s) => stepRows(s).map((r) => r.id).join(",")).join(",");
     if (full || learnSig !== wrap._learnSig) {
       wrap._learnSig = learnSig;
       if (learnSig.replace(/,/g, "") && window.Learning) window.Learning.mount(p.learn, m, current);
@@ -1178,6 +1385,7 @@
     if (hasVersions(m)) a.append(versionSwitcher(m, "Reply", (n, label) => switchVersion(m, n, label)));
     if (m.content) a.append(btn(icon.copy, "Copy reply", (b) => copy(m.content, b), "Copy"));
     if (isLast) a.append(btn(icon.retry, "Regenerate", regenerate));
+    if (isLast && m.content && !m.streaming && current?.messages.includes(m)) a.append(rewriteReplyButton());
     // the finished chat's last reply: write down how this was done, for next time (connectors.js)
     // (connectors.js loads after this file, so it's looked up on click: the first paint may come before it)
     if (isLast && (m.content || m.steps?.length) && current?.messages.includes(m)) {
@@ -1221,6 +1429,11 @@
     if (m.model && m.alts.some((x) => x.model && x.model !== m.model)) {
       v.append(el("span", "vmodel", m.model));
       v.setAttribute("aria-label", `${what} from ${m.model}, version ${pos + 1} of ${total}`);
+    } else if (m.mode && m.alts.some((x) => x.mode && x.mode !== m.mode)) {
+      // the same reply in Fast and in Quality: say which this one is
+      const name = ANSWER_LABELS[m.mode] || m.mode;
+      v.append(el("span", "vmodel", name));
+      v.setAttribute("aria-label", `${what} in ${name}, version ${pos + 1} of ${total}`);
     }
     return v;
   }
@@ -1265,6 +1478,8 @@
     connector: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "connector tool")}`,
     other: (rs, a) => `${a ? "Using" : "Used"} ${pl(rs.length, "tool")}`,
     compact: (rs, a) => `${a ? "Summarizing" : "Summarized"} earlier messages`,
+    check: (rs, a) => `${a ? "Checking" : "Checked"} the answer`,
+    todo: (rs, a) => `${a ? "Updating" : "Updated"} your to-do list`,
   };
   function stepCat(st) {
     if (st.name === "web_search") return "search";
@@ -1273,6 +1488,8 @@
     if (["remember", "forget", "review_memories"].includes(st.name)) return "memory";
     if (st.name === "search_chat") return "chats";
     if (st.name === "compact_context") return "compact";
+    if (st.name === "check_answer") return "check";
+    if (st.name === "todo" || st.name === "schedule") return "todo";
     if (IMAGE_LABELS[st.name]) return "imgtool";
     if (window.Connectors?.isStep(st.name)) return "connector";
     return "other";
@@ -1297,6 +1514,14 @@
     for (const st of steps) {
       if (IMAGE_STEPS.has(st.name) && window.renderImageStep) {
         try { const node = window.renderImageStep(st); if (node) { flush(); think = null; box.append(node); continue; } } catch (e) { console.error(e); }
+      }
+      // a reminder or routine to confirm (its card, then one line), and what a to-do change did with Undo
+      // (routines.js): they stand on their own, like image cards
+      if ((st.name === "schedule" || st.name === "todo") && window.Routines) {
+        try {
+          const node = st.name === "schedule" ? window.Routines.stepNode(st, { chatId: current?.id }) : window.Routines.todoNode(st);
+          if (node) { flush(); think = null; box.append(node); continue; }
+        } catch (e) { console.error(e); }
       }
       const d = el("details", "step" + (st.running ? " live" : "") + (st.ok === false ? " failed" : ""));
       if (openSteps.has(st.id)) d.open = true;
@@ -1346,6 +1571,19 @@
         ico = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6"/></svg>';
         label.textContent = st.running ? "Summarizing earlier messages…"
           : st.ok === false ? "Couldn't summarize earlier messages" : "Summarized earlier messages";
+      } else if (st.name === "schedule") {   // shown as a card once it's done (routines.js)
+        ico = icon.clock;
+        const what = st.args?.what === "routine" ? "routine" : "reminder";
+        label.textContent = st.running ? `Setting up a ${what}…` : st.ok === false ? `Couldn't set up the ${what}` : `Set up a ${what}`;
+      } else if (st.name === "todo") {
+        ico = icon.check;
+        const act = st.action || st.args?.action;
+        label.textContent = st.running ? (act === "list" ? "Reading your to-do list…" : "Updating your to-do list…")
+          : st.ok === false ? "Couldn't update your to-do list" : act === "list" ? "Read your to-do list" : "Updated your to-do list";
+      } else if (st.name === "check_answer") {   // Quality: the draft reviewed before it was shown (answer_check.py)
+        ico = icon.check;
+        label.textContent = st.running ? (st.fixing ? `Fixing ${st.fixing === 1 ? "1 problem" : st.fixing + " problems"}…` : "Checking the answer…")
+          : st.ok === false && !st.issues ? "Couldn't check the answer" : "Checked the answer";
       } else if (IMAGE_LABELS[st.name]) {
         ico = icon.photo;
         const [going, done, failed] = IMAGE_LABELS[st.name](st.args || {}, st);
@@ -1381,7 +1619,7 @@
           ul.append(li);
         }
         d.append(ul);
-      } else if (st.name === "compact_context" && st.text) {
+      } else if ((st.name === "compact_context" || st.name === "check_answer") && st.text) {
         const t = el("div", "step-text");   // what the model now remembers of the turns above
         t.innerHTML = window.renderMarkdown(st.text);
         d.append(t);
@@ -1413,6 +1651,32 @@
       if (it.type === "video" && it.url && !seenV.has(it.url)) { seenV.add(it.url); videos.push(it); }
     }
     const out = [];
+    for (const st of steps) {
+      const f = st.ok && st.name === "create_file" && st.file;
+      if (!f || !/^[\w-]+$/.test(f.id || "")) continue;
+      const card = el("div", "generated-file");
+      const head = el("div", "generated-file-head");
+      const info = el("div", "generated-file-info");
+      info.append(el("strong", null, f.name || "File"), el("span", null, `${Math.max(1, Math.ceil((f.size || 0) / 1024))} KB`));
+      const download = el("a", "btn small", "Download");
+      download.href = window.Api.fileUrl(f.id, { download: true });
+      download.setAttribute("download", f.name || "file");
+      head.append(info, download);
+      const details = el("details", "generated-file-preview");
+      details.append(el("summary", null, "Preview"));
+      const preview = el("pre", null, "Loading…");
+      details.append(preview);
+      details.ontoggle = async () => {
+        if (!details.open || details.dataset.loaded) return;
+        details.dataset.loaded = "1";
+        try {
+          const response = await fetch(window.Api.fileUrl(f.id));
+          if (!response.ok) throw new Error();
+          preview.textContent = await response.text();
+        } catch { preview.textContent = "Couldn't load preview"; delete details.dataset.loaded; }
+      };
+      card.append(head, details); out.push(card);
+    }
     if (photos.length) out.push(window.Media.gallery(photos));
     if (videos.length) out.push(window.Media.videoRow(videos));
     return out;
@@ -1445,10 +1709,14 @@
   });
 
   // ---------------------------------------------------------------- scrolling
-  let stick = true;
+  // Follow a streaming reply while the reader is at its end. Any move up lets go at once (a short drag up
+  // to reread a line used to snap back on the next chunk); coming back near the end follows again.
+  let stick = true, lastTop = 0;
   els.thread.addEventListener("scroll", () => {
-    const t = els.thread;
-    stick = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+    const t = els.thread, gap = t.scrollHeight - t.scrollTop - t.clientHeight;
+    if (t.scrollTop < lastTop - 1) stick = gap < 2;
+    else if (gap < 80) stick = true;
+    lastTop = t.scrollTop;
   }, { passive: true });
   function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
 
@@ -1485,27 +1753,126 @@
       else localStorage.removeItem(QUEUE_KEY);
     } catch {}
   }
+
+  // ---------------------------------------------------------------- composer drafts
+  // A half-written message stays with the chat it was typed in and comes back when that chat is opened again,
+  // after a reload too. Device-local, like the queue: localStorage DRAFT_KEY, { [slot]: { text, files, at } },
+  // slot = the chat's id, or "new" for the composer of a chat that doesn't exist yet. files are the ready
+  // attachments as takeComposerDraft sends them (uploads stay on the server, so the refs keep working); one
+  // still uploading isn't saved. at = the last edit: a draft untouched for 30 days goes, and at most 100 stay.
+  const DRAFT_TTL = 30 * 864e5, DRAFT_MAX = 100, DRAFT_MAX_TEXT = 100000;
+  // Pure: the drafts worth keeping at `now` (well-formed, not empty, not expired, the newest DRAFT_MAX).
+  function pruneDrafts(all, now) {
+    const keep = Object.entries(all && typeof all === "object" ? all : {})
+      .filter(([, d]) => d && typeof d.text === "string" && Array.isArray(d.files) && typeof d.at === "number" && now - d.at < DRAFT_TTL)
+      .map(([k, d]) => [k, { text: d.text.slice(0, DRAFT_MAX_TEXT), files: d.files.filter((f) => f && typeof f === "object" && f.id), at: d.at }])
+      .filter(([, d]) => d.text.trim() || d.files.length)
+      .sort((a, b) => b[1].at - a[1].at);
+    return Object.fromEntries(keep.slice(0, DRAFT_MAX));
+  }
+  function loadDrafts() {
+    try { drafts = pruneDrafts(JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}"), Date.now()); } catch { drafts = {}; }
+  }
+  function storeDrafts() {
+    drafts = pruneDrafts(drafts, Date.now());
+    try {
+      if (Object.keys(drafts).length) localStorage.setItem(DRAFT_KEY, JSON.stringify(drafts));
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch {}   // storage full or off: the draft still lives in this page
+  }
+  const attachmentRef = (a) => (a.kind === "video"
+    ? { id: a.frames[0].id, kind: "video", name: a.name, duration: a.duration, frames: a.frames }
+    : window.Api.fileRef(a.file));
+  const composerDraft = () => ({ text: els.input.value.slice(0, DRAFT_MAX_TEXT), files: pending.filter((a) => a.state === "ready").map(attachmentRef) });
+  const sameDraft = (a, b) => (a?.text || "") === (b?.text || "") && JSON.stringify(a?.files || []) === JSON.stringify(b?.files || []);
+  // Writes the composer into its slot now. Unchanged content keeps its date, so opening and leaving
+  // a chat doesn't make an old draft look new; an empty composer frees the slot.
+  function saveDraft() {
+    clearTimeout(saveDraft.t);
+    if (!draftSlot) return;
+    const d = composerDraft(), had = drafts[draftSlot];
+    if (!d.text.trim() && !d.files.length) { if (!had) return; delete drafts[draftSlot]; }
+    else if (sameDraft(had, d)) return;
+    else drafts[draftSlot] = { ...d, at: Date.now() };
+    storeDrafts();
+  }
+  const saveDraftSoon = () => { clearTimeout(saveDraft.t); saveDraft.t = setTimeout(saveDraft, 400); };
+  function clearDrafts(slots) {
+    let n = 0;
+    for (const s of slots) if (drafts[s]) { delete drafts[s]; n++; }
+    if (n) storeDrafts();
+  }
+  // Puts a slot's draft in the composer (an empty composer when it has none), after saving what was there.
+  // The content moves only if it differs; the field takes focus only with a mouse, and only for a draft.
+  function loadDraft(slot, { focus = !coarse } = {}) {
+    saveDraft();
+    if (slot === draftSlot) return;   // already this chat's composer (an upload in it carries on)
+    draftSlot = slot;
+    const d = drafts[slot] || { text: "", files: [] };
+    const now = composerDraft();
+    if (sameDraft(now, d) && pending.every((a) => a.state === "ready")) return;
+    restoreDraft(d, { focus: focus && !!(d.text || d.files.length) });
+  }
+  const hasSavedDraft = (id) => !!drafts[id] && id !== current?.id;
+  // A deleted chat's draft goes with it; if the composer holds it, it isn't saved back on the way out.
+  function dropDraft(id) {
+    if (draftSlot === id) { clearTimeout(saveDraft.t); draftSlot = null; }
+    clearDrafts([id]);
+  }
+  function wipeDrafts() {
+    clearTimeout(saveDraft.t);
+    drafts = {}; draftSlot = null;
+    try { localStorage.removeItem(DRAFT_KEY); } catch {}
+  }
+  addEventListener("pagehide", saveDraft);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveDraft(); });
+  // another tab changed a draft: its row's label follows, and so does this composer while it isn't in use
+  addEventListener("storage", (e) => {
+    if (e.key !== DRAFT_KEY && e.key !== null) return;
+    const before = draftSlot && drafts[draftSlot];
+    loadDrafts();
+    renderList();
+    if (draftSlot && document.activeElement !== els.input && !sameDraft(before, drafts[draftSlot])) {
+      const slot = draftSlot;
+      draftSlot = null;   // take theirs as it is, without saving this one over it first
+      loadDraft(slot, { focus: false });   // a change made elsewhere doesn't pull the focus here
+    }
+  });
+
   function formatFilesSummary(files) {
     if (!files?.length) return "";
     if (files.length === 1) return files[0].name || "1 attachment";
     return `${files.length} attachments`;
   }
 
+  // The queue bar animates only for changes the person makes in the open chat: it appears with the first queued
+  // message and leaves with the last, a row enters when added, leaves when removed, and the rest close up (flip).
+  // Rows are reused by id, so a re-render never replays anything; switching chats draws the bar without motion.
+  let queueCid = null;   // the chat the bar was last drawn for
   function renderQueue() {
     if (!els.queue) return;
+    const A = window.Anim;
     const chat = current;
     const cid = chat?.id;
     const q = cid ? queueOf(chat) : [];
     const steerItem = cid ? pendingSteers.get(cid) : null;
+    const same = queueCid === (cid || null);
+    queueCid = cid || null;
     if (!q.length && !steerItem) {
-      els.queue.hidden = true;
-      els.queue.classList.remove("is-paused", "is-steering");
-      els.queue.replaceChildren();
+      const clear = () => {
+        els.queue.hidden = true;
+        els.queue.classList.remove("is-paused", "is-steering");
+        els.queue.replaceChildren();
+      };
+      if (A && same && !els.queue.hidden) A.leave(els.queue, "item", { then: clear });
+      else { if (A) A.cancel(els.queue); clear(); }
       return;
     }
     const paused = !!cid && queuePaused.has(cid) && !steerItem;
     const busy = chatBusy(chat);
+    const appearing = els.queue.hidden || els.queue.inert;   // first row, or a leave being reversed
     els.queue.hidden = false;
+    if (A) { if (appearing && same) A.enter(els.queue, "item"); else if (appearing) A.cancel(els.queue); }
     els.queue.classList.toggle("is-paused", paused);
     els.queue.classList.toggle("is-steering", !!steerItem);
 
@@ -1533,24 +1900,39 @@
     }
     head.append(status, headActs);
 
-    const listEl = el("div", "cq-list");
-    listEl.setAttribute("role", "list");
+    let listEl = els.queue.querySelector(":scope > .cq-list");
+    if (!listEl) {
+      listEl = el("div", "cq-list");
+      listEl.setAttribute("role", "list");
+    }
+    if (!same) listEl.replaceChildren();
+    const prevRows = new Map();   // rows already drawn for this chat, by key (a leaving row is not reused)
+    for (const r of listEl.children) if (r.dataset.k && !r.inert) prevRows.set(r.dataset.k, r);
+    const rows = [];              // [key, row], in order
+    const take = (key) => {
+      const row = prevRows.get(key) || el("div", "cq-item");
+      if (prevRows.has(key)) row.replaceChildren();
+      else {
+        row.setAttribute("role", "listitem");
+        row.dataset.k = key;
+        row.addEventListener("contextmenu", (e) => row._ctx?.(e));
+      }
+      rows.push([key, row]);
+      return row;
+    };
 
     if (steerItem) {
-      const row = el("div", "cq-item");
-      row.setAttribute("role", "listitem");
+      const row = take("steer");
       row.append(el("span", "cq-num", "→"));
       const tx = el("div", "cq-text");
       const preview = (steerItem.text || "").replace(/\s+/g, " ").trim() || formatFilesSummary(steerItem.files);
       tx.append(el("div", "cq-preview", preview));
       if ((steerItem.text || "").trim() && steerItem.files?.length) tx.append(el("div", "cq-meta", formatFilesSummary(steerItem.files)));
       row.append(tx);
-      listEl.append(row);
     }
 
     q.forEach((item, idx) => {
-      const row = el("div", "cq-item");
-      row.setAttribute("role", "listitem");
+      const row = take("q" + item.id);
       row.dataset.qid = item.id;
       row.append(el("span", "cq-num", String(idx + 1)));
 
@@ -1591,16 +1973,42 @@
       more.setAttribute("aria-haspopup", "menu");
       tools.append(more);
 
-      row.addEventListener("contextmenu", (e) => {
+      row._ctx = (e) => {
         e.preventDefault();
         openQueueMenu(chat, item, idx, q.length, { x: e.clientX, y: e.clientY });
-      });
+      };
 
       row.append(tx, tools);
-      listEl.append(row);
     });
 
-    els.queue.replaceChildren(head, listEl);
+    // Rows that are gone leave in place (out of flow, where they were) while the rest close up.
+    const keep = new Set(rows.map(([k]) => k));
+    const gone = [...prevRows].filter(([k]) => !keep.has(k)).map(([, r]) => r);
+    const kept = rows.filter(([k]) => prevRows.has(k)).map(([, r]) => r);
+    const animate = !!A && same && !appearing && !els.queue.hidden;
+    const mutate = () => {
+      const was = new Map();   // leaving row -> where it is on screen now
+      for (const r of gone) {
+        if (!animate) { r.remove(); continue; }
+        was.set(r, r.getBoundingClientRect());
+        r.style.cssText = `position:absolute;left:0;top:${r.offsetTop}px;width:${r.offsetWidth}px`;
+        A.leave(r, "item");
+      }
+      listEl.append(...rows.map(([, r]) => r));
+      const oldHead = els.queue.querySelector(":scope > .cq-head");
+      if (oldHead) oldHead.replaceWith(head); else els.queue.prepend(head);
+      if (listEl.parentNode !== els.queue) els.queue.append(listEl);
+      // The list is anchored to the bottom, so it moves when it shrinks: put each leaving row back on the
+      // screen position it had, so it fades where it was instead of sliding onto its neighbour.
+      for (const [r, b] of was) {
+        const dy = b.top - r.getBoundingClientRect().top;
+        if (Math.abs(dy) > .5) r.style.top = (parseFloat(r.style.top) + dy) + "px";
+      }
+    };
+    if (animate) {
+      A.flip(kept, mutate);
+      A.stagger(rows.filter(([k]) => !prevRows.has(k)).map(([, r]) => r), "item", { each: .04 });
+    } else mutate();
   }
 
   function openQueueMenu(chat, item, idx, total, at) {
@@ -1685,7 +2093,16 @@
 
   function params(chat) {
     const d = S().defaults || {};
-    const p = { reasoning_effort: d.effort || "high" };
+    // a writing action (Fix spelling, Shorter, ...) runs Fast whatever the Answers choice
+    const ask = chat?.messages?.[chat.messages.length - 2];
+    const quick = ask?.role === "user" && !!ask.quick;
+    if (controlsKind() === "simple") {
+      // the server picks the model and how much it thinks; api.js sends mode beside params
+      const p = { mode: quick ? "fast" : answerMode() };
+      if (loraAvailable) p.lora = [{ id: 0, scale: chatProfile(chat).lora > 0 ? 1.0 : 0.0 }];
+      return p;
+    }
+    const p = { reasoning_effort: quick ? "off" : effectiveEffort(chat) };
     if (p.reasoning_effort === "off") Object.assign(p, { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5 });
     // the server sets the strength from the chat's profile; this says the adapter is loaded
     if (loraAvailable) p.lora = [{ id: 0, scale: chatProfile(chat).lora > 0 ? 1.0 : 0.0 }];
@@ -1699,16 +2116,17 @@
     const text = els.input.value.trim();
     const ready = pending.filter((a) => a.state === "ready");
     if (!text && !ready.length) return null;
-    const files = ready.map((a) => (a.kind === "video"
-      ? { id: a.frames[0].id, kind: "video", name: a.name, duration: a.duration, frames: a.frames }
-      : window.Api.fileRef(a.file)));
+    const files = ready.map(attachmentRef);
     for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
     pending = []; renderAttachments();
-    els.input.value = ""; autosize(); updateSend();
+    els.input.value = ""; autosize(); updateSend(); paintWriteActs();
+    // sent or queued: the draft is done (a "new" one becomes a chat in ensureChatForDraft)
+    clearDrafts([draftSlot]);
     return { id: uid(), text, files };
   }
 
-  function restoreDraft(item) {
+  // Fills the composer with item ({text, files}): a queued message taken back to edit, or a chat's saved draft.
+  function restoreDraft(item, { focus = true } = {}) {
     for (const a of pending) if (a.preview?.startsWith("blob:")) URL.revokeObjectURL(a.preview);
     pending = (item.files || []).map((f) => {
       if (f.kind === "video") return { key: uid(), kind: "video", name: f.name, duration: f.duration, state: "ready", frames: f.frames, preview: f.frames?.[0] ? window.Api.fileUrl(f.frames[0].id) : "" };
@@ -1716,9 +2134,12 @@
       return { key: uid(), kind: "document", name: f.name, state: "ready", file: f };
     });
     els.input.value = item.text || "";
-    renderAttachments(); autosize(); updateSend();
-    els.input.focus({ preventScroll: true });
-    els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+    renderAttachments(); autosize(); updateSend(); paintWriteActs();
+    if (focus) {
+      els.input.focus({ preventScroll: true });
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
+    }
+    saveDraft();
   }
 
   function ensureChatForDraft(item) {
@@ -1732,12 +2153,13 @@
     docs.set(current.id, current);
     upsertMeta(current);
     history.replaceState(null, "", "#c=" + current.id);
+    draftSlot = current.id;   // the composer now writes to the chat it started
     return current;
   }
 
   async function dispatchMessage(chat, item, { silentConflict = false } = {}) {
     await reply(chat, (c) => {
-      c.messages.push({ id: uid(), role: "user", text: item.text || "", files: item.files || [] });
+      c.messages.push({ id: uid(), role: "user", text: item.text || "", files: item.files || [], ...(item.quick ? { quick: item.quick } : {}) });
       return newAssistant(c);
     }, { silentConflict });
   }
@@ -1784,13 +2206,14 @@
     } catch {}
   }
 
-  async function submit({ mode: overrideMode = null } = {}) {
+  async function submit({ mode: overrideMode = null, quick = null } = {}) {
     if (!hasDraft()) {
       if (chatBusy(current) && !overrideMode) stop(lastMsg(current));
       return;
     }
     const item = takeComposerDraft();
     if (!item) return;
+    if (quick) item.quick = quick;
     if (!chatBusy(current)) {
       const chat = ensureChatForDraft(item);
       if (overrideMode === "queue" && queuePaused.has(chat.id) && queueOf(chat).length) {
@@ -1815,10 +2238,12 @@
   // prepare(chat) adds the messages for this turn and returns the assistant placeholder.
   // If another device changed the chat meanwhile, prepare runs again on the newer copy.
   async function reply(chat, prepare, { silentConflict = false } = {}) {
+    const known = new Set(chat.messages.map((x) => x.id));
     let m = prepare(chat);
+    delete chat.archived;     // a reply brings an archived chat back to the sidebar
     chat.updated = Date.now();
     upsertMeta(chat);
-    if (current === chat) { renderThread(); scrollToBottom(true); updateBusy(); }
+    if (current === chat) { renderThread({ live: known }); scrollToBottom(true); updateBusy(); }
     renderList();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -1830,10 +2255,12 @@
           adopt(r.conflict);
           if (!silentConflict) toast("This chat changed on another device; your message was added to the latest version.");
           m = prepare(chat);
+          delete chat.archived;
           if (current === chat) renderThread();
           continue;
         }
         m.jobId = r.id;
+        if (r.mode) m.mode = r.mode; else delete m.mode;
         refreshNext.delete(chat.id);
         if (r.profile) chat.profile = r.profile;
         upsertMeta(chat); renderList();
@@ -1850,7 +2277,13 @@
         return;
       } catch (err) {
         delete m._startPromise;
-        m.streaming = false; m.error = err.message;
+        m.streaming = false;
+        // a refusal with its own plain sentence (400s) is shown as written; network and 5xx failures
+        // ("Failed to fetch", "HTTP 502") are not sentences a person can act on
+        const plain = err.signedOut || (err.status >= 400 && err.status < 500 && err.message && !/^HTTP \d|^The server returned/.test(err.message));
+        m.error = plain || /^This chat keeps changing/.test(err.message || "") ? err.message
+          : "Shiel isn't responding. Close and reopen the app, then press Try again.";
+        m.errorDetail = m.error === err.message ? "" : String(err.message || "");
         if (err.signedOut) noteSignedOut();
         if (queueOf(chat).length && S().defaults?.pauseQueueOnStop !== false) queuePaused.add(chat.id);
         paintMsg(chat, m, true);
@@ -2002,12 +2435,21 @@
     scrollToBottom();
   }
 
+  // The broker's queue lines name its internals ("Loading qwen3-…"); say what is happening instead.
+  function friendlySwapStatus(text) {
+    const t = String(text || "").trim();
+    if (/^waiting for image/i.test(t)) return "Waiting for the image to finish…";
+    if (/^loading\b/i.test(t)) return "Getting the assistant ready…";
+    if (/^waiting for\b/i.test(t)) return "Waiting for the assistant…";
+    return t;
+  }
+
   function apply(chat, m, ev) {
+    // The model broker's queue line ("Waiting for another reply…", "Loading …"): before the first
+    // token or between tool rounds; cleared by the next text, thought or step.
     if (!ev.done && typeof ev.status === "string" && ev.status) {
-      if (!m.content && !m.reasoning && !(m.steps?.length)) {
-        m.swapStatus = ev.status;
-        if (current === chat) paintTitle();
-      }
+      m.swapStatus = friendlySwapStatus(ev.status);
+      if (current === chat) paintTitle();
     }
     if (ev.r) {
       if (m.swapStatus) { delete m.swapStatus; if (current === chat) paintTitle(); }
@@ -2043,7 +2485,7 @@
       m.streaming = false; m.thinkingLive = false;
       if (ev.status === "cancelled") m.stopped = true;
       if (ev.status === "steered") m.steered = true;
-      if (ev.status === "error") m.error = ev.error || "The model stopped with an error.";
+      if (ev.status === "error") { m.error = ev.error || "The model stopped with an error."; m.errorDetail = ev.detail || ""; }
       if (ev.rev) chat.rev = ev.rev;
     }
   }
@@ -2074,7 +2516,7 @@
           break;
         }
         if (r.status === 404) {
-          apply(chat, m, { done: true, status: "error", error: "This reply was lost. Regenerate to write it again." });
+          apply(chat, m, { done: true, status: "error", error: "This reply was lost. Press Try again to write it again." });
           break;
         }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -2105,7 +2547,7 @@
         if (err.name === "AbortError") continue;  // woken by reconnectAll(): retry now
         failures++;
         m.reconnecting = failures > 3
-          ? "Can't reach the server. Still retrying — the reply continues running on the server."
+          ? "Lost contact with Shiel. Trying to reconnect; your reply is still being written."
           : "Reconnecting…";
         schedule();
         await sleep(Math.min(1000 * 2 ** (failures - 1), 15000), f);
@@ -2242,11 +2684,61 @@
       if (h == null) root.style.removeProperty("--app-h"); else root.style.setProperty("--app-h", h + "px");
       if (anchor) { const { sc, fromBottom } = anchor; sc.scrollTop = sc.scrollHeight - sc.clientHeight - fromBottom; }
     }
-    function goTo(h) {
+    // A cut that lands in one step lets iOS see the message box already above the keyboard, but it would pop. So
+    // what is drawn glides: the box (and anything below the thread) starts where it was, shown glideX px low, and
+    // settles into place while the thread's tail follows it, as when the height eased. Layout stays final all the
+    // while; only a translate and a negative margin carry the picture.
+    let glideX = 0, glideNodes = null, glideFrame = 0, glideTimer = 0;
+    const paintGlide = (x, quiet) => {
+      const g = glideNodes;
+      if (!g) return;
+      g.th.style.marginBottom = x > .5 ? -x + "px" : "";
+      for (const e of g.below) e.style.translate = x > .5 ? "0 " + x + "px" : "";
+      if (!quiet) g.th.scrollTop = g.th.scrollHeight - g.th.clientHeight - g.fromBottom;
+    };
+    function endGlide() {
+      cancelAnimationFrame(glideFrame); clearTimeout(glideTimer);
+      glideX = 0; paintGlide(0, true); glideNodes = null; shell.style.overflow = "";
+    }
+    function armGlide(x, fromBottom) {
+      endGlide();
+      const th = thread();
+      if (!th || still.matches || x < 4) return;
+      const below = [];
+      for (let e = th.nextElementSibling; e; e = e.nextElementSibling) if (!e.hidden) below.push(e);
+      if (!below.length) return;
+      shell.style.overflow = "visible";   // the box starts below the cut app's edge: don't clip it there
+      const g = glideNodes = { th, below, fromBottom, from: below[0].getBoundingClientRect().top + x, t0: 0, go: false };
+      glideX = x; paintGlide(x);
+      glideTimer = setTimeout(runGlide, 150);   // nobody started it: go anyway
+      const sp = window.Anim?.spring?.({ visualDuration: .3 });
+      const ms = sp ? sp.ms : 320;
+      const prog = (o) => {   // progress 0..1 along the spring's samples, else an ease-out
+        if (!sp) return 1 - Math.pow(1 - o, 3);
+        const f = sp.frames; let i = 1;
+        while (i < f.length - 1 && f[i][0] < o) i++;
+        const [a, pa] = f[i - 1], [b, pb] = f[i];
+        return pa + (pb - pa) * (b > a ? (o - a) / (b - a) : 1);
+      };
+      // every frame: low by what's left of the way from where the box was to where it now belongs (its
+      // padding eases too), times what's left of the glide, which only begins once it is let go
+      const step = (now) => {
+        if (g.go) g.t0 ||= now;
+        const o = g.go ? Math.min(1, (now - g.t0) / ms) : 0;
+        glideX = Math.max(0, g.from - (below[0].getBoundingClientRect().top - glideX)) * (1 - prog(o));
+        paintGlide(glideX);
+        if (o < 1) glideFrame = requestAnimationFrame(step); else endGlide();
+      };
+      glideFrame = requestAnimationFrame(step);
+    }
+    // let the glide begin (at its first frame: the page is busy with the keyboard for a moment after focus)
+    function runGlide() { clearTimeout(glideTimer); if (glideNodes) glideNodes.go = true; }
+    function goTo(h, instant) {
       h = h == null ? null : Math.round(h);
       if (h === target) return;
       const to = h ?? full();
       target = h;
+      if (h == null) endGlide();
       root.classList.toggle("kb-open", h != null);
       if (window.scrollY) window.scrollTo(0, 0);
       cancelAnimationFrame(frame);
@@ -2255,17 +2747,28 @@
       const from = shell.getBoundingClientRect().height;
       const done = () => { anchor = null; };
       if (still.matches || Math.abs(to - from) < 4 || document.hidden) { apply(h); done(); return; }
+      // instant: the height lands now; the loop below only keeps the thread's bottom anchored while the padding settles
+      if (instant) { apply(h); if (h != null && to < from) armGlide(from - to, anchor?.fromBottom ?? 0); }
       const t0 = performance.now(), dur = 300;
       const step = (now) => {
         const p = Math.max(0, Math.min(1, (now - t0) / dur)), e = 1 - Math.pow(1 - p, 3);   // eases out, like the keyboard
-        apply(p < 1 ? from + (to - from) * e : h);
+        apply(p < 1 && !instant ? from + (to - from) * e : h);
         if (now - t0 < dur + 80) frame = requestAnimationFrame(step);   // a few more frames: the padding settles too
         else done();
       };
       frame = requestAnimationFrame(step);
     }
+    // iOS can also pan the visual viewport itself to reveal the field (window.scrollY stays 0, so the scroll
+    // listener below never sees it). Can't be undone from script, so the app is moved down by the same
+    // distance: it stays at the top of what's on screen. Only while typing, and not while pinch-zoomed.
+    const pin = (on) => {
+      const y = on && vv.scale < 1.02 ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      const want = y ? y + "px" : "";
+      if (shell.style.top !== want) shell.style.top = want;
+    };
     const fitViewport = () => {
       if (window.scrollY) window.scrollTo(0, 0);
+      if (isIOS) pin(typing);
       if (!isIOS) {   // Android resizes the page itself; this only covers browsers that don't
         if (innerHeight - vv.height > 80) goTo(vv.height); else goTo(null);
         return;
@@ -2286,27 +2789,50 @@
       // iOS may still scroll the page to the box as the keyboard comes up (the visual viewport doesn't
       // report that one): put it back at once, or the whole app jumps up and down
       addEventListener("scroll", () => { if (window.scrollY) window.scrollTo(0, 0); }, { passive: true });
+
+      // iOS works out how far to scroll for the keyboard from the layout it has when the keyboard starts, a
+      // moment after focus. A layout change made in the focus handler isn't drawn until a frame later (drawing
+      // is held up right then), so iOS scrolls for the old layout and the whole app, top bar included, jumps
+      // up and slides back down; hiding the box or easing the height didn't change that. So a tap on the box
+      // cuts the app to the space above the keyboard first, and only then focuses the box (both inside the tap's
+      // handler): it is already above the keyboard, nothing is scrolled to, and the top bar never moves.
+      const savedGap = () => { try { return +localStorage.getItem(gapKey()) || 0; } catch { return 0; } };
+      const cutToKeyboard = () => {
+        // the keyboard's height as last seen; on the very first time a phone's usual share of the screen
+        // (the real height corrects it as soon as iOS reports it); an iPad's can't be guessed, it may have none
+        const gap = savedGap() || (/iPhone|iPod/.test(navigator.userAgent) ? Math.round(full() * 0.5) : 0);
+        // no keyboard after all (a hardware one): fitViewport puts the full height back once the hold is over
+        if (gap > 80) { hold = performance.now() + 900; goTo(full() - gap, true); setTimeout(fitViewport, 950); }
+        return gap > 80;
+      };
+      const touchOnly = matchMedia("(hover: none)");
+      document.addEventListener("mousedown", (e) => {
+        // a tap on the box (sent for a finished tap, never for a scroll); a mouse or trackpad keeps its own focus
+        if (typing || e.button || e.defaultPrevented || !touchOnly.matches || !inComposer(e.target)) return;
+        if (!cutToKeyboard()) return;
+        // All in this one task: iOS only opens the keyboard for focus() made inside the tap's own handler (a
+        // timer or a frame later is refused), and it notes where the box is as it takes focus. So the cut is
+        // made first, the glide's offset is lifted for the instant of focus() (nothing is drawn in between),
+        // and put back right after.
+        const t = e.target, x = glideX;
+        e.preventDefault();
+        paintGlide(0, true);
+        t.focus({ preventScroll: true });
+        if (glideNodes) { paintGlide(x); runGlide(); }
+        if (document.activeElement !== t) { hold = 0; goTo(null); }
+      }, true);
       document.addEventListener("focusin", (e) => {
         if (!isField(e.target)) return;
         typing = true; closing = 0;
-        if (!inComposer(e.target)) return;
-        // iOS scrolls the page to show a field the keyboard would cover. Hidden for that moment, the
-        // message box isn't scrolled to; it's lifted above the keyboard here instead.
-        const t = e.target;
-        t.style.opacity = "0";
-        setTimeout(() => { t.style.opacity = ""; }, 0);
-        if (target == null) {
-          const gap = +localStorage.getItem(gapKey()) || 0;
-          // no keyboard after all (a hardware one on an iPad): back to the full height
-          if (gap > 80) { hold = performance.now() + 900; goTo(full() - gap); setTimeout(fitViewport, 950); }
-        }
+        // focus that didn't come from a tap on the box (the app moved it there): the same cut, if not made yet
+        if (inComposer(e.target) && target == null) cutToKeyboard();
       });
       document.addEventListener("focusout", (e) => {
         if (!isField(e.target)) return;
         // going down: follow the keyboard right away rather than when iOS reports it gone
         setTimeout(() => {
           if (isField(document.activeElement)) return;   // on to another field: the keyboard stays up
-          typing = false; hold = 0; closing = performance.now() + 700; goTo(null);
+          typing = false; hold = 0; closing = performance.now() + 700; pin(false); goTo(null);
         }, 0);
       });
     }
@@ -2357,9 +2883,12 @@
     els.input.style.height = "auto";
     // hidden (Settings or Image open) it measures 0 and would stay collapsed; route() sizes it again on return
     if (!els.input.scrollHeight) return;
-    els.input.style.height = Math.min(els.input.scrollHeight, innerHeight * 0.4) + "px";
+    // at most 40% of what's visible, less with a keyboard up (the thread keeps a useful share of a short screen)
+    const vis = Math.min(innerHeight, window.visualViewport?.height ?? innerHeight);
+    els.input.style.height = Math.min(els.input.scrollHeight, vis * (vis < 520 ? 0.28 : 0.4)) + "px";
   }
-  els.input.addEventListener("input", () => { autosize(); updateSend(); });
+  window.visualViewport?.addEventListener("resize", () => { if (els.input.value) autosize(); });
+  els.input.addEventListener("input", () => { autosize(); updateSend(); saveDraftSoon(); });
   els.input.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     const mod = e.metaKey || e.ctrlKey;
@@ -2384,17 +2913,22 @@
   els.form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
 
   const setDefault = (patch) => window.Api.setSettings({ defaults: { ...S().defaults, ...patch } });
-  const EFFORT_OPTIONS = [
-    { value: "off", label: "Off", desc: "Fastest, no thinking" },
-    { value: "low", label: "Low", desc: "Brief thinking" },
-    { value: "high", label: "High", desc: "Thorough thinking" },
-    { value: "xhigh", label: "Max", desc: "Deepest thinking" },
-  ];
   const effortMenu = createPillMenu(els.effortBtn, {
     heading: "Thinking",
-    options: EFFORT_OPTIONS,
+    options: effortOptions(""),
     value: "high",
     onSelect: (v) => setDefault({ effort: v }),
+  });
+  const ANSWER_OPTIONS = [
+    { value: "fast", label: "Fast", desc: "Quick answers, no thinking" },
+    { value: "balanced", label: "Balanced", desc: "Thinks briefly first" },
+    { value: "quality", label: "Quality", desc: "Thinks it through, slower" },
+  ];
+  const answerMenu = createPillMenu(els.modePill, {
+    heading: "Answers",
+    options: ANSWER_OPTIONS,
+    value: "balanced",
+    onSelect: (v) => setDefault({ mode: v }),
   });
   const profileMenu = createPillMenu(els.profilePill, {
     heading: "Profile",
@@ -2418,7 +2952,15 @@
     emitChatState();
     paintTitle();
     const d = S().defaults || {};
-    effortMenu.setValue(d.effort || "high");
+    const effortFor = chosenModelId(current);
+    const eopts = effortOptions(effortFor);
+    const esig = eopts.map((o) => o.value + ":" + o.label).join("|");
+    if (els.effortBtn.dataset.sig !== esig) { effortMenu.setOptions(eopts); els.effortBtn.dataset.sig = esig; }
+    effortMenu.setValue(effectiveEffort(current));
+    answerMenu.setValue(answerMode());
+    const simple = controlsKind() === "simple";
+    els.modePill.hidden = !simple || !defaultThinks;
+    els.effortBtn.hidden = simple || !modelThinks(effortFor);
     els.web.setAttribute("aria-pressed", String(d.web !== false));
     paintModes();
     // profile: chosen for a new chat; an open chat shows its own, fixed
@@ -2436,9 +2978,9 @@
     const prof = chatProfile(current);
     profileMenu.setValue(prof.id);
     profileMenu.setDisabled(locked);
-    // model: hidden on single-model hosts; selectable for new or active chats
-    els.modelPill.hidden = modelsList.length < 2;
-    if (modelsList.length >= 2) {
+    // model: hidden on single-model hosts and in simple controls; selectable for new or active chats
+    els.modelPill.hidden = simple || modelsList.length < 2;
+    if (!simple && modelsList.length >= 2) {
       const msig = modelsList.map((m) => `${m.id}:${m.name || m.id}:${m.state || ""}:${!!m.vision}:${!!m.lora}:${!!m.pinned}`).join("|");
       if (els.modelPill.dataset.sig !== msig) {
         modelMenu.setOptions(modelsList.map((m) => {
@@ -2483,6 +3025,129 @@
   document.fonts?.ready.then(rowEnds);
   els.web.addEventListener("click", () => setDefault({ web: S().defaults?.web === false }));
 
+  // ---------------------------------------------------------------- everyday starts & writing actions
+  // Ways to start, under a new chat's greeting. A tap fills the message box to finish; nothing is sent.
+  const STARTERS = [
+    ["Draft an email", "Help me write an email. Who it's to and what it needs to say: "],
+    ["Explain a bill or letter", "Explain this in plain words, and tell me if I need to do anything about it:\n\n"],
+    ["Plan this week's meals", "Plan dinners for this week. How many of us, what we like, and what to avoid: "],
+    ["Help me decide", "Help me decide. Ask what matters to me before you suggest anything. The choice: "],
+    ["Make a to-do list", "Turn this into a short to-do list, most urgent first:\n\n"],
+    ["Explain something simply", "Explain this simply, as if I'm new to it: "],
+  ];
+  function fillComposer(text) {
+    els.input.value = text;
+    autosize(); updateSend(); paintWriteActs(); saveDraft();
+    els.input.focus();
+    els.input.setSelectionRange(text.length, text.length);
+  }
+  // A first-time user (no chats yet) gets three warm ones; everyone else keeps the everyday set.
+  const FIRST_STARTERS = [
+    ["Plan dinners for the week", "Plan dinners for this week. How many of us, what we like, and what to avoid: "],
+    ["Explain something in simple words", "Explain this in simple words, as if I'm new to it: "],
+    ["Help me write a birthday card", "Help me write a birthday card. Who it's for and something about them: "],
+  ];
+  // The everyday set opens with one that fits the hour, so the row changes through the day.
+  const TIMED_STARTERS = {
+    morning: ["Plan my day", "Help me plan my day. What I need to get done, and any fixed times: "],
+    afternoon: ["Summarize something", "Summarize this in a few short points:\n\n"],
+    evening: ["Plan tomorrow", "Help me plan tomorrow. What's on, and what matters most: "],
+    night: ["Sort out my thoughts", "Help me sort out what's on my mind, then suggest one next step. Here it is: "],
+  };
+  const daySlot = (h = new Date().getHours()) => h >= 5 && h < 12 ? "morning" : h >= 12 && h < 18 ? "afternoon" : h >= 18 && h < 23 ? "evening" : "night";
+  let startersFor = null;
+  function paintStarters() {
+    const first = listLoaded && !list.length, slot = daySlot();
+    const key = first ? "first" : slot;
+    if (startersFor === key) return;
+    startersFor = key;
+    els.starters.classList.toggle("first", first);
+    els.starters.scrollLeft = 0;
+    els.starters.replaceChildren(...(first ? FIRST_STARTERS : [TIMED_STARTERS[slot], ...STARTERS]).map(([label, text]) => {
+      const b = el("button", "btn-quiet small", label);
+      b.type = "button";
+      b.addEventListener("click", () => fillComposer(text));
+      return b;
+    }));
+  }
+  paintStarters();
+  window.GreetHome?.fadeRow(els.starters);
+
+  // Phones: the chats touched last, under the starters (greeting-home.js; hidden on wider screens,
+  // where the sidebar shows them). Same filter as the sidebar: not archived, in this profile.
+  function paintRecent() {
+    if (!els.greetRecent || !window.GreetHome) return;
+    const mode = modeId(), separate = profilesList().length > 1;
+    const items = list
+      .filter((c) => !c.archived && c.id !== current?.id && (!separate || profileById(c.profile).id === mode))
+      .sort((a, b) => b.updated - a.updated)
+      .slice(0, 3)
+      .map((c) => ({ id: c.id, title: c.title || "New chat", href: "#c=" + c.id, at: c.updated,
+                     mark: window.Activity?.mark("chat:" + c.id), kind: "chat" }));
+    window.GreetHome.recent(els.greetRecent, { items, allLabel: "All chats", onAll: () => openDrawer() });
+  }
+
+  // Writing actions over a pasted or long draft: the draft goes out wrapped in the instruction, and runs Fast.
+  const WRITE_ACTS = [
+    ["fix", "Fix spelling", "Fix the spelling and grammar in this text and change nothing else."],
+    ["shorter", "Shorter", "Make this text shorter and clearer without changing what it says."],
+    ["friendlier", "Friendlier", "Rewrite this text to sound warmer and friendlier."],
+    ["formal", "More formal", "Rewrite this text to sound more formal and professional."],
+  ];
+  const WRITE_TAIL = " Keep it in the same language. Reply with only the new text.";
+  const WRITE_MIN_PASTE = 40, WRITE_MIN_DRAFT = 280;
+  let writeOffered = false, writeHidden = false;
+  function paintWriteActs() {
+    const t = els.input.value.trim();
+    if (!t) writeOffered = writeHidden = false;
+    else if (t.length >= WRITE_MIN_DRAFT) writeOffered = true;
+    els.writeActs.hidden = !writeOffered || writeHidden || !t || t.startsWith("/");
+  }
+  for (const [key, label, instruction] of WRITE_ACTS) {
+    const b = el("button", "pill", label);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      const text = els.input.value.trim();
+      if (!text) return;
+      els.input.value = `${instruction}${WRITE_TAIL}\n\n${text}`;
+      submit({ quick: key });
+    });
+    els.writeActs.append(b);
+  }
+  const writeX = btn(icon.x, "Hide writing actions", () => { writeHidden = true; paintWriteActs(); els.input.focus(); }, "Hide");
+  writeX.classList.add("icon-btn");
+  els.writeActs.append(writeX);
+  els.input.addEventListener("input", paintWriteActs);
+  els.input.addEventListener("paste", (e) => {
+    if ((e.clipboardData?.getData("text/plain") || "").trim().length >= WRITE_MIN_PASTE) writeOffered = true;
+    setTimeout(paintWriteActs);
+  });
+
+  // The last reply's Rewrite menu: asks for a new version as a follow-up, Fast like the writing actions.
+  const REPLY_ACTS = [
+    ["shorter", "Shorter", "Make your last reply shorter."],
+    ["friendlier", "Friendlier", "Rewrite your last reply to sound warmer and friendlier."],
+    ["formal", "More formal", "Rewrite your last reply to sound more formal and professional."],
+  ];
+  function rewriteReplyButton() {
+    const b = el("button", "act-label");
+    b.type = "button";
+    b.innerHTML = icon.edit;
+    b.append(el("span", null, "Rewrite"));
+    b.setAttribute("aria-haspopup", "listbox");
+    b.setAttribute("aria-expanded", "false");
+    createPillMenu(b, {
+      heading: "Rewrite reply",
+      options: REPLY_ACTS.map(([value, label]) => ({ value, label })),
+      onSelect: (key) => {
+        const chat = current, act = REPLY_ACTS.find((x) => x[0] === key);
+        if (!chat || !act || chatBusy(chat)) return;
+        dispatchMessage(chat, { id: uid(), text: act[2] + " Reply with only the new text.", files: [], quick: key });
+      },
+    });
+    return b;
+  }
+
   // ---------------------------------------------------------------- attachments
   els.file.addEventListener("change", () => { addFiles([...els.file.files]); els.file.value = ""; });
   els.input.addEventListener("paste", (e) => {
@@ -2521,7 +3186,8 @@
   }
 
   async function process(a, file) {
-    const done = (patch) => { Object.assign(a, patch); if (pending.includes(a)) { renderAttachments(); updateSend(); } };
+    // still in this composer (not removed, not left behind in another chat's): show it, and save it with the draft
+    const done = (patch) => { Object.assign(a, patch); if (pending.includes(a)) { renderAttachments(); updateSend(); saveDraft(); } };
     try {
       if (a.kind === "image") {
         let blob = null;
@@ -2600,39 +3266,137 @@
     els.attachments.replaceChildren(...pending.map((a) => window.Media.attachmentChip(a, () => {
       if (a.preview) URL.revokeObjectURL(a.preview);
       pending = pending.filter((x) => x !== a);
-      renderAttachments(); updateSend();
+      renderAttachments(); updateSend(); saveDraft();
     })));
   }
 
   // ================================================================ drawer
-  function openDrawer() { els.drawer.classList.add("open"); els.scrim.hidden = false; }
-  function closeDrawer() { els.drawer.classList.remove("open"); els.scrim.hidden = true; }
+  // On a phone the drawer slides in over a page that is pushed aside, with the scrim fading in step. One number,
+  // progress 0 (closed) .. 1 (open), places all four layers (the drawer, the strip, the page, the scrim). While a
+  // finger drags, JS writes it every frame (drawerPaint, inline `translate` / `opacity`). Everything else (a tap,
+  // Escape, a release, a reversal mid-way) hands the layers to native Web Animations on those same properties.
+  // Each layer gets the spring (Anim.spring: critically damped, sampled into frames) as plain keyframes, one per
+  // sample with easing "linear" and no effect easing. A CSS linear(...) easing with points would keep WebKit
+  // (iPhone Home Screen app) from running the animation on the compositor; plain keyframes let it, so the move
+  // stays smooth while a streamed reply keeps the main thread busy. A new move starts from the current computed
+  // position (no jump); a finger on a moving drawer reads that position, cancels the animations and goes on
+  // dragging. The `.open` class and `scrim.hidden` change at once (the logical state); the inline values only
+  // exist while it moves, then the class styles in app.css hold the rest position (also `translate`).
+  const drawerNarrow = matchMedia("(max-width: 860px)");
+  const drawerPage = [$(".topbar"), $(".main"), els.scrim];
+  let drawerShown = null;   // while a finger drags (or just after): the progress; null otherwise
+  let drawerAnims = null;   // the running native animations
+  const drawerWidth = () => els.drawer.getBoundingClientRect().width || 1;
+  function drawerPaint(shown, w) {
+    drawerShown = shown;
+    els.drawer.style.translate = `${(shown - 1) * w}px 0`;
+    for (const el of drawerPage) el.style.translate = `${shown * w}px 0`;
+    els.scrim.style.opacity = shown;
+  }
+  // The progress right now (null at rest), read from where the page layer is drawn.
+  function drawerNow() {
+    if (!drawerAnims) return drawerShown;
+    const t = getComputedStyle($(".main")).translate;
+    const x = !t || t === "none" ? 0 : parseFloat(t) || 0;
+    return Math.min(1, Math.max(0, x / drawerWidth()));
+  }
+  function drawerStopAnims() {
+    const list = drawerAnims;
+    drawerAnims = null;
+    if (list) for (const a of list) { try { a.cancel(); } catch (e) { /* gone */ } }
+  }
+  function drawerRest() {
+    drawerStopAnims(); drawerShown = null;
+    els.drawer.style.translate = "";
+    for (const el of drawerPage) el.style.translate = "";
+    els.scrim.style.opacity = ""; els.scrim.style.pointerEvents = "";
+  }
+  // The spring from 0 to 1 as { ms, frames } (Anim.spring, cached there). The duration follows the distance left
+  // and the speed of the release (progress per second towards the target), so a short hop is quick and a flick
+  // carries on.
+  function drawerSpring(distance, speed, open) {
+    const full = open ? .34 : .28;
+    let vd = Math.min(full, Math.max(.16, full * Math.sqrt(Math.max(distance, .05))));
+    if (speed > 0) vd = Math.min(vd, Math.max(.16, 1.6 * distance / speed));
+    vd = Math.round(vd * 100) / 100;
+    return Anim.spring({ visualDuration: vd, bounce: 0 });
+  }
+  // velocity: progress per second (positive towards open)
+  function drawerGo(open, { from = null, velocity = 0 } = {}) {
+    const wasOpen = els.drawer.classList.contains("open");
+    els.drawer.classList.toggle("open", open);
+    els.scrim.hidden = !open;
+    const start = from ?? drawerNow() ?? (wasOpen ? 1 : 0);
+    const moves = drawerNarrow.matches && getComputedStyle(els.drawer).display !== "none" && typeof Anim?.spring === "function" && els.drawer.animate && !Anim.reduced();
+    if (!moves || (from == null && drawerShown == null && !drawerAnims && wasOpen === open)) { drawerRest(); return; }
+    drawerStopAnims();
+    const w = drawerWidth(), to = open ? 1 : 0;
+    drawerPaint(start, w);
+    drawerShown = null;
+    els.scrim.style.pointerEvents = open ? "" : "none";   // a closing drawer's scrim takes no taps
+    const t = drawerSpring(Math.abs(to - start), Math.max(0, velocity * (open ? 1 : -1)), open);
+    const opts = { duration: t.ms, fill: "both" };
+    // one keyframe per spring sample: the value at progress p (clamped to 0..1) between start and to
+    const keys = (fn) => t.frames.map(([offset, p]) => {
+      const s = start + (to - start) * Math.min(1, Math.max(0, p));
+      return { offset, ...fn(s), easing: "linear" };
+    });
+    const list = [els.drawer.animate(keys((s) => ({ translate: `${(s - 1) * w}px 0` })), opts)];
+    for (const el of drawerPage) list.push(el.animate(keys((s) => ({ translate: `${s * w}px 0` })), opts));
+    list.push(els.scrim.animate(keys((s) => ({ opacity: s })), opts));
+    drawerAnims = list;
+    list[0].onfinish = () => { if (drawerAnims === list) drawerRest(); };
+  }
+  function openDrawer() {
+    const was = els.drawer.classList.contains("open");
+    drawerGo(true);
+    // the open chat (or session) in sight, not under the foot of a long list
+    if (!was) els.drawer.querySelector(".chat-item.active")?.scrollIntoView({ block: "nearest" });
+  }
+  function closeDrawer() { drawerGo(false); }
   $("#openDrawer").onclick = openDrawer;
   $("#closeDrawer").onclick = closeDrawer;
   els.scrim.onclick = closeDrawer;
 
-  // Installed app on a phone: a swipe in from the left edge pulls the sidebar out under the finger,
-  // and a swipe left on the open sidebar (or its scrim) puts it away. In a browser tab the edge swipe
-  // belongs to the browser's back gesture, so this is left off there.
-  (function edgeSwipe() {
-    if (!window.nav?.standalone) return;
+  // Swipe right on the main view to reveal the sidebar, or left on the sidebar or dimmed page
+  // to close it. Leave browser edge navigation and gestures on interactive controls alone.
+  (function sidebarSwipe() {
     const narrow = matchMedia("(max-width: 860px)");
     const EDGE = 28;
+    const HOLD_MS = 350;   // a press held this long before it moves is a text selection, not a swipe
     let g = null;   // the gesture in progress
-    const width = () => els.drawer.getBoundingClientRect().width || 1;
-    const movingPage = [$(".topbar"), $(".main"), els.scrim];
-    const movePage = (shown, w) => {
-      movingPage.forEach((el) => { el.style.transform = `translateX(${shown * w}px)`; });
-      els.scrim.style.opacity = shown;
-    };
+    let dragFrame = 0;
     const usable = () => narrow.matches && getComputedStyle(els.drawer).display !== "none"
       && !document.querySelector("dialog[open], .img-lightbox:not([hidden])");
+    // a sideways drag that something under the finger takes for itself: a row that scrolls sideways,
+    // or anything that handles its own drags (touch-action without pan-x: sliders, drag handles, frames)
+    const ownsSideways = (el) => {
+      for (let n = el, main = $(".main"); n && n !== main; n = n.parentElement) {
+        const cs = getComputedStyle(n);
+        if (/^(auto|scroll)$/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 1) return true;
+        const ta = cs.touchAction;
+        if (ta && ta !== "auto" && ta !== "manipulation" && !ta.includes("pan-x") && !ta.includes("pan-right")) return true;
+      }
+      return false;
+    };
     addEventListener("touchstart", (e) => {
       g = null;
       if (e.touches.length !== 1 || !usable()) return;
       const t = e.touches[0], open = els.drawer.classList.contains("open");
-      if (settling) return;   // let it land first
-      if (!open && t.clientX > EDGE) return;
+      // a finger on a drawer that is still moving catches it where it is
+      const moving = drawerNow();
+      if (moving != null) {
+        drawerStopAnims();
+        const w = drawerWidth();
+        drawerPaint(moving, w);
+        g = { x0: t.clientX, y0: t.clientY, open: moving > .5, base: moving, grab: true, dx: 0, t0: e.timeStamp, live: false, w };
+        return;
+      }
+      if (!open && (!$(".main").contains(e.target)
+          || e.target.closest("button, a, input, textarea, select, [contenteditable], [role=slider], .scroll-x, pre, table, .lay-frame")
+          || ownsSideways(e.target)
+          || (!window.nav?.standalone && t.clientX <= EDGE))) return;
+      if (open && !els.drawer.contains(e.target) && e.target !== els.scrim) return;
       g = { x0: t.clientX, y0: t.clientY, open, dx: 0, t0: e.timeStamp, live: false };
     }, { passive: true });
     addEventListener("touchmove", (e) => {
@@ -2640,63 +3404,42 @@
       const t = e.touches[0], dx = t.clientX - g.x0, dy = t.clientY - g.y0;
       if (!g.live) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        // held before it moved: the user is selecting text (long press, then drag), so leave the touch alone
+        if (!g.grab && e.timeStamp - g.t0 > HOLD_MS) { g = null; return; }
         // vertical first, or the wrong way: it's a scroll, not ours
-        if (Math.abs(dy) > Math.abs(dx) || (g.open ? dx > 0 : dx < 0)) { g = null; return; }
-        g.live = true; g.w = width();
-        els.drawer.style.transition = "none";
+        if (Math.abs(dy) > Math.abs(dx) || (!g.grab && (g.open ? dx > 0 : dx < 0))) { if (g.grab) drawerGo(els.drawer.classList.contains("open")); g = null; return; }
+        g.live = true; g.w = drawerWidth();
         els.scrim.hidden = false;
-        movingPage.forEach((el) => { el.style.transition = "none"; });
       }
       e.preventDefault();
       g.dx = dx;
-      const shown = g.open ? Math.min(1, Math.max(0, 1 + dx / g.w)) : Math.min(1, Math.max(0, (dx + g.x0) / g.w));
+      const base = g.base ?? (g.open ? 1 : 0);
+      const shown = Math.min(1, Math.max(0, base + dx / g.w));
       g.shown = shown;
-      els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-      movePage(shown, g.w);
+      if (!dragFrame) dragFrame = requestAnimationFrame(() => {
+        dragFrame = 0;
+        if (g?.live) drawerPaint(g.shown, g.w);
+      });
     }, { passive: false });
     const end = (e) => {
       if (!g) return;
       const gg = g; g = null;
-      if (!gg.live) return;
+      cancelAnimationFrame(dragFrame); dragFrame = 0;
+      if (!gg.live) { if (gg.grab) drawerGo(els.drawer.classList.contains("open")); return; }   // a tap on a caught drawer: let it go on
       const v = gg.dx / Math.max(1, e.timeStamp - gg.t0);   // px per ms
-      const open = gg.open ? !(v < -0.4 || gg.shown < 0.6) : (v > 0.4 || gg.shown > 0.4);
-      settle(open, gg.shown ?? (gg.open ? 1 : 0));
+      const open = e.type === "touchcancel" ? gg.open
+        : gg.open ? !(v < -0.4 || gg.shown < 0.6) : (v > 0.4 || gg.shown > 0.4);
+      drawerGo(open, { from: gg.shown ?? gg.base ?? (gg.open ? 1 : 0), velocity: v * 1000 / gg.w });
       // put the keyboard away only once the sidebar has settled: dropping it mid-drag resizes the
       // whole app (see fitViewport) under the finger
       if (open && document.activeElement?.matches?.("input, textarea, [contenteditable]"))
         setTimeout(() => { if (els.drawer.classList.contains("open")) document.activeElement?.blur?.(); }, 240);
     };
-    // The rest of the way, frame by frame like the drag itself. Handing over to the CSS transition
-    // instead made iOS skip drawing the sidebar for the whole slide in Code mode: the page dimmed,
-    // and the sidebar only showed up once it was all the way out.
-    let settling = 0;
-    const still = matchMedia("(prefers-reduced-motion: reduce)");
-    function settle(open, from) {
-      cancelAnimationFrame(settling);
-      const to = open ? 1 : 0;
-      const dur = still.matches ? 0 : 80 + 160 * Math.abs(to - from);
-      const t0 = performance.now();
-      const step = (now) => {
-        const p = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
-        const shown = from + (to - from) * (1 - Math.pow(1 - p, 3));
-        els.drawer.style.transform = `translateX(${(shown - 1) * 100}%)`;
-        movePage(shown, width());
-        if (p < 1) { settling = requestAnimationFrame(step); return; }
-        settling = 0;
-        open ? openDrawer() : closeDrawer();
-        els.drawer.style.transform = ""; els.scrim.style.opacity = "";
-        movingPage.forEach((el) => { el.style.transform = ""; });
-        els.drawer.getBoundingClientRect();   // land on the class's position with transitions still off
-        els.drawer.style.transition = "";
-        movingPage.forEach((el) => { el.style.transition = ""; });
-      };
-      settling = requestAnimationFrame(step);
-    }
     addEventListener("touchend", end);
     addEventListener("touchcancel", end);
   })();
   $("#newChatTop").onclick = () => { if (mode === "code" && window.CodeView) { window.CodeView.newSession(); return; } setMode("chat"); newChat(); };
-  $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash === "#settings") nav(""); newChat(); };
+  $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash.startsWith("#settings")) nav(""); newChat(); };
   els.search.addEventListener("input", renderList);
   addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -2716,13 +3459,16 @@
     async deleteAll() {
       await window.Api.deleteAllChats();
       list = []; docs.clear(); saveCache();
+      wipeDrafts();
       newChat();
     },
+    wipeDrafts,   // signing out (settings.js): this device keeps no one's drafts
     refresh: refreshList,
   };
 
   async function start() {
     loadQueues();
+    loadDrafts();
     applyDisplay();
     paintControls();
     // instant first paint from the local copy
@@ -2731,14 +3477,16 @@
     for (const [id, d] of Object.entries(cache.docs || {})) docs.set(id, d);
     renderList();
     route();
+    if (!draftSlot) loadDraft(current?.id || "new");   // route() opened no chat: the new-chat composer's draft
     if (!current) renderThread();
     else updateGreeting();
     updateBusy(); autosize();
 
     window.Api.onSettings(() => { applyDisplay(); paintControls(); renderList(); updateGreeting(); updateSend(); });
     window.Activity?.on(() => { if (!els.chatList.querySelector(".rename")) renderList(); });   // not mid-rename
-    refreshConfig();
-    setInterval(refreshConfig, 60000);
+    // every minute while the model answers; every 3 s until it does, so "Starting…" clears as soon as it is up
+    const pollConfig = async () => { await refreshConfig(); setTimeout(pollConfig, modelOnline === true ? 60000 : 3000); };
+    pollConfig();
     try { await window.Api.loadSettings(); followMode(current); }
     catch (e) { if (e.signedOut) noteSignedOut(); }
 

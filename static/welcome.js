@@ -28,7 +28,7 @@
   // What to list, from /api/config and the account's settings.
   function features(cfg, settings) {
     const list = [];
-    const hostLabel = cfg?.host === "server" ? "this server" : "this Mac";
+    const hostLabel = cfg?.host === "server" ? "this server" : "this computer";
     const ps = Array.isArray(settings.profiles) ? settings.profiles : [];
     const spicy = ps.find((p) => p.lora > 0);
     if (spicy) list.push({
@@ -65,12 +65,31 @@
     return list;
   }
 
+  // Simple / Technical detail level, shared with the chat page through localStorage "shiel.view".
+  function viewToggle() {
+    const get = () => { try { return localStorage.getItem("shiel.view") === "technical" ? "technical" : "simple"; } catch { return "simple"; } };
+    const wrap = h("div", { class: "segmented welcome-view", role: "group", "aria-label": "Detail level" });
+    const paint = () => { for (const b of wrap.children) b.setAttribute("aria-pressed", String(b.dataset.v === get())); };
+    for (const [v, label] of [["simple", "Simple"], ["technical", "Technical"]]) {
+      wrap.append(h("button", { type: "button", "data-v": v, onclick: () => {
+        try { localStorage.setItem("shiel.view", v); } catch {}
+        dispatchEvent(new Event("shiel:view"));
+        paint();
+      } }, label));
+    }
+    paint();
+    return wrap;
+  }
+
   let dlg = null;
+  // a centred modal on wide screens, a bottom sheet on phones (the same breakpoint as welcome.css)
+  const preset = () => (matchMedia("(max-width: 560px)").matches ? "sheet" : "modal");
   function show(cfg, settings) {
-    if (dlg?.open) return;
+    // reopened mid-exit: it springs back to rest and stays
+    if (dlg?.open) { window.Anim?.openDialog(dlg, preset()); return; }
     dlg?.remove();
     const name = (settings.profile?.name || "").trim();
-    const close = () => dlg.close();
+    const close = () => (window.Anim ? Anim.closeDialog(dlg, preset()) : dlg.close());
     const items = features(cfg || {}, settings || {});
     dlg = h("dialog", { class: "welcome", "aria-labelledby": "welcomeTitle", "aria-describedby": "welcomeLead" },
       ...["light", "dark"].map((t) => h("img", { class: `welcome-mark brand-${t}`, src: `shiel-mark-${t}.svg`, alt: "", width: "216", height: "216" })),
@@ -84,21 +103,35 @@
           h("span", { class: "shiel-def-pos" }, "noun · Scots")),
         h("p", { class: "shiel-def-gloss" }, "Shelter, refuge, protection.")),
       h("p", { class: "welcome-lead", id: "welcomeLead" },
-        `Running ${cfg?.model || "your model"} privately on ${cfg?.host === "server" ? "this server" : "this Mac"}. It can search the web and read attachments. Here is what else it can do:`),
-      h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
-        h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
-        h("div", { class: "welcome-text" },
-          h("h3", null, f.title),
-          h("p", null, f.text),
-          f.actions?.length ? h("div", { class: "welcome-actions" }, ...f.actions.map(([label, run]) =>
-            h("button", { type: "button", class: "welcome-link", onclick: () => { close(); run(); } }, label))) : null)))),
+        `Running ${cfg?.model || "your model"} privately on ${cfg?.host === "server" ? "this server" : "this computer"}. Your chats stay here.`),
+      // the extras stay one tap away, closed, so the first screen is one sentence and one button
+      h("details", { class: "welcome-more" },
+        h("summary", null, "What else can Shiel do?"),
+        h("p", { class: "welcome-more-note" }, "It can also search the web and read attachments, when you allow it."),
+        h("ul", { class: "welcome-list" }, ...items.map((f) => h("li", null,
+          h("span", { class: "welcome-ico", html: ICONS[f.icon] }),
+          h("div", { class: "welcome-text" },
+            h("h3", null, f.title),
+            h("p", null, f.text),
+            f.actions?.length ? h("div", { class: "welcome-actions" }, ...f.actions.map(([label, run]) =>
+              h("button", { type: "button", class: "welcome-link", onclick: () => { close(); run(); } }, label))) : null))))),
       h("div", { class: "welcome-foot" },
+        viewToggle(),
         h("button", { type: "button", class: "btn-primary", onclick: close, autofocus: "" }, "Start chatting")));
     // a click on the backdrop (outside the card) closes it, like Escape does
-    dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+    // (the dialog has padding of its own, so a tap near the card's edge also lands on it: go by where it is)
+    dlg.addEventListener("click", (e) => {
+      if (e.target !== dlg) return;
+      const r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+    });
     dlg.addEventListener("close", markSeen, { once: true });
     document.body.append(dlg);
-    dlg.showModal();
+    if (window.Anim) { Anim.guardDialog(dlg, preset()); Anim.openDialog(dlg, preset()); } else dlg.showModal();
+    // the phone sheet follows a downward drag and dismisses past a threshold or on a flick (sheetdrag.js);
+    // its dimming is the ::backdrop
+    if (window.SheetDrag) SheetDrag.attach(dlg, { scrim: dlg, enabled: () => preset() === "sheet",
+      dismiss: (velocity, fromY) => Anim.closeDialog(dlg, "sheet", undefined, { velocity, fromY }) });
   }
 
   let who = "";

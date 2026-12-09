@@ -40,6 +40,19 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "license": "MIT",
+    "licenseFile": "../../LICENSE",
+    "homepage": "https://shiel.app",
+    "shortDescription": "Private AI workspace client",
+    "longDescription": "Shiel Desktop connects to your private AI workspace, with offline access to chat history, Code sessions, attachments, and the Image Gallery.",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/works.feng.shiel.metainfo.xml": "linux/works.feng.shiel.metainfo.xml",
+          "/usr/share/doc/shiel/copyright": "../../LICENSE"
+        }
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

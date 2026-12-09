@@ -13,13 +13,7 @@
   pointer-events: none;
   overflow-wrap: break-word;
   box-shadow: var(--shadow-pop), inset 0 0 0 1px color-mix(in srgb, var(--on-island) 10%, transparent);
-  animation: tip-in var(--dur-1) var(--ease);
-}
-.tooltip.instant { animation: none; }
-@keyframes tip-in { from { opacity: 0; } }
+}   /* fade in and out: Anim "tip" (tooltip.js) */
 @media (hover: none), (pointer: coarse) {
   .tooltip { display: none !important; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tooltip { animation: none; }
 }

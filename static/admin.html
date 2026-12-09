@@ -33,6 +33,10 @@
     <a href="#system" data-tab="system">System</a>
   </nav>
   <div class="strip-status">
+  <a class="model-status" id="modelStatus" href="#system" hidden>
+    <span class="status-dot" aria-hidden="true"></span>
+    <span class="model-status-name"></span>
+  </a>
   <span class="updated" id="updated" aria-live="polite"></span>
   <label class="live-toggle" title="Refresh every 15 seconds (System: every 5)">
     <input type="checkbox" id="live" checked aria-label="Refresh every 15 s">
@@ -236,6 +240,9 @@
 </main>
 
 <div class="tooltip" id="tip" role="status" hidden></div>
+<script src="touch.js"></script>
+<script src="anim.js"></script>
+<script src="segmented.js"></script>
 <script src="dialog.js"></script>
 <script src="admin.js"></script>
 </body>

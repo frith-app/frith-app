@@ -18,6 +18,8 @@ Which agents are on (webui.json; without it only "qwen", as before):
                      (default ~/.config/shiel/code-agents)
   "code_model_api":  the OpenAI-compatible endpoint ACP agents use, Shiel's API proxy (default
                      api_models_from + /v1, else http://127.0.0.1:8081/v1), with the owner's own key
+  "code_model_key_path": optional private file containing the credential for code_model_api; when set,
+                         unreadable or empty files fail closed rather than issuing a local key
   "code_sandbox":    how ACP agent processes are sandboxed (code_sandbox.py, docs/linux.md §7)
   "code_subagents":  {"enabled": true, "max_parallel": 2, "slots": 2}: the scout/builder/checker subagent roles
                      and how many run at once (code_subagents.py)
@@ -384,6 +386,8 @@ def model_api(cfg=None):
 
 def _master_api_key(cfg=None):
     c = _cfg if cfg is None else cfg
+    if "code_model_key_path" in c:
+        return _read_model_key(c.get("code_model_key_path"))
     key = c.get("api_key")
     if isinstance(key, str) and key.strip():
         return key.strip()
@@ -485,11 +489,35 @@ def _anthropic_origin():
 def _credentials(owner):
     """What an ACP agent needs to reach the model as the session's owner: Shiel's API proxy and the
     owner's own API key (made for the account if it has none yet)."""
-    try:
-        key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
-    except (OSError, ValueError, KeyError):
-        key = None
+    key = _agent_model_key(owner)
     return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+
+
+def _read_model_key(path):
+    if not isinstance(path, str) or not path.strip():
+        return None
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            line = f.readline(4097)
+        if len(line) > 4096:
+            return None
+        return line.strip() or None
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _agent_model_key(owner):
+    """Use an explicitly provisioned model key, or the owner's server-issued key.
+
+    A provisioned file is re-read on each agent launch, allowing rotation. A configured but
+    unreadable file must not silently fall back to a different credential or account.
+    """
+    if "code_model_key_path" in _cfg:
+        return _read_model_key(_cfg.get("code_model_key_path"))
+    try:
+        return api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def _claude_cfg():
@@ -530,10 +558,7 @@ def _claude_credentials(owner):
             out["use_oauth"] = True
         out["model"] = cc.get("model") or "sonnet"
     else:
-        try:
-            key = api_keys.KeyFile(api_keys.PATH).get_or_issue(owner or "local")["key"]
-        except (OSError, ValueError, KeyError):
-            key = None
+        key = _agent_model_key(owner)
         out["anthropic_url"] = _anthropic_origin()
         out["auth_token"] = key
         out["model"] = cc.get("model") or code_models(_cfg)["normal"]

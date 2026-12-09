@@ -175,19 +175,46 @@
   );
   document.body.append(pop);
 
+  // window.Anim (static/anim.js) is loaded by index.html before this script is injected at </body>, but
+  // every use is optional: without it each overlay just closes in one frame, as before.
+  // `popOpen` is the logical state; `pop.hidden` only flips once the exit animation has finished.
+  let popOpen = false;
   function closePop() {
-    pop.hidden = true;
+    if (!popOpen) return;
+    popOpen = false;
     pill.setAttribute("aria-expanded", "false");
+    const hide = () => { pop.inert = false; pop.hidden = true; };
+    if (window.Anim) Anim.leave(pop, "pop", { then: hide });
+    else hide();
   }
   function togglePop() {
-    const open = pop.hidden;
-    pop.hidden = !open;
-    pill.setAttribute("aria-expanded", String(open));
-    if (open) pollStatus();
+    if (popOpen) { closePop(); return; }
+    popOpen = true;
+    pop.hidden = false;
+    window.Anim?.origin(pop, pill.getBoundingClientRect());
+    window.Anim?.enter(pop, "pop");   // mid-exit it springs back from where it is
+    pill.setAttribute("aria-expanded", "true");
+    pollStatus();
   }
   document.addEventListener("pointerdown", (e) => {
-    if (!pop.hidden && !pop.contains(e.target) && !pill.contains(e.target)) closePop();
+    if (popOpen && !pop.contains(e.target) && !pill.contains(e.target)) closePop();
   });
+
+  function isLoopbackUrl(u) {
+    try {
+      const h = new URL(u).hostname;
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+    } catch { return false; }
+  }
+  // Raw request errors never show as the main text.
+  function plainConnectionNote(raw) {
+    if (!raw) return "";
+    if (/still starting/i.test(raw)) return raw;
+    if (/error sending request|connection refused|timed out|timeout|dns|connect error|tcp connect|reqwest|error trying to connect/i.test(raw)) {
+      return "Can't reach Shiel right now";
+    }
+    return raw;
+  }
 
   function paintStatus(s) {
     status = s;
@@ -198,20 +225,23 @@
       : s.connected ? "online"
       : "offline";
     pill.dataset.state = state;
+    const localInstall = isLoopbackUrl(s.server_url);
     pillLabel.textContent = !s.server_url ? "Connect"
       : s.auth_required ? "Sign in"
       : s.syncing ? "Syncing"
       : s.connected ? "Synced"
+      : localInstall ? "Can't reach Shiel"
       : "Offline";
 
     popBadge.className = "tag " + (state === "online" ? "ok" : state === "syncing" ? "accent" : "signal");
     popBadge.textContent = state === "online" ? "Online"
       : state === "syncing" ? "Syncing"
       : state === "auth" ? "Sign in needed"
+      : localInstall ? "Can't reach Shiel"
       : "Offline mode";
     popMeta.textContent = s.server_url
-      ? `${s.server_url}${s.account_email ? " · " + s.account_email : ""}`
-      : "No Shiel server configured yet.";
+      ? (localInstall ? "Shiel on this computer" : `${s.server_url}${s.account_email ? " · " + s.account_email : ""}`)
+      : "Shiel isn't set up yet.";
     const st = s.stats || {};
     statChats.textContent = String(st.chats || 0);
     statCode.textContent = String(st.code_sessions || 0);
@@ -228,9 +258,18 @@
     serverRow.hidden = !s.server_url || wrongAddress;
     clearBtn.hidden = !st.blob_bytes;
     // Explain a failed connection in words, unless it just restates the badge.
-    const note = s.connected || s.syncing ? "" : (s.last_error || "");
+    const rawNote = s.connected || s.syncing ? "" : (s.last_error || "");
+    const note = plainConnectionNote(rawNote);
     popNote.textContent = note;
-    popNote.hidden = !note || /sign-?in required/i.test(note);
+    popNote.hidden = !note || /sign-?in required/i.test(rawNote);
+    popNote.removeAttribute("title");
+    if (note && rawNote && note !== rawNote) {
+      const more = el("details", { class: "desk-note-more" },
+        el("summary", { text: "Details" }),
+        el("span", { text: rawNote }),
+      );
+      popNote.append(" ", more);
+    }
   }
 
   let promptedInitialConnect = false;
@@ -248,15 +287,26 @@
   // ------------------------------------------------------------ Welcome, One-Click Setup & Server Connection Dialog
   const connErr = el("div", { class: "desk-connect-err", hidden: true });
   const setupErr = el("div", { class: "desk-connect-err", hidden: true });
+  // Shared "Simple" | "Technical" preference (same key as chat and the setup wizard; all served from
+  // the loopback gateway origin, so localStorage is shared).
+  const VIEW_KEY = "shiel.view";
+  function getView() {
+    try { return localStorage.getItem(VIEW_KEY) === "technical" ? "technical" : "simple"; } catch { return "simple"; }
+  }
+  function setView(v) {
+    try { localStorage.setItem(VIEW_KEY, v); } catch {}
+    applyView();
+  }
   const setupStatusText = el("span", { text: "Preparing setup wizard…" });
+  const setupRawLine = el("span", { class: "field-hint", hidden: true });
   const setupStatusRow = el("div", { class: "desk-setup-status", hidden: true },
     el("span", { class: "door sm live", "aria-hidden": "true" }),
-    setupStatusText,
+    el("span", {}, setupStatusText, setupRawLine),
   );
   const setupStartBtn = el("button", {
     type: "button",
     class: "btn primary",
-    text: "Set up this computer (1 click)",
+    text: "Get started",
     onclick: () => launchLocalSetup(),
   });
   const localQuickBtn = el("button", {
@@ -271,10 +321,10 @@
   });
   const setupCard = el("div", { class: "desk-setup-card" },
     el("div", { class: "desk-setup-head" },
-      el("h3", { class: "desk-setup-title", text: "Set up on this computer" }),
-      el("span", { class: "tag accent", text: "Recommended" }),
+      el("h3", { class: "desk-setup-title", text: "Set up Shiel on this computer" }),
     ),
-    el("p", { text: "Automatically picks an AI model that fits your computer, downloads it, and runs Shiel privately — no terminal needed." }),
+    el("p", { text: "Shiel picks an AI model that fits your computer and runs it privately here. Nothing to type." }),
+    el("p", { class: "field-hint", text: "Needs an internet connection. Takes a few minutes, then the AI model downloads." }),
     setupStatusRow,
     setupErr,
     el("div", { class: "btn-row" }, setupStartBtn, localQuickBtn),
@@ -293,10 +343,10 @@
     type: "button",
     class: "btn",
     text: "Continue offline",
-    onclick: () => connDlg.close(),
+    onclick: () => closeDlg(connDlg),
   });
   const connDetails = el("details", { class: "desk-connect-more" },
-    el("summary", { text: "Or connect to an existing Shiel server" }),
+    el("summary", { text: "Already have Shiel on another computer? Connect to it" }),
     el("div", { class: "desk-connect-more-body" },
       el("div", { class: "field" },
         el("label", { class: "field-label", text: "Server address" }),
@@ -310,12 +360,33 @@
       el("div", { class: "btn-row" }, connSubmit, connCancel),
     ),
   );
+  const viewBtns = {};
+  const viewToggle = el("div", { class: "segmented desk-view-toggle", role: "group", "aria-label": "Detail level" },
+    ...["simple", "technical"].map((v) => (viewBtns[v] = el("button", {
+      type: "button",
+      text: v === "simple" ? "Simple" : "Technical",
+      onclick: () => setView(v),
+    }))),
+  );
+  // Dialogs close through Anim (exit animation, then dlg.close so "close" still fires) and reopen
+  // cleanly if shown again mid-exit.
+  const closeDlg = (dlg) => (window.Anim ? Anim.closeDialog(dlg, "modal") : dlg.close());
+  const openDlg = (dlg) => {
+    if (window.Anim) Anim.openDialog(dlg, "modal");
+    else if (!dlg.open) dlg.showModal();
+  };
   const connForm = el("form", { class: "desk-connect" },
     el("h2", { html: 'Welcome <span class="dim">to Shiel</span>' }),
     setupCard,
     connDetails,
+    el("div", { class: "desk-view-row" }, viewToggle),
   );
   const connDlg = el("dialog", { class: "desk-dlg", "aria-label": "Set up or connect Shiel" }, connForm);
+  // Esc must not leave a dead screen on first run: keep the dialog until Shiel is configured.
+  connDlg.addEventListener("cancel", (e) => {
+    if (!status?.server_url) { e.preventDefault(); return; }
+    if (window.Anim) { e.preventDefault(); Anim.closeDialog(connDlg, "modal"); }
+  });
   document.body.append(connDlg);
 
   // Setup progress arrives over SSE (/_desktop/setup/stream pushes the snapshot on every change);
@@ -327,16 +398,50 @@
     setupPollTimer = null;
     if (setupStream) { setupStream.close(); setupStream = null; }
   }
+  let setupLogs = [];
+  const connSummary = connDetails.querySelector("summary");
+  function applyView() {
+    const tech = getView() === "technical";
+    for (const [v, b] of Object.entries(viewBtns)) b.setAttribute("aria-pressed", String(v === (tech ? "technical" : "simple")));
+    connSummary.textContent = tech ? "Connect to a Shiel server" : "Already have Shiel on another computer? Connect to it";
+    if (tech) connDetails.open = true;
+    setupErr.querySelectorAll("details").forEach((d) => { if (tech) d.open = true; });
+    paintRawLine();
+  }
+  function paintRawLine() {
+    const raw = getView() === "technical" && !setupStatusRow.hidden ? (setupLogs[setupLogs.length - 1] || "") : "";
+    setupRawLine.textContent = raw;
+    setupRawLine.hidden = !raw;
+    setupRawLine.style.display = raw ? "block" : "none";
+  }
+  window.addEventListener("storage", (e) => { if (e.key === VIEW_KEY) applyView(); });
+  applyView();
+  function plainSetupError(raw) {
+    if (/download|curl|resolve|uv could not|timed out|timeout|github|network|connection/i.test(raw || "")) {
+      return "Shiel couldn't download what it needs. Check your internet connection, then press Try again.";
+    }
+    return "Setup stopped before it finished. Press Try again.";
+  }
   function setupFailed(msg) {
     stopSetupWatch();
     setupStatusRow.hidden = true;
-    setupErr.textContent = msg || "Could not start the Setup Wizard.";
+    setupErr.textContent = plainSetupError(msg);
+    const detail = [msg, ...setupLogs.slice(-30)].filter(Boolean).join("\n");
+    if (detail) {
+      setupErr.append(el("details", { class: "desk-note-more", open: getView() === "technical" },
+        el("summary", { text: "Details" }),
+        el("pre", { class: "desk-setup-log", text: detail }),
+      ));
+    }
     setupErr.hidden = false;
+    setupStartBtn.textContent = "Try again";
     setupStartBtn.disabled = false;
   }
   // Returns true once the watch is finished (navigated or failed).
   function applySetupSnapshot(st) {
     if (!st) return false;
+    if (Array.isArray(st.logs)) setupLogs = st.logs;
+    paintRawLine();
     if (st.message) setupStatusText.textContent = st.message;
     if (st.ready) {
       stopSetupWatch();
@@ -404,10 +509,10 @@
     try {
       const r = await dapi("POST", "/_desktop/connect", { server_url: connInput.value });
       if (r.requires_auth) {
-        connDlg.close();
+        closeDlg(connDlg);
         window.appShell?.toast?.("Finish signing in with Cloudflare Access in the new window.");
       } else {
-        connDlg.close();
+        closeDlg(connDlg);
         window.appShell?.toast?.("Connected to Shiel. Syncing history…");
         await pollStatus();
         window.ChatApp?.refresh?.();
@@ -427,9 +532,9 @@
     connErr.hidden = true;
     setupErr.hidden = true;
     connInput.value = status?.server_url || "";
-    connDetails.open = Boolean(expandServer || status?.server_url);
+    connDetails.open = Boolean(expandServer || status?.server_url || getView() === "technical");
     connCancel.hidden = !allowCancel && !(status?.stats?.chats || status?.stats?.code_sessions);
-    if (!connDlg.open) connDlg.showModal();
+    openDlg(connDlg);
     dapi("GET", "/_desktop/setup/status").then((st) => {
       localQuickBtn.hidden = !st.local_running;
     }).catch(() => {});
@@ -463,6 +568,7 @@
     ),
   );
   document.body.append(searchDlg);
+  window.Anim?.guardDialog(searchDlg, "modal");
 
   let hits = [];
   let activeIdx = 0;
@@ -506,7 +612,7 @@
 
   function openHit(h) {
     if (!h) return;
-    searchDlg.close();
+    closeDlg(searchDlg);
     if (window.nav) window.nav(h.hash);
     else location.hash = h.hash;
   }
@@ -540,11 +646,11 @@
   });
 
   searchDlg.addEventListener("click", (e) => {
-    if (e.target === searchDlg) searchDlg.close();
+    if (e.target === searchDlg) closeDlg(searchDlg);
   });
 
   function openSearch() {
-    if (!searchDlg.open) searchDlg.showModal();
+    openDlg(searchDlg);
     searchInput.focus();
     searchInput.select();
     runSearch();

@@ -52,6 +52,7 @@
   --ground-pill: #F2F2F0;                     /* the selected item / primary action on the ground: a light pill in both themes */
   --ground-ink: #0C0C0D;                      /* text on that pill */
   --signal-on-ground: #FF8A5C;                /* signal orange that reads on black */
+  --ask-on-ground: #56A3FB;                   /* ask blue (the logo's sky) that reads on black */
   --accent-on-ground: #7F9BFF;                /* cobalt that reads on black: marks, links, dots on the ground or a stage */
 
   /* tiles */
@@ -66,7 +67,7 @@
   --stage-fill: rgb(255 255 255 / .08);   /* fills and hairlines on a stage tile or on the ground */
   --stage-line: rgb(255 255 255 / .13);
   --scrim: rgb(0 0 0 / .55);  /* behind dialogs, sheets and the phone drawer */
-  --island: #0A0A0B;      /* floating notices and toasts */
+  --island: #0A0A0B;      /* floating notices and tooltips */
   --on-island: #F2F2F0;
   --on-island-muted: #A2A2A9;
 
@@ -93,10 +94,16 @@
   --accent-text: #1A41D6;
   --accent-soft: rgb(29 74 242 / .1);
 
-  /* signal orange: needs attention, warnings, Unfiltered mode */
+  /* signal orange: warnings, problems to fix, Full access */
   --signal: #E8470F;
   --signal-text: #B5360A;
   --signal-soft: rgb(232 71 15 / .11);
+
+  /* ask blue, from the sky at the top of the logo's dawn: Shiel is waiting for your answer
+     (approvals, suggestions to confirm). Calm, not a warning; softer than cobalt. */
+  --ask: #3B88DD;
+  --ask-text: #175EA7;
+  --ask-soft: rgb(59 136 221 / .11);
 
   --ok: #08784A;
   --ok-dot: #17B26A;
@@ -154,7 +161,10 @@
   --shadow-raise: 0 1px 2px rgb(0 0 0 / .06), 0 0 0 1px rgb(0 0 0 / .03);
   --shadow-pop: 0 14px 36px -10px rgb(0 0 0 / .24), 0 3px 8px -2px rgb(0 0 0 / .1), 0 0 0 1px rgb(0 0 0 / .05);
 
-  /* motion: short, exponential ease-out */
+  /* motion: CSS tokens are for micro state (hover, press, color, focus). Entering, leaving and layout moves use
+     real springs from Anim (static/anim.js, wrapping the vendored Motion library): the spring values
+     (visualDuration, bounce) and presets live in anim.js, not here. */
+  /* short, exponential ease-out */
   --ease: cubic-bezier(.16, 1, .3, 1);
   --dur-1: 120ms;
   --dur-2: 200ms;
@@ -187,6 +197,7 @@
   --inv: #F3F3F1; --on-inv: #0C0C0D;
   --accent: #4165FF; --on-accent: #FFFFFF; --accent-text: #8EA6FF; --accent-soft: rgb(77 111 255 / .18);
   --signal: #FF6A33; --signal-text: #FF8A5C; --signal-soft: rgb(255 106 51 / .15);
+  --ask: #56A3FB; --ask-text: #9BC8FE; --ask-soft: rgb(86 163 251 / .16);
   --ok: #57D28F; --ok-dot: #2FD27B; --ok-soft: rgb(47 210 123 / .14);
   --danger: #FF6B60; --danger-soft: rgb(255 107 96 / .13);
   --shadow-raise: 0 1px 2px rgb(0 0 0 / .4), 0 0 0 1px rgb(255 255 255 / .05);
@@ -207,6 +218,7 @@
     --inv: #F3F3F1; --on-inv: #0C0C0D;
     --accent: #4165FF; --on-accent: #FFFFFF; --accent-text: #8EA6FF; --accent-soft: rgb(77 111 255 / .18);
     --signal: #FF6A33; --signal-text: #FF8A5C; --signal-soft: rgb(255 106 51 / .15);
+    --ask: #56A3FB; --ask-text: #9BC8FE; --ask-soft: rgb(86 163 251 / .16);
     --ok: #57D28F; --ok-dot: #2FD27B; --ok-soft: rgb(47 210 123 / .14);
     --danger: #FF6B60; --danger-soft: rgb(255 107 96 / .13);
     --shadow-raise: 0 1px 2px rgb(0 0 0 / .4), 0 0 0 1px rgb(255 255 255 / .05);
@@ -230,6 +242,17 @@
 /* -------------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
 html { background: var(--ground); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* Touch, the app way (touch.js does the rest): no double-tap zoom or tap delay (pinch zoom stays); a
+   modal holds the page behind it still; a menu, sheet or dialog that scrolls keeps the scroll to itself */
+html { touch-action: manipulation; overscroll-behavior-x: none; }   /* no swipe-back from a row scrolled to its end */
+html:has(dialog:modal) { overflow: hidden; }
+dialog, .pop { overscroll-behavior: contain; }
+/* An iPhone keyboard is up (app.js sets .kb-open and --app-h, the height left above it): a dialog moves to
+   the top and fits that height, so its field and buttons stay in sight instead of centring behind the keys */
+.kb-open :is(.dlg, .cx-sk):modal {
+  margin-block: calc(env(safe-area-inset-top) + var(--s3)) auto;
+  max-height: calc(var(--app-h, 100dvh) - env(safe-area-inset-top) - 2 * var(--s3));
+}
 body {
   margin: 0;
   background: var(--ground);
@@ -393,11 +416,8 @@ input, textarea { caret-color: var(--accent); }
   overflow-y: auto; overscroll-behavior: contain;
   padding: .375rem;
   font-family: var(--font);
-  animation: pill-menu-in var(--dur-1) var(--ease);
+  /* enter and exit: Anim "pop" (app.js createPillMenu); transform-origin comes from Anim.origin */
 }
-.pill-menu[data-dir="down"] { animation-name: pill-menu-down; }
-@keyframes pill-menu-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
-@keyframes pill-menu-down { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .pill-menu-head {
   padding: .35rem .625rem .25rem;
   color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font);
@@ -474,6 +494,26 @@ input, textarea { caret-color: var(--accent); }
   .pill-opt-desc { font-size: var(--t-xs); line-height: 1.35; }
 }
 
+/* On a phone every pill menu is a bottom sheet, the side panel's card (sidepanel.css): inset one --s3 from the sides and
+   the bottom, --tile, --r-tile, --shadow-pop, over a scrim. createPillMenu adds .pill-sheet and the scrim; Anim "sheet"
+   slides it up and "scrim" dims behind it for as long as the sheet moves. */
+@media (max-width: 860px) {
+  .pill-scrim { position: fixed; inset: 0; z-index: 84; background: var(--scrim); touch-action: none; }
+  .pill-menu.pill-sheet {
+    left: calc(var(--s3) + env(safe-area-inset-left)); right: calc(var(--s3) + env(safe-area-inset-right));
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom)); top: auto;
+    width: auto; min-width: 0; max-width: 34rem; margin-inline: auto; max-height: min(78dvh, 34rem);
+    padding: var(--s2);
+    border-radius: var(--r-tile); background: var(--tile); box-shadow: var(--shadow-pop);
+  }
+  .pill-sheet .pill-menu-head { padding: var(--s2) var(--s3) var(--s1); font-size: var(--t-sm); }
+  /* the grab bar every phone sheet carries: a hint that it follows a downward drag (sheetdrag.js) */
+  .pill-sheet::before, .sidepanel::before, .welcome::before {
+    content: ""; position: absolute; z-index: 1; top: var(--s1); left: 50%; translate: -50% 0;
+    width: var(--s8); height: var(--s1); border-radius: var(--r-pill); background: var(--fill-3); pointer-events: none;
+  }
+}
+
 /* chip: a small link-like object (a source, a file, a reference). */
 .chip {
   display: inline-flex; align-items: center; gap: .4rem; max-width: 100%;
@@ -542,9 +582,12 @@ input, textarea { caret-color: var(--accent); }
 .browse-row > input, .field .browse-row > input[type="text"] { flex: 1 1 auto; width: auto; min-width: 0; }
 .browse-row > .btn-quiet { flex: none; min-height: 2.5rem; }
 
-/* iOS zooms the page when a focused field's text is under 16px */
+/* iOS zooms the whole page into a focused field whose text is under 16px, and leaves it zoomed. On touch
+   screens no field goes under 16px: one floor for every field, now and later, so no component needs its
+   own fix. A field meant to read larger says so with --field-text (the message boxes: var(--t-md)). */
 @media (pointer: coarse) {
-  .input, .field input, .field textarea, .field select { font-size: 1rem; }
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"], [type="image"], [type="hidden"]),
+  textarea, select { font-size: max(1rem, var(--field-text, 1rem)) !important; }
 }
 
 /* segmented control: radio inputs in labels (label > input + span), or buttons with aria-current / aria-pressed / aria-selected */
@@ -575,6 +618,27 @@ input, textarea { caret-color: var(--accent); }
 .segmented.on-ground button[aria-checked="true"], .segmented.on-ground button.on { background: var(--ground-pill); color: var(--ground-ink); box-shadow: none; }
 .segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .segmented input:disabled + span { opacity: .45; cursor: default; }
+
+/* The sliding pill of every button group (segmented.js): the group's own ::before, drawn under the selected option
+   and moved by --seg-x / --seg-y / --seg-w / --seg-h, which the script writes. Until the script has placed it
+   ([data-seg] is not set yet, or the group has nothing selected) the selected option keeps its own fill, so
+   nothing flashes. --seg-bg / --seg-sh are the selected option's fill and shadow: each kind of group sets them
+   next to its own selected-state rule (this file for .segmented and its .on-ground variant, app.css for the
+   strip's .modes and .profile-modes, image.css for .pm-tabs, .shapes and the controls' groups, admin.css for a
+   group on the stage). The slide is micro state, so it is a CSS transition (see DESIGN.md §7). */
+.segmented, .pm-tabs, .shapes, .profile-modes, .modes { position: relative; isolation: isolate; }
+.segmented { --seg-bg: var(--thumb); --seg-sh: var(--shadow-raise); }
+.segmented.on-ground { --seg-bg: var(--ground-pill); --seg-sh: none; }
+[data-seg]::before {
+  content: ""; position: absolute; z-index: -1; left: 0; top: 0; pointer-events: none;
+  width: var(--seg-w); height: var(--seg-h); transform: translate(var(--seg-x), var(--seg-y));
+  border-radius: var(--r-pill); background: var(--seg-bg); box-shadow: var(--seg-sh);
+  transition: transform var(--dur-3) var(--ease), width var(--dur-3) var(--ease), height var(--dur-3) var(--ease),
+    background-color var(--dur-2) var(--ease);
+}
+[data-seg-still]::before { transition: none; }
+/* the pill is the fill now: !important because every kind of group styles its selected option with its own selector */
+[data-seg] [data-seg-on] { background: transparent !important; box-shadow: none !important; }
 
 /* switch: <input type="checkbox" class="switch"> */
 .switch {
@@ -644,30 +708,14 @@ input, textarea { caret-color: var(--accent); }
 .shiel-def-pos { font-size: var(--t-xs); font-style: italic; color: var(--muted); }
 .shiel-def-gloss { margin: 0; font-size: var(--t-sm); line-height: 1.5; color: var(--ink-2); max-width: 44ch; }
 
-/* ------------------------------------------------------------------ toast */
-.toast {
-  position: fixed; z-index: 90; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 1.25rem);
-  transform: translateX(-50%);
-  max-width: min(32rem, calc(100vw - 2rem)); margin: 0; padding: .65rem 1.05rem;
-  border-radius: var(--r-pill); background: var(--island); color: var(--on-island);
-  font-size: var(--t-sm); font-weight: 500; line-height: 1.35; text-align: center;
-  box-shadow: var(--shadow-pop);
-  animation: toast-in var(--dur-3) var(--ease);
+/* touch: finger-sized targets for the small shared controls */
+@media (pointer: coarse) {
+  .segmented button { min-height: 2.5rem; }
+  .switch::before { content: ""; position: absolute; inset: -.5rem -.25rem; }   /* a 40px tap on a 24px switch */
 }
-.toast.error { background: var(--danger); color: #fff; }
-:root[data-theme="dark"] .toast.error { color: #1A0705; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .toast.error { color: #1A0705; } }
-.toast:has(.toast-action) { display: flex; align-items: center; gap: var(--s3); padding-right: .4rem; text-align: left; }
-.toast-action {
-  flex: none; min-height: 1.75rem; padding: 0 .75rem; border: 0; border-radius: var(--r-pill);
-  background: rgb(255 255 255 / .16); color: inherit; font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer;
-}
-.toast-action:hover { background: rgb(255 255 255 / .26); }
-@keyframes toast-in { from { opacity: 0; transform: translate(-50%, .5rem); } }
-/* on phones the composer owns the bottom edge: lift the toast clear of it */
-@media (max-width: 860px) { .toast { bottom: calc(env(safe-area-inset-bottom) + 7rem); } }
 
 /* ----------------------------------------------------------------- motion */
+/* Enter, exit and layout motion is never written here: it goes through Anim / Disclose (DESIGN.md section 7). */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   .live-text { animation: none; background: none; color: var(--lt-rest); }

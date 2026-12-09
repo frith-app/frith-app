@@ -116,8 +116,6 @@ body[data-step="done"] .layout { grid-template-columns: 16rem minmax(0, 1fr); gr
 
 /* --------------------------------------------------------------- the step */
 .pane-col { max-width: 44rem; padding: var(--s10) var(--s12) var(--s16); }
-.pane-col.enter { animation: step-in var(--dur-3) var(--ease); }
-@keyframes step-in { from { opacity: 0; transform: translateY(4px); } }
 
 .step-head { margin: 0 0 var(--s10); }
 .lead { margin: var(--s4) 0 0; max-width: 60ch; color: var(--ink-2); font-size: var(--t-md); line-height: 1.5; letter-spacing: var(--track-body); }
@@ -321,7 +319,7 @@ dl > .kv dd { margin: 0; min-width: 0; }
   border-right: 1.75px solid currentColor; border-bottom: 1.75px solid currentColor;
   transform: rotate(-45deg); transition: transform var(--dur-2) var(--ease);
 }
-.howto[open] summary::before, .logbox[open] summary::before { transform: rotate(45deg) translate(-1px, -1px); }
+.howto[open]:not([data-closing]) summary::before, .logbox[open]:not([data-closing]) summary::before { transform: rotate(45deg) translate(-1px, -1px); }
 .howto summary:hover, .logbox summary:hover { text-decoration: underline; text-underline-offset: .2em; text-decoration-thickness: 1px; }
 .howto-body { padding: var(--s2) 0 0 1.05rem; }
 .howto ol { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: var(--s3); color: var(--ink-2); line-height: 1.5; }
@@ -576,9 +574,88 @@ body[data-step="done"] .pane-col { max-width: 64rem; padding: var(--s16) var(--s
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pane-col.enter, .license.swing, .done-door img { animation: none; }
+  .license.swing, .done-door img { animation: none; }
   .seg, .track .over, .bar i, .pbar i { transition: none; }
 }
 
 /* setup service unreachable (setup.js boot) */
 .setup-unreachable p { margin: var(--s4) 0 var(--s8); color: var(--ink-2, inherit); }
+
+/* ------------------------------------------------ novice path: Simple / Technical, Express, install */
+.view-toggle { flex: none; align-self: center; flex-wrap: nowrap; }
+.view-toggle button { min-height: 2rem; }
+@media (pointer: coarse) { .view-toggle button { min-height: 2.75rem; padding-inline: 1rem; } }
+
+/* the side panel and the nav step aside for the Express path */
+body[data-side="off"] .layout { grid-template-columns: 16rem minmax(0, 1fr); grid-template-areas: "steps pane" "steps nav"; }
+@media (max-width: 1279px) and (min-width: 761px) {
+  body[data-side="off"] .layout { grid-template-columns: 16.5rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "steps pane" "steps nav"; }
+}
+@media (max-width: 760px) {
+  body[data-nav="off"] .layout { padding-bottom: var(--gap); }
+  .tier { padding: var(--s3) var(--s2); }
+}
+
+.express-quiet, .express-tech { margin: 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.4; }
+.express-tech { font-variant-numeric: tabular-nums; }
+.express-actions .btn-primary { min-height: 3rem; padding-inline: var(--s6); font-size: var(--t-base); }
+.more-ways { margin: calc(-1 * var(--s6)) 0 var(--s8); }
+.more-ways .muted { margin: 0; color: var(--ink-2); }
+.found-details { margin: 0 0 var(--s8); font-size: var(--t-base); }
+.found-details > summary { min-height: 2.75rem; }
+.found-details .howto-body { padding: var(--s3) 0 0; }
+.express + .found-details, .more-ways + .found-details { margin-top: var(--s2); }
+.notice + .found-details { margin-top: var(--s6); }
+
+/* speed choices inside the Express card: rows split by hairlines, no boxes in the box */
+.tiers { margin: var(--s1) 0 0; padding: 0; border: 0; min-width: 0; border-top: 1px solid var(--line); }
+.tier {
+  display: grid; grid-template-columns: var(--mark) minmax(0, 1fr) auto; column-gap: var(--s3); row-gap: .1rem;
+  align-items: baseline; padding: var(--s3) var(--s2); min-height: 2.75rem; border-bottom: 1px solid var(--line);
+  border-radius: var(--r-ctl); cursor: pointer; transition: background var(--dur-1) var(--ease);
+}
+.tier:hover { background: var(--fill-1); }
+.tier:has(input:checked) { background: var(--fill-1); }
+.tier input { grid-column: 1; grid-row: 1; align-self: center; }
+.tier-label { grid-column: 2; grid-row: 1; font-weight: 600; display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.tier-size { grid-column: 3; grid-row: 1; color: var(--muted); font-size: var(--t-sm); white-space: nowrap; }
+.tier-blurb, .tier-tech { grid-column: 2 / -1; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.45; }
+.tier-tech { color: var(--muted); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.tier:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* install: one big number, plain rows, technical text behind Show details */
+.progress-big { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); margin-bottom: var(--s3); flex-wrap: wrap; }
+.progress-big #progPct { font: 600 var(--t-2xl)/1 var(--font); letter-spacing: var(--track-md); font-variant-numeric: tabular-nums; }
+.progress-eta { color: var(--ink-2); font-size: var(--t-base); }
+.progress .progress-head { margin: var(--s2) 0 0; color: var(--muted); }
+.tip { margin: var(--s4) 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; max-width: 60ch; }
+.tip b { color: var(--ink-2); font-weight: 600; margin-right: var(--s1); }
+.det-row { margin: 0 0 var(--s3); }
+.det-row .btn-quiet { min-height: 2.5rem; }
+.actions.det-off .tech { display: none; }
+.actions .note { grid-column: 2 / -1; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.45; }
+.actions .note:empty { display: none; }
+.actions .err-line { grid-column: 2 / -1; color: var(--danger); font-size: var(--t-sm); line-height: 1.45; }
+.actions .err-detail { grid-column: 2 / -1; color: var(--muted); font-size: var(--t-xs); line-height: 1.45; overflow-wrap: anywhere; }
+.fail-box { margin: 0 0 var(--s8); }
+.fail-acts { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3) !important; }
+.fail-acts .btn-primary, .fail-acts .btn-quiet, .notice .btn, .notice .btn-quiet { min-height: 2.75rem; }
+
+/* done: a gentle arrival (setup.js doneArrival: Anim). Only the slow dawn-up colour change above is CSS. */
+.done-door { position: relative; }
+.done-check {
+  position: absolute; right: -.4rem; bottom: .2rem; width: 2rem; height: 2rem; display: grid; place-items: center;
+  border-radius: 50%; background: var(--on-accent); color: var(--accent);
+}
+.done-check svg { width: 1.15rem; height: 1.15rem; stroke-width: 2.5; }
+.done-tech { margin-top: var(--s12); }
+body[data-step="done"] .logbox summary { color: var(--on-accent); min-height: 2.75rem; }
+body[data-step="done"] .done-tech .done-facts { margin-top: var(--s6); }
+
+/* Simple view on the Express path: the step rail steps aside too */
+body[data-rail="off"][data-side="off"] .steps { display: none; }
+body[data-rail="off"][data-side="off"] .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "pane" "nav"; }
+.express-calm { margin: 0 0 var(--s8); max-width: 34rem; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.5; }
+body[data-rail="off"][data-side="off"] .pane-col { margin-inline: auto; }
+/* phones: the detail-level switch needs the room the machine name used */
+@media (max-width: 760px) { .top-where { display: none; } }

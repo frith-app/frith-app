@@ -316,8 +316,38 @@ def _os_kind_arch():
     return os_kind, arch_norm
 
 
+# Used when the computer's memory can't be read: small enough that setup picks a model that runs anywhere.
+_RAM_FALLBACK_GB = 8.0
+RAM_UNKNOWN_NOTE = "Couldn't read how much memory this computer has, so setup picked a small model"
+
+
+def _windows_ram_gb():
+    """Installed RAM in GB through GlobalMemoryStatusEx (no subprocess), or 0.0 when unavailable.
+
+    ullTotalPhys is what Windows reports as usable physical memory, a little under the installed
+    amount, which is the right figure for fit checks."""
+    try:
+        import ctypes
+
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        st = _MemStatus()
+        st.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return round(st.ullTotalPhys / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return 0.0
+
+
 def _os_and_cpu():
     _, arch_norm = _os_kind_arch()
+    ram_known = True
 
     cores = os.cpu_count() or 1
     # platform.processor() shells out to `uname -p` on macOS and Linux; only fall back to it when the
@@ -338,26 +368,29 @@ def _os_and_cpu():
                 mem_s = mem_s or line
             elif line and not cpu:
                 cpu = line
-        ram_gb = round(int(mem_s) / (1024 ** 3), 1) if mem_s else 16.0
+        ram_gb = round(int(mem_s) / (1024 ** 3), 1) if mem_s.isdigit() and int(mem_s) > 0 else 0.0
     elif sys.platform == "win32":
         os_kind = "windows"
         os_name = f"Windows {platform.release()}"
-        # PowerShell starts slowly; run the two queries side by side.
+        # Memory comes from GlobalMemoryStatusEx (instant, no PowerShell). PowerShell starts slowly, so the
+        # CPU name and, only if that call failed, the memory query run side by side.
+        ram_gb = _windows_ram_gb()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_cpu = pool.submit(_run, [
                 "powershell", "-NoProfile", "-Command",
                 "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"
             ], timeout=4)
-            f_mem = pool.submit(_run, [
+            f_mem = None if ram_gb > 0 else pool.submit(_run, [
                 "powershell", "-NoProfile", "-Command",
                 "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"
             ], timeout=4)
             rc, out, _ = f_cpu.result()
-            rc_mem, mem_out, _ = f_mem.result()
+            if f_mem is not None:
+                rc_mem, mem_out, _ = f_mem.result()
+                if rc_mem == 0 and mem_out.strip().isdigit():
+                    ram_gb = round(int(mem_out.strip()) / (1024 ** 3), 1)
         if rc == 0 and out:
             cpu = out.splitlines()[0].strip()
-        rc = rc_mem
-        ram_gb = round(int(mem_out.strip()) / (1024 ** 3), 1) if rc == 0 and mem_out.strip().isdigit() else 16.0
     else:
         os_kind = "linux"
         os_name = f"Linux {platform.release()}"
@@ -377,13 +410,16 @@ def _os_and_cpu():
             pass
         try:
             with open("/proc/meminfo", encoding="utf-8") as f:
-                ram_gb = parse_meminfo_total_gb(f.read()) or 16.0
+                ram_gb = parse_meminfo_total_gb(f.read()) or 0.0
         except OSError:
-            ram_gb = 16.0
+            ram_gb = 0.0
 
     if not cpu:
         cpu = platform.processor() or platform.machine()
+    if not ram_gb or ram_gb <= 0:
+        ram_gb, ram_known = _RAM_FALLBACK_GB, False
     return {
+        "ram_known": ram_known,
         "os_kind": os_kind,
         "os_name": os_name,
         "arch": arch_norm,
@@ -1371,6 +1407,53 @@ class _LazySysinfo:
 
 
 def probe_machine(catalog=None, _sequential=False):
+    """Probe the computer; never raises. An unexpected failure returns `_fallback_probe`, so the
+    setup page still loads and Express picks a small model."""
+    try:
+        return _probe_machine(catalog, _sequential)
+    except Exception as e:
+        return _fallback_probe(catalog, e)
+
+
+def _fallback_probe(catalog=None, err=None):
+    """Minimal safe probe (8 GB, no accelerator, nothing installed) with the keys setup_plan reads."""
+    try:
+        cat = catalog or load_catalog()
+    except Exception:
+        cat = {"llama_cpp": {"targets": {}}}
+    try:
+        os_kind, arch = _os_kind_arch()
+    except Exception:
+        os_kind, arch = "linux", "x64"
+    if os_kind == "mac":
+        target = "mac-arm64" if arch == "arm64" else "mac-x64"
+    elif os_kind == "windows":
+        target = "win-cpu"
+    else:
+        target = "linux-cpu"
+    accel = "mac" if target == "mac-arm64" else "cpu"
+    sys_gb = round(min(8.0, max(3.5, _RAM_FALLBACK_GB * 0.14)), 1) if accel == "mac" else 3.0
+    pool = ({"id": "main", "label": "Unified memory"} if accel == "mac" else {"id": "ram", "label": "System RAM"})
+    pools = [dict(pool, gb=_RAM_FALLBACK_GB, sys=sys_gb)]
+    info = ((cat.get("llama_cpp") or {}).get("targets") or {}).get(target) or {"label": target, "mb": 35}
+    try:
+        svc, svc_path, paths = _paths_and_service(os_kind)
+    except Exception:
+        svc, svc_path, paths = "", "", []
+    probe = {
+        "name": "This computer", "os": os_kind, "osKind": os_kind, "arch": arch, "host": "localhost", "ip": "",
+        "facts": [["Memory", RAM_UNKNOWN_NOTE]], "pools": pools, "disk": 0.0, "diskLabel": "",
+        "found": [], "has": {}, "details": {}, "accel": accel, "gpuInfo": {}, "glibc": "",
+        "llamaTarget": target, "llama": {"build": info.get("label", target), "mb": info.get("mb", 35)},
+        "torch": "", "svc": svc, "svcPath": svc_path, "paths": paths,
+        "ollamaTags": [], "tailscaleDns": "", "localGguf": [],
+        "ramKnown": False, "probeError": f"{type(err).__name__}: {err}" if err else "",
+    }
+    probe["defaults"] = recommend_defaults(probe, cat)
+    return probe
+
+
+def _probe_machine(catalog=None, _sequential=False):
     """Run a complete probe of the local computer and return a JSON-serializable dict.
 
     Independent probes run concurrently; `_sequential=True` runs the same steps one at a time in
@@ -1417,6 +1500,8 @@ def probe_machine(catalog=None, _sequential=False):
         ["Graphics", gpu["gpu_desc"]],
         ["Free disk", f"{_fmt_disk(disk_gb)} on {disk_label}"],
     ]
+    if not sysinfo.get("ram_known", True):
+        facts.append(["Memory note", RAM_UNKNOWN_NOTE])
 
     short_name = f"{sysinfo['cpu'].split('(')[0].strip()}, {int(round(sysinfo['ram_gb']))} GB"
     if gpu["gpus"] and gpu["accel"] != "mac":
@@ -1448,6 +1533,7 @@ def probe_machine(catalog=None, _sequential=False):
         "ollamaTags": details.get("ollama_tags") or [],
         "tailscaleDns": (details.get("tailscale") or {}).get("dns_name") or "",
         "localGguf": local_gguf,
+        "ramKnown": bool(sysinfo.get("ram_known", True)),
     }
     probe["defaults"] = recommend_defaults(probe, cat)
     return probe

@@ -174,6 +174,10 @@ update_git_checkout() {
   fi
 }
 
+# curl with retries for flaky networks (--retry-all-errors needs curl 7.71+; older curls get --retry only).
+CURL_RETRY=(--retry 5 --retry-delay 3)
+if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then CURL_RETRY+=(--retry-all-errors); fi
+
 # Download $REPO_BRANCH as an archive and put its code into $APP_DIR. On an existing install the
 # code from the old archive (listed in .shiel-files) and the new one is replaced; runtime folders
 # and anything else Shiel didn't ship stay.
@@ -184,7 +188,7 @@ install_archive() {
   TMP_DIR="$(mktemp -d)"
   tar_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
   note "Fetching $tar_url"
-  curl -fsSL "$tar_url" -o "$TMP_DIR/shiel.tar.gz" || fail "Could not download Shiel ($REPO_BRANCH) from GitHub."
+  curl -fsSL "${CURL_RETRY[@]}" "$tar_url" -o "$TMP_DIR/shiel.tar.gz" || fail "Could not download Shiel ($REPO_BRANCH) from GitHub."
   mkdir "$TMP_DIR/src"
   tar -xzf "$TMP_DIR/shiel.tar.gz" -C "$TMP_DIR/src"
   extracted="$(find "$TMP_DIR/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
@@ -248,13 +252,23 @@ fi
 
 if [[ -z "$UV_BIN" ]] && command -v curl >/dev/null 2>&1; then
   say "Installing uv (fast Python runtime manager, no sudo)"
-  if curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$LOCAL_BIN" UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1; then
+  UV_LOG="$(mktemp 2>/dev/null || echo /dev/null)"
+  UV_OK=0
+  for _try in 1 2 3; do
+    if curl -LsSf "${CURL_RETRY[@]}" https://astral.sh/uv/install.sh 2>"$UV_LOG" | env UV_INSTALL_DIR="$LOCAL_BIN" UV_NO_MODIFY_PATH=1 sh >>"$UV_LOG" 2>&1; then
+      UV_OK=1
+      break
+    fi
+    sleep 3
+  done
+  if [[ "$UV_OK" == "1" ]]; then
     if [[ -x "$LOCAL_BIN/uv" ]]; then
       UV_BIN="$LOCAL_BIN/uv"
     fi
   else
-    note "Could not install uv; falling back to system Python 3.11+."
+    note "Could not install uv; falling back to system Python 3.11+. Reason: $(tail -n 3 "$UV_LOG" 2>/dev/null | tr '\n' ' ')"
   fi
+  [[ "$UV_LOG" == "/dev/null" ]] || rm -f "$UV_LOG"
 fi
 
 # 3. Create venv & install Python dependencies
@@ -271,6 +285,10 @@ else
   SYS_PY=""
   for cand in python3.12 python3.11 python3; do
     if command -v "$cand" >/dev/null 2>&1; then
+      # macOS ships a /usr/bin/python3 stub that opens the Command Line Tools installer popup.
+      if [[ "$(uname -s)" == "Darwin" && "$(command -v "$cand")" == "/usr/bin/python3" ]] && ! xcode-select -p >/dev/null 2>&1; then
+        continue
+      fi
       if "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
         SYS_PY="$(command -v "$cand")"
         break
@@ -328,13 +346,13 @@ bundle_linux_node() {
 
   say "Bundling standalone Node.js v${node_ver} into $APP_DIR/node (no sudo)"
   tmp_node="$(mktemp -d)"
-  if ! curl -fsSL "$sums_url" -o "$tmp_node/SHASUMS256.txt"; then
+  if ! curl -fsSL "${CURL_RETRY[@]}" "$sums_url" -o "$tmp_node/SHASUMS256.txt"; then
     note "Could not fetch Node.js checksums; skipping bundled Node.js (Code mode can install it later)."
     rm -rf "$tmp_node"
     return 0
   fi
   expected="$(awk -v f="$archive" '$2 == f {print $1; exit}' "$tmp_node/SHASUMS256.txt")"
-  if [[ -z "$expected" ]] || ! curl -fsSL "$url" -o "$tmp_node/$archive"; then
+  if [[ -z "$expected" ]] || ! curl -fsSL "${CURL_RETRY[@]}" "$url" -o "$tmp_node/$archive"; then
     note "Could not download Node.js v${node_ver}; skipping bundled Node.js."
     rm -rf "$tmp_node"
     return 0

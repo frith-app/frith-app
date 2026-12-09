@@ -2,6 +2,7 @@
 // All names and labels from the server go in with textContent, never innerHTML.
 (() => {
   "use strict";
+  // touch.js keeps a sideways drag from becoming the Home Screen app's back navigation
   const $ = (id) => document.getElementById(id);
   const SVGNS = "http://www.w3.org/2000/svg";
   const TZ = -new Date().getTimezoneOffset() * 60;
@@ -255,9 +256,11 @@
     });
     tbl.append(thead, tb); wrap.append(tbl);
     btn.onclick = () => {
-      wrap.hidden = !wrap.hidden;
-      btn.textContent = wrap.hidden ? "Show as table" : "Hide table";
-      btn.setAttribute("aria-expanded", String(!wrap.hidden));
+      const open = wrap.hidden || wrap.inert;   // (a table still leaving counts as closed)
+      if (open) { wrap.hidden = false; Anim.enter(wrap, "item"); }
+      else Anim.leave(wrap, "item", { then: () => { wrap.hidden = true; } });
+      btn.textContent = open ? "Hide table" : "Show as table";
+      btn.setAttribute("aria-expanded", String(open));
     };
     foot.append(btn);
     target.append(foot, wrap);
@@ -653,7 +656,7 @@
           b.addEventListener("click", async () => {
             b.disabled = true;
             try { await authReq("DELETE", `sessions/${encodeURIComponent(s.id)}`); loadSessions(); }
-            catch (e) { b.disabled = false; $("loadErrorText").textContent = e.message; $("loadError").hidden = false; }
+            catch (e) { b.disabled = false; $("loadErrorText").textContent = e.message; setBanner(true); }
           });
           return b;
         },
@@ -1552,6 +1555,61 @@
     }
   }
 
+  /** Which LoRA the Unfiltered switch applies. Switching takes effect on the next request (no reload),
+   *  but an adapter added to models.json after the model started needs it reloaded first. */
+  function runtimeLoraCell(m) {
+    const lora = m.lora;
+    if (!lora || !Array.isArray(lora.adapters) || !lora.adapters.length) return "—";
+    const id = m.id || m.model_id || "";
+    const wrap = el("span", "cell-text");
+    if (!lora.switchable || lora.adapters.length < 2) {
+      wrap.append(el("span", "primary", lora.adapters[0].name));
+      return wrap;
+    }
+    const seg = el("div", "segmented");
+    seg.setAttribute("role", "radiogroup");
+    seg.setAttribute("aria-label", `Unfiltered LoRA for ${m.name || id}`);
+    const btns = lora.adapters.map((a) => {
+      const b = el("button", null, a.name);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(a.id === lora.active));
+      b.addEventListener("click", () => {
+        if (a.id !== lora.active) switchLora(id, a.id, btns);
+      });
+      return b;
+    });
+    seg.append(...btns);
+    wrap.append(seg);
+    const active = lora.adapters.find((a) => a.id === lora.active);
+    const notes = [];
+    if (active && active.strength !== 1) notes.push(`strength ${active.strength}`);
+    if (active && active.loaded === false) notes.push("unload and load the model to apply");
+    if (notes.length) wrap.append(el("span", "secondary", notes.join(" · ")));
+    return wrap;
+  }
+
+  async function switchLora(modelId, adapterId, btns) {
+    for (const b of btns) b.disabled = true;
+    try {
+      const r = await fetch("/api/models/lora", {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId, adapter: adapterId }),
+      });
+      let d = null;
+      try { d = await r.json(); } catch {}
+      if (!r.ok) throw new Error(d?.error || `The server returned ${r.status}.`);
+      if (d && Array.isArray(d.models)) renderRuntime(d); else await loadRuntime();
+    } catch (e) {
+      const hint = $("runtimeHint");
+      if (hint) hint.textContent = e.message || "Couldn't switch the LoRA";
+      for (const b of btns) b.disabled = false;
+    }
+  }
+
   function renderRuntime(rt) {
     const leases = Array.isArray(rt.active_gpu_leases) ? rt.active_gpu_leases.length : (Number(rt.active_gpu_leases) || 0);
     const queued = Number(rt.queued_turns || 0);
@@ -1582,6 +1640,7 @@
       },
       { label: "Engine", cell: (m) => m.engine || "—" },
       { label: "State", cell: (m) => runtimeStateTag((m.state || "unloaded").toLowerCase()) },
+      { label: "Unfiltered LoRA", cell: runtimeLoraCell },
       { label: "Active turns", num: true, cell: (m) => full(m.active_turns || 0) },
       { label: "Est. memory", num: true, cell: formatModelMem },
       {
@@ -1613,15 +1672,65 @@
     if (!panel) return;
     try {
       const r = await fetch("/api/runtime/status", { cache: "no-store", credentials: "same-origin" });
-      if (!r.ok) { panel.hidden = true; return; }
+      if (!r.ok) { panel.hidden = true; paintModelStatus(null, r.status); return; }
       const rt = await r.json();
-      if (!rt || !Array.isArray(rt.models)) { panel.hidden = true; return; }
+      if (!rt || !Array.isArray(rt.models)) { panel.hidden = true; paintModelStatus(null, 0); return; }
       panel.hidden = false;
       renderRuntime(rt);
+      paintModelStatus(rt);
     } catch {
       panel.hidden = true;
+      paintModelStatus(null, 0);
     }
   }
+
+  /** The title bar's model: which one is loaded, and a dot for its state, on every tab. */
+  const MODEL_STATE_WORD = { loading: "loading", unloading: "unloading", sleeping: "sleeping", loaded: "loaded" };
+  function paintModelStatus(rt, httpStatus) {
+    const a = $("modelStatus");
+    if (!a) return;
+    const paint = (cls, name, label) => {
+      a.hidden = false;
+      a.className = `model-status ${cls}`;
+      a.querySelector(".model-status-name").textContent = name;
+      a.setAttribute("aria-label", `${label}. Open the model list`);
+    };
+    if (!rt) {
+      // 404/403/503: no broker here, or no admin view of it: nothing to show. Other failures: say so.
+      if (httpStatus === 404 || httpStatus === 403 || httpStatus === 503) { a.hidden = true; return; }
+      return paint("unknown", "Model status unavailable", "Model status unavailable");
+    }
+    const models = rt.models || [];
+    // without a Model Broker the list is only the configuration: there is no live state to show
+    if (!models.length || models.every((m) => (m.state || "configured") === "configured")) { a.hidden = true; return; }
+    const nameOf = (m) => m.name || m.model_id || m.id || "Model";
+    const rank = { loading: 0, unloading: 1, loaded: 2, sleeping: 3 };
+    const live = models.filter((m) => m.state in rank).sort((x, y) => rank[x.state] - rank[y.state]);
+    if (live.length) {
+      const m = live[0];
+      const name = nameOf(m) + (live.length > 1 ? ` +${live.length - 1}` : "");
+      const busy = m.state === "loaded" && live.some((x) => Number(x.active_turns) > 0);
+      return paint(m.state === "loaded" ? "ok" : "wait", name,
+        `${live.map(nameOf).join(", ")}: ${busy ? "answering" : MODEL_STATE_WORD[m.state]}`);
+    }
+    const failed = models.find((m) => m.last_error && (m.state || "unloaded") === "unloaded");
+    if (failed) return paint("error", nameOf(failed), `${nameOf(failed)}: load failed. ${failed.last_error}`);
+    paint("idle", "No model loaded", "No model loaded");
+  }
+  async function pollModelStatus() {
+    if (document.visibilityState !== "visible" || state.tab === "system") return;   // System's refresh paints it
+    try {
+      const r = await fetch("/api/runtime/status", { cache: "no-store", credentials: "same-origin" });
+      paintModelStatus(r.ok ? await r.json() : null, r.status);
+    } catch {
+      paintModelStatus(null, 0);
+    }
+  }
+  $("modelStatus")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    const go = () => $("runtimePanel")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    if (state.tab === "system") go(); else { location.hash = "system"; setTimeout(go, 400); }
+  });
 
   async function loadSystem() {
     const runtimePromise = loadRuntime();
@@ -1652,12 +1761,45 @@
     lines($("cpuChart"), { rows, window: d.window, now: d.now, unit: "CPU and GPU use", max: 100, fmt: pctText,
       series: [{ i: F.cpu, label: "CPU", color: "var(--series-1)" }, ...(gpu ? [{ i: F.gpu, label: "GPU", color: "var(--series-3)" }] : [])] });
 
-    // memory
-    lines($("memChart"), { rows, window: d.window, now: d.now, unit: "Memory used", max: mem.total || null, area: true,
-      fmt: memText, axisFmt: (v) => (mem.total ? `${Math.round(v / GiB)} GB` : memText(v)), series: [{ i: F.mem, label: "Used", color: "var(--series-1)" }] });
+    // memory: what the LLM, image models and Shiel's own backend hold, then everything else
+    const KINDS = [
+      { key: "llm", field: "mem_llm", label: "LLM", color: "var(--series-1)" },
+      { key: "img", field: "mem_img", label: "Image models", color: "var(--series-2)" },
+      { key: "svc", field: "mem_svc", label: "Backend", color: "var(--series-5)" },
+    ];
+    const parts = mem.parts || null;
+    const kindSeries = parts ? KINDS.filter((k) => F[k.field] != null).map((k) => ({ i: F[k.field], label: k.label, color: k.color })) : [];
+    lines($("memChart"), { rows, window: d.window, now: d.now, unit: "Memory used", max: mem.total || null, area: !kindSeries.length,
+      fmt: memText, axisFmt: (v) => (mem.total ? `${Math.round(v / GiB)} GB` : memText(v)),
+      series: [{ i: F.mem, label: "Used", color: kindSeries.length ? "var(--c-one)" : "var(--series-1)" }, ...kindSeries] });
     $("memHint").textContent = mem.total ? `${memText(mem.total)} total` : "";
     const mb = $("memBreak"); mb.replaceChildren();
-    if (mem.total) {
+    const extraRows = () => [
+      ...(mem.wired != null ? [{ label: "Wired", value: memText(mem.wired), color: "transparent" }] : []),
+      ...(mem.compressed != null ? [{ label: "Compressed", value: memText(mem.compressed), color: "transparent" }] : []),
+      ...(mem.swap_total ? [{ label: "Swap", value: `${memText(mem.swap_used)} of ${memText(mem.swap_total)}`, color: "transparent" }] : []),
+    ];
+    if (mem.total && parts) {
+      // Resident sizes count mapped model weights, which the system may also list as cached files: take
+      // them out of the cached share so the bar still adds up to the computer's memory.
+      const free = Math.max(0, mem.total - mem.used - (mem.cached || 0));
+      const sized = KINDS.map((k) => ({ ...k, v: Number(parts[k.key]?.bytes) || 0, n: Number(parts[k.key]?.count) || 0 }));
+      const known = sized.reduce((a, k) => a + k.v, 0);
+      const held = Math.min(mem.total - free, Math.max(mem.used, known));
+      const other = Math.max(0, held - known);
+      const cached = Math.max(0, mem.total - held - free);
+      const procs = (n) => `${full(n)} ${n === 1 ? "process" : "processes"}`;
+      const segs = [
+        ...sized.map((k) => ({ v: k.v, color: k.color, label: k.label, text: `${memText(k.v)} · ${procs(k.n)}` })),
+        { v: other, color: "var(--series-3)", label: "Other processes", text: memText(other) },
+        { v: cached, color: "var(--series-4)", label: "Cached files", text: memText(cached) },
+      ];
+      mb.append(meter(mem.total, segs), legendRows([
+        ...segs.map((p) => ({ label: p.label, value: memText(p.v), color: p.color })),
+        { label: "Free", value: memText(free), color: "var(--c-fill)" },
+        ...extraRows(),
+      ]));
+    } else if (mem.total) {
       const cached = Math.min(mem.cached || 0, Math.max(0, mem.total - mem.used));
       const free = Math.max(0, mem.total - mem.used - cached);
       mb.append(meter(mem.total, [
@@ -1667,9 +1809,7 @@
         { label: "Used", value: memText(mem.used), color: "var(--series-1)" },
         { label: "Cached files", value: memText(cached), color: "var(--series-4)" },
         { label: "Free", value: memText(free), color: "var(--c-fill)" },
-        ...(mem.wired != null ? [{ label: "Wired", value: memText(mem.wired), color: "transparent" }] : []),
-        ...(mem.compressed != null ? [{ label: "Compressed", value: memText(mem.compressed), color: "transparent" }] : []),
-        ...(mem.swap_total ? [{ label: "Swap", value: `${memText(mem.swap_used)} of ${memText(mem.swap_total)}`, color: "transparent" }] : []),
+        ...extraRows(),
       ]));
     }
 
@@ -1720,6 +1860,7 @@
       memNote.textContent = /^macOS\b/i.test(host.os || "")
         ? "Memory “used” counts apps, wired, and compressed memory, the way Activity Monitor does; files the system keeps cached (model weights read from disk among them) are shown apart."
         : "Memory “used” is MemTotal minus MemAvailable (what apps and the kernel hold); files the system keeps cached (model weights read from disk among them) are shown apart.";
+      if (mem.parts) memNote.textContent += " LLM, Image models and Backend are the resident size of those processes, model weights they have read included; Backend is the web UI, API proxy, Code agents and web search.";
     }
     await runtimePromise;
   }
@@ -1768,7 +1909,7 @@
       await LOADERS[tab]();
       loaded.add(tab);
       delete panel.dataset.state;
-      $("loadError").hidden = true;
+      setBanner(false);
       $("updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
     } catch (e) {
       const first = !loaded.has(tab);
@@ -1776,16 +1917,27 @@
       $("loadErrorText").textContent = first
         ? `Couldn't load ${TAB_NAMES[tab]}. ${e.message}`
         : `Couldn't refresh ${TAB_NAMES[tab]}. ${e.message} The figures below are from the last update.`;
-      $("loadError").hidden = false;
+      setBanner(true);
     } finally {
       main.classList.remove("loading");
       busy = false;
       if (queued) { const q = queued; queued = null; refresh(q === "quiet"); }
     }
   }
+  // The error banner enters when it appears and leaves when it clears; a refresh that fails again while it is
+  // up (every 15 s) only changes its text.
+  function setBanner(on) {
+    const b = $("loadError");
+    if (on) { if (b.hidden || b.inert) { b.hidden = false; Anim.enter(b, "item"); } }
+    else if (!b.hidden && !b.inert) Anim.leave(b, "item", { then: () => { b.hidden = true; } });
+  }
+
+  let shownTab = null;   // the tab on screen; a switch from it slides the new panel in (nothing on the first paint)
   function show() {
     const tab = (location.hash || "#overview").slice(1);
+    const was = shownTab;
     state.tab = LOADERS[tab] ? tab : "overview";
+    shownTab = state.tab;
     document.body.dataset.tab = state.tab;
     for (const a of document.querySelectorAll("#tabs a")) {
       if (a.dataset.tab === state.tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -1793,8 +1945,13 @@
     document.querySelector("#tabs a[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     tabsEdge();
     for (const p of document.querySelectorAll(".tab")) p.hidden = p.dataset.panel !== state.tab;
+    if (was && was !== state.tab) {
+      const order = [...document.querySelectorAll("#tabs a")].map((a) => a.dataset.tab);
+      const next = document.querySelector(`.tab[data-panel="${state.tab}"]`);
+      Anim.enter(next, "slideX", { dir: order.indexOf(state.tab) > order.indexOf(was) ? "right" : "left" });
+    }
     $("account").parentElement.hidden = state.tab === "overview" || state.tab === "people" || state.tab === "users" || state.tab === "telemetry" || state.tab === "system";
-    $("loadError").hidden = true;
+    Anim.cancel($("loadError")); $("loadError").hidden = true;
     state.feedBefore = null;
     refresh();
   }
@@ -1833,7 +1990,7 @@
   $("live").addEventListener("change", (e) => { state.live = e.target.checked; if (state.live) refresh(true); });
   $("retry").addEventListener("click", () => refresh());
   $("moreFeed").addEventListener("click", () => loadActivity(true).catch((e) => {
-    $("loadErrorText").textContent = `Couldn't load older activity. ${e.message}`; $("loadError").hidden = false;
+    $("loadErrorText").textContent = `Couldn't load older activity. ${e.message}`; setBanner(true);
   }));
   exportLink($("exportUsage"), "usage"); exportLink($("exportSessions"), "sessions");
   exportLink($("exportActivity"), "activity"); exportLink($("exportRequests"), "requests");
@@ -1856,7 +2013,13 @@
     // the activity log only refreshes at its newest page, and the Users tab holds unsaved forms
     if (state.live && document.visibilityState === "visible" && state.tab !== "users" && !(state.tab === "activity" && $("feed").children.length > 101)) refresh(true);
   }, 5000);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.live) refresh(true); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.live) refresh(true);
+    pollModelStatus();
+  });
+  // the title bar's model stays current on every tab, Live or paused
+  pollModelStatus();
+  setInterval(pollModelStatus, 5000);
 
   // reveal the Users tab when built-in auth or Cloudflare Access is enabled
   const configReady = fetch("/api/config", { cache: "no-store", credentials: "same-origin" })

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import hostos
@@ -499,13 +500,60 @@ def _asset_info(asset, tag=""):
     }
 
 
-def resolve_github_release(repo, patterns, catalog, fetch_json, fallback_tag=None, extra_patterns=None):
-    """Find the newest GitHub release in `repo` that carries an asset matching `patterns`.
+def _http_text(url, catalog=None, timeout=20):
+    if catalog and not setup_plan.check_allowed_url(url, catalog):
+        raise ValueError(f"Refusing request to non-allowlisted host: {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="replace")
 
-    Checks `/releases/latest`, then scans `/releases?per_page=10` (needed for repos like
-    ggml-org/llama.cpp where build releases are prereleases and `latest` may be a source tag),
-    then `fallback_tag` if given.
+
+def _release_from_pinned_tag(repo, tag, patterns, extra_patterns, catalog, fetch_text):
+    """Build release info for `tag` from github.com's asset listing, with no API call (the API
+    allows only 60 requests an hour per address). Asset links are then the direct
+    github.com/<repo>/releases/download/<tag>/<asset> URLs. No checksum is available this way."""
+    html = fetch_text(f"https://github.com/{repo}/releases/expanded_assets/{tag}", catalog=catalog)
+    prefix = f"/{repo}/releases/download/{tag}/"
+    names = []
+    for m in re.finditer(re.escape(prefix) + r'([^"\'<>\s?#]+)', html):
+        n = urllib.parse.unquote(m.group(1))
+        if n not in names:
+            names.append(n)
+    assets = [{"name": n, "browser_download_url": f"https://github.com{prefix}{urllib.parse.quote(n)}", "size": 0}
+              for n in names]
+    asset = _match_asset(assets, patterns)
+    if not asset:
+        return None
+    info = _asset_info(asset, tag=tag)
+    if extra_patterns:
+        extra = _match_asset(assets, extra_patterns)
+        if extra:
+            info["extra"] = _asset_info(extra, tag=tag)
+    return info
+
+
+def resolve_github_release(repo, patterns, catalog, fetch_json, fallback_tag=None, extra_patterns=None,
+                           fetch_text=None):
+    """Find a GitHub release in `repo` that carries an asset matching `patterns`.
+
+    With `fallback_tag` the pinned release is tried first through github.com's direct download
+    links (no API call, so the 60 an hour rate limit never applies); `fetch_text` supplies the page
+    (the real one is used automatically when `fetch_json` is the real fetcher, so tests that pass
+    a fake `fetch_json` never touch the network). Then `/releases/latest` and
+    `/releases?per_page=10` (needed for repos like ggml-org/llama.cpp where build releases are
+    prereleases and `latest` may be a source tag), then the API entry for `fallback_tag`.
     """
+    last_err = None
+    if fetch_text is None and getattr(fetch_json, "_shiel_real", False):
+        fetch_text = _http_text
+    if fallback_tag and fetch_text is not None:
+        try:
+            info = _release_from_pinned_tag(repo, fallback_tag, patterns, extra_patterns, catalog, fetch_text)
+            if info:
+                return info
+        except Exception as e:
+            last_err = e
+
     candidates = []
     for url in (
         f"https://api.github.com/repos/{repo}/releases/latest",
@@ -513,7 +561,8 @@ def resolve_github_release(repo, patterns, catalog, fetch_json, fallback_tag=Non
     ):
         try:
             data = fetch_json(url, catalog=catalog)
-        except Exception:
+        except Exception as e:
+            last_err = e
             continue
         if isinstance(data, list):
             candidates.extend(r for r in data if isinstance(r, dict))
@@ -531,17 +580,25 @@ def resolve_github_release(repo, patterns, catalog, fetch_json, fallback_tag=Non
         candidates.clear()
 
     if fallback_tag:
-        rel = fetch_json(f"https://api.github.com/repos/{repo}/releases/tags/{fallback_tag}", catalog=catalog)
-        asset = _match_asset(rel.get("assets") or [], patterns)
-        if asset and asset.get("browser_download_url"):
-            info = _asset_info(asset, tag=rel.get("tag_name") or "")
-            if extra_patterns:
-                extra = _match_asset(rel.get("assets") or [], extra_patterns)
-                if extra and extra.get("browser_download_url"):
-                    info["extra"] = _asset_info(extra, tag=info["tag"])
-            return info
+        try:
+            rel = fetch_json(f"https://api.github.com/repos/{repo}/releases/tags/{fallback_tag}", catalog=catalog)
+        except Exception as e:
+            last_err = e
+            rel = None
+        if isinstance(rel, dict):
+            asset = _match_asset(rel.get("assets") or [], patterns)
+            if asset and asset.get("browser_download_url"):
+                info = _asset_info(asset, tag=rel.get("tag_name") or "")
+                if extra_patterns:
+                    extra = _match_asset(rel.get("assets") or [], extra_patterns)
+                    if extra and extra.get("browser_download_url"):
+                        info["extra"] = _asset_info(extra, tag=info["tag"])
+                return info
 
-    raise RuntimeError(f"Could not find a prebuilt release archive in {repo}")
+    err = RuntimeError(f"Could not find a prebuilt release archive in {repo}")
+    if last_err is not None:
+        raise err from last_err
+    raise err
 
 
 def resolve_strata_packages(probe, catalog, fetch_json):

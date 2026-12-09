@@ -18,13 +18,25 @@ What it reads, per Hermes home (~/.hermes, and each named profile under profiles
   SKILL.md come along; scripts and other code never do.
 - config.yaml mcp_servers (a small YAML reader for that block: no YAML package is needed). Secret
   values (env, headers) are never read into the bundle, only their names.
-- cron/jobs.json, quick_commands, plugins/ and SOUL.md are listed as not brought over.
+- cron/jobs.json: scheduled prompts become "routines" (Shiel routine suggestions, waiting for OK and
+  switched off). Hermes's schedule maps to Shiel's (shiel/chat/routines.py): cron `M H * * *` daily,
+  `M H * * 1-5` / `d,d` weekly, `M H D * *` monthly, `M */N * * *` hourly; an interval of whole hours
+  (1440 minutes: daily at next_run_at's time); a future `once`; an older plain-string schedule read as
+  cron, `every Nh` or an ISO time. Anything else gets schedule None and a note asking for a time.
+  repeat.times - repeat.completed becomes ends.after. The zone is the job's `timezone`, else
+  config.yaml's `timezone`, else left to the importing page. deliver, origin, skills, model,
+  provider, base_url, enabled_toolsets and reasoning_effort are dropped with a warning per job. Jobs
+  with a script, workdir or no_agent run code and are listed as not brought over, as are finished ones.
+  Routine ids are the job id (prefixed "<profile>:" in a named profile).
+- quick_commands, plugins/ and SOUL.md are listed as not brought over.
 """
 import hashlib
 import json
 import os
 import re
+import time
 
+from shiel.chat import routines
 from shiel.importers.importer import ImportProblem, clip, columns, ms, open_sqlite, tables
 
 SOURCE = "hermes"
@@ -668,22 +680,245 @@ def _read_config(bundle, home, profile):
                                             "executable code from another app.", "count": len(qc)})
 
 
+# ------------------------------------------------------------------ scheduled jobs -> routines
+MAX_JOBS = 100                      # per Hermes home
+_DOW = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
+_CRON_DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")   # cron 0 and 7 are Sunday
+_EVERY = re.compile(r"^every\s+(\d+)\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?)$", re.I)
+_DROPPED = (("skills", "The skills it loaded in Hermes aren't attached; routines use Shiel's own."),
+            ("model", "It used a model chosen in Hermes; Shiel answers with its own."),
+            ("enabled_toolsets", "The tools it was limited to in Hermes aren't kept; Shiel picks a routine's tools."),
+            ("reasoning_effort", "Its reasoning setting isn't kept; it answers in Balanced mode."))
+
+
+def _cron_jobs(data):
+    """The job list from cron/jobs.json: {"jobs": [...]}, a bare list, or a map of id -> job."""
+    if isinstance(data, dict) and isinstance(data.get("jobs"), (list, dict)):
+        data = data["jobs"]
+    if isinstance(data, dict):
+        return [dict(v, id=v.get("id") or k) for k, v in data.items() if isinstance(v, dict)]
+    return [j for j in data if isinstance(j, dict)] if isinstance(data, list) else []
+
+
+def _cron_field(v, lo, hi):
+    return int(v) if re.fullmatch(r"\d{1,2}", v) and lo <= int(v) <= hi else None
+
+
+def _cron_days(field):
+    """"1-5", "mon,wed", "0,6", "MON-FRI" -> ["mon", ...] (Shiel's names), or None."""
+    out = set()
+    for part in field.lower().split(","):
+        ends = part.split("-")
+        if len(ends) > 2:
+            return None
+        nums = []
+        for e in ends:
+            n = _DOW.get(e[:3]) if e[:1].isalpha() else _cron_field(e, 0, 7)
+            if n is None:
+                return None
+            nums.append(n % 7)
+        a, b = nums[0], nums[-1]
+        if len(nums) == 2 and b == 0 and a > 0:   # "1-7", "mon-sun": up to Sunday
+            b = 7
+        if b < a:
+            return None
+        out.update(_CRON_DAYS[n % 7] for n in range(a, b + 1))
+    return out or None
+
+
+def _from_cron(expr):
+    """A 5-field cron expression -> a Shiel schedule, or None for a shape Shiel doesn't have."""
+    f = str(expr or "").split()
+    if len(f) != 5:
+        return None
+    mi, hr, dom, mon, dow = f
+    m = _cron_field(mi, 0, 59)
+    if m is None or mon != "*":
+        return None
+    hm = re.fullmatch(r"(\*|0)/(\d{1,2})|\*", hr)
+    if hm and dom == "*" and dow == "*":       # 0 */N * * *  (and M */N, M *)
+        n = int(hm.group(2)) if hm.group(2) else 1
+        if not 1 <= n <= 24:
+            return None
+        s = {"repeat": "hourly", "every": n}
+        if m:
+            s["from"] = f"00:{m:02d}"
+        return s
+    h = _cron_field(hr, 0, 23)
+    if h is None:
+        return None
+    at = f"{h:02d}:{m:02d}"
+    if dom == "*" and dow == "*":
+        return {"repeat": "daily", "time": at}
+    if dom == "*":
+        days = _cron_days(dow)
+        if not days:
+            return None
+        if len(days) == 7:
+            return {"repeat": "daily", "time": at}
+        return {"repeat": "weekly", "days": [d for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun") if d in days],
+                "time": at, "every": 1}
+    if dow == "*":
+        d = _cron_field(dom, 1, 31)
+        return {"repeat": "monthly", "day": d, "time": at} if d else None
+    return None
+
+
+def _iso(s):
+    """An ISO date-time -> (aware or naive datetime, epoch seconds), or (None, None)."""
+    from datetime import datetime
+    s = str(s or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}", s):
+        return None, None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None, None
+    return dt, dt.timestamp()   # naive: read as this computer's time, like Hermes does
+
+
+def _from_interval(minutes, next_run):
+    """Minutes between runs -> hourly / daily, lined up with Hermes's next run when it's known."""
+    try:
+        minutes = int(minutes)
+    except (TypeError, ValueError):
+        return None
+    if minutes <= 0 or minutes % 60 or minutes > 1440:
+        return None
+    nxt, _ = _iso(next_run)
+    if minutes == 1440:
+        return {"repeat": "daily", "time": f"{nxt.hour:02d}:{nxt.minute:02d}"} if nxt else None
+    n = minutes // 60
+    s = {"repeat": "hourly", "every": n}
+    if nxt and (nxt.hour % n or nxt.minute):
+        s["from"] = f"{nxt.hour % n:02d}:{nxt.minute:02d}"
+    return s
+
+
+def _from_once(run_at, now):
+    dt, ts = _iso(run_at)
+    if dt is None or ts <= now:
+        return None
+    return {"repeat": "once", "date": dt.date().isoformat(), "time": f"{dt.hour:02d}:{dt.minute:02d}"}
+
+
+def _job_schedule(j, now):
+    """(Shiel schedule | None, how Hermes showed it) for a job's schedule (structured, or the older
+    plain string)."""
+    s = j.get("schedule")
+    if isinstance(s, dict):
+        kind = str(s.get("kind") or "").lower()
+        shown = s.get("display") or j.get("schedule_display") or s.get("expr") or s.get("run_at") or \
+            (f"every {s.get('minutes')}m" if s.get("minutes") else kind)
+        if kind == "cron":
+            return _from_cron(s.get("expr")), shown
+        if kind == "interval":
+            return _from_interval(s.get("minutes"), j.get("next_run_at")), shown
+        if kind == "once":
+            return _from_once(s.get("run_at") or j.get("next_run_at"), now), shown
+        return None, shown
+    shown = str(s or j.get("schedule_display") or "").strip()
+    if not shown:
+        return None, ""
+    if len(shown.split()) == 5:
+        return _from_cron(shown), shown
+    m = _EVERY.match(shown)
+    if m:
+        unit = m.group(2)[0].lower()
+        return _from_interval(int(m.group(1)) * {"m": 1, "h": 60, "d": 1440}[unit], j.get("next_run_at")), shown
+    return _from_once(shown, now), shown
+
+
+def _job_warnings(j):
+    out = []
+    deliver = j.get("deliver")
+    if deliver or j.get("origin"):
+        # only the platform's name: "telegram:123456789" -> "telegram" (never a chat id)
+        where = deliver.split(":", 1)[0].strip().lower() if isinstance(deliver, str) else ""
+        origin = j.get("origin") if isinstance(j.get("origin"), dict) else {}
+        if where in ("", "origin"):
+            where = str(origin.get("platform") or "").strip().lower()
+        if where == "local":
+            out.append("Hermes kept its results in files; Shiel puts each run in the routine's own chat and sends "
+                       "it to this account's devices.")
+        else:
+            out.append(f"Hermes delivered its results{f' to {clip(where, 30)}' if where else ''}; Shiel sends them "
+                       "to this account's devices instead.")
+    for key, msg in _DROPPED:
+        if j.get(key) or (key == "skills" and j.get("skill")) or \
+                (key == "model" and (j.get("provider") or j.get("base_url"))):
+            out.append(msg)
+    return out
+
+
+def _read_cron(bundle, home, profile, tz=None):
+    """cron/jobs.json: scheduled prompts become routines (suggestions waiting for OK, switched off);
+    jobs that run a script or command, and finished ones, are listed as not brought over."""
+    p = os.path.join(home, "cron", "jobs.json")
+    if not os.path.isfile(p):
+        return
+    where = f" (profile {profile})" if profile else ""
+    try:
+        with open(p, encoding="utf-8") as f:
+            jobs = _cron_jobs(json.load(f))
+    except (OSError, ValueError):
+        bundle["warnings"].append(f"The scheduled jobs in cron/jobs.json{where} couldn't be read.")
+        return
+    if len(jobs) > MAX_JOBS:
+        bundle["warnings"].append(f"Only the first {MAX_JOBS} of {len(jobs)} scheduled jobs{where} were read.")
+    now = time.time()
+    for j in jobs[:MAX_JOBS]:
+        prompt = str(j.get("prompt") or "").strip()
+        name = str(j.get("name") or "").strip()
+        label = clip(re.sub(r"\s+", " ", name or prompt or str(j.get("id") or "") or "A scheduled job"), 120) + where
+        rep = j.get("repeat")
+        times, completed = (rep.get("times"), rep.get("completed")) if isinstance(rep, dict) else (rep, 0)
+        times = times if isinstance(times, int) and not isinstance(times, bool) and times > 0 else None
+        completed = completed if isinstance(completed, int) and not isinstance(completed, bool) else 0
+        if j.get("script") or j.get("workdir") or j.get("no_agent") is True:
+            bundle["skipped"].append({"kind": "scheduled", "name": label,
+                                      "reason": "It runs a script or command on the computer. Shiel never imports "
+                                                "executable code from another app."})
+            continue
+        if str(j.get("state") or "").lower() == "completed" or (times is not None and completed >= times):
+            bundle["skipped"].append({"kind": "scheduled", "name": label, "reason": "It had finished in Hermes."})
+            continue
+        if not prompt:
+            bundle["skipped"].append({"kind": "scheduled", "name": label, "reason": "It has no prompt to run."})
+            continue
+        sched, shown = _job_schedule(j, now)
+        if sched and times is not None and sched["repeat"] != "once":
+            sched["ends"] = {"after": min(times - completed, 1000)}
+        if sched:
+            sched, _ = routines.validate(sched, "routine")
+        sid = str(j.get("id") or hashlib.sha256(f"{name}\0{prompt}".encode()).hexdigest()[:12])
+        r = {"id": f"{profile}:{sid}" if profile else sid, "name": name or clip(re.sub(r"\s+", " ", prompt), 60),
+             "prompt": prompt, "schedule": sched, "enabled_in_source": j.get("enabled") is not False
+             and str(j.get("state") or "").lower() != "paused", "profile": profile or "default",
+             "warnings": _job_warnings(j)}
+        if not sched:
+            r["note"] = (f"Hermes ran this on a schedule Shiel doesn't have (`{clip(str(shown), 60)}`). Choose a time"
+                         if shown else "Hermes had no time for this. Choose a time")
+        zone = j.get("timezone") or tz
+        if isinstance(zone, str) and routines.valid_zone(zone):
+            r["tz"] = zone
+        bundle["routines"].append(r)
+
+
+def _config_tz(home):
+    """config.yaml's top-level `timezone` (an IANA name Hermes runs its schedules in), or None."""
+    p = os.path.join(home, "config.yaml")
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            v = yaml_section(f.read(1024 * 1024), "timezone")
+    except (OSError, RecursionError, IndexError, ValueError):
+        return None
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
 def _read_other(bundle, home, profile):
     where = f" (profile {profile})" if profile else ""
-    p = os.path.join(home, "cron", "jobs.json")
-    if os.path.isfile(p):
-        try:
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-            jobs = data.get("jobs") if isinstance(data, dict) else data
-            jobs = [j for j in jobs or [] if isinstance(j, dict)]
-        except (OSError, ValueError):
-            jobs = []
-        for j in jobs[:100]:
-            bundle["skipped"].append({"kind": "scheduled", "name": clip(j.get("name") or j.get("prompt") or j.get("id")
-                                                                       or "A scheduled job", 120) + where,
-                                      "reason": "Scheduled jobs aren't imported: Shiel doesn't run tasks on a "
-                                                "schedule. Its prompt is still in the chats it ran in."})
+    _read_cron(bundle, home, profile, _config_tz(home))
     pd = os.path.join(home, "plugins")
     plugs = sorted(x for x in os.listdir(pd) if not x.startswith(".")) if os.path.isdir(pd) else []
     if plugs:
@@ -700,7 +935,8 @@ def _read_other(bundle, home, profile):
 def read(root, limits=None):
     limits = limits or {}
     bundle = {"source": SOURCE, "label": LABEL, "users": [], "profiles": [], "chats": [], "memories": [],
-              "skills": [], "commands": [], "servers": [], "attachments": {}, "skipped": [], "warnings": []}
+              "skills": [], "commands": [], "servers": [], "routines": [], "attachments": {}, "skipped": [],
+              "warnings": []}
     stats = {"helpers": 0, "hidden": 0, "empty": 0, "system": 0, "undone_tail": 0}
     homes = _homes(root)
     found = False
@@ -719,7 +955,7 @@ def read(root, limits=None):
         _read_skills(bundle, home, profile)
         _read_config(bundle, home, profile)
         _read_other(bundle, home, profile)
-        found = found or bool(bundle["memories"] or bundle["skills"] or bundle["servers"])
+        found = found or bool(bundle["memories"] or bundle["skills"] or bundle["servers"] or bundle["routines"])
     if not homes:   # a single file: an export (.jsonl) or a state.db
         bundle["profiles"].append({"id": "default", "name": "Hermes", "default": True})
         for d, _, names in os.walk(root):

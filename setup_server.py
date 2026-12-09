@@ -11,6 +11,7 @@ import hmac
 import http.cookies
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -172,11 +173,16 @@ class SetupState:
                 "choices": eo,
                 "plan": setup_plan.build_plan(probe, eo, self.catalog),
             }
+        express_tiers = []
+        for t in setup_plan.express_tiers(probe, self.catalog):
+            tier_plan = express_plan if t["choices"] == express else setup_plan.build_plan(probe, t["choices"], self.catalog)
+            express_tiers.append(dict(t, plan=tier_plan, gb=tier_plan["total_gb"]))
         return {
             "live": True,
             "probe": probe,
             "catalog": self.catalog,
             "express": {"choices": express, "plan": express_plan},
+            "expressTiers": express_tiers,
             "expressOllama": express_ollama,
             "draft": self.load_draft(),
             "install": job.snapshot() if job else None,
@@ -472,7 +478,15 @@ def make_handler(state):
                     return
                 plan = setup_plan.build_plan(probe, choices, state.catalog)
                 if not plan["disk_ok"]:
-                    self._json(400, {"error": "Not enough free disk space for this plan."})
+                    # build_plan keeps 5 GB spare, so the free space needed is the download plus that
+                    need_gb = math.ceil(float(plan.get("total_gb") or 0.0) + 5.0)
+                    free_gb = float(plan.get("disk_gb") or 0.0)
+                    short = max(1, math.ceil(need_gb - free_gb))
+                    self._json(400, {
+                        "error": (f"Shiel needs about {need_gb} GB of free space and this computer has "
+                                  f"{free_gb:.0f} GB. Free up about {short} GB, then try again."),
+                        "code": "disk", "needGb": need_gb, "freeGb": round(free_gb, 1),
+                    })
                     return
                 state.save_draft(choices)
                 job = state.job_factory(plan, probe)
@@ -483,7 +497,11 @@ def make_handler(state):
                 return
 
             if path == "/api/setup/retry":
-                idx = int(body.get("index", 0))
+                try:
+                    idx = int(body.get("index", 0))
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "The step number is not valid."})
+                    return
                 with state.lock:
                     job = state.job
                 if not job:

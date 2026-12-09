@@ -166,6 +166,8 @@ def clean_prefs(raw, base=None, ceiling=None):
             out["unfiltered"] = raw["unfiltered"]
         if isinstance(raw.get("restricted"), bool):
             out["restricted"] = raw["restricted"]
+        if isinstance(raw.get("sandbox"), bool):
+            out["sandbox"] = raw["sandbox"]
         if isinstance(raw.get("model"), str):
             m = raw["model"].strip()[:100]
             if m:
@@ -352,6 +354,10 @@ class Hub:
         if caps.get("restricted") and s.applied.get("restricted") != bool(s.prefs.get("restricted")):
             a.set_option(s.id, "restricted", bool(s.prefs.get("restricted")))
             s.applied["restricted"] = bool(s.prefs.get("restricted"))
+
+        if caps.get("sandbox") and s.applied.get("sandbox") != s.prefs.get("sandbox", True):
+            a.set_option(s.id, "sandbox", s.prefs.get("sandbox", True))
+            s.applied["sandbox"] = s.prefs.get("sandbox", True)
 
     def set_prefs(self, sid, raw):
         """Changes a session's permission mode, effort or unfiltered switch. Requests already

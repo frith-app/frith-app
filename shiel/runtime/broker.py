@@ -11,12 +11,18 @@ consumers (image generation, video, audio) with:
   - KV slot persistence cache (`SlotCacheManager`) gated strictly off for
     `hybrid_ssm=True` and `slot_save=False` models.
   - Cross-workload `acquire_gpu` / `release_gpu` yielding and idle-warm reclaim.
+  - Job holds: a multi-request job (one chat reply: model -> tools -> model) passes `job_id`.
+    Between its requests the model stays loaded for `job_gap_s` (default 20) and the job's next
+    turn is admitted even while the model drains for another model, so two chats on models that
+    can't co-fit swap once per reply instead of once per tool round. A hold stops protecting the
+    model `job_hold_max_s` (default 180) after the job's first turn, and `release_job()` ends it
+    as soon as the reply is done.
 
 Standard library only (plus `shiel.runtime.*`).
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace as dc_replace
 import hashlib
 import logging
 import os
@@ -84,11 +90,12 @@ class TurnLease:
     acquired_at: float
     waited_s: float
     slot_restored: bool = False
+    job_id: str = ""
     _broker: ModelBroker | None = field(default=None, repr=False, compare=False)
     _released: bool = False
 
     def release(self) -> None:
-        """Idempotently release this turn lease back to the broker."""
+        """Idempotently release this turn lease back to the broker (a `job_id` lease leaves a job hold)."""
         if self._broker is not None:
             self._broker._release_turn(self)
         else:
@@ -146,6 +153,17 @@ class _TurnWaiter:
     model_id: str
     enqueued_at: float
     cancelled: bool = False
+
+
+@dataclass
+class _JobHold:
+    """A job between two of its turns: keeps `model_id` loaded for the job's next turn."""
+
+    job_id: str
+    model_id: str
+    started_at: float
+    until: float = 0.0
+    active: int = 0
 
 
 @dataclass
@@ -369,6 +387,32 @@ def _is_worker_checkpointed(worker: Any, model_id: str) -> bool:
     return False
 
 
+def _engine_kwargs_from_policy(pol: dict[str, Any]) -> dict[str, Any]:
+    """Worker settings a host sets in `models.json` policy: `llama_bin` (a service's PATH rarely
+    has llama-server), `api_key_file` (spawned servers require the master key), and
+    `engine_log_dir` (each spawned engine logs to `<dir>/<model id>.log`)."""
+    out: dict[str, Any] = {}
+    for key, kw in (("llama_bin", "llama_bin"), ("api_key_file", "api_key_file"), ("engine_log_dir", "log_dir")):
+        val = str(pol.get(key) or "").strip()
+        if val:
+            out[kw] = os.path.expanduser(val)
+    return out
+
+
+def _released_snapshot(snap: memctl.MemorySnapshot) -> memctl.MemorySnapshot:
+    """`snap` as it will read once evicted models' memory is handed back: nothing measured in use,
+    so only the broker's committed accounting limits what fits."""
+    return dc_replace(
+        snap,
+        wired_gb=0.0,
+        used_ram_gb=0.0,
+        avail_ram_gb=snap.total_ram_gb,
+        cached_gb=0.0,
+        vram_used_gb=0.0,
+        vram_free_gb=snap.vram_total_gb,
+    )
+
+
 class ModelBroker:
     """Thread-safe multi-model lifecycle & cross-workload GPU lease broker."""
 
@@ -404,6 +448,7 @@ class ModelBroker:
                 slot_save_dir=self._slot_save_dir,
                 sleep_idle_s=int(pol.get("sleep_idle_s", -1) or -1),
                 memctl=self._memctl,
+                **_engine_kwargs_from_policy(pol),
             )
 
         self._lock = threading.RLock()
@@ -420,6 +465,7 @@ class ModelBroker:
         self._gpu_yield_active: bool = False
         self._reclaimable_gpu: dict[str, Callable[[], Any]] = {}
         self._draining_models: set[str] = set()
+        self._job_holds: dict[str, _JobHold] = {}
         self._stats: dict[str, int] = {
             "swaps": 0,
             "gpu_yields": 0,
@@ -458,6 +504,14 @@ class ModelBroker:
         if self._snapshot_fn is not None:
             return self._snapshot_fn()
         return self._memctl.snapshot()
+
+    def _can_fit_mem(self, *args: Any, **kwargs: Any) -> tuple[bool, str]:
+        """`memctl.can_fit` plus the policy's `metal_headroom_fraction` (share of the macOS Metal
+        budget models may use; memctl's default 0.85 when unset)."""
+        frac = self._read_policy().get("metal_headroom_fraction")
+        if frac is not None:
+            kwargs["metal_fraction"] = frac
+        return self._memctl.can_fit(*args, **kwargs)
 
     def _ensure_state_locked(self, spec: registry.ModelSpec) -> ModelRuntimeState:
         rt = self._states.get(spec.id)
@@ -543,7 +597,7 @@ class ModelBroker:
             elif rt.state == "sleeping":
                 ram += float(rt.est_ram_gb or 0.0)
         loading_vram, loading_ram = self._loading_footprint_locked(exclude_id=spec.id)
-        return self._memctl.can_fit(
+        return self._can_fit_mem(
             spec.est_vram_gb,
             spec.est_ram_gb,
             snap=snap,
@@ -585,6 +639,7 @@ class ModelBroker:
         min_residency_s = max(0.0, float(policy.get("min_residency_s", 20) or 0.0))
         max_batch_window_s = max(0.0, float(policy.get("max_batch_window_s", 45) or 0.0))
         max_wait_s = max(0.0, float(policy.get("max_wait_s", 60) or 0.0))
+        self._prune_job_holds_locked(now, policy)
 
         # First prune draining markers for models that are no longer loaded or no longer contended.
         snap: memctl.MemorySnapshot | None = None
@@ -633,6 +688,101 @@ class ModelBroker:
             elif rt.active_turns == 0 and not has_queued_same:
                 self._draining_models.add(mid)
 
+    # ------------------------------------------------------------------ Job holds
+
+    @staticmethod
+    def _job_policy(policy: dict[str, Any]) -> tuple[float, float]:
+        gap = max(0.0, float(policy.get("job_gap_s", 20.0) or 0.0))
+        cap = max(0.0, float(policy.get("job_hold_max_s", 180.0) or 0.0))
+        return gap, cap
+
+    def _hold_live_locked(self, hold: _JobHold, now: float, policy: dict[str, Any]) -> bool:
+        gap, cap = self._job_policy(policy)
+        if gap <= 0 or cap <= 0 or (now - hold.started_at) >= cap:
+            return False
+        return hold.active > 0 or hold.until > now
+
+    def _model_held_locked(self, model_id: str, now: float, policy: dict[str, Any]) -> bool:
+        """True while a job between its turns (or in one) keeps `model_id` loaded."""
+        return any(
+            h.model_id == model_id and self._hold_live_locked(h, now, policy)
+            for h in self._job_holds.values()
+        )
+
+    def _job_may_enter_locked(self, job_id: str | None, model_id: str, now: float, policy: dict[str, Any]) -> bool:
+        """True when `job_id`'s next turn may use `model_id` even though it is draining."""
+        if not job_id:
+            return False
+        hold = self._job_holds.get(job_id)
+        return hold is not None and hold.model_id == model_id and self._hold_live_locked(hold, now, policy)
+
+    def _prune_job_holds_locked(self, now: float, policy: dict[str, Any]) -> None:
+        for jid, h in list(self._job_holds.items()):
+            if h.active <= 0 and not self._hold_live_locked(h, now, policy):
+                del self._job_holds[jid]
+
+    def _note_job_turn_locked(self, job_id: str | None, model_id: str, now: float) -> None:
+        if not job_id:
+            return
+        hold = self._job_holds.get(job_id)
+        if hold is None or hold.model_id != model_id:
+            hold = _JobHold(job_id=job_id, model_id=model_id, started_at=now)
+            self._job_holds[job_id] = hold
+        hold.active += 1
+
+    def release_job(self, job_id: str) -> bool:
+        """End `job_id`'s hold now (its reply is done), so a waiting model can swap in at once."""
+        with self._lock:
+            hold = self._job_holds.pop(str(job_id or ""), None)
+            if hold is None:
+                return False
+            self._refresh_draining_locked(self._clock(), self._read_policy())
+            self._cond.notify_all()
+            return True
+
+    def _display_name(self, model_id: str) -> str:
+        spec = self.registry.get_model(model_id)
+        return (getattr(spec, "name", "") or model_id) if spec is not None else model_id
+
+    def _wait_message_locked(self, spec: registry.ModelSpec, waiter: _TurnWaiter) -> str:
+        """A short status line for a waiting turn, safe to show any user (no other user's details)."""
+        name = self._display_name(spec.id)
+        if self._gpu_yield_active or self._gpu_waiters:
+            return "Waiting for image generation to finish"
+        rt = self._states.get(spec.id)
+        if rt is not None and rt.state == "loading":
+            return f"Loading {name}"
+        if rt is not None and rt.state == "loaded":
+            # Our model is loaded but draining so another model can take a turn.
+            for w in self._turn_waiters:
+                if w is waiter:
+                    break
+                if not w.cancelled and w.model_id != spec.id:
+                    return f"Waiting while {self._display_name(w.model_id)} takes a turn"
+            return f"Waiting for {name}"
+        if rt is not None and rt.state == "unloading":
+            return f"Freeing memory for {name}"
+        for w in self._turn_waiters:
+            if w is waiter:
+                break
+            if not w.cancelled and w.model_id != spec.id:
+                e_rt = self._states.get(w.model_id)
+                if e_rt is not None and e_rt.state in ("unloaded", "sleeping", "loading"):
+                    return f"Queued behind a switch to {self._display_name(w.model_id)}"
+        busy = [
+            (mid, rt2) for mid, rt2 in self._states.items()
+            if mid != spec.id and rt2.state == "loaded" and rt2.active_turns > 0
+        ]
+        if busy:
+            replies = sum(r.active_turns for _m, r in busy)
+            names = ", ".join(self._display_name(m) for m, _r in busy)
+            what = "another reply" if replies == 1 else f"{replies} other replies"
+            return f"Waiting for {what} on {names} to finish, then switching to {name}"
+        held = [mid for mid, rt2 in self._states.items() if mid != spec.id and rt2.state == "loaded"]
+        if held:
+            return f"Waiting for {', '.join(self._display_name(m) for m in held)} to finish a reply, then switching to {name}"
+        return f"Switching to {name}"
+
     def _should_preserve_for_batching_locked(
         self,
         cand_rt: ModelRuntimeState,
@@ -667,6 +817,11 @@ class ModelBroker:
             if not w.cancelled:
                 candidates.append(w.enqueued_at + max_wait_s)
                 candidates.append(w.enqueued_at + max_batch_window_s)
+        _gap, cap = self._job_policy(policy)
+        for h in self._job_holds.values():
+            if h.active <= 0:
+                candidates.append(h.until)
+            candidates.append(h.started_at + cap)
         future = [t for t in candidates if t > now]
         return min(future) if future else None
 
@@ -764,6 +919,8 @@ class ModelBroker:
                     continue
                 if not allow_batch_protected and self._should_preserve_for_batching_locked(rt, now, policy):
                     continue
+                if not allow_batch_protected and self._model_held_locked(mid, now, policy):
+                    continue
                 bucket = pinned if rt.pinned else unpinned
                 bucket.append((rt.last_used or rt.loaded_at, mid))
             elif rt.state == "sleeping":
@@ -790,13 +947,22 @@ class ModelBroker:
         Must be called WITH `self._lock` held. Temporarily releases `self._lock`
         during I/O (reclaim hooks and sleep/unload).
         Returns `(fits, should_wait_for_busy, reason)`.
+
+        After an eviction the OS can take seconds to hand back a large model's memory (macOS
+        unwires 40 GB of Metal buffers after the process exits). When the broker's own accounting
+        says `spec` fits and only the live reading disagrees, wait up to `evict_settle_s` for it.
         """
+        settle_until: float | None = None
         while True:
             now = self._clock()
             snap = self._snapshot()
             fits, reason = self._can_fit_spec_locked(spec, snap, policy)
             if fits:
                 return True, False, reason
+            if settle_until is not None and time.monotonic() < settle_until:
+                if self._can_fit_spec_locked(spec, _released_snapshot(snap), policy)[0]:
+                    self._cond.wait(timeout=0.25)
+                    continue
 
             # 1. Reclaim any idle-warm GPU engines (e.g. ComfyUI sitting resident).
             if self._reclaimable_gpu:
@@ -823,6 +989,8 @@ class ModelBroker:
                     self._lock.acquire()
                 if evicted:
                     self._stats["swaps"] += 1
+                    settle_s = float(policy.get("evict_settle_s", 15.0) or 0.0)
+                    settle_until = time.monotonic() + max(0.0, settle_s)
                     continue
 
             # 3. Check if any busy / loading / batch-protected models remain that might free up.
@@ -847,7 +1015,9 @@ class ModelBroker:
         acquired_at: float,
         waited_s: float,
         slot_restored: bool,
+        job_id: str | None = None,
     ) -> TurnLease:
+        self._note_job_turn_locked(job_id, spec.id, acquired_at)
         lease = TurnLease(
             lease_id=uuid.uuid4().hex,
             model_id=spec.id,
@@ -860,6 +1030,7 @@ class ModelBroker:
             acquired_at=acquired_at,
             waited_s=waited_s,
             slot_restored=slot_restored,
+            job_id=str(job_id or ""),
             _broker=self,
         )
         self._leases[lease.lease_id] = lease
@@ -872,9 +1043,15 @@ class ModelBroker:
             lease._released = True
             self._leases.pop(lease.lease_id, None)
             rt = self._states.get(lease.model_id)
+            now = self._clock()
             if rt is not None:
                 rt.active_turns = max(0, rt.active_turns - 1)
-                rt.last_used = self._clock()
+                rt.last_used = now
+            hold = self._job_holds.get(lease.job_id) if lease.job_id else None
+            if hold is not None and hold.model_id == lease.model_id:
+                hold.active = max(0, hold.active - 1)
+                gap, _cap = self._job_policy(self._read_policy())
+                hold.until = now + gap
             self._cond.notify_all()
 
     def _should_wait_behind_earlier_unloaded_locked(
@@ -900,7 +1077,7 @@ class ModelBroker:
                 margin = policy.get("safety_margin_gb", None)
                 vram, ram = self._committed_footprint_locked(exclude_id=spec.id)
                 loading_vram, loading_ram = self._loading_footprint_locked(exclude_id=spec.id)
-                both_fit, _ = self._memctl.can_fit(
+                both_fit, _ = self._can_fit_mem(
                     float(spec.est_vram_gb) + float(e_spec.est_vram_gb),
                     float(spec.est_ram_gb) + float(e_spec.est_ram_gb),
                     snap=snap,
@@ -922,8 +1099,14 @@ class ModelBroker:
         on_wait: Callable[[str], Any] | None = None,
         chat_key: str | None = None,
         cancel_event: threading.Event | None = None,
+        job_id: str | None = None,
     ) -> TurnLease:
-        """Acquire a reference-counted inference turn lease for `model_name`."""
+        """Acquire a reference-counted inference turn lease for `model_name`.
+
+        `job_id` ties this turn to the job's other turns (see "Job holds" in the module docstring):
+        the job's later turns may enter while the model drains, and releasing leaves a hold.
+        `on_wait(message)` gets a short status line when the wait starts, every `keepalive_s`
+        after, and when the model starts loading."""
         spec, lora_override, resolved_id = self.registry.resolve(model_name)
         if spec is None:
             raise ModelNotFoundError(f"Model {model_name!r} not found in registry")
@@ -939,12 +1122,15 @@ class ModelBroker:
             rt = self._ensure_state_locked(spec)
             self._refresh_draining_locked(now, policy)
 
-            # Fast path when already loaded, no GPU yield gating, and not draining.
+            # Fast path when already loaded, no GPU yield gating, and not draining (or this job holds it).
             if (
                 rt.state == "loaded"
                 and not self._gpu_yield_active
                 and not self._gpu_waiters
-                and spec.id not in self._draining_models
+                and (
+                    spec.id not in self._draining_models
+                    or self._job_may_enter_locked(job_id, spec.id, now, policy)
+                )
             ):
                 rt.active_turns += 1
                 rt.last_used = now
@@ -952,7 +1138,7 @@ class ModelBroker:
                     self._last_chat_key[spec.id] = chat_key
                 worker = self._get_worker_locked(spec)
                 return self._make_turn_lease(
-                    spec, resolved_id, lora_override, rt, worker, now, 0.0, False
+                    spec, resolved_id, lora_override, rt, worker, now, 0.0, False, job_id
                 )
 
             waiter = _TurnWaiter(
@@ -962,6 +1148,7 @@ class ModelBroker:
             )
             self._turn_waiters.append(waiter)
             last_keepalive = now
+            status_sent = False   # the first status line goes out on the first pass
             self._cond.notify_all()
 
             try:
@@ -983,7 +1170,10 @@ class ModelBroker:
                         rt.state == "loaded"
                         and not self._gpu_yield_active
                         and not self._gpu_waiters
-                        and spec.id not in self._draining_models
+                        and (
+                            spec.id not in self._draining_models
+                            or self._job_may_enter_locked(job_id, spec.id, now, policy)
+                        )
                     ):
                         waiter.cancelled = True
                         if waiter in self._turn_waiters:
@@ -1003,6 +1193,7 @@ class ModelBroker:
                             now,
                             max(0.0, now - waiter.enqueued_at),
                             False,
+                            job_id,
                         )
 
                     # Case 2: Model needs loading/waking and this waiter is eligible to drive it.
@@ -1034,6 +1225,11 @@ class ModelBroker:
                                 slot_restored = False
                                 load_exc: Exception | None = None
                                 url = ""
+                                if on_wait is not None:
+                                    try:
+                                        on_wait(f"Loading {self._display_name(spec.id)}")
+                                    except Exception as exc:
+                                        logger.debug("on_wait failed: %s", exc)
                                 try:
                                     if prev_state == "sleeping":
                                         url = worker.wake_model(spec.id, spec=spec, timeout_s=load_timeout)
@@ -1097,12 +1293,14 @@ class ModelBroker:
                                     done_now,
                                     max(0.0, done_now - waiter.enqueued_at),
                                     slot_restored,
+                                    job_id,
                                 )
 
                     # Invoke SSE keepalive callback when interval has elapsed.
-                    if on_wait is not None and (now - last_keepalive) >= keepalive_s:
+                    if on_wait is not None and (not status_sent or (now - last_keepalive) >= keepalive_s):
+                        status_sent = True
                         last_keepalive = now
-                        msg = f"waiting for {spec.id}"
+                        msg = self._wait_message_locked(spec, waiter)
                         self._lock.release()
                         try:
                             on_wait(msg)
@@ -1279,7 +1477,7 @@ class ModelBroker:
             wall_deadline = time.monotonic() + float(timeout_s)
             loaded_vram = self._loaded_vram_locked()
             snap = self._snapshot()
-            fits, reason = self._memctl.can_fit(
+            fits, reason = self._can_fit_mem(
                 need_gb,
                 0.0,
                 snap=snap,
@@ -1357,7 +1555,7 @@ class ModelBroker:
                         if not busy_llms:
                             snap = self._snapshot()
                             loaded_vram = self._loaded_vram_locked()
-                            fits_now, _ = self._memctl.can_fit(
+                            fits_now, _ = self._can_fit_mem(
                                 need_gb,
                                 0.0,
                                 snap=snap,
@@ -1500,17 +1698,47 @@ class ModelBroker:
 
     # ------------------------------------------------------------------ Introspection & Shutdown
 
+    @staticmethod
+    def _launched_lora(worker: Any, model_id: str) -> dict | None:
+        """The lora block the running engine for `model_id` started with (None when not running)."""
+        fn = getattr(worker, "launched_spec", None)
+        if not callable(fn):
+            return None
+        try:
+            spec = fn(model_id)
+        except Exception:
+            return None
+        lora = getattr(spec, "lora", None) if spec is not None else None
+        if lora is None and isinstance(spec, dict):
+            lora = spec.get("lora")
+        return lora if isinstance(lora, dict) else ({} if spec is not None else None)
+
+    def route_lora(self, lease: TurnLease, req_lora: Any) -> Any:
+        """A request's "lora" list mapped onto the adapters the lease's engine loaded
+        (see registry.route_lora_request); the active adapter is read from the current config."""
+        current = self.registry.get_model(lease.model_id)
+        current_lora = current.lora if current is not None else getattr(lease.spec, "lora", {})
+        return registry.route_lora_request(req_lora, current_lora, self._launched_lora(lease.worker, lease.model_id))
+
     def status(self) -> dict[str, Any]:
-        """Return a thread-safe snapshot of models, aliases, policy, memory, GPU leases, and stats."""
+        """Return a thread-safe snapshot of models, aliases, policy, memory, GPU leases, and stats.
+
+        A model with LoRA adapters also carries "lora": {switchable, active, adapters: [{id, name,
+        strength, loaded}]} (loaded is null while the model isn't running)."""
         policy = self._read_policy()
         aliases = self.registry.aliases()
         specs = self.registry.list_models()
         snap = self._snapshot()
 
         with self._lock:
+            workers = {s.id: self._workers.get(s.id) for s in specs}
+        loras = {s.id: registry.lora_summary(s.lora, self._launched_lora(workers.get(s.id), s.id)) for s in specs}
+
+        with self._lock:
             for spec in specs:
                 self._ensure_state_locked(spec)
-            models_out = [self._states[s.id].to_dict() for s in specs]
+            models_out = [{**self._states[s.id].to_dict(), "name": s.name, "engine": s.engine,
+                           **({"lora": loras[s.id]} if loras.get(s.id) else {})} for s in specs]
             for mid, rt in self._states.items():
                 if not any(s.id == mid for s in specs):
                     models_out.append(rt.to_dict())
@@ -1529,6 +1757,8 @@ class ModelBroker:
             ]
             reclaimable = sorted(self._reclaimable_gpu.keys())
             queued_turns = sum(1 for w in self._turn_waiters if not w.cancelled)
+            now = self._clock()
+            job_holds = sum(1 for h in self._job_holds.values() if self._hold_live_locked(h, now, policy))
             stats = dict(self._stats)
 
         return {
@@ -1539,6 +1769,7 @@ class ModelBroker:
             "active_gpu_leases": gpu_leases,
             "reclaimable_gpu": reclaimable,
             "queued_turns": queued_turns,
+            "job_holds": job_holds,
             "stats": stats,
         }
 

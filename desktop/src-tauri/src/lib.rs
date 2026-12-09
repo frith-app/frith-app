@@ -1,9 +1,12 @@
 pub mod config;
 pub mod db;
 pub mod gateway;
+pub mod local_code;
+pub mod model_credentials;
 pub mod setup;
 pub mod state;
 pub mod sync;
+pub mod terminal;
 
 use crate::state::AppState;
 use crate::sync::{probe_server, ProbeOutcome};
@@ -297,6 +300,14 @@ pub fn run() {
                     }
                     Err(e) => {
                         tracing::error!("Failed to start local gateway: {e}");
+                        // Don't leave the user with an invisible app: show a plain message on the boot page.
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.eval(
+                                "document.body.textContent=\"Shiel couldn't start. Quit Shiel and open it again. If this keeps happening, restart your computer.\";document.body.style.padding='24px';document.body.style.textAlign='center'",
+                            );
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
                     }
                 }
             });
@@ -321,8 +332,17 @@ pub fn run() {
 
             Ok(())
         })
-        .run(app_context())
-        .expect("error while running Shiel Desktop");
+        .build(app_context())
+        .expect("error while building Shiel Desktop")
+        .run(|app, event| {
+            // macOS: clicking the Dock icon while the window is hidden should bring it back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                focus_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

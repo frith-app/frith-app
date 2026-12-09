@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -114,18 +115,33 @@ def _default_popen_fn(
     *,
     env: dict[str, str] | None = None,
     cwd: str | None = None,
+    log_path: str | None = None,
 ) -> subprocess.Popen[Any]:
-    """Spawn a background engine subprocess with merged environment."""
+    """Spawn a background engine subprocess with merged environment.
+
+    Output goes to `log_path` (appended) when given, else is discarded.
+    """
     proc_env = os.environ.copy()
     if env:
         proc_env.update(env)
-    return subprocess.Popen(
-        argv,
-        env=proc_env,
-        cwd=cwd or None,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    out: Any = subprocess.DEVNULL
+    if log_path:
+        try:
+            os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
+            out = open(log_path, "ab")  # noqa: SIM115 - the child keeps its own copy
+        except OSError:
+            out = subprocess.DEVNULL
+    try:
+        return subprocess.Popen(
+            argv,
+            env=proc_env,
+            cwd=cwd or None,
+            stdout=out,
+            stderr=subprocess.STDOUT if out is not subprocess.DEVNULL else subprocess.DEVNULL,
+        )
+    finally:
+        if out is not subprocess.DEVNULL:
+            out.close()
 
 
 def _read_api_key(api_key: str = "", api_key_file: str | None = None) -> str:
@@ -170,7 +186,13 @@ def _terminate_proc(
 
 
 def _extract_lora_scaled(spec: Any) -> str:
+    """llama-server's --lora-scaled value. Named adapters all load at scale 0, in list order
+    (requests pick one and its scale; see registry.route_lora_request); a legacy single
+    adapter keeps its configured launch scale."""
     lora = _spec_get(spec, "lora")
+    if isinstance(lora, dict) and isinstance(lora.get("adapters"), list):
+        from shiel.runtime.registry import lora_adapters  # lazy: registry pulls in setup/hw probes
+        return ",".join(f"{a['path']}:0" for a in lora_adapters(lora))
     if isinstance(lora, dict) and lora.get("path"):
         scale = lora.get("scale", 0)
         return f"{lora['path']}:{scale}"
@@ -289,6 +311,10 @@ class EngineWorker:
         return None
 
     def pid(self, model_id: str) -> int | None:
+        return None
+
+    def launched_spec(self, model_id: str) -> Any:
+        """The spec the running engine for `model_id` was started with, or None if unknown/not running."""
         return None
 
     def stop_all(self) -> None:
@@ -634,8 +660,10 @@ class StandaloneProcessWorker(EngineWorker):
         sleep_fn=None,
         run_cmd_fn=None,
         poll_interval_s: float = 0.2,
+        log_dir: str = "",
     ) -> None:
         self.host = host
+        self.log_dir = str(log_dir or "")
         self.llama_bin = llama_bin
         self.strata_bin = strata_bin
         self.basalt_bin = basalt_bin
@@ -878,11 +906,11 @@ class StandaloneProcessWorker(EngineWorker):
             cleanup_cmd = launch.get("cleanup_cmd")
             headers = self._headers_for(spec)
 
-            proc = self._popen(
-                launch["argv"],
-                env=launch.get("env") or None,
-                cwd=launch.get("working_dir"),
-            )
+            popen_kw: dict[str, Any] = {"env": launch.get("env") or None, "cwd": launch.get("working_dir")}
+            if self.log_dir:
+                safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", model_id) or "model"
+                popen_kw["log_path"] = os.path.join(self.log_dir, f"{safe_id}.log")
+            proc = self._popen(launch["argv"], **popen_kw)
             try:
                 self._wait_healthy(proc, health_url, api_base, headers, timeout_s, model_id)
             except Exception:
@@ -1079,6 +1107,17 @@ class StandaloneProcessWorker(EngineWorker):
                 return getattr(proc, "pid", None)
             return None
 
+    def launched_spec(self, model_id: str) -> Any:
+        # No self._lock: load_model holds it through the whole spawn and health wait, and this is
+        # read on every proxied request. A dict lookup is atomic; the entry is replaced, not mutated.
+        entry = self.procs.get(model_id)
+        if not entry:
+            return None
+        proc = entry.get("proc")
+        if proc is not None and proc.poll() is None:
+            return entry.get("spec")
+        return None
+
     def stop_all(self) -> None:
         with self._lock:
             for model_id in list(self.procs):
@@ -1189,6 +1228,7 @@ _STANDALONE_KWARGS = {
     "sleep_fn",
     "run_cmd_fn",
     "poll_interval_s",
+    "log_dir",
 }
 
 _EXTERNAL_KWARGS = {"http_fn"}

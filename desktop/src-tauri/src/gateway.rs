@@ -31,6 +31,7 @@ const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data: blob:; media-
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
+        .merge(crate::terminal::routes())
         .route("/_desktop/desktop.css", get(serve_desktop_css))
         .route("/_desktop/desktop.js", get(serve_desktop_js))
         .route("/_desktop/status", get(desktop_status))
@@ -42,6 +43,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/_desktop/cache/clear", post(desktop_clear_cache))
         .route("/_desktop/open-external", post(desktop_open_external))
         .route("/_desktop/pick-folder", post(desktop_pick_folder))
+        .route("/_desktop/local-code-start", post(desktop_local_code_start))
+        .route("/_desktop/local-code/{*rest}", any(handle_local_code))
         .route("/_desktop/setup/status", get(desktop_setup_status))
         .route("/_desktop/setup/stream", get(desktop_setup_stream))
         .route("/_desktop/setup/launch", post(desktop_setup_launch))
@@ -73,7 +76,7 @@ pub async fn start_server(state: Arc<AppState>) -> Result<u16, String> {
 
 // ------------------------------------------------------------ Auth Cookie Guard
 
-fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(raw) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -93,6 +96,68 @@ fn forbidden() -> Response {
 }
 
 // ------------------------------------------------------------ /_desktop/* endpoints
+
+async fn desktop_local_code_start(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !is_authorized(&state, &headers) || headers.get("x-shiel-local-code").and_then(|v| v.to_str().ok()) != Some("1") {
+        return forbidden();
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let expected = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(|h| format!("http://{h}"));
+        if origin.to_str().ok() != expected.as_deref() { return forbidden(); }
+    }
+    let origin = state.current_config().server_url;
+    if state.local_code.endpoint_for(&origin).is_some() { return Json(json!({"ok":true})).into_response(); }
+    let Some(plan) = state.setup.plan_launch() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Install Shiel on this computer to use local Code."}))).into_response();
+    };
+    let creds = match crate::model_credentials::discover(&state).await {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":e}))).into_response(),
+    };
+    let result = tokio::task::spawn_blocking(move || state.local_code.start(&plan.app_dir, &origin, &creds.url, &creds.key, &creds.model)).await;
+    match result {
+        Ok(Ok(_)) => Json(json!({"ok":true})).into_response(),
+        Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":e}))).into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Could not start local Code."}))).into_response(),
+    }
+}
+
+/// Proxy only Code requests to the managed desktop process. Never use the configured
+/// server or offline mirror when the local process is unavailable.
+async fn handle_local_code(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !is_authorized(&state, req.headers()) { return forbidden(); }
+    if let Some(origin) = req.headers().get(header::ORIGIN) {
+        let expected = req.headers().get(header::HOST).and_then(|h| h.to_str().ok())
+            .map(|host| format!("http://{host}"));
+        if origin.to_str().ok() != expected.as_deref() { return forbidden(); }
+    }
+    let Some((port, token)) = state.local_code.endpoint_for(&state.current_config().server_url) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Local Code is unavailable. Start the local Code service and try again."}))).into_response();
+    };
+    let path = req.uri().path_and_query().map(|v| v.as_str()).unwrap_or("");
+    let Some(rest) = path.strip_prefix("/_desktop/local-code/") else { return StatusCode::NOT_FOUND.into_response(); };
+    let url = format!("http://127.0.0.1:{port}/api/code/{rest}");
+    let method = req.method().clone();
+    let headers = req.headers().clone();
+    let body = match axum::body::to_bytes(req.into_body(), 48 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let mut request = state.http_stream.request(method, url).bearer_auth(token).header("Sec-Fetch-Site", "same-origin");
+    for name in ["content-type", "x-file-name", "x-code-project", "accept", "last-event-id"] {
+        if let Some(value) = headers.get(name) { request = request.header(name, value); }
+    }
+    if !body.is_empty() { request = request.body(body); }
+    let response = match request.send().await {
+        Ok(r) => r,
+        Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Local Code is unavailable. No request was sent to the Shiel server."}))).into_response(),
+    };
+    let mut result = Response::builder().status(response.status());
+    for name in [header::CONTENT_TYPE, header::CACHE_CONTROL] {
+        if let Some(value) = response.headers().get(&name) { result = result.header(name, value); }
+    }
+    result.body(Body::from_stream(response.bytes_stream())).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
 
 async fn serve_desktop_css(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !is_authorized(&state, &headers) {
@@ -511,6 +576,24 @@ async fn desktop_setup_stop(State(state): State<Arc<AppState>>, headers: HeaderM
 #[derive(Deserialize, Default)]
 struct SetupCompleteBody {
     server_url: Option<String>,
+    /// Preferred: where the finished local setup is listening. Must be loopback http.
+    url: Option<String>,
+}
+
+/// True for `http://127.0.0.1[:port]`, `http://localhost[:port]` or `http://[::1][:port]`.
+fn is_loopback_http_url(raw: &str) -> bool {
+    match url::Url::parse(raw.trim()) {
+        Ok(u) => {
+            u.scheme() == "http"
+                && match u.host() {
+                    Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                }
+        }
+        Err(_) => false,
+    }
 }
 
 async fn desktop_setup_complete(
@@ -522,13 +605,34 @@ async fn desktop_setup_complete(
         return forbidden();
     }
     state.setup.stop();
+    let body = body.map(|b| b.0).unwrap_or_default();
+    if let Some(u) = body.url.as_deref().filter(|s| !s.trim().is_empty()) {
+        if !is_loopback_http_url(u) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "url must be a loopback http address"})),
+            )
+                .into_response();
+        }
+    }
     let raw_url = body
-        .and_then(|b| b.0.server_url)
+        .url
         .filter(|s| !s.trim().is_empty())
+        .or(body.server_url.filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "http://127.0.0.1:8090".to_string());
     let normalized = DesktopConfig::normalize_url(&raw_url).unwrap_or_else(|_| "http://127.0.0.1:8090".to_string());
 
-    match sync::probe_server(&state.http, &normalized, None).await {
+    // The local server may still be starting: retry for up to ~30 s before connecting anyway.
+    let mut outcome = sync::probe_server(&state.http, &normalized, None).await;
+    for _ in 0..14 {
+        if matches!(outcome, ProbeOutcome::Online { .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        outcome = sync::probe_server(&state.http, &normalized, None).await;
+    }
+
+    match outcome {
         ProbeOutcome::Online {
             config,
             email,
@@ -553,8 +657,11 @@ async fn desktop_setup_complete(
             let _ = state.update_config(|c| {
                 c.server_url = normalized.clone();
             });
+            if let Ok(mut rt) = state.runtime.write() {
+                rt.last_error = Some("Shiel is still starting. This can take a minute.".into());
+            }
             state.trigger_sync();
-            Json(json!({"ok": true, "connected": false, "server_url": normalized})).into_response()
+            Json(json!({"ok": true, "connected": false, "starting": true, "server_url": normalized})).into_response()
         }
     }
 }
@@ -1350,6 +1457,22 @@ mod tests {
     use http_body_util::BodyExt;
     use tempfile::tempdir;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn local_code_never_falls_back_and_rejects_cross_origin() {
+        let data = tempdir().unwrap();
+        let assets = tempdir().unwrap();
+        let state = AppState::new(data.path().into(), assets.path().into()).unwrap();
+        state.update_config(|c| c.server_url = "http://127.0.0.1:9".into()).unwrap();
+        let cookie = format!("{COOKIE_NAME}={}", state.auth_token);
+        let app = build_router(state);
+        let req = Request::builder().uri("/_desktop/local-code/status").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        let req = Request::builder().uri("/_desktop/local-code/status").header(header::COOKIE, &cookie)
+            .header(header::HOST, "127.0.0.1:18490").header(header::ORIGIN, "https://example.com")
+            .body(Body::empty()).unwrap();
+        assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
 
     #[tokio::test]
     async fn gateway_enforces_token_and_serves_offline_history() {

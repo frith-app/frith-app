@@ -1,0 +1,44 @@
+/* Image mode snippets: the Snippets tab and the picker menu (image-snippets.js). Tokens from shiel.css only. */
+.snip { max-width: 60rem; padding: var(--s8) var(--s8) var(--s12); display: grid; gap: var(--s4); align-content: start; min-width: 0; }
+.snip-bar { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.snip-bar .snip-search { flex: 1; min-width: 12rem; width: auto; }
+.snip-cats { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.snip-cats::-webkit-scrollbar { display: none; }
+.snip-cats button { flex: none; }
+.snip-body { min-width: 0; }
+.snip-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: var(--s3); align-items: start; }
+.snip-card {
+  display: flex; flex-direction: column; gap: var(--s3); min-width: 0;
+  padding: var(--s4); border-radius: var(--r-card); background: var(--fill-1);
+}
+.snip-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-width: 0; }
+.snip-name { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-base); font-weight: 600; line-height: 1.4; }
+.snip-head .tag { flex: none; }
+.snip-text {
+  margin: 0; color: var(--ink-2); font: 400 var(--t-sm)/1.5 var(--font); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.snip-actions { display: flex; align-items: center; gap: var(--s1); margin-top: auto; }
+.snip-spacer { flex: 1; }
+.snip-form { grid-column: 1 / -1; }
+.snip-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 12rem); gap: var(--s3); }
+.snip-empty { display: grid; justify-items: start; gap: var(--s3); padding: var(--s6) 0; color: var(--muted); }
+.snip-empty p, .snip-note { margin: 0; max-width: 56ch; line-height: 1.55; }
+.snip-note { color: var(--muted); padding: var(--s6) 0; }
+.snip-empty-title { margin: 0; color: var(--ink); font-size: var(--t-lg); font-weight: 600; line-height: 1.3; }
+@media (max-width: 640px) {
+  .snip { padding: var(--s4) var(--s4) var(--s8); }
+  .snip-list { grid-template-columns: minmax(0, 1fr); }
+  .snip-form-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* picker: the shared pill menu, a little wider, with a preview line under each name */
+.pill-menu.snip-menu { width: 20rem; max-width: calc(100vw - 1rem); display: flex; flex-direction: column; overflow: hidden; }
+.snip-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.snip-menu-foot { flex: none; }
+.snip-opt .pill-opt-desc {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden;
+  white-space: normal; line-height: 1.4;
+}
+.snip-menu-empty { display: grid; justify-items: start; gap: var(--s2); padding: var(--s3) var(--s3); color: var(--muted); font-size: var(--t-sm); }
+.snip-menu-empty p { margin: 0; }

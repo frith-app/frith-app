@@ -364,6 +364,7 @@
       "moe": false,
       "vision": true,
       "lora": false,
+      "thinking": false,
       "kvKB": 80,
       "kv": {"kvBytesPerToken": 81920, "swaBytesPerToken": 425984, "swaWindow": 1024, "from": "GGUF header, unsloth/gemma-3-27b-it-GGUF Q4_K_M (52 of 62 layers use a 1024-token window)"},
       "desc": "Dense and reads images. Slower than a mixture of experts of the same size."

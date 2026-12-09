@@ -7,10 +7,7 @@
   box-shadow: 0 1.5rem 4rem rgb(0 0 0 / .28);
   overflow: auto;
 }
-.dlg[open] { animation: dlg-in var(--dur-2) var(--ease); }
-.dlg::backdrop { background: var(--scrim); animation: dlg-fade var(--dur-2) var(--ease); }
-@keyframes dlg-in { from { opacity: 0; transform: translateY(.4rem) scale(.985); } }
-@keyframes dlg-fade { from { opacity: 0; } }
+.dlg::backdrop { background: var(--scrim); }
 .dlg-card { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s6); }
 .dlg-title { margin: 0; font-size: var(--t-lg, 1.125rem); font-weight: 600; letter-spacing: -.012em; }
 .dlg-msg { margin: 0; color: var(--ink); font-size: var(--t-base); line-height: 1.5; overflow-wrap: anywhere; }
@@ -21,7 +18,6 @@
 @media (max-width: 600px) {
   .dlg-acts .btn-primary, .dlg-acts .btn-quiet, .dlg-acts .btn-danger { min-height: 2.5rem; }
 }
-@media (prefers-reduced-motion: reduce) { .dlg[open], .dlg::backdrop { animation: none; } }
 
 /* repo picker (code.js): a searchable list of the connected account's repositories */
 .dlg-pick { width: min(34rem, calc(100vw - 2 * var(--s4))); }

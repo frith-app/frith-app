@@ -615,10 +615,12 @@ impl SetupManager {
                     let _ = f.flush();
                 }
                 if let Some(msg) = clean.strip_prefix("==>") {
+                    // The raw script line stays in the log; the user sees a fixed friendly step.
+                    let friendly = friendly_bootstrap_step(msg);
                     if foreground {
-                        self.set_state(SetupPhase::Bootstrapping, msg.trim(), None, None);
+                        self.set_state(SetupPhase::Bootstrapping, friendly, None, None);
                     } else {
-                        self.set_runtime(RuntimeState::Bootstrapping, msg.trim(), None);
+                        self.set_runtime(RuntimeState::Bootstrapping, friendly, None);
                     }
                 }
                 self.push_log(clean);
@@ -635,9 +637,13 @@ impl SetupManager {
             for l in &tail {
                 self.push_log(l.clone());
             }
+            let code = status
+                .code()
+                .map(|c| format!("exit code {c}"))
+                .unwrap_or_else(|| "interrupted".to_string());
             return Err(match tail.last() {
-                Some(last) => format!("Bootstrap exited with status {status}: {last}"),
-                None => format!("Bootstrap exited with status {status}"),
+                Some(last) => format!("Bootstrap stopped ({code}): {last}"),
+                None => format!("Bootstrap stopped ({code})"),
             });
         }
         Ok(())
@@ -652,6 +658,18 @@ impl Drop for SetupManager {
                 let _ = proc.child.wait();
             }
         }
+    }
+}
+
+/// Maps an install script "==>" line to one of three fixed, jargon-free steps.
+fn friendly_bootstrap_step(raw: &str) -> &'static str {
+    let l = raw.to_ascii_lowercase();
+    if l.contains("uv") && l.contains("install") {
+        "Getting Shiel ready (step 2 of 3)…"
+    } else if l.contains("python") || l.contains("node") || l.contains("command") || l.contains("wizard") {
+        "Getting Shiel ready (step 3 of 3)…"
+    } else {
+        "Getting Shiel ready (step 1 of 3)…"
     }
 }
 

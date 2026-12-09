@@ -24,8 +24,24 @@
   // a second-by-second repaint is only needed while one is running
   const running = (items) => items.some((t) => isAgent(t) && live(t));
 
-  // env: { h, md(text) -> html or null, textOf(content), renderTool(t), stop(t), open: Set, icon }
+  // Motion: a card is redrawn from scratch on every change (code.js rebuilds its group), so what enters is
+  // decided here by id: the first time a card is drawn while env.motion is set (the session is showing and the
+  // group was already on screen) it enters with "item". A redraw takes over the animation still running on the
+  // node it replaces, so it neither replays nor jumps.
+  const drawn = new Map();   // id -> the card's current node
+  const born = new Set();    // ids already drawn once
+
+  // env: { h, md(text) -> html or null, textOf(content), renderTool(t), stop(t), open: Set, icon, motion }
   function card(t, env) {
+    const d = build(t, env), prev = drawn.get(t.id);
+    drawn.set(t.id, d);
+    if (prev && prev !== d) { try { for (const a of prev.getAnimations()) a.effect.target = d; } catch (e) { /* shown at rest */ } }
+    else if (!born.has(t.id) && env.motion && window.Anim) window.Anim.enter(d, "item");
+    born.add(t.id);
+    return d;
+  }
+
+  function build(t, env) {
     const { h } = env;
     const s = state(t);
     const kids = t.kids || [];

@@ -1,15 +1,28 @@
-"""A host-local Obsidian vault. Markdown is read on demand and written in place."""
+"""A host-local Obsidian vault. Markdown is read on demand and written in place.
+
+Each Shiel profile keeps its information as Markdown under Shiel/Profiles/<profile>/ in the vault:
+  About.md          what the user told Shiel about themselves
+  Instructions.md   how Shiel should respond
+  Knowledge/*.md    reference notes (Knowledge/index.md is kept by Shiel and listed nowhere)
+  Memories/m<id>.md one remembered fact each, with "created" frontmatter
+The chat model reads these on every turn (shiel/chat/profile_vault.py), so edits made in Obsidian or on the
+Settings page apply to the next reply.
+"""
 import json
 import os
 import re
 import secrets
 import stat
+import time
 from datetime import date
 from itertools import islice
 from pathlib import Path
 
 
 MANAGED = Path("Shiel", "Profiles")
+PROFILE_DOCS = {"about": "About.md", "instructions": "Instructions.md"}
+DOC_CHARS = 200_000            # largest note the Settings editor saves
+TRASH = Path(".trash")         # Obsidian's own "Move to Obsidian trash" folder
 NOTE_CHARS = 12000
 READ_BYTES = 256 * 1024
 SEARCH_BYTES = 16 * 1024
@@ -24,6 +37,53 @@ NOTE_CAP = 4 * 12000
 
 class VaultError(ValueError):
     pass
+
+
+class VaultConflict(VaultError):
+    """The note changed on disk (in Obsidian, say) since the editor opened it."""
+    def __init__(self, current):
+        super().__init__("This note changed in the vault since you opened it.")
+        self.current = current
+
+
+FRONTMATTER = re.compile(r"\A---\n.*?\n---\n+", re.S)
+
+
+def body_of(text):
+    """A note's text without YAML frontmatter."""
+    return FRONTMATTER.sub("", text, count=1)
+
+
+def title_of(rel, text):
+    meta = FRONTMATTER.match(text)
+    if meta:
+        found = re.search(r'(?m)^title: (.+)$', meta[0])
+        if found:
+            raw = found[1].strip()
+            try:
+                value = json.loads(raw) if raw.startswith('"') else raw
+            except ValueError:
+                value = raw
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:120]
+    heading = next((line[2:].strip() for line in body_of(text).splitlines() if line.startswith("# ")), "")
+    return (heading or rel.stem)[:120]
+
+
+def excerpt_of(text, limit=160):
+    """A one-line preview: the note's words without its title, frontmatter or Markdown marks."""
+    body = MEMORY_LINKS.sub("", body_of(text))
+    lines = [line for line in body.splitlines() if line.strip() and not line.startswith("# ")
+             and not re.fullmatch(r"\s*\|?[-:| ]+\|?\s*", line)]
+    out = " ".join(lines)
+    out = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", out)
+    out = re.sub(r"\[\[([^\]]+)\]\]", lambda m: m[1].rsplit("/", 1)[-1], out)
+    out = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", out)
+    out = re.sub(r"(?m)(^|\s)(#{1,6}|>|[-*+]|\d+\.)\s+", r"\1", out)
+    out = re.sub(r"(\*\*|__|~~|`)(?=\S)(.+?)(?<=\S)\1", r"\2", out)
+    out = re.sub(r"(?<![\w*])([*_])(?=\S)(.+?)(?<=\S)\1(?![\w*])", r"\2", out)
+    out = out.replace("|", " ")
+    return " ".join(out.split())[:limit]
 
 
 def relative(value, *, root=False):
@@ -327,6 +387,181 @@ class Vault:
             return False
         except OSError as exc:
             raise VaultError("The vault memory could not be removed.") from exc
+        return True
+
+    # ------------------------------------------------------------ profile documents (Settings → Profiles)
+    def doc_kind(self, profile, ref):
+        """(relative path, kind) for a note the profile page may open: "about", "instructions", "knowledge"
+        or "memory". Anything else in or outside the profile's folder is refused."""
+        base = self._profile(profile)
+        rel = relative(ref)
+        if rel.suffix != ".md" or not _within(rel, base) or rel == base:
+            raise VaultError("Only this profile's notes can be opened here.")
+        sub = rel.relative_to(base).parts
+        if len(sub) == 1:
+            kind = next((k for k, name in PROFILE_DOCS.items() if name == sub[0]), None)
+        elif len(sub) == 2 and sub[0] == "Knowledge" and sub[1] != INDEX:
+            kind = "knowledge"
+        elif len(sub) == 2 and sub[0] == "Memories" and MEMORY_FILE.fullmatch(sub[1]):
+            kind = "memory"
+        else:
+            kind = None
+        if not kind:
+            raise VaultError("Only this profile's notes can be opened here.")
+        return rel, kind
+
+    def _info(self, rel, kind, text, mtime):
+        info = {"path": rel.as_posix(), "kind": kind, "title": title_of(rel, text), "chars": len(text),
+                "updated": mtime, "excerpt": excerpt_of(text)}
+        if kind == "memory":
+            info["id"] = int(MEMORY_FILE.fullmatch(rel.name)[1])
+        return info
+
+    def doc_path(self, profile, kind):
+        return self._profile(profile) / PROFILE_DOCS[kind]
+
+    def profile_doc(self, profile, kind, limit=READ_BYTES):
+        """About.md or Instructions.md without frontmatter, "" if there is none."""
+        try:
+            text = self._read(self.doc_path(profile, kind), limit)[0]
+        except FileNotFoundError:
+            return ""
+        return body_of(text).strip()
+
+    def knowledge(self, profile, limit=SEARCH_ENTRIES):
+        """[(relative path, text, mtime)] of the profile's knowledge notes, by path."""
+        folder, out = self._profile(profile) / "Knowledge", []
+        try:
+            names = sorted(p.name for p in islice(self._path(folder).iterdir(), limit))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as exc:
+            raise VaultError("The vault notes could not be read.") from exc
+        for name in names:
+            rel = folder / name
+            if not name.endswith(".md") or name == INDEX or name.startswith("."):
+                continue
+            try:
+                text, mtime = self._read(rel)
+            except (FileNotFoundError, VaultError):
+                continue
+            out.append((rel, text, mtime))
+        return out
+
+    def listing(self, profile):
+        """Everything the profile page lists, newest knowledge first."""
+        self.check_available()
+        out = {"folder": self._profile(profile).as_posix(), "knowledge": [], "memories": []}
+        for kind in PROFILE_DOCS:
+            rel = self.doc_path(profile, kind)
+            try:
+                text, mtime = self._read(rel)
+                out[kind] = self._info(rel, kind, text, mtime)
+            except FileNotFoundError:
+                out[kind] = {"path": rel.as_posix(), "kind": kind, "title": rel.stem, "chars": 0, "updated": None,
+                             "excerpt": "", "missing": True}
+        out["knowledge"] = sorted((self._info(rel, "knowledge", text, mtime) for rel, text, mtime in self.knowledge(profile)),
+                                  key=lambda n: -(n["updated"] or 0))
+        folder = self._memory_dir(profile)
+        for m in self.memories(profile):
+            out["memories"].append({"path": (folder / f"m{m['id']}.md").as_posix(), "kind": "memory", "id": m["id"],
+                                    "title": m["text"][:80], "excerpt": m["text"], "created": m["created"]})
+        return out
+
+    def read_doc(self, profile, ref):
+        self.check_available()
+        rel, kind = self.doc_kind(profile, ref)
+        try:
+            text, mtime = self._read(rel)
+        except FileNotFoundError:
+            if kind in PROFILE_DOCS:   # not written yet: opens empty and is created on save
+                return {"path": rel.as_posix(), "kind": kind, "title": rel.stem, "text": "", "updated": None,
+                        "missing": True}
+            raise VaultError("That vault note no longer exists.") from None
+        return {**self._info(rel, kind, text, mtime), "text": text}
+
+    def write_doc(self, profile, ref, text, base=None):
+        """Saves the whole note. base is the "updated" time the editor read; a note changed since then (or
+        created meanwhile, for base None) raises VaultConflict carrying the note as it is now."""
+        self.check_available()
+        rel, kind = self.doc_kind(profile, ref)
+        if not isinstance(text, str) or len(text) > DOC_CHARS:
+            raise VaultError(f"A note can hold up to {DOC_CHARS:,} characters.")
+        text = text.replace("\r\n", "\n")
+        if text and not text.endswith("\n"):
+            text += "\n"
+        self._path(rel.parent, mkdir=True)
+        path = self._path(rel)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        except OSError as exc:
+            raise VaultError("The vault note could not be saved.") from exc
+        if info is not None:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                raise VaultError("Only regular Markdown files can be saved.")
+            if base is None or abs(info.st_mtime - float(base)) > 1e-3:
+                raise VaultConflict(self.read_doc(profile, ref))
+        elif base is not None and kind not in PROFILE_DOCS:
+            raise VaultError("That vault note no longer exists.")
+        # Write beside it and rename over it, so Obsidian and sync tools never see half a note.
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            with tmp.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(text)
+            os.replace(tmp, path)
+        except (OSError, UnicodeError) as exc:
+            tmp.unlink(missing_ok=True)
+            raise VaultError("The vault note could not be saved.") from exc
+        return self.read_doc(profile, ref)
+
+    def create_note(self, profile, title, text=""):
+        title = " ".join(str(title or "").split())[:100]
+        if not title:
+            raise VaultError("Give the note a title.")
+        return self.read_doc(profile, self.save_note(profile, title, str(text or "").strip()))
+
+    def trash_doc(self, profile, ref):
+        """Moves a note to the vault's .trash folder (Obsidian's own trash) and drops its index line."""
+        self.check_available()
+        rel, kind = self.doc_kind(profile, ref)
+        if kind == "memory":
+            raise VaultError("Forget memories from the Memory list.")
+        source = self._path(rel)
+        try:
+            info = source.lstat()
+        except FileNotFoundError:
+            raise VaultError("That vault note no longer exists.") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise VaultError("Only regular Markdown files can be moved to the trash.")
+        self._path(TRASH, mkdir=True)
+        stem = f"{rel.stem}"
+        target = self._path(TRASH / rel.name)
+        while target.exists():
+            target = self._path(TRASH / f"{stem} {time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(2)}.md")
+        try:
+            os.replace(source, target)
+        except OSError as exc:
+            raise VaultError("The vault note could not be moved to the trash.") from exc
+        if kind == "knowledge":
+            index = self._profile(profile) / "Knowledge" / INDEX
+            try:
+                old = self._read(index)[0]
+                link = f"[[{rel.with_suffix('').as_posix()}|"
+                new = "".join(line for line in old.splitlines(keepends=True) if link not in line)
+                if new != old:
+                    self._path(index).write_text(new, encoding="utf-8", newline="\n")
+            except (FileNotFoundError, VaultError, OSError):
+                pass
+        return True
+
+    def seed_doc(self, rel, text):
+        """Writes a note only if there is none yet. True if written."""
+        try:
+            self._write(rel, text.rstrip() + "\n")
+        except FileExistsError:
+            return False
         return True
 
 

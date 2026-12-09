@@ -75,6 +75,8 @@
   font: 400 var(--t-sm)/1.3 var(--font);
 }
 .chat-title-busy .door { font-size: var(--t-base); }
+/* wide layouts already show the busy gate on the sidebar row and the composer */
+@media (min-width: 861px) { .chat-title-busy { display: none; } }
 .chat-title-profile { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 /* the thread starts closer under the bar than under the tile's edge */
 .chat-title:not([hidden]) + .column { padding-top: var(--s5); }
@@ -88,15 +90,33 @@
   display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
   max-width: calc(var(--col) + 2 * var(--pad, 2rem)); margin: 0 auto;
   padding: 0 var(--pad, 2rem) 14vh;      /* optical centre: a little above the middle */
-  transition: opacity var(--dur-2) var(--ease), transform var(--dur-3) var(--ease);
 }
-/* The mark's 216-unit square leaves room for its frame's shadow: the frame spans x 42-174, y 27-189.
-   At 10rem the frame is 120px tall; the negative margins put its edges on the text's edges. */
-.empty-mark {
-  display: block; flex: none; width: 10rem; height: 10rem;
-  margin: 0 0 calc(var(--s6) - 10rem * 27 / 216) calc(10rem * -42 / 216);
+/* The lit doorway above the greeting: the mark's inner arch (108 × 138), no frame, with the light it
+   throws on the floor below it. greeting-door.js draws it in WebGL (.door-canvas) exactly over
+   .empty-door, which stays as the layout anchor; the CSS arch inside is only seen without WebGL. */
+.empty { --dw: 5.5rem; isolation: isolate; }
+.empty-door {
+  position: relative; flex: none;
+  width: var(--dw); aspect-ratio: 108 / 138;
+  margin: 0 0 calc(var(--dw) * .6);                 /* room for the floor light before the heading */
+  border-radius: calc(var(--dw) / 2) calc(var(--dw) / 2) 0 0;
+  overflow: hidden;
 }
-.empty-mark + .empty-mark { margin-top: 0; }
+.empty-door-light {
+  position: absolute; inset: 0; border-radius: inherit;
+  background: var(--dawn); opacity: 0;
+}
+/* the mark's soft side shading, so the light has depth */
+.empty-door-light::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: linear-gradient(90deg, rgb(0 0 0 / .07), transparent 27%, transparent 73%, rgb(0 0 0 / .07));
+}
+.empty.door-fallback .empty-door-light { opacity: 1; }
+.empty.door-gl .empty-door { visibility: hidden; }
+.door-canvas {
+  position: absolute; z-index: -1; top: 0; left: 0;
+  display: block; pointer-events: none;
+}
 /* with the title bar above it, the empty state centres in the space below the bar */
 .chat-title:not([hidden]) ~ .empty { top: 3.5rem; }
 .empty .shiel-def {
@@ -114,10 +134,10 @@
   font-size: var(--t-md); line-height: 1.5; letter-spacing: var(--track-md);
   color: var(--ink-2);
 }
-/* touch screens: the greeting steps aside while you write (it comes back if the box is left empty) */
+/* touch screens: the greeting steps aside while you write (it comes back if the box is left empty).
+   greeting-home.js sets data-aside and fades it with Anim; this is only the resting state afterwards. */
 @media (hover: none) and (pointer: coarse) {
-  .view:has(.composer textarea:focus) .empty,
-  .view:has(.composer textarea:not(:placeholder-shown)) .empty { opacity: 0; transform: translateY(-.75rem); pointer-events: none; }
+  .empty[data-aside] { opacity: 0; pointer-events: none; }
 }
 
 /* ======================================================================== messages */
@@ -415,7 +435,7 @@
 .thinking summary::-webkit-details-marker { display: none; }
 .thinking summary:hover { color: var(--ink); }
 .thinking summary > svg { width: .875rem; height: .875rem; color: var(--muted); transition: transform var(--dur-2) var(--ease); }
-.thinking[open] summary > svg { transform: rotate(90deg); }
+.thinking[open]:not([data-closing]) summary > svg { transform: rotate(90deg); }   /* data-closing: Disclose is collapsing it */
 /* the doorway sits in the same 1rem icon column as the step icons below it */
 .thinking summary .door, .step > summary .door { margin: 0 .1875rem; }   /* .door.sm, centred in the 1rem column */
 .thinking .thoughts {
@@ -450,7 +470,7 @@
   transition: color var(--dur-1) var(--ease);
 }
 .step-label:not(.live-text) { color: var(--ink-2); }
-.step > summary:not(.bare):hover .step-label:not(.live-text), .step[open] > summary .step-label:not(.live-text) { color: var(--ink); }
+.step > summary:not(.bare):hover .step-label:not(.live-text), .step[open]:not([data-closing]) > summary .step-label:not(.live-text) { color: var(--ink); }
 .step-meta {
   flex: none; max-width: 45%; margin-left: auto; padding-left: var(--s3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -470,14 +490,14 @@
 .step-chev { display: inline-flex; flex: none; align-items: center; }
 .step-chev svg { width: .875rem; height: .875rem; color: var(--muted); transition: transform var(--dur-2) var(--ease); }
 .step-group > summary:hover .step-chev svg { color: var(--ink); }
-.step-group[open] > summary .step-chev svg { transform: rotate(90deg); }
+.step-group[open]:not([data-closing]) > summary .step-chev svg { transform: rotate(90deg); }
 .step-fail { flex: none; color: var(--danger); font-size: var(--t-xs); }
 .step-group > summary .step-meta { min-width: 0; }
 .step-group-body {
   margin: 0 0 .125rem .5rem; padding-left: .875rem;
   border-left: 1px solid var(--line);
 }
-.step-group.waiting > summary .step-chev svg { color: var(--signal-text); }
+.step-group.waiting > summary .step-chev svg { color: var(--ask-text); }
 .step-group-body > .thinking { margin: 0; }
 
 /* the summary a compaction wrote, under its row */
@@ -562,18 +582,13 @@
   display: flex; gap: var(--s3); overflow-x: auto;
   padding: 2px 2px var(--s2); margin: -2px -2px 0;
   scroll-snap-type: x mandatory; scroll-padding-inline: 2px; overscroll-behavior-x: contain;
-  /* a scroller: the right edge fades while there is more this way */
+  /* a scroller: the right edge fades while there is more this way; media.js adds .at-end at the end (the same
+     class-toggle pattern as .scroll-x in shiel.css, which would also hide the scrollbar and fade the left edge) */
   --vfade: 3.5rem;
   -webkit-mask-image: linear-gradient(to right, black calc(100% - var(--vfade)), transparent);
           mask-image: linear-gradient(to right, black calc(100% - var(--vfade)), transparent);
 }
-@property --vfade { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes vrow-end { 0%, 92% { --vfade: 3.5rem; } 100% { --vfade: 0px; } }
-@supports (animation-timeline: scroll()) {
-  /* the fade lifts as the row reaches its end */
-  .vrow { animation: vrow-end linear both; animation-timeline: scroll(self inline); }
-  @media (prefers-reduced-motion: reduce) { .vrow { animation-duration: auto !important; } }   /* scroll-linked, not motion */
-}
+.vrow.at-end { --vfade: 0px; }
 .vcard { flex: none; width: 14.5rem; display: flex; flex-direction: column; gap: var(--s1); scroll-snap-align: start; }
 .vcard-thumb { border-radius: var(--r-ctl); margin-bottom: var(--s1); }
 .vcard.active .vcard-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -646,6 +661,7 @@
   display: block; width: 100%; padding: .4rem .5rem;
   border: 0; background: none; resize: none; outline: none; color: var(--ink);
   font: 400 max(16px, var(--reply-size))/1.5 var(--font); letter-spacing: var(--track-md);
+  --field-text: var(--reply-size);
 }
 .edit-box textarea:focus-visible { outline: none; }
 .edit-actions { display: flex; align-items: center; gap: var(--s2); justify-content: flex-end; margin-top: var(--s2); }
@@ -671,9 +687,23 @@
 .note.center, .error.center { justify-content: center; text-align: center; margin-top: var(--s12); }
 .column > .note.center { margin-top: 30vh; }
 
+/* the model is still starting (static/app.js paintLoading): a lit doorway and a swept label, under the
+   greeting on a new chat and under the last reply in an open one */
+.model-loading {
+  display: flex; align-items: center; gap: var(--s2);
+  color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); letter-spacing: var(--track-body);
+}
+.model-loading[hidden] { display: none; }
+.empty > .model-loading { margin-top: var(--s5); }
+.model-loading.in-thread {
+  max-width: calc(var(--col) + 2 * var(--pad, 2rem)); margin: 0 auto;
+  padding: 0 var(--pad, 2rem) calc(var(--fade, 2rem) + var(--s4));
+}
+.column:has(+ .model-loading.in-thread:not([hidden])) { padding-bottom: var(--s4); }
+
 /* ======================================================================== waiting for your OK */
 /* a note Shiel asked to remember (or forget): under the reply that asked, and in Settings → Memory
-   (learning.js). One raised card; the signal dot says it's waiting on you. */
+   (learning.js). One raised card; the ask dot says it's waiting on you. The note on where it came from is neutral. */
 .slot-learn { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s4); }
 .slot-learn:empty { display: none; }
 .learn-card {
@@ -681,8 +711,8 @@
   padding: var(--s4) var(--s4) var(--s4) var(--s5);
   border-radius: var(--r-card); background: var(--raised); box-shadow: var(--shadow-raise);
 }
-.learn-q { display: flex; align-items: center; gap: .5rem; margin: 0; color: var(--signal-text); font: 500 var(--t-sm)/1.3 var(--font); }
-.learn-dot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--signal); }
+.learn-q { display: flex; align-items: center; gap: .5rem; margin: 0; color: var(--ask-text); font: 500 var(--t-sm)/1.3 var(--font); }
+.learn-dot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ask); }
 .learn-text { margin: 0; color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md); overflow-wrap: anywhere; }
 .learn-edit {
   width: 100%; min-height: 3rem; resize: none; margin: 0; padding: .5rem .75rem;
@@ -690,7 +720,7 @@
   font: 400 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md);
 }
 .learn-edit:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.learn-caution { margin: 0; padding: .5rem .75rem; border-radius: var(--r-ctl); background: var(--signal-soft); color: var(--signal-text); font: 400 var(--t-sm)/1.45 var(--font); }
+.learn-caution { margin: 0; padding: .5rem .75rem; border-radius: var(--r-ctl); background: var(--fill-1); color: var(--ink-2); font: 400 var(--t-sm)/1.45 var(--font); }
 .learn-src { margin: 0; color: var(--muted); font: 400 var(--t-sm)/1.4 var(--font); }
 .learn-src a { color: var(--accent-text); }
 .learn-acts { margin-top: var(--s1); }
@@ -742,9 +772,7 @@
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
-  animation: cq-in var(--dur-1) var(--ease);
 }
-@keyframes cq-in { from { opacity: 0; translate: 0 .25rem; } }
 .cq-head {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s2);
   min-height: 2rem; padding: .25rem .5rem .25rem .75rem;
@@ -765,6 +793,7 @@
 .cq-head-acts { display: flex; align-items: center; gap: var(--s1); flex: none; }
 .cq-head-btn { min-height: 1.625rem; padding: 0 .625rem; font-size: var(--t-xs); }
 .cq-list {
+  position: relative;   /* a removed row leaves out of flow, in place (Anim.leave) */
   display: flex; flex-direction: column;
   max-height: 12rem; overflow-y: auto; overscroll-behavior: contain;
 }
@@ -1040,10 +1069,7 @@
   background: #000; color: var(--on-stage);
 }
 .lightbox::backdrop { background: #000; }
-.lightbox[open] { display: flex; flex-direction: column; animation: media-lightbox-in var(--dur-2) var(--ease) both; }
-.lightbox[open]::backdrop { animation: media-lightbox-fade var(--dur-2) var(--ease) both; }
-@keyframes media-lightbox-in { from { opacity: 0; transform: scale(.99); } }
-@keyframes media-lightbox-fade { from { opacity: 0; } }
+.lightbox[open] { display: flex; flex-direction: column; }
 .lightbox .lb-stage {
   position: relative; flex: 1; min-height: 0;
   display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
@@ -1103,16 +1129,45 @@
     -webkit-mask-image: none; mask-image: none;
   }
   .column { padding-top: var(--s6); padding-bottom: var(--s6); }
+  .model-loading.in-thread { padding-bottom: var(--s6); }
   .chat-title-in { min-height: 3rem; padding: var(--s2) var(--pad, 1.25rem); gap: var(--s3); }
   .chat-title-btn { padding: .4rem var(--s2); }
   .chat-title-profile { max-width: 7rem; }
   .chat-title-busy .live-text { display: none; }
   .chat-title:not([hidden]) + .column { padding-top: var(--s4); }
   .chat-title:not([hidden]) ~ .empty { top: 3rem; }
-  .empty { padding-bottom: 10vh; }
-  .empty-mark { width: 7.5rem; height: 7.5rem; margin: 0 0 calc(var(--s5) - 7.5rem * 27 / 216) calc(7.5rem * -42 / 216); }
+  /* the greeting sits low in the tile, over the message box and in reach of the thumb; the door's
+     auto margin takes the slack above, and a short screen scrolls the greeting instead of clipping it */
+  .empty {
+    --dw: 3.75rem;
+    justify-content: flex-start; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+    padding: var(--s6) var(--pad) var(--s5);
+  }
+  .empty::-webkit-scrollbar { display: none; }
+  .empty > * { flex-shrink: 0; }     /* scroll, never squeeze: the starter row would shrink to nothing */
+  .empty > .empty-door { margin-top: auto; }
+  .empty h1 { font-size: var(--t-2xl); line-height: 1.06; text-wrap: balance; }
   .empty .shiel-def { margin-bottom: var(--s5); }
-  .empty > p { font-size: var(--t-base); }
+  .empty > p { margin-top: var(--s3); font-size: var(--t-base); text-wrap: pretty; }
+  /* starters: one row that scrolls sideways, edge to edge across the tile */
+  .empty .starters {
+    display: flex; flex-wrap: nowrap; align-self: stretch; max-width: none;
+    margin: var(--s6) calc(var(--pad) * -1) 0; padding: 0 var(--pad);
+    scroll-padding-inline: var(--pad); scroll-snap-type: x proximity;
+  }
+  .empty .starters:empty { display: none; }
+  .empty .starters > * { flex: none; white-space: nowrap; scroll-snap-align: start; }
+  .greet-where:not([hidden]) { display: inline-flex; }
+  .greet-recent:not([hidden]) { display: block; align-self: stretch; margin-top: var(--s8); }
+}
+/* short phones (and phones on their side): a smaller door and two recent rows */
+@media (max-width: 860px) and (max-height: 740px) {
+  .empty { --dw: 3rem; }
+  .empty h1 { font-size: var(--t-xl); line-height: 1.1; }
+  .greet-recent:not([hidden]) { margin-top: var(--s6); }
+  .greet-recent-list li:nth-child(n + 3) { display: none; }
+}
+@media (max-width: 860px) {
 
   :is(#view-chat, #view-code) > .composer {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--s2); row-gap: .125rem;
@@ -1120,21 +1175,25 @@
     border-radius: var(--r-tile); background: var(--raised);
   }
   .composer-bar, .composer .box { display: contents; }
-  .composer .code-pending { grid-column: 1 / -1; grid-row: 1; }
-  .composer .code-suggest { grid-column: 1 / -1; grid-row: 2; max-width: none; margin: 0 0 .375rem; }
-  .box .attachments { grid-column: 1 / -1; grid-row: 3; }
+  /* every child has its row (one left to auto-placement lands in a narrow column and squeezes the rest):
+     Code's checklist, the waiting card, suggestions, attachments, the message, then the controls */
+  .composer .code-todos { grid-column: 1 / -1; grid-row: 1; }
+  .composer .code-pending { grid-column: 1 / -1; grid-row: 2; }
+  .composer .code-suggest { grid-column: 1 / -1; grid-row: 3; max-width: none; margin: 0 0 .375rem; }
+  .composer .write-acts { grid-column: 1 / -1; grid-row: 3; max-width: none; margin: 0 0 .375rem; }
+  .box .attachments { grid-column: 1 / -1; grid-row: 4; }
   .box textarea {
-    grid-column: 1 / -1; grid-row: 4;
+    grid-column: 1 / -1; grid-row: 5;
     min-height: 2.5rem; padding: .5rem .5rem .375rem;
-    font: 400 var(--t-md)/1.45 var(--font); letter-spacing: var(--track-md);
+    font: 400 var(--t-md)/1.45 var(--font); letter-spacing: var(--track-md); --field-text: var(--t-md);
   }
-  .box .attach { grid-column: 1; grid-row: 5; width: 2.5rem; height: 2.5rem; }
+  .box .attach { grid-column: 1; grid-row: 6; width: 2.5rem; height: 2.5rem; }
   .box .attach svg { width: 1.125rem; height: 1.125rem; }
   /* one row of controls that never wraps: icons stand in for labels */
   /* the pill row scrolls sideways and ends before send; its right edge fades while it continues
      (the shared .scroll-x mask; app.js sets .at-end on every composer's row, Chat and Code) */
   .composer-bar .tools {
-    grid-column: 2; grid-row: 5;
+    grid-column: 2; grid-row: 6;
     --fade-l: 0rem; --fade-r: 2.5rem;
     flex-wrap: nowrap; gap: .125rem; overflow-x: auto; scrollbar-width: none; padding: 4px; margin: -4px;
     border-radius: 0;
@@ -1164,10 +1223,10 @@
   .composer-bar .toggle .knob { width: .5rem; height: .5rem; }
   .composer-bar .model-pill-dot { width: 6px; height: 6px; }
   #webToggle { width: 2.5rem; padding: 0; justify-content: center; font-size: 0; gap: 0; }
-  .box .box-actions { grid-column: 3; grid-row: 5; }
+  .box .box-actions { grid-column: 3; grid-row: 6; }
   .box .stop-inline { width: 2.5rem; height: 2.5rem; }
   .box .stop-inline .i-stop { width: 1.25rem; height: 1.25rem; }
-  .box .send { grid-column: 3; grid-row: 5; width: 2.5rem; height: 2.5rem; }
+  .box .send { grid-column: 3; grid-row: 6; width: 2.5rem; height: 2.5rem; }
   .box .send svg { width: 1.125rem; height: 1.125rem; }
   .box .send .i-stop { width: 1.375rem; height: 1.375rem; }
   .chat-queue { width: 100%; max-width: none; margin: 0; border-radius: var(--r-tile); }
@@ -1203,11 +1262,12 @@
   .cq-more { display: grid !important; width: 2.5rem; height: 2.5rem; }
   .cq-head-btn { min-height: 2.25rem; }
 }
+/* touch: Stop and Queue sit side by side while a reply runs; keep a slightly-off tap from stopping it */
+@media (pointer: coarse) { .box-actions { gap: var(--s3); } }
 
 /* ======================================================================== motion */
 @media (prefers-reduced-motion: reduce) {
   .chat-queue, .chat-queue.is-steering .cq-dot { animation: none; }
-  .empty { transition: opacity var(--dur-2) linear; transform: none !important; }
   .body.pending::after, .body.pending > *::after, .body.pending li::after { animation: none !important; }
   .att-spin::after { animation: none !important; translate: 0 0; }
   .gal-tile:hover { transform: none; }
@@ -1225,3 +1285,111 @@
   font-family: var(--mono); font-size: var(--t-xs); line-height: 1.55; font-variant-ligatures: none;
 }
 .import-note { align-self: stretch; margin: 0 0 var(--s3); color: var(--muted); font: 400 var(--t-sm)/1.45 var(--font); text-align: center; }
+
+/* Downloadable files created in Chat */
+.generated-file { margin: var(--s3) 0; padding: var(--s3); background: var(--raised); border-radius: var(--r-card); max-width: 32rem; }
+.generated-file-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.generated-file-info { display: grid; min-width: 0; gap: var(--s1); }
+.generated-file-info strong { overflow-wrap: anywhere; }
+.generated-file-info span { color: var(--muted); font-size: var(--t-xs); }
+.generated-file-preview { margin-top: var(--s2); }
+.generated-file-preview summary { cursor: pointer; color: var(--muted); }
+.generated-file-preview pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-xs); }
+
+/* ======================================================================== everyday starts & writing actions */
+/* under a new chat's greeting: plain text buttons that fill the message box (no icon card grid) */
+.starters { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: 34rem; margin-top: var(--s6); }
+.starters:empty { display: none; }
+/* wide screens: the row wraps, so .scroll-x's edge fade has nothing to hint at */
+@media (min-width: 861px) {
+  .starters.scroll-x { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+}
+
+/* ---------------------------------------------------------------- the phone greeting (≤ 860px)
+   Phones keep the sidebar behind a swipe, so the greeting sits low, near the thumb, and carries the way
+   back in: Code's repository line (.greet-where), one row of starters that scrolls sideways, and the
+   three chats or sessions touched last (.greet-recent, greeting-home.js). Wider screens show none of
+   these new pieces: the sidebar lists the same things. */
+.greet-where, .code-starters, .greet-recent { display: none; }
+.greet-where {
+  align-items: center; gap: var(--s2); max-width: 100%;
+  min-height: 2.5rem; margin-top: var(--s5); padding: 0 var(--s3) 0 .875rem;
+  border: 0; border-radius: var(--r-pill); background-color: var(--fill-1); color: var(--ink);
+  font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body);
+  cursor: pointer; transition: background-color var(--dur-1) var(--ease), scale var(--dur-1) var(--ease);
+}
+.greet-where:hover { background-color: var(--fill-2); }
+.greet-where:active { scale: .975; }
+.greet-where svg {
+  flex: none; width: 1rem; height: 1rem;
+  fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+}
+.greet-where .menu-chev { color: var(--muted); }
+.greet-where-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.greet-where-branch {
+  display: inline-flex; align-items: center; gap: .3rem; min-width: 0;
+  padding-left: var(--s2); border-left: 1px solid var(--line-2); color: var(--muted);
+}
+.greet-where-branch svg { width: .875rem; height: .875rem; }
+.greet-where-branch code {
+  max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: none; padding: 0;
+  font-family: var(--mono); font-size: var(--t-xs); line-height: 1.3; font-variant-ligatures: none;
+}
+
+.greet-recent-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.greet-recent-label {
+  margin: 0;
+  font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body); color: var(--muted);
+}
+.greet-all {
+  min-height: 2.5rem; margin-right: calc(var(--s3) * -1); padding: 0 var(--s3);
+  border: 0; border-radius: var(--r-pill); background-color: transparent; color: var(--accent-text);
+  font: 500 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body);
+  cursor: pointer; transition: background-color var(--dur-1) var(--ease);
+}
+.greet-all:hover, .greet-all:active { background-color: var(--fill-1); }
+.greet-recent-list { margin: 0; padding: 0; list-style: none; }
+.greet-recent-list li + li { border-top: 1px solid var(--line); }
+.greet-row {
+  display: flex; align-items: center; gap: var(--s3);
+  min-height: 3rem; margin: 0 calc(var(--s3) * -1); padding: .375rem var(--s3);
+  border-radius: var(--r-ctl); color: var(--ink); text-decoration: none;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.greet-row:hover, .greet-row:active { background-color: var(--fill-1); }
+.greet-row-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 var(--t-base)/1.35 var(--font); letter-spacing: var(--track-body);
+}
+.greet-row-meta {
+  flex: none; display: flex; align-items: center; gap: var(--s2);
+  font: 400 var(--t-sm)/1.3 var(--font); letter-spacing: var(--track-body); color: var(--muted);
+}
+.greet-row-sub { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.greet-row-sub + .greet-row-when::before { content: "·"; margin-right: var(--s2); }
+.greet-row-when { font-variant-numeric: tabular-nums; }
+.greet-row .act-mark { flex: none; margin-left: calc(var(--s1) * -1); }
+@media (pointer: coarse) {
+  .starters .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }
+}
+/* over a pasted or long draft: Fix spelling, Shorter, Friendlier, More formal (aligned to .box width) */
+.write-acts {
+  display: flex; align-items: center; gap: var(--gap);
+  max-width: calc(var(--col) + 2rem); margin: 0 auto var(--gap);
+  overflow-x: auto; scrollbar-width: none;
+}
+.write-acts[hidden] { display: none; }
+.write-acts::-webkit-scrollbar { display: none; }
+.write-acts > * { flex: none; }
+.write-acts .pill {
+  min-height: 1.625rem; padding: 0 .6rem;
+  background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); font-size: var(--t-xs);
+}
+.write-acts .pill:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-2); }
+.write-acts .icon-btn { width: 2rem; height: 2rem; margin-left: auto; color: var(--muted); }
+.write-acts .icon-btn svg { width: 1rem; height: 1rem; }
+@media (pointer: coarse) {
+  .write-acts .pill { min-height: 2.5rem; padding: 0 .7rem; background: var(--fill-1); box-shadow: none; font-size: var(--t-sm); }
+  .write-acts .icon-btn { width: 2.5rem; height: 2.5rem; }
+}

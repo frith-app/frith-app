@@ -10,8 +10,10 @@ Everything imported is untrusted data. Chats come in as chats (searchable like a
 to the "Waiting for your OK" queue (proposals, kind "memory"), never straight into memory. Skills and
 commands wait there too (kind "skill"): nothing is installed or switched on until the person says OK.
 MCP servers are added switched off and unchecked, nothing is started, and no secret is ever imported
-(the names of the keys they need go to the server's `needs`). Code (Python, shell, plugins, tools,
-scheduled jobs) is never imported or run: readers list it under "not brought over" with a reason.
+(the names of the keys they need go to the server's `needs`). Scheduled prompts come in as routine
+suggestions waiting for OK, switched off (proposals, kind "routine", flagged). Scheduled scripts and
+commands are never imported. Code (Python, shell, plugins, tools) is never imported or run: readers
+list it under "not brought over" with a reason.
 
 Re-running an import is safe: import_map remembers what each source item became, with a hash of
 what it was, so a second run only updates what changed and never duplicates. A chat the person has
@@ -60,6 +62,10 @@ BUNDLE (what read() returns; every key optional except "source"; text is str, ti
   "servers":  [{"id", "name", "url"? | "command"? + "args"?: [str], "transport"?: "http"|"sse"|"stdio",
                 "needs"?: [names of headers / env vars it needs: never their values],
                 "oauth"?: bool, "profile"?, "user"?}],
+  "routines": [{"id", "name", "prompt", "schedule": a stored schedule (shiel/chat/routines.py) | None,
+                "note"?: why the time needs choosing (when schedule is None), "tz"?: IANA zone name,
+                "enabled_in_source": bool, "profile"?, "user"?, "warnings"?: [what was dropped, per job]}],
+                # scheduled prompts only; each becomes a routine proposal, switched off until approved
   "attachments": {key: {"name", "mime"?, "data"?: bytes, "path"?: absolute path inside root,
                         "text_path"?: text the source app extracted from it (a sidecar inside root)}},
                 # key: stable (content-derived like "sha256:<hex>", or the source's file id);
@@ -81,9 +87,11 @@ Message = {"id": str, "role": "user"|"assistant", "at"?: ms,
 
 HTTP (per account; admins may also read a server path and map source users to accounts)
   GET  /api/import                      {sources, job, admin}
-  POST /api/import/upload?source=KEY    raw body + X-File-Name -> 202 {job} (reads and previews)
-  POST /api/import/path                 {source, path} admins only -> 202 {job}
-  POST /api/import/start                {job, accounts?: {source user id: account email}} -> 202 {job}
+  POST /api/import/upload?source=KEY&tz=ZONE   raw body + X-File-Name -> 202 {job} (reads and previews)
+  POST /api/import/path                 {source, path, tz?} admins only -> 202 {job}
+  POST /api/import/start                {job, accounts?: {source user id: account email}, tz?} -> 202 {job}
+  tz: the page's IANA zone (Intl...resolvedOptions().timeZone), for imported routines whose source
+  didn't say which zone their times are in; an invalid one is ignored.
   POST /api/import/cancel               {job} stops a running job, or discards a finished one
 """
 import hashlib
@@ -102,6 +110,7 @@ import zipfile
 
 from shiel.chat import profiles as profiles_mod
 import hostos
+from shiel.chat import routines as routines_mod
 from shiel.chat import store as store_mod
 
 SOURCES = {   # key -> (module, label); module None = not available yet (shown disabled)
@@ -430,6 +439,12 @@ def _norm(text):
     return re.sub(r"\s+", " ", str(text or "")).strip()[:store_mod.MEMORY_CHARS]
 
 
+def _zone(tz):
+    """An IANA zone name that loads here, else None."""
+    tz = tz.strip() if isinstance(tz, str) else ""
+    return tz if tz and routines_mod.valid_zone(tz) else None
+
+
 # ------------------------------------------------------------------ the writer
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS import_map (
@@ -453,8 +468,9 @@ class Writer:
     are what the import will do."""
 
     def __init__(self, store, connectors, owner, email=None, can_stdio=False, can_private=False, ingest=None,
-                 accounts=None, can_map=None):
+                 accounts=None, can_map=None, tz=None):
         self.st = store
+        self.tz = _zone(tz)                 # the importing page's zone, for routines that don't name one
         self.cx = connectors
         self.owner = owner
         self.email = email
@@ -520,7 +536,8 @@ class Writer:
         self.rep = rep
         stages = [("profiles", bundle.get("profiles"), self._profile), ("chats", bundle.get("chats"), self._chat),
                   ("notes", bundle.get("memories"), self._memory), ("skills", bundle.get("skills"), self._skill),
-                  ("commands", bundle.get("commands"), self._command), ("servers", bundle.get("servers"), self._server)]
+                  ("commands", bundle.get("commands"), self._command), ("servers", bundle.get("servers"), self._server),
+                  ("routines", bundle.get("routines"), self._routine)]
         total = sum(len(x or []) for _, x, _ in stages)
         done, stage_end = 0, 0
         self.profile_map = {}     # (owner, source profile id) -> shiel profile id
@@ -580,17 +597,19 @@ class Writer:
             "skills": c.get("skills", {}).get("new", 0) + c.get("skills", {}).get("updated", 0)
             + c.get("commands", {}).get("new", 0) + c.get("commands", {}).get("updated", 0),
             "servers": c.get("servers", {}).get("new", 0) + c.get("servers", {}).get("updated", 0),
+            "routines": c.get("routines", {}).get("new", 0) + c.get("routines", {}).get("updated", 0),
             "not_brought": sum(int(s.get("count") or 1) for s in rep["skipped"])
             + sum(v.get("skipped", 0) + v.get("too_large", 0) for v in c.values()),
         }
         return rep
 
-    def _count(self, kind, status, name=None, reason=None):
+    def _count(self, kind, status, name=None, reason=None, **extra):
         k = self.rep["counts"].setdefault(kind, {})
         k[status] = k.get(status, 0) + 1
         lst = self.rep["items"].setdefault(kind, [])
         if len(lst) < PREVIEW_ITEMS:
-            lst.append({"name": clip(name or "", 120), "status": status, **({"reason": reason} if reason else {})})
+            lst.append({"name": clip(name or "", 120), "status": status, **({"reason": reason} if reason else {}),
+                        **{x: v for x, v in extra.items() if v}})
 
     # -- profiles
     def _settings(self, owner):
@@ -1012,6 +1031,61 @@ class Writer:
             self._remember(owner, self.src, "server", sid, h, doc["id"])
         self._count("servers", "updated" if cur else "new", name)
 
+    # -- scheduled prompts -> routine suggestions waiting for the person's OK, switched off until then
+    def _routine(self, owner, r):
+        """One proposal of kind "routine" (flagged: imported text is untrusted) per source job. A changed
+        job updates its suggestion while it waits; once the person has said OK or turned it down, it is
+        left as it is."""
+        sid = str(r.get("id") or "")
+        prompt = str(r.get("prompt") or "").strip()
+        title = routines_mod.clean_title(r.get("name")) or routines_mod.clean_title(prompt) or "Routine"
+        if not sid or not prompt:
+            return self._count("routines", "skipped", title, "It has no prompt.")
+        warnings = [clip(str(w), 200) for w in r.get("warnings") or [] if w][:10]
+        if len(prompt) > routines_mod.ROUTINE_TEXT_CHARS:
+            prompt = prompt[:routines_mod.ROUTINE_TEXT_CHARS].rstrip()
+            warnings.append(f"Its prompt was cut to {routines_mod.ROUTINE_TEXT_CHARS:,} characters.")
+        sched, _ = routines_mod.validate(r["schedule"], "routine") if r.get("schedule") else (None, [])
+        tz = _zone(r.get("tz")) or self.tz
+        note = clip(str(r.get("note") or "").strip(), 200)
+        if sched and routines_mod.next_after(sched, tz, time.time()) is None:
+            sched, note = None, f"The time {self.label} had for this has passed. Choose a time"
+        if sched is None and not note:
+            note = f"{self.label} ran this on a schedule Shiel doesn't have. Choose a time"
+        h = digest({k: r.get(k) for k in ("name", "prompt", "schedule", "note", "tz", "enabled_in_source", "warnings")})
+        old_h, fid = self._mapped(owner, self.src, "routine", sid)
+        if old_h == h:
+            return self._count("routines", "unchanged", title)
+        prev = self.st.get_proposal(owner, int(fid)) if fid and str(fid).isdigit() else None
+        if old_h and not (prev and prev["status"] == "pending"):
+            if prev and prev["status"] == "approved":
+                return self._count("routines", "kept", title, "You've already started it in Shiel, so it was left as "
+                                                              "it is.")
+            return self._count("routines", "deleted", title, "You turned it down in Shiel, so it wasn't suggested again.")
+        dedupe = f"{self.src}:{sid}"
+        if prev is None:   # waiting from an earlier import the map doesn't know about
+            prev = next((p for p in self.st.list_proposals(owner) if p["kind"] in ("routine", "reminder")
+                         and isinstance(p["payload"], dict) and p["payload"].get("dedupe") == dedupe), None)
+        describe = routines_mod.describe(sched, tz) if sched else "No time set"
+        payload = {"kind": "routine", "title": title, "text": prompt, "schedule": sched, "tz": tz,
+                   "mode": "balanced", "web": True, "quiet_ok": True, "problems": [note] if sched is None else [],
+                   "describe": describe, "upcoming": [], "source": {"kind": "import", "from": self.src, "id": sid},
+                   "enabled_in_source": r.get("enabled_in_source") is not False, "warnings": warnings,
+                   "dedupe": dedupe}
+        status = "updated" if prev and prev["status"] == "pending" else "new"
+        if self.write:
+            if status == "updated":
+                with self.st.lock:
+                    self.st.db.execute("UPDATE proposals SET payload=?, flagged=1 WHERE owner=? AND id=?",
+                                       (json.dumps(payload, ensure_ascii=False), owner, prev["id"]))
+                pid = prev["id"]
+            else:
+                prof = self._profile_for(owner, r["profile"]) if r.get("profile") else None
+                p, _ = self.st.add_proposal(owner, prof, "routine", payload, flagged=True)
+                pid = p["id"]
+            self._remember(owner, self.src, "routine", sid, h, pid)
+        self._count("routines", status, title, note if sched is None else None, describe=describe, warnings=warnings)
+
 
 def approve_skill(connectors):
     """store.Store.approvers["skill"]: installs an imported skill or command the person said OK to."""
@@ -1060,6 +1134,7 @@ class Job:
         self.upload = None            # the received file (kept so the job can be read again)
         self.server_path = None
         self.accounts = None          # source user id -> account, once an admin chose; None = not chosen
+        self.tz = None                # the page's zone, for imported routines that don't name one
         self.stop = threading.Event()
         self.bundle = None
         self.created = self.changed = time.time()
@@ -1074,7 +1149,7 @@ class Job:
         try:
             with open(os.path.join(self.folder, "job.json"), "w") as f:
                 json.dump({**self.public(), "owner": self.owner, "upload": self.upload, "server_path": self.server_path,
-                           "accounts": self.accounts}, f)
+                           "accounts": self.accounts, "tz": self.tz}, f)
         except OSError:
             pass
 
@@ -1114,6 +1189,7 @@ class Importer:
                 j.state, j.preview, j.result, j.error = d["state"], d.get("preview"), d.get("result"), d.get("error")
                 j.progress, j.file_name, j.created = d.get("progress") or j.progress, d.get("file"), d.get("created", now)
                 j.upload, j.server_path, j.accounts = d.get("upload"), d.get("server_path"), d.get("accounts")
+                j.tz = _zone(d.get("tz"))
                 if j.state in ("reading", "importing"):
                     j.state = "interrupted"
                     j.error = ("The server restarted during this import. Start it again: what was already brought in "
@@ -1145,7 +1221,7 @@ class Importer:
             j = self.jobs[owner] = Job(jid, owner, source, folder)
         return j
 
-    def from_upload(self, owner, email, source, name, stream, length):
+    def from_upload(self, owner, email, source, name, stream, length, tz=None):
         if length <= 0:
             raise ImportProblem("The file was empty. Choose the export file again.")
         if length > MAX_UPLOAD:
@@ -1153,6 +1229,7 @@ class Importer:
                                 "import it from the server.")
         j = self._new_job(owner, source)
         j.file_name = clip(os.path.basename(str(name or "upload").replace("\\", "/")), 200) or "upload"
+        j.tz = _zone(tz)
         j.upload = os.path.join(j.folder, "upload.bin")
         left = length
         try:
@@ -1171,7 +1248,7 @@ class Importer:
         self._spawn(j, email, write=False)
         return j
 
-    def from_path(self, owner, email, source, path):
+    def from_path(self, owner, email, source, path, tz=None):
         if not self.is_admin(email):
             raise PermissionError
         path = str(path or "").strip()
@@ -1179,11 +1256,12 @@ class Importer:
             raise ImportProblem("Give the full path of the folder on the server, starting with / (or ~).")
         j = self._new_job(owner, source)
         j.server_path = os.path.expanduser(path)
+        j.tz = _zone(tz)
         j.file_name = clip(j.server_path, 200)
         self._spawn(j, email, write=False)
         return j
 
-    def start(self, owner, email, jid, accounts=None):
+    def start(self, owner, email, jid, accounts=None, tz=None):
         with self.lock:
             j = self.jobs.get(owner)
             if not j or j.id != jid:
@@ -1196,6 +1274,7 @@ class Importer:
                     raise PermissionError
                 j.accounts = {str(k): store_mod.owner_key(v) for k, v in accounts.items()
                               if isinstance(v, str) and v.strip()}
+            j.tz = _zone(tz) or j.tz
             j.stop.clear()
             j.state, j.error = "importing", None
             j.progress = {"stage": "starting", "done": 0, "total": 0}
@@ -1248,7 +1327,7 @@ class Importer:
         return Writer(self.st, self.cx, j.owner, email,
                       can_stdio=bool(self.cx and self.cx.can_stdio(email)),
                       can_private=bool(self.cx and self.cx.can_private(email)),
-                      ingest=self.ingest, accounts=j.accounts if can_admin else None, can_map=can_admin)
+                      ingest=self.ingest, accounts=j.accounts if can_admin else None, can_map=can_admin, tz=j.tz)
 
     def _run(self, j, email, write):
         with self.slots:
@@ -1309,18 +1388,18 @@ class Importer:
             name = urllib.parse.unquote(h.headers.get("X-File-Name") or "upload")
             if length > MAX_UPLOAD:
                 h.close_connection = True
-            j = self.from_upload(owner, email, source, name, h.rfile, length)
+            j = self.from_upload(owner, email, source, name, h.rfile, length, (q.get("tz") or [None])[0])
             return h._json(202, {"job": j.public()})
         body = json_body(16384)
         if body is None:
             return
         body = body if isinstance(body, dict) else {}
         if path == "/api/import/path":
-            j = self.from_path(owner, email, str(body.get("source") or ""), body.get("path"))
+            j = self.from_path(owner, email, str(body.get("source") or ""), body.get("path"), body.get("tz"))
             return h._json(202, {"job": j.public()})
         if path == "/api/import/start":
             acc = body.get("accounts") if isinstance(body.get("accounts"), dict) else None
-            j = self.start(owner, email, str(body.get("job") or ""), acc)
+            j = self.start(owner, email, str(body.get("job") or ""), acc, body.get("tz"))
             return h._json(202, {"job": j.public()})
         if path == "/api/import/cancel":
             j = self.cancel(owner, str(body.get("job") or ""))

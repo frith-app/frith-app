@@ -51,9 +51,12 @@
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
     reuse: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0113.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 01-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    minus: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
     open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>',
     pin: '<svg viewBox="0 0 24 24"><path d="M12 17v4M8 3h8l-1 6 3 3v2H6v-2l3-3z"/></svg>',
     stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>',
+    snip: '<svg viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 011 1v15l-6-3.5L6 20V5a1 1 0 011-1z"/></svg>',
+    neg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12h7"/></svg>',
   };
   const iconBtn = (svg, label, onclick, cls = "", tooltip = label) => h("button", { type: "button", class: "icon-btn " + cls, ...(tooltip ? { "data-tooltip": tooltip } : {}), "aria-label": label, html: svg, onclick });
   // a pill that reads on the black stage and in the lightbox
@@ -73,7 +76,7 @@
   let started = false;
   let ctl = {};              // the Create view's nodes (stage, queue, controls, fields), rebuilt by buildCreate
 
-  const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed", "model", "per_model"];
+  const SYNC_KEYS = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "sfw", "seed", "loras", "prompt", "count", "fixedSeed", "model", "per_model", "characters", "charLayout"];
   const PER_MODEL = ["width", "height", "steps", "cfg", "sampler", "scheduler", "negative", "quality_tags", "loras"];
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
   // the model the settings are for, and the installed LoRAs that fit it
@@ -84,9 +87,72 @@
     let local = {};
     try { local = JSON.parse(localStorage.getItem("shiel.image.v1")) || {}; } catch {}
     // cfg.settings: the server's view of the current model's values (over its defaults)
-    s = Object.assign({ prompt: "", count: 1, fixedSeed: false }, cfg.defaults, local, fromServer || {}, cfg.settings || {});
+    s = Object.assign({ prompt: "", count: 1, fixedSeed: false, characters: [], charLayout: "auto" }, cfg.defaults, local, fromServer || {}, cfg.settings || {});
     if (!cfg.models?.some((m) => m.id === s.model)) s.model = cfg.model.id;
     cleanLoras();
+    s.characters = cleanChars(s.characters);
+    s.charLayout = s.charLayout === "custom" ? "custom" : "auto";
+  }
+  // character prompts: up to 4, account-wide (not per model); anything malformed is dropped or defaulted
+  const MAX_CHARS = 4;
+  const GENDERS = [["girl", "Girl"], ["boy", "Boy"], ["other", "Other"]];
+  function cleanChars(a) {
+    if (!Array.isArray(a)) return [];
+    return a.filter((c) => c && typeof c === "object").slice(0, MAX_CHARS).map((c) => ({
+      gender: GENDERS.some(([g]) => g === c.gender) ? c.gender : "girl",
+      prompt: typeof c.prompt === "string" ? c.prompt : "",
+      negative: typeof c.negative === "string" ? c.negative : "",
+      enabled: c.enabled !== false,
+      position: /^[tmb][lcr]$/.test(c.position) ? c.position : "auto",
+    }));
+  }
+  // where a character is drawn: "auto" or a 3x3 cell, row t|m|b + column l|c|r. s.charLayout picks which one applies to
+  // all characters: "auto" ignores the stored cells (they're kept for when the user comes back to Custom), "custom" uses them.
+  const CELL_ORDER = ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"];
+  const CELL_NAMES = { tl: "top left", tc: "top middle", tr: "top right", ml: "middle left", mc: "center", mr: "middle right", bl: "bottom left", bc: "bottom middle", br: "bottom right" };
+  // first Custom use: enabled characters start where Auto draws them, left to right (2 in the same column would
+  // share it, so 4 go ml, tc, bc, mr); later additions take the first free cell from FREE_ORDER
+  const SEED_CELLS = [[], ["mc"], ["ml", "mr"], ["ml", "mc", "mr"], ["ml", "tc", "bc", "mr"]];
+  const FREE_ORDER = ["mc", "ml", "mr", "tc", "bc", "tl", "tr", "bl", "br"];
+  const effChars = (chars) => (chars || []).map((c) => (s.charLayout === "custom" ? c : Object.assign({}, c, { position: "auto" })));
+  const effPos = (c) => (s.charLayout === "custom" ? c.position : "auto");
+  // custom mode: give every enabled character without a cell one (returns true when something changed)
+  function ensurePlaced() {
+    if (s.charLayout !== "custom") return false;
+    const on = s.characters.filter((c) => c.enabled), todo = on.filter((c) => c.position === "auto");
+    if (!todo.length) return false;
+    if (todo.length === on.length) { on.forEach((c, i) => (c.position = SEED_CELLS[on.length][i])); return true; }
+    const taken = new Set(on.map((c) => c.position));
+    for (const c of todo) { c.position = FREE_ORDER.find((k) => !taken.has(k)) || "mc"; taken.add(c.position); }
+    return true;
+  }
+  // mirrors the server's region_layout (shiel/image/imagegen.py): one box {x0,y0,x1,y1} (0..1) per character, in list order
+  function regionLayout(chars) {
+    const n = chars.length, COL = { l: 0.2, c: 0.5, r: 0.8 }, OV = 0.06;
+    const cx = chars.map((c, i) => (c.position && c.position !== "auto" ? COL[c.position[1]] : (i + 0.5) / n));
+    const groups = [];   // characters sharing a column centre split it vertically
+    chars.forEach((c, i) => {
+      const g = groups.find((x) => Math.abs(x.cx - cx[i]) < 1e-6);
+      if (g) g.idx.push(i); else groups.push({ cx: cx[i], idx: [i] });
+    });
+    groups.sort((a, b) => a.cx - b.cx);
+    const boxes = new Array(n);
+    groups.forEach((g, k) => {
+      const lo = k ? (groups[k - 1].cx + g.cx) / 2 - OV : 0, hi = k < groups.length - 1 ? (g.cx + groups[k + 1].cx) / 2 + OV : 1;
+      const x0 = Math.max(0, lo), x1 = Math.min(1, hi);
+      const rowOf = (i) => "tmb".indexOf(chars[i].position && chars[i].position !== "auto" ? chars[i].position[0] : "m");
+      const idx = g.idx.slice().sort((a, b) => rowOf(a) - rowOf(b) || a - b);
+      idx.forEach((i, j) => {
+        if (idx.length > 1) boxes[i] = { x0, x1, y0: j / idx.length, y1: (j + 1) / idx.length };
+        else { const r = rowOf(i); boxes[i] = { x0, x1, y0: r === 2 ? 0.35 : 0, y1: r === 0 ? 0.65 : 1 }; }
+      });
+    });
+    return boxes;
+  }
+  // does the current prompt use regional placement? (>= 2 enabled characters or an explicit position)
+  function regionalActive(chars) {
+    const on = (chars || []).filter((c) => c.enabled !== false);
+    return on.length >= 2 || on.some((c) => c.position && c.position !== "auto");
   }
   function cleanLoras() {
     if (!Array.isArray(s.loras)) s.loras = [];
@@ -121,16 +187,16 @@
   root.innerHTML = "";
   // the section switch sits on the ground, first in the view: under the strip, in the centre column
   const tabs = h("nav", { class: "img-tabs segmented on-ground", "aria-label": "Image sections" },
-    ["create", "gallery", "loras"].map((t) => h("button", { type: "button", "data-tab": t, onclick: () => go(t) },
-      { create: "Create", gallery: "Gallery", loras: "LoRAs" }[t])));
+    ["create", "gallery", "loras", "snippets"].map((t) => h("button", { type: "button", "data-tab": t, onclick: () => go(t) },
+      { create: "Create", gallery: "Gallery", loras: "LoRAs", snippets: "Snippets" }[t])));
   const barMeta = h("p", { class: "img-bar-meta", hidden: true });
-  const barHint = h("p", { class: "img-bar-hint", hidden: true });   // Create: the model-load note, right-aligned
   const createEl = h("div", { class: "img-create", "data-panel": "create" });
   const galleryEl = h("div", { class: "img-gallery", "data-panel": "gallery", hidden: true });
   const lorasEl = h("div", { class: "img-loras", "data-panel": "loras", hidden: true });
+  const snippetsEl = h("div", { class: "img-snippets", "data-panel": "snippets", hidden: true });
   const lightbox = h("div", { class: "img-lightbox", hidden: true, role: "dialog", "aria-modal": "true", "aria-label": "Image" });
-  const bar = h("div", { class: "img-bar" }, tabs, barMeta, barHint);
-  const shell = h("div", { class: "img-shell" }, bar, createEl, galleryEl, lorasEl);
+  const bar = h("div", { class: "img-bar" }, tabs, barMeta);
+  const shell = h("div", { class: "img-shell" }, bar, createEl, galleryEl, lorasEl, snippetsEl);
   root.append(shell, lightbox);
   createEl.append(h("p", { class: "img-loading", text: "Loading image settings…" }));
   document.body.dataset.imgSection = tab;   // the shell reads it before Image mode has loaded anything
@@ -143,6 +209,8 @@
   // rebuilt), so references, handlers and live progress keep working. On a phone, and whenever a slot is
   // missing, they stay in the view: switch row, then the stage, queue, controls.
   const wide = matchMedia("(min-width: 861px)");
+  let openStrip = null;   // the LoRA whose tray is open
+  const scrubbedOnce = () => { try { return localStorage.getItem("shiel.image.loraScrubbed") === "1"; } catch { return false; } };
   let panelBody = null;                       // the side panel's container for Image, once it has mounted
   const panelNote = h("p", { class: "img-loading img-pane-note", text: "Loading image settings…" });
   const DOCK_SECTIONS = ["create"];           // sections whose controls live in the panel (the queue is docked in all of them)
@@ -166,6 +234,8 @@
     if (keep && document.activeElement !== keep && keep.isConnected) keep.focus({ preventScroll: true });
   }
   wide.addEventListener("change", place);
+  wide.addEventListener("change", () => renderActiveLoras());   // phones get drag strips, wider screens sliders
+  wide.addEventListener("change", () => syncCharacters());      // phones get one-line strips, wider screens open rows
 
   const panelProvider = {
     title: "Image settings",
@@ -194,7 +264,7 @@
     const hsh = location.hash;
     if (!hsh.startsWith("#image")) return;
     const parts = hsh.slice(1).split("/");
-    const t = ["gallery", "loras", "view"].includes(parts[1]) ? parts[1] : "create";
+    const t = ["gallery", "loras", "snippets", "view"].includes(parts[1]) ? parts[1] : "create";
     showTab(t === "view" ? "gallery" : t);
     if (t === "view" && parts[2]) openViewer(decodeURIComponent(parts[2]));
     else closeViewer(true);
@@ -203,15 +273,33 @@
   function showTab(t) {
     tab = t;
     for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.tab === t));
-    createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras";
+    createEl.hidden = t !== "create"; galleryEl.hidden = t !== "gallery"; lorasEl.hidden = t !== "loras"; snippetsEl.hidden = t !== "snippets";
     barMeta.hidden = t !== "gallery";
-    barHint.hidden = t !== "create";
     // the shell shows the Create panel (and the queue in the sidebar) by this
     document.body.dataset.imgSection = t;
     window.dispatchEvent(new CustomEvent("imagesection", { detail: { section: t } }));
     place();
     if (t === "gallery") { if (gallery.loaded) renderGallery(); else loadGallery(true); }   // images may have finished while away
     if (t === "loras") renderLoras();
+    if (t === "snippets") renderSnippets();
+  }
+  // the Snippets tab is window.ImageSnippets' (image-snippets.js); "Add to prompt" lands in the main prompt
+  function renderSnippets() {
+    if (!cfg) return;
+    if (!window.ImageSnippets?.render) {
+      snippetsEl.replaceChildren(h("div", { class: "img-snippets-off" }, h("p", { text: "Snippets couldn't load." })));
+      return;
+    }
+    window.ImageSnippets.render(snippetsEl, {
+      style: mdl().prompt === "natural" ? "natural" : "tags",
+      onUse: (text) => {
+        go("create");
+        ctl.showField?.("pos");
+        selMemo.delete(ctl.prompt);   // append, not at an old caret
+        insertSnippet(ctl.prompt, text);
+        setTimeout(() => { if (tab === "create") ctl.prompt.focus({ preventScroll: true }); }, 60);
+      },
+    });
   }
 
   // ---------------------------------------------------------------- start (lazily, the first time Image mode opens)
@@ -251,6 +339,8 @@
     if (!cfg || !s || !st?.image || document.activeElement?.closest?.("#view-image, .img-controls")) return;
     const before = JSON.stringify(s), model = s.model;
     Object.assign(s, st.image);
+    s.characters = cleanChars(s.characters);
+    s.charLayout = s.charLayout === "custom" ? "custom" : "auto";
     if (!cfg.models?.some((m) => m.id === s.model)) s.model = model;
     if (s.model !== model) buildCreate();
     else if (JSON.stringify(s) !== before) syncControls();
@@ -292,6 +382,7 @@
     prompt.value = s.prompt || "";
     prompt.addEventListener("input", () => { s.prompt = prompt.value; save(); updateGenerate(); });
     prompt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
+    trackSelection(prompt);
     const countBtn = h("button", { type: "button", class: "pill menu-pill count", "aria-label": "How many images", "aria-haspopup": "listbox", "aria-expanded": "false",
       html: '<span class="menu-val">1 image</span><svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>' });
     const countMenu = window.appShell.pillMenu(countBtn, {
@@ -315,7 +406,7 @@
     const wIn = numInput("Width", 512, 2048, 64, () => s.width, (v) => { s.width = v; sizePicked(); });
     const hIn = numInput("Height", 512, 2048, 64, () => s.height, (v) => { s.height = v; sizePicked(); });
     const steps = slider("Steps", 1, m.max_steps || 60, 1, () => s.steps, (v) => (s.steps = v));
-    const cfgS = slider("CFG", 1, m.max_cfg || 15, 0.5, () => s.cfg, (v) => { s.cfg = v; ctl.negWrap && ctl.negWrap.classList.toggle("dim", m.negative_needs_cfg && v <= 1); });
+    const cfgS = slider("CFG", 1, m.max_cfg || 15, 0.5, () => s.cfg, (v) => { s.cfg = v; syncNegDim(); });
     const sampler = selectEl("Sampler", m.samplers || cfg.samplers, () => s.sampler, (v) => (s.sampler = v),
       (v) => samplerName(v) + (cost(v) > 1 ? ` (${cost(v)}× slower)` : ""));
     const scheduler = selectEl("Scheduler", cfg.schedulers, () => s.scheduler, (v) => (s.scheduler = v));
@@ -333,6 +424,7 @@
     neg.value = s.negative || "";
     neg.addEventListener("input", () => { s.negative = neg.value; save(); syncNegSum(); });
     neg.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
+    trackSelection(neg);
     const qt = toggle("Add quality tags", `Appends “${cfg.quality_tags}”`, () => s.quality_tags, (v) => (s.quality_tags = v));
     const sfw = toggle("Filter explicit content", "Adds “nsfw” to the negative prompt", () => s.sfw, (v) => (s.sfw = v), "sfw-row");
     const reset = h("button", { type: "button", class: "link", onclick: () => {
@@ -355,7 +447,11 @@
     promptWrap.prepend(h("div", { class: "pm-head" }, h("div", { class: "pm-tabs", role: "tablist", "aria-label": "Prompt field" }, pTab, nTab), hint));
     promptWrap.append(neg);
     const negWrap = promptWrap;   // .dim on it fades the negative field while CFG is 1
-    ctl.negWrap = negWrap; ctl.negTab = nTab;
+    ctl.negWrap = negWrap; ctl.negTab = nTab; ctl.showField = showField;
+    // the snippet picker: for whichever of Prompt / Negative is showing
+    const headSnip = snipBtn(() => (neg.hidden ? prompt : neg), () => (neg.hidden ? "prompt" : "negative"));
+    promptWrap.querySelector(".pm-head").append(headSnip);
+    promptWrap.classList.add("snip-host");
     const shapeName = h("span", { class: "fld-val" });
     ctl.sizeChips = sizeChips; ctl.wIn = wIn; ctl.hIn = hIn; ctl.steps = steps; ctl.cfgS = cfgS; ctl.shapeName = shapeName;
     ctl.sampler = sampler; ctl.scheduler = scheduler; ctl.seedIn = seedIn; ctl.seedFix = seedFix; ctl.neg = neg; ctl.qt = qt; ctl.sfw = sfw;
@@ -383,9 +479,19 @@
       s.loras.push({ name, weight: info?.weight ?? 1 });
       save(); renderActiveLoras();
     });
-    const loras = section("loras", "LoRAs", true, loraList,
-      h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Browse LoRAs")));
+    const loras = section("loras", "LoRAs", true,
+      h("div", { class: "lora-add" }, loraPick, h("button", { type: "button", class: "link", onclick: () => go("loras") }, "Browse LoRAs")), loraList);
     ctl.loraList = loraList; ctl.loraPick = loraPick; ctl.loraSum = loras.querySelector(".sum");
+
+    // characters: up to 4 per-character prompts, above the model. Same shape as LoRAs: Add on top, then one flat row per
+    // character (a one-line strip with a tray on phones), then Position.
+    const charList = h("div", { class: "char-list" });
+    const charAdd = h("button", { type: "button", class: "btn small char-add menu-pill", "aria-haspopup": "listbox", "aria-expanded": "false",
+      html: `<span class="btn-ico" aria-hidden="true">${ICON.plus}</span>Add character<svg class="menu-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>` });
+    window.appShell.pillMenu(charAdd, { heading: "Add character", options: GENDERS.map(([value, label]) => ({ value, label })), value: "", onSelect: addCharacter });
+    const characters = section("characters", "Characters", true, h("div", { class: "char-top" }, charAdd), charList, buildPlacement());
+    ctl.charList = charList; ctl.charAdd = charAdd; ctl.charSum = characters.querySelector(".sum"); ctl.chars = [];
+    charList.addEventListener("focusin", onCharFocus);
 
     // the model: a row that opens the list of installed models (just the row when there's only one)
     const modelLabel = h("span", { class: "row-val" }, h("span", { class: "img-model-name", text: m.name }),
@@ -422,7 +528,7 @@
     // the controls tile: prompt first, settings under it, Generate pinned to its foot
     const controls = h("section", { class: "img-controls", "aria-label": "Prompt and settings" },
       h("div", { class: "ctl-body" },
-        model, settings, loras),
+        characters, model, settings, loras),
       h("div", { class: "ctl-foot" },
         h("div", { class: "gen-row" }, h("span", { class: "count-wrap" }, countBtn), genBtn),
         eta));
@@ -468,7 +574,9 @@
     return { el: row, sync: () => { c.checked = !!get(); mark(); } };
   }
 
-  // a collapsible group of the controls tile; remembers whether it was open
+  // a collapsible group of the controls tile; remembers whether it was open. A click on its summary springs the
+  // height (Disclose, delegated); opening from code (a restore, a rebuild) stays instant.
+  window.Disclose?.register(".img-controls .setup-sec");
   function section(key, title, openByDefault, ...body) {
     let open = openByDefault;
     try { const v = localStorage.getItem(`shiel.image.open.${key}`); if (v != null) open = v === "1"; } catch {}
@@ -479,6 +587,322 @@
       h("div", { class: "sec-body" }, ...body));
     d.addEventListener("toggle", () => { try { localStorage.setItem(`shiel.image.open.${key}`, d.open ? "1" : "0"); } catch {} });
     return d;
+  }
+
+  // negatives only run when CFG is above 1 on step-distilled models: fade the fields that won't be used
+  function syncNegDim() {
+    const dim = !!mdl().negative_needs_cfg && s.cfg <= 1;
+    ctl.negWrap?.classList.toggle("dim", dim);
+    ctl.charList?.classList.toggle("dim-neg", dim);
+  }
+
+  // ---- snippets: insert text into a prompt field
+  const selMemo = new WeakMap();   // textarea -> [start, end] of its last selection (it loses it when the picker opens)
+  function trackSelection(ta) {
+    const keep = () => selMemo.set(ta, [ta.selectionStart, ta.selectionEnd]);
+    for (const ev of ["select", "keyup", "click", "blur"]) ta.addEventListener(ev, keep);
+  }
+  // at the remembered caret (else the end), joined with ", " for tag models and a space for sentence models
+  function insertSnippet(ta, text) {
+    const natural = mdl().prompt === "natural";
+    text = String(text || "").trim();
+    if (natural) text = text.replace(/\s+$/, ""); else text = text.replace(/[\s,]+$/, "");
+    if (!text || !ta) return;
+    const val = ta.value, m = selMemo.get(ta);
+    const a = m ? Math.min(m[0], val.length) : val.length, b = m ? Math.min(m[1], val.length) : val.length;
+    const trimEnd = natural ? /\s+$/ : /[\s,]+$/, trimStart = natural ? /^\s+/ : /^[\s,]+/;
+    const before = val.slice(0, a).replace(trimEnd, ""), after = val.slice(b).replace(trimStart, "");
+    const sep = natural ? " " : ", ";
+    const head = before + (before ? sep : "") + text + (after ? sep : "");
+    ta.value = head + after;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(head.length, head.length);
+    selMemo.set(ta, [head.length, head.length]);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  // the small bookmark button on a prompt field; hidden until window.ImageSnippets exists
+  function snipBtn(getTa, getField) {
+    const b = iconBtn(ICON.snip, "Insert a snippet", () => {
+      const ta = getTa();
+      window.ImageSnippets?.picker(b, { field: getField(), current: () => ta.value, onPick: (text) => insertSnippet(ta, text) });
+    }, "snip-btn", "Snippets");
+    b.hidden = !window.ImageSnippets;
+    if (b.hidden) addEventListener("load", () => { b.hidden = !window.ImageSnippets; }, { once: true });
+    return b;
+  }
+
+  // ---- characters
+  const negOpen = new WeakSet();   // characters whose (empty) negative field was opened (memory only)
+  let openChar = null;             // phones: the character whose tray is open
+  let charUid = 0;
+  const cellOf = (key) => CELL_NAMES[key] || "auto";
+  const genderName = (g) => GENDERS.find(([x]) => x === g)?.[1] || "Other";
+  function charCountText() {
+    const n = s.characters.length, on = s.characters.filter((c) => c.enabled).length;
+    return !n ? "None" : on === n ? `${n} on` : `${on} of ${n} on`;
+  }
+  // Phones: Create is one scrolling column with Generate stuck to its foot, and on iOS the app shrinks to the part above
+  // the keyboard (app.js) and undoes the page scroll iOS uses to show a field. So a character field that gets focus
+  // is scrolled into view here, inside that column and above Generate, now and again as the keyboard settles.
+  // Focus from code uses preventScroll so iOS doesn't push the whole page first.
+  function focusField(ta) {
+    if (!ta) return;
+    ta.focus({ preventScroll: true });
+    revealField(ta);
+  }
+  function revealField(ta) {
+    if (wide.matches || document.activeElement !== ta) return;
+    const sc = ta.closest(".img-create");
+    if (!sc) return;
+    const box = sc.getBoundingClientRect(), r = ta.getBoundingClientRect();
+    const foot = sc.querySelector(".ctl-foot")?.getBoundingClientRect();
+    const top = box.top + 8, bottom = Math.min(box.bottom, foot && foot.top > box.top ? foot.top : box.bottom) - 8;
+    const room = Math.max(0, bottom - top);
+    // the top of the field, and as much of it as fits
+    const want = r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
+    if (Math.abs(want) < 1 || !room) return;
+    sc.scrollTop += want;
+  }
+  let revealT = 0;
+  function onCharFocus(e) {
+    const ta = e.target;
+    if (!ta.matches?.(".char-text") || wide.matches) return;
+    clearTimeout(revealT);
+    // after the keyboard has come up and app.js has resized the app (its animation is ~300 ms)
+    const again = (n) => { revealField(ta); if (n) revealT = setTimeout(() => again(n - 1), 180); };
+    requestAnimationFrame(() => again(3));
+  }
+  window.visualViewport?.addEventListener("resize", () => {
+    const a = document.activeElement;
+    if (a?.matches?.(".char-text")) { clearTimeout(revealT); revealT = setTimeout(() => revealField(a), 350); }
+  });
+  // character prompts grow with their text (up to the CSS max-height, then scroll)
+  function growField(ta) {
+    if (!ta.offsetParent) return;
+    ta.style.height = "auto";
+    ta.style.height = ta.scrollHeight + (ta.offsetHeight - ta.clientHeight) + "px";
+  }
+  function addCharacter(gender) {
+    if (s.characters.length >= MAX_CHARS) return;
+    const c = { gender: GENDERS.some(([g]) => g === gender) ? gender : "girl", prompt: "", negative: "", enabled: true, position: "auto" };
+    s.characters.push(c);
+    openChar = c;
+    save(); syncCharacters();
+    focusField(ctl.chars[s.characters.length - 1]?.prompt);
+  }
+  function removeCharacter(i) {
+    if (ctl.laySel === s.characters[i]) ctl.laySel = null;
+    if (openChar === s.characters[i]) openChar = null;
+    s.characters.splice(i, 1);
+    save(); syncCharacters(); updateGenerate();
+    // keep focus in the list: the row now at this place, else Add
+    (ctl.chars[Math.min(i, ctl.chars.length - 1)]?.home || ctl.charAdd).focus();
+  }
+  // row nodes are rebuilt only when the number of characters or the layout (rows / phone strips) changes;
+  // otherwise values are updated in place
+  function syncCharacters() {
+    if (!ctl.charList) return;
+    const n = s.characters.length, strips = !wide.matches;
+    if (ensurePlaced()) save();
+    if (ctl.chars.length !== n || ctl.charStrips !== strips) {
+      ctl.charStrips = strips;
+      ctl.charList.replaceChildren();
+      ctl.chars = s.characters.map((_, i) => buildCharRow(i, strips));
+      ctl.charList.append(...ctl.chars.map((c) => c.el));
+      ctl.charList.classList.toggle("strips", strips);
+    }
+    if (!s.characters.includes(openChar)) openChar = null;
+    const natural = mdl().prompt === "natural", custom = s.charLayout === "custom";
+    s.characters.forEach((c, i) => {
+      const k = ctl.chars[i];
+      if (document.activeElement !== k.prompt) k.prompt.value = c.prompt;
+      if (document.activeElement !== k.neg) k.neg.value = c.negative;
+      k.prompt.placeholder = natural ? "A tall woman with red hair in a green coat" : "long hair, red dress, smiling";
+      k.prompt.spellcheck = natural;
+      k.on.checked = c.enabled;
+      k.el.classList.toggle("off", !c.enabled);
+      k.sync();
+    });
+    ctl.charAdd.disabled = n >= MAX_CHARS;
+    const on = s.characters.filter((c) => c.enabled);
+    ctl.charHint.hidden = !on.length || !(on.length >= 2 || custom);
+    ctl.charHint.textContent = mdl().regional ? "Each character is drawn in its own region." : "This model places characters by prompt only.";
+    ctl.charSum.textContent = charCountText();
+    ctl.charList.classList.toggle("lay", custom);
+    ctl.charPlace.hidden = !n;
+    for (const b of ctl.charMode.children) b.setAttribute("aria-pressed", String(b.dataset.mode === s.charLayout));
+    ctl.charLay.hidden = !custom || !on.length;
+    if (custom && on.length) renderLayout();
+  }
+  // One character. Its gender is picked when it's added (Add character) and only named here. Wide screens: a head line
+  // (C1 while Custom is on, gender, then Negative, Remove and on/off as icons) over the prompt. Phones: a one-line strip
+  // (gender + the start of the prompt) and its switch; a tap opens the tray with the fields, and the same icons join the
+  // strip while it's open.
+  function buildCharRow(i, strip) {
+    const label = `Character ${i + 1}`, cur = () => s.characters[i], uid = ++charUid;
+    const on = h("input", { type: "checkbox", class: "switch", "aria-label": `Use character ${i + 1}` });
+    on.addEventListener("change", () => { cur().enabled = on.checked; save(); syncCharacters(); updateGenerate(); });
+    const field = (cls, aria, ph, key, snipField) => {
+      const ta = h("textarea", { class: "input char-text " + cls, rows: 1, "aria-label": `${label} ${aria}`, placeholder: ph, spellcheck: "false" });
+      ta.addEventListener("input", () => { cur()[key] = ta.value; save(); updateGenerate(); growField(ta); if (strip) { sync(); revealField(ta); } });
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); } });
+      trackSelection(ta);
+      const wrap = h("div", { class: "char-field snip-host " + cls + "-f" }, key === "negative" ? h("span", { class: "char-flabel", "aria-hidden": "true", text: "Negative" }) : null,
+        ta, snipBtn(() => ta, () => snipField));
+      return [ta, wrap];
+    };
+    const [prompt, promptF] = field("char-prompt", "prompt", "", "prompt", "character");
+    const [neg, negF] = field("char-neg", "negative prompt", "What to keep off this character", "negative", "negative");
+    // the negative field shows when it has text or was opened; the Negative icon opens it (and hides while it's open)
+    const negBtn = iconBtn(ICON.neg, `Add negative prompt to character ${i + 1}`, () => { negOpen.add(cur()); sync(); focusField(neg); }, "char-ico char-negbtn", "Add negative");
+    negBtn.setAttribute("aria-controls", `char-neg-${uid}`); negBtn.setAttribute("aria-expanded", "false");
+    neg.id = `char-neg-${uid}`;
+    neg.addEventListener("blur", () => { if (!neg.value.trim() && negOpen.has(cur())) { negOpen.delete(cur()); setTimeout(sync); } });
+    const remove = iconBtn(ICON.trash, `Remove character ${i + 1}`, () => removeCharacter(i), "char-ico char-x", "Remove");
+    const acts = h("div", { class: "char-acts" }, negBtn, remove);
+    let el, home, bar, preview, tray, headName;
+    if (strip) {
+      preview = h("span", { class: "cs-text" });
+      const name = h("span", { class: "cs-name" });
+      bar = h("button", { type: "button", class: "cs-bar", "aria-expanded": "false", "aria-controls": `char-tray-${uid}` }, name, preview);
+      bar.addEventListener("click", () => {
+        const open = openChar !== cur();
+        openChar = open ? cur() : null;
+        ctl.animTray = true;   // a click: the trays spring open / shut
+        try { for (const k of ctl.chars) k.sync(); } finally { ctl.animTray = false; }
+        if (open) focusField(prompt);
+      });
+      tray = h("div", { class: "cs-tray", id: `char-tray-${uid}` }, promptF, negF);
+      el = h("div", { class: "char-row cs", role: "group", "aria-label": label }, h("div", { class: "cs-line" }, bar, acts, on), tray);
+      home = bar;
+      bar.nameEl = name;
+    } else {
+      headName = h("span", { class: "char-name" });
+      el = h("div", { class: "char-row", role: "group", "aria-label": label },
+        h("div", { class: "char-head" }, h("span", { class: "char-label" }, h("span", { class: "char-num", text: `C${i + 1}` }), headName),
+          h("span", { class: "grow" }), acts, on),
+        promptF, negF);
+      home = remove;
+    }
+    function sync() {
+      const c = cur(); if (!c) return;
+      const showNeg = !!c.negative.trim() || negOpen.has(c);
+      negF.hidden = !showNeg; negBtn.hidden = showNeg; negBtn.setAttribute("aria-expanded", String(showNeg));
+      if (!strip) headName.textContent = genderName(c.gender);
+      if (strip) {
+        const open = openChar === c;
+        setTray(tray, open, ctl.animTray); acts.hidden = !open; bar.setAttribute("aria-expanded", String(open));
+        bar.nameEl.textContent = (s.charLayout === "custom" ? `C${i + 1} ` : "") + genderName(c.gender);
+        const t = c.prompt.trim();
+        preview.textContent = t || "No prompt yet"; preview.classList.toggle("cs-empty", !t);   // not "empty": chat.css's global .empty is the full-view chat placeholder
+        preview.hidden = open;   // the open tray shows the whole prompt
+        bar.setAttribute("aria-label", `${label}, ${genderName(c.gender)}${c.enabled ? "" : ", off"}: ${t || "no prompt yet"}`);
+      }
+      requestAnimationFrame(() => { growField(prompt); growField(neg); });
+    }
+    return { el, home, prompt, neg, on, sync };
+  }
+
+  // ---- Position: Auto, or Custom (one 3x3 grid for all characters)
+  const LAY_MSG = (c, i) => `C${i + 1}, ${c.gender}, ${cellOf(c.position)}`;
+  function setMode(mode) {
+    if (s.charLayout === mode) return;
+    s.charLayout = mode; ctl.laySel = null;
+    save(); syncCharacters(); updateGenerate();
+  }
+  function moveChar(c, cell, announce = true) {
+    if (!/^[tmb][lcr]$/.test(cell) || c.position === cell) return;
+    c.position = cell;
+    save(); syncCharacters(); updateGenerate();
+    const i = s.characters.indexOf(c);
+    if (announce) ctl.layLive.textContent = `C${i + 1} moved to ${cellOf(cell)}`;
+  }
+  function selectChip(c) {
+    ctl.laySel = ctl.laySel === c ? null : c;
+    ctl.layFocus = c; renderLayout();
+  }
+  // the frame: image aspect ratio, 3x3 cells, a faint box per character (what regionLayout gives the server), chips on top
+  // The grid is rebuilt on every change, so the chip that had focus (or ctl.layFocus) gets it back: focus must stay in
+  // the controls or a settings echo from the server would overwrite the change (see Api.onSettings below).
+  function renderLayout() {
+    const frame = ctl.layFrame, on = s.characters.filter((c) => c.enabled);
+    if (ctl.laySel && !on.includes(ctl.laySel)) ctl.laySel = null;
+    const focusC = ctl.layFocus || ctl.layChips?.get(document.activeElement); ctl.layFocus = null;
+    frame.style.setProperty("--lay-w", s.width); frame.style.setProperty("--lay-h", s.height);
+    const boxes = h("div", { class: "lay-boxes", "aria-hidden": "true" });
+    regionLayout(on).forEach((b, k) => boxes.append(h("div", { class: "lay-box" + (on[k] === ctl.laySel ? " sel" : ""),
+      style: `left:${b.x0 * 100}%;top:${b.y0 * 100}%;width:${(b.x1 - b.x0) * 100}%;height:${(b.y1 - b.y0) * 100}%` })));
+    const cells = h("div", { class: "lay-cells" });
+    const chips = new Map();
+    for (const key of CELL_ORDER) {
+      const cell = h("div", { class: "lay-cell", "data-cell": key, "aria-hidden": "true" });
+      cell.addEventListener("click", (e) => { if (e.target === cell && ctl.laySel) { const c = ctl.laySel; ctl.laySel = null; ctl.layFocus = c; moveChar(c, key); } });
+      cells.append(cell);
+    }
+    on.forEach((c) => {
+      const i = s.characters.indexOf(c), sel = ctl.laySel === c;
+      const chip = h("button", { type: "button", class: "lay-chip" + (sel ? " sel" : ""), "aria-pressed": String(sel), "aria-label": LAY_MSG(c, i), text: `C${i + 1}` });
+      chip.addEventListener("click", () => selectChip(c));
+      chip.addEventListener("keydown", (e) => chipKey(e, c));
+      chip.addEventListener("pointerdown", (e) => chipDrag(e, chip, c));
+      cells.children[CELL_ORDER.indexOf(c.position)]?.append(chip);
+      chips.set(chip, c);
+    });
+    ctl.layChips = chips;
+    frame.replaceChildren(boxes, cells);
+    ctl.layHelp.textContent = ctl.laySel ? `C${s.characters.indexOf(ctl.laySel) + 1} selected. Tap a cell, or use the arrow keys.` : "Tap a character, then a cell. Or drag.";
+    if (focusC) [...chips].find(([, c]) => c === focusC)?.[0].focus({ preventScroll: true });
+  }
+  // with a chip selected: arrows move it one cell, Escape lets go
+  function chipKey(e, c) {
+    if (e.key === "Escape" && ctl.laySel) { e.preventDefault(); e.stopPropagation(); ctl.laySel = null; ctl.layFocus = c; renderLayout(); return; }
+    if (ctl.laySel !== c) return;
+    const d = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const k = CELL_ORDER.indexOf(c.position), r = Math.max(0, Math.min(2, Math.floor(k / 3) + d[0])), col = Math.max(0, Math.min(2, (k % 3) + d[1]));
+    if (CELL_ORDER[r * 3 + col] === c.position) return;
+    ctl.layFocus = c; moveChar(c, CELL_ORDER[r * 3 + col]);
+  }
+  // pointer drag (mouse, touch, pen): the chip follows the pointer, the cell under it lights up, drop moves it (the grid is rebuilt
+  // afterwards, so the click that follows a drag lands on a detached chip)
+  function chipDrag(e, chip, c) {
+    if (e.button > 0) return;
+    const x0 = e.clientX, y0 = e.clientY;
+    let moved = false, hot = null;
+    const cellAt = (ev) => document.elementsFromPoint(ev.clientX, ev.clientY).find((el) => el.classList.contains("lay-cell"));
+    chip.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+      moved = true; chip.classList.add("drag");
+      chip.style.transform = `translate(${ev.clientX - x0}px, ${ev.clientY - y0}px)`;
+      const cell = cellAt(ev);
+      if (cell !== hot) { hot?.classList.remove("hot"); hot = cell || null; hot?.classList.add("hot"); }
+    };
+    const end = (ev) => {
+      chip.removeEventListener("pointermove", move); chip.removeEventListener("pointerup", end); chip.removeEventListener("pointercancel", end);
+      hot?.classList.remove("hot");
+      if (!moved) return;
+      chip.classList.remove("drag"); chip.style.transform = "";
+      const cell = ev.type === "pointerup" ? cellAt(ev) : null;
+      ctl.laySel = null; ctl.layFocus = c;
+      if (cell && cell.dataset.cell !== c.position) moveChar(c, cell.dataset.cell); else renderLayout();
+    };
+    chip.addEventListener("pointermove", move); chip.addEventListener("pointerup", end); chip.addEventListener("pointercancel", end);
+  }
+  // Position: Auto | Custom on one line; Custom shows the 3x3 frame right under it (no extra toggle to open it)
+  function buildPlacement() {
+    const mode = h("div", { class: "segmented char-mode", role: "group", "aria-label": "Character position" },
+      [["auto", "Auto"], ["custom", "Custom"]].map(([m, text]) => h("button", { type: "button", "data-mode": m, "aria-pressed": "false", text, onclick: () => setMode(m) })));
+    const frame = h("div", { class: "lay-frame" });
+    const help = h("p", { class: "lay-help" });
+    const live = h("p", { class: "sr-only", role: "status", "aria-live": "polite" });
+    const hint = h("p", { class: "char-hint", hidden: true });
+    const lay = h("div", { class: "char-lay", hidden: true }, frame, help);
+    const place = h("div", { class: "char-place", hidden: true },
+      h("div", { class: "char-place-row" }, h("span", { class: "label", text: "Position" }), mode), lay, hint, live);
+    Object.assign(ctl, { charPlace: place, charMode: mode, charLay: lay, charHint: hint, layFrame: frame, layHelp: help, layLive: live, laySel: null });
+    return place;
   }
 
   function syncNegSum() {
@@ -503,43 +927,142 @@
     ctl.seedIn.value = s.fixedSeed && s.seed >= 0 ? s.seed : "";
     ctl.seedIn.placeholder = "Random";
     ctl.settingsSum.textContent = `${s.width}×${s.height} · ${s.steps} steps · CFG ${s.cfg}` + (mdl().kind === "flux2" ? "" : ` · ${samplerName(s.sampler)}`);
-    ctl.negWrap?.classList.toggle("dim", !!mdl().negative_needs_cfg && s.cfg <= 1);
+    syncNegDim();
     ctl.settingsSum.title = ctl.settingsSum.textContent;
     ctl.mp.textContent = `${((s.width * s.height) / 1e6).toFixed(1)} MP`;
     syncNegSum();
     renderActiveLoras();
+    syncCharacters();
     updateGenerate();
   }
 
   function renderActiveLoras() {
     if (!ctl.loraList) return;
     ctl.loraList.innerHTML = "";
+    const strips = !wide.matches;
+    ctl.loraList.classList.toggle("strips", strips);
     for (const l of s.loras) {
       const info = fitLoras().find((x) => x.name === l.name) || {};
-      const label = `${loraLabel(l.name)} weight`;
-      const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": label });
-      const n = h("input", { type: "number", class: "input num w", min: -2, max: 2, step: 0.05, value: (+l.weight).toFixed(2), "aria-label": label, inputmode: "decimal" });
-      const apply = (v, from) => {
-        v = Math.min(2, Math.max(-2, +v)); if (Number.isNaN(v)) return;
-        l.weight = v; if (from !== r) r.value = v; if (from !== n) n.value = v.toFixed(2); save();
-      };
-      r.addEventListener("input", () => apply(r.value, r));
-      n.addEventListener("change", () => apply(n.value, null));
+      const remove = () => { s.loras = s.loras.filter((x) => x !== l); if (openStrip === l.name) openStrip = null; save(); renderActiveLoras(); };
       const trig = (info.trigger_words || []).slice(0, 4).map((t) => h("button", { type: "button", class: "chip trig",
         "aria-label": `Add “${t}” to the prompt`, onclick: () => addToPrompt(t) }, h("span", { class: "trig-plus", "aria-hidden": "true", html: ICON.plus }), t));
-      ctl.loraList.append(h("div", { class: "lora-row" },
-        h("div", { class: "lora-top" }, h("span", { class: "lora-name", text: info.title || loraLabel(l.name), title: l.name }),
-          iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, () => { s.loras = s.loras.filter((x) => x !== l); save(); renderActiveLoras(); }, "lora-x", "Remove")),
-        h("div", { class: "lora-weight" }, r, n),
-        trig.length ? h("div", { class: "trigs" }, trig) : null));
+      ctl.loraList.append(strips ? loraStrip(l, info, trig, remove) : loraRow(l, info, trig, remove));
     }
+    if (strips && s.loras.length && !scrubbedOnce())
+      ctl.loraList.append(h("p", { class: "lora-hint", text: "Drag sideways to set the weight · tap for more" }));
     const fit = fitLoras(), fam = mdl().lora_label || "this model";
-    if (!s.loras.length) ctl.loraList.append(h("p", { class: "lora-none", text: fit.length ? "None in use." : cfg.loras.length ? `None of your LoRAs are for ${fam}.` : "No LoRAs installed yet." }));
+    // the picker above already says when there's nothing to add; only explain an empty list when it can't help
+    if (!s.loras.length && !fit.length) ctl.loraList.append(h("p", { class: "lora-none", text: cfg.loras.length ? `None of your LoRAs are for ${fam}.` : "No LoRAs installed yet." }));
+    ctl.loraList.hidden = !ctl.loraList.childElementCount;
     ctl.loraPick.innerHTML = "";
     ctl.loraPick.append(h("option", { value: "" }, fit.length ? "Add a LoRA…" : `No ${fam} LoRAs installed`));
     for (const l of fit) if (!s.loras.some((x) => x.name === l.name)) ctl.loraPick.append(h("option", { value: l.name, title: l.title || loraLabel(l.name) }, clip(l.title || loraLabel(l.name))));
     ctl.loraPick.disabled = !fit.length;
     ctl.loraSum.textContent = s.loras.length ? `${s.loras.length} in use` : fit.length ? "None" : "";
+  }
+  // wider screens: name · weight · remove on one line, the slider under it, then trigger words
+  function loraRow(l, info, trig, remove) {
+    const label = `${loraLabel(l.name)} weight`;
+    const r = h("input", { type: "range", min: -2, max: 2, step: 0.05, value: l.weight, "aria-label": label });
+    const n = h("input", { type: "number", class: "input num w", min: -2, max: 2, step: 0.05, value: (+l.weight).toFixed(2), "aria-label": label, inputmode: "decimal" });
+    const apply = (v, from) => {
+      v = Math.min(2, Math.max(-2, +v)); if (Number.isNaN(v)) return;
+      l.weight = v; if (from !== r) r.value = v; if (from !== n) n.value = v.toFixed(2); save();
+    };
+    r.addEventListener("input", () => apply(r.value, r));
+    n.addEventListener("change", () => apply(n.value, null));
+    return h("div", { class: "lora-row" },
+      h("span", { class: "lora-name", text: info.title || loraLabel(l.name), title: l.name }), n,
+      iconBtn(ICON.x, `Remove ${loraLabel(l.name)}`, remove, "lora-x", "Remove"),
+      r, trig.length ? h("div", { class: "trigs" }, trig) : null);
+  }
+
+  // Show or hide an inline tray (a character's prompt fields, a LoRA's steps). animate: a user's click, so the height
+  // springs (Disclose); anything else (a re-sync, a rebuild) is instant. The state is logical: it flips at once while a
+  // closing tray is still on screen, and a reversal continues from the current height.
+  function setTray(tray, open, animate) {
+    const D = window.Disclose, was = tray._open ?? !tray.hidden;
+    tray._open = open;
+    if (!D || !animate) { D?.cancel(tray); tray.hidden = !open; return; }
+    if (was === open) return;
+    if (open) { tray.hidden = false; D.open(tray); }
+    else D.close(tray, () => { if (!tray._open) tray.hidden = true; });
+  }
+
+  // Phones: each LoRA is one bar that is its own slider. Its fill shows the weight on the -2…2 scale (the tick is 0);
+  // drag sideways anywhere on it and the fill's edge follows the finger, catching at 0 and the LoRA's own default
+  // weight. Vertical drags still scroll. A tap opens a tray with fine steps, reset and trigger words; remove is the × beside the bar.
+  function loraStrip(l, info, trig, remove) {
+    const name = info.title || loraLabel(l.name), def = info.weight ?? 1;
+    const fmt = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+    const val = h("span", { class: "ls-val" });
+    const bar = h("button", { type: "button", class: "ls-bar", "aria-expanded": String(openStrip === l.name) },
+      h("span", { class: "ls-fill", "aria-hidden": "true" }), h("span", { class: "ls-name", text: name }), val);
+    const num = h("input", { type: "number", class: "input num", min: -2, max: 2, step: 0.05, inputmode: "decimal", "aria-label": `${name} weight` });
+    const show = () => {
+      bar.style.setProperty("--pos", `${(l.weight + 2) * 25}%`);
+      val.textContent = fmt(l.weight);
+      if (document.activeElement !== num) num.value = l.weight.toFixed(2);
+      bar.setAttribute("aria-label", `${name}, weight ${l.weight.toFixed(2)}`);
+    };
+    const set = (v, commit) => {
+      v = Math.round(Math.min(2, Math.max(-2, +v)) * 20) / 20;
+      if (Number.isNaN(v)) return;
+      l.weight = v; show(); if (commit) save();
+    };
+    num.addEventListener("change", () => { set(num.value, true); num.value = l.weight.toFixed(2); });
+    const tray = h("div", { class: "ls-tray", hidden: openStrip !== l.name },
+      h("div", { class: "ls-step" },
+        iconBtn(ICON.minus, `Lower ${name} weight`, () => set(l.weight - 0.05, true), "", "Lower"),
+        num,
+        iconBtn(ICON.plus, `Raise ${name} weight`, () => set(l.weight + 0.05, true), "", "Raise"),
+        h("span", { class: "grow" }),
+        h("button", { type: "button", class: "btn-quiet small", onclick: () => set(def, true) }, "Reset")),
+      trig.length ? h("div", { class: "trigs" }, trig) : null);
+
+    let st = null, dragged = false;
+    bar.addEventListener("pointerdown", (e) => {
+      dragged = false;
+      if (e.button > 0) return;
+      st = { x: e.clientX, y: e.clientY, w0: l.weight, id: e.pointerId, live: false, w: bar.clientWidth || 1, det: null };
+    });
+    bar.addEventListener("pointermove", (e) => {
+      if (!st || e.pointerId !== st.id) return;
+      const dx = e.clientX - st.x, dy = e.clientY - st.y;
+      if (!st.live) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        if (Math.abs(dy) > Math.abs(dx)) { st = null; return; }   // a scroll, not ours
+        st.live = true; bar.setPointerCapture?.(e.pointerId); bar.classList.add("scrub");
+      }
+      let v = st.w0 + (dx / st.w) * 4;
+      const det = [0, def].find((d) => Math.abs(v - d) < 0.08);
+      if (det != null) { v = det; if (st.det !== det) navigator.vibrate?.(4); }
+      st.det = det ?? null;
+      set(v);
+    });
+    const end = () => {
+      if (st?.live) {
+        dragged = true; bar.classList.remove("scrub"); save();
+        if (!scrubbedOnce()) { try { localStorage.setItem("shiel.image.loraScrubbed", "1"); } catch {} ctl.loraList.querySelector(".lora-hint")?.remove(); }
+      }
+      st = null;
+    };
+    bar.addEventListener("pointerup", end);
+    bar.addEventListener("pointercancel", end);
+    bar.addEventListener("click", () => {
+      if (dragged) { dragged = false; return; }
+      const open = bar.getAttribute("aria-expanded") !== "true";
+      for (const b of ctl.loraList.querySelectorAll('.ls-bar[aria-expanded="true"]')) { b.setAttribute("aria-expanded", "false"); setTray(b.closest(".ls").querySelector(".ls-tray"), false, true); }
+      bar.setAttribute("aria-expanded", String(open)); setTray(tray, open, true);
+      openStrip = open ? l.name : null;
+    });
+    bar.addEventListener("keydown", (e) => {
+      const step = { ArrowLeft: -0.05, ArrowDown: -0.05, ArrowRight: 0.05, ArrowUp: 0.05 }[e.key];
+      if (step) { e.preventDefault(); set(l.weight + step, true); }
+    });
+    show();
+    return h("div", { class: "ls" },
+      h("div", { class: "ls-head" }, bar, iconBtn(ICON.x, `Remove ${name}`, remove, "ls-x", "Remove")), tray);
   }
   function addToPrompt(t) {
     const cur = (s.prompt || "").trim();
@@ -557,7 +1080,13 @@
   const jobStepS = (j) => j.step_s || stepS(j.model) * (j.cost || 1) * (j.width * j.height) / 1638400;
   function estimate(p) {
     const px = (p.width * p.height) / (1280 * 1280);
-    return p.steps * stepS(s.model) * px * cost(p.sampler) + overhead(s.model);
+    let regional = 1;   // regional jobs run one pass per region: SDXL / SD 1.5 crop each box, FLUX.2 / Krea 2 don't
+    const on = effChars((p.characters || []).filter((c) => c.enabled !== false));
+    if (mdl().regional && regionalActive(on)) {
+      regional = ["flux2", "krea2"].includes(mdl().kind) ? 1 + on.length
+        : 1 + regionLayout(on).reduce((a, b) => a + (b.x1 - b.x0) * (b.y1 - b.y0), 0);
+    }
+    return p.steps * stepS(s.model) * px * cost(p.sampler) * regional + overhead(s.model);
   }
   function queueSeconds() {
     let t = 0;
@@ -570,7 +1099,7 @@
   function updateGenerate() {
     if (!ctl.gen) return;
     const n = +s.count || 1;
-    ctl.gen.disabled = !(s.prompt || "").trim();
+    ctl.gen.disabled = !(s.prompt || "").trim() && !s.characters.some((c) => c.enabled);
     ctl.gen.textContent = n > 1 ? `Generate ${n}` : "Generate";
     const one = estimate(s), wait = queueSeconds();
     const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘↵" : "Ctrl+Enter";
@@ -580,9 +1109,10 @@
 
   async function generate() {
     const prompt = (s.prompt || "").trim();
-    if (!prompt) { ctl.prompt.focus(); return; }
+    const characters = s.characters.filter((c) => c.enabled).map((c) => ({ gender: c.gender, prompt: c.prompt.trim(), negative: c.negative.trim(), enabled: true, position: effPos(c) }));
+    if (!prompt && !characters.length) { ctl.prompt.focus(); return; }
     const params = { model: s.model, prompt, width: s.width, height: s.height, steps: s.steps, cfg: s.cfg, sampler: s.sampler, scheduler: s.scheduler,
-      negative: s.negative, quality_tags: s.quality_tags, sfw: s.sfw, seed: s.fixedSeed ? s.seed : -1, loras: s.loras };
+      negative: s.negative, quality_tags: s.quality_tags, sfw: s.sfw, seed: s.fixedSeed ? s.seed : -1, loras: s.loras, characters };
     ctl.gen.disabled = true;
     try {
       const r = await api("POST", "/api/image/jobs", { params, count: +s.count || 1 });
@@ -669,13 +1199,11 @@
       img.hidden = true; empty.hidden = false; bar.style.width = "0"; frame.classList.remove("live");
       frame.style.aspectRatio = `${s.width} / ${s.height}`; frame.style.setProperty("--fr", s.width / s.height);
       say("");
-      barHint.textContent = snap.loaded === false && cfg.online !== false ? "The model loads when you generate (about 10 s the first time)." : "";
       status.classList.remove("error");
       actions.innerHTML = ""; lastStage = null;
       return;
     }
     frame.style.aspectRatio = `${j.width} / ${j.height}`; frame.style.setProperty("--fr", j.width / j.height);
-    barHint.textContent = "";
     const changedJob = lastStage?.id !== j.id;
     lastStage = j;
     empty.hidden = !!(j.preview_n || j.image) ? true : false;
@@ -790,7 +1318,7 @@
     } catch (e) { toast(e.message, { error: true }); }
     gallery.loading = false; gallery.late = [];
     renderGallery();
-    if (viewing && viewing._pending && !lightbox.hidden) { delete viewing._pending; openViewer(viewing.id); }
+    if (viewing && viewing._pending && lbOpen()) { delete viewing._pending; openViewer(viewing.id); }
   }
 
   function renderGallery() {
@@ -825,6 +1353,11 @@
       catch (e) { toast(e.message, { error: true }); return; }
     }
     viewing = it;
+    // already showing a picture: this is a step to a neighbour (the new picture slides in from its side);
+    // closed or mid-exit: the black stage fades in and the picture scales in like a dialog card
+    const stepping = lbOpen(), idx0 = gallery.items.findIndex((x) => x.id === id);
+    const fromSide = idx0 >= 0 && lbIdx >= 0 && idx0 < lbIdx ? "left" : "right";
+    lbIdx = idx0; lbLeaving = false;
     if (!gallery.loaded && !gallery.loading) { it._pending = true; loadGallery(true); }
     else delete it._pending;
     const idx = gallery.items.findIndex((x) => x.id === id);
@@ -836,6 +1369,9 @@
     // made with the explicit-content filter off: say so, in the attention colour
     const unfiltered = it.sfw === false && itModel?.sfw_filter;
     const copyBtn = h("button", { type: "button", class: "btn", onclick: async () => { await copyText(it.prompt); copyBtn.textContent = "Copied"; } }, "Copy prompt");
+    // Share (iOS: the share sheet offers Save Image; a Home Screen app can't rely on a download link). The file is
+    // fetched while the viewer opens so the tap can share at once, inside its user gesture.
+    const shareBtn = canShareFiles() ? shareButton(it) : null;
     lightbox.innerHTML = "";
     lightbox.append(
       h("div", { class: "lb-scrim", onclick: () => closeViewer() }),
@@ -846,6 +1382,12 @@
         next ? iconBtn(ICON.right, "Next image", () => go("view", next.id), "lb-btn lb-next", "Next") : null,
         iconBtn(ICON.x, "Close", () => closeViewer(), "lb-btn lb-close")),
       h("aside", { class: "lb-info", "aria-label": "Image details" },
+        h("button", { type: "button", class: "btn lb-details-toggle", "aria-expanded": "false", onclick: (e) => {
+          const open = e.currentTarget.getAttribute("aria-expanded") !== "true";
+          e.currentTarget.setAttribute("aria-expanded", String(open));
+          e.currentTarget.closest(".lb-info").classList.toggle("is-open", open);
+        } }, "Image details"),
+        h("div", { class: "lb-details" },
         h("p", { class: "lb-prompt", text: it.prompt }),
         unfiltered ? h("p", { class: "lb-flags" }, h("span", { class: "tag", text: "Explicit filter off" })) : null,
         it.negative ? h("div", { class: "lb-block" }, h("p", { class: "label", text: "Negative prompt" }), h("p", { class: "lb-neg", text: it.negative })) : null,
@@ -861,25 +1403,144 @@
             h("button", { type: "button", class: "btn", onclick: () => reuse(it, false) }, "Use prompt only"),
             copyBtn,
             h("a", { class: "btn", href: `/api/image/files/${it.id}.png?download=1`, download: `${it.id}.png` }, h("span", { html: ICON.down, class: "btn-ico", "aria-hidden": "true" }), "Download"),
-            h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete")))));
+            shareBtn,
+            h("button", { type: "button", class: "btn danger", onclick: () => del(it) }, "Delete"))))));
+    // a phone's lightbox lives in the shell and is absolutely placed: iOS tints the status bar from a fixed element at
+    // the top edge and doesn't change it back (see .scrim in app.css)
+    const host = matchMedia("(max-width: 860px)").matches ? document.querySelector(".shell") || root : root;
+    if (lightbox.parentNode !== host) host.append(lightbox);
     lightbox.hidden = false;
+    setupViewerGestures($(".lb-figure", lightbox), prev, next);
+    if (window.Anim) {
+      const fig = $(".lb-figure", lightbox);
+      if (stepping) Anim.enter(fig, "slideX", { dir: fromSide });
+      else { Anim.enter(lightbox, "fade"); Anim.enter(fig, "modal"); }   // mid-exit: both spring back from where they were
+    }
     document.body.classList.add("img-lb-open");
     $(".lb-close", lightbox)?.focus({ preventScroll: true });
   }
+  function canShareFiles() {
+    try { return !!(navigator.share && navigator.canShare?.({ files: [new File([""], "image.png", { type: "image/png" })] })); } catch { return false; }
+  }
+  function shareButton(it) {
+    let file = null, pending = null;
+    const load = () => pending ||= fetch(`/api/image/files/${it.id}.png`).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); })
+      .then((b) => (file = new File([b], `${it.id}.png`, { type: "image/png" })));
+    load().catch(() => { pending = null; });
+    return h("button", { type: "button", class: "btn lb-share", onclick: async () => {
+      try {
+        const f = file || await load();
+        if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f] });
+      } catch (e) { pending = null; if (e?.name !== "AbortError") toast("Couldn’t share this image", { error: true }); }
+    } }, "Share");
+  }
+  // Keep gesture state local to the displayed image so navigating resets its zoom.
+  function setupViewerGestures(figure, prev, next) {
+    const img = $("img", figure), pointers = new Map();
+    let scale = 1, x = 0, y = 0, start = null, pinch = null, multi = false;
+    function draw() {
+      const maxX = Math.max(0, (img.offsetWidth * scale - figure.clientWidth) / 2);
+      const maxY = Math.max(0, (img.offsetHeight * scale - figure.clientHeight) / 2);
+      x = Math.max(-maxX, Math.min(maxX, x)); y = Math.max(-maxY, Math.min(maxY, y));
+      img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    }
+    // zoom so the point (px, py) of the screen stays under the same point of the picture
+    function zoom(value, px, py) {
+      const next = Math.max(1, Math.min(5, value)), r = figure.getBoundingClientRect();
+      const fx = (px ?? r.left + r.width / 2) - (r.left + r.width / 2), fy = (py ?? r.top + r.height / 2) - (r.top + r.height / 2);
+      x = fx - (fx - x) * next / scale; y = fy - (fy - y) * next / scale; scale = next; draw();
+    }
+    function distance() { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
+    function mid() { const [a, b] = [...pointers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+    // a pinch keeps the picture point that was between the fingers under them as they move and spread
+    function pinchTo() {
+      const r = figure.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, m = mid();
+      const next = Math.max(1, Math.min(5, pinch.scale * distance() / pinch.distance)), k = next / pinch.scale;
+      scale = next;
+      x = (m.x - cx) - (pinch.mid.x - cx - pinch.x) * k; y = (m.y - cy) - (pinch.mid.y - cy - pinch.y) * k; draw();
+    }
+    let lastTap = null;
+    function doubleTap(point) {
+      const r = img.getBoundingClientRect();
+      img.style.transition = matchMedia("(prefers-reduced-motion: reduce)").matches ? "" : "transform var(--dur-2) var(--ease)";
+      setTimeout(() => { img.style.transition = ""; }, 260);
+      if (scale > 1) { x = y = 0; zoom(1); } else if (point.x >= r.left && point.x <= r.right && point.y >= r.top && point.y <= r.bottom) zoom(2.5, point.x, point.y);
+    }
+    figure.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse") return;
+      figure.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) { start = { x: e.clientX, y: e.clientY, panX: x, panY: y }; multi = false; }
+      if (pointers.size === 2) { pinch = { distance: distance(), scale, x, y, mid: mid() }; multi = true; }
+    });
+    figure.addEventListener("pointermove", (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2 && pinch?.distance) pinchTo();
+      else if (pointers.size === 1 && start && scale > 1) { x = start.panX + e.clientX - start.x; y = start.panY + e.clientY - start.y; draw(); }
+    });
+    function end(e) {
+      if (!pointers.has(e.pointerId)) return;
+      const point = pointers.get(e.pointerId); pointers.delete(e.pointerId);
+      if (!pointers.size && !multi && start && e.type === "pointerup") {
+        const dx = point.x - start.x, dy = point.y - start.y;
+        if (Math.hypot(dx, dy) < 10) {   // a tap: a second one within 300ms and 24px toggles fit / 2.5×
+          const now = performance.now();
+          if (lastTap && now - lastTap.t < 300 && Math.hypot(point.x - lastTap.x, point.y - lastTap.y) < 24) { lastTap = null; doubleTap(point); }
+          else lastTap = { t: now, x: point.x, y: point.y };
+        } else if (scale === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          const target = dx < 0 ? next : prev;
+          if (target) go("view", target.id);
+        }
+      }
+      if (pointers.size === 1) { const p = [...pointers.values()][0]; start = { ...p, panX: x, panY: y }; }
+      if (!pointers.size) { start = null; pinch = null; }
+    }
+    figure.addEventListener("pointerup", end); figure.addEventListener("pointercancel", end);
+    figure.addEventListener("wheel", (e) => {
+      if (e.ctrlKey) { e.preventDefault(); zoom(scale * Math.exp(-e.deltaY * .01), e.clientX, e.clientY); }
+      else if (scale > 1) { e.preventDefault(); x -= e.deltaX; y -= e.deltaY; draw(); }
+    }, { passive: false });
+    // Safari exposes trackpad pinch through gesture events rather than ctrl-wheel.
+    let gestureScale = 1;
+    figure.addEventListener("gesturestart", (e) => { e.preventDefault(); gestureScale = scale; });
+    figure.addEventListener("gesturechange", (e) => { e.preventDefault(); zoom(gestureScale * e.scale, e.clientX, e.clientY); });
+    figure.addEventListener("gestureend", (e) => e.preventDefault());
+  }
+  // A picture opened from a link outside Image mode (one made in a chat) closes back to where it was
+  // opened: an installed app has no Back button to get there.
+  let viewFrom = null;
+  addEventListener("hashchange", (e) => {
+    const from = new URL(e.oldURL).hash;
+    if (location.hash.startsWith("#image/view/") && !from.startsWith("#image")) viewFrom = from || "#";
+  });
+  let lbLeaving = false, lbIdx = -1;   // lbIdx: gallery position shown, for the slide direction
+  function lbOpen() { return !lightbox.hidden && !lbLeaving; }
   function closeViewer(fromRoute) {
-    if (lightbox.hidden) return;
-    lightbox.hidden = true; lightbox.innerHTML = ""; viewing = null;
+    if (!lbOpen()) return;
+    viewing = null;
+    // the picture fades out in place; hiding and emptying wait for it, everything else runs now
+    const hide = () => { lightbox.hidden = true; lightbox.innerHTML = ""; lbLeaving = false; lbIdx = -1; lightbox.inert = false; };
+    if (window.Anim) {
+      lbLeaving = true;
+      const fig = $(".lb-figure", lightbox);
+      if (fig) Anim.leave(fig, "modal", { then() {} });
+      Anim.leave(lightbox, "fade", { then: hide });
+    } else hide();
     document.body.classList.remove("img-lb-open");
-    if (!fromRoute) go("gallery");
+    const back = viewFrom; viewFrom = null;
+    if (fromRoute) return;
+    if (back) nav(back.replace(/^#/, "")); else go("gallery");
   }
   addEventListener("keydown", (e) => {
-    if (lightbox.hidden) return;
+    if (!lbOpen()) return;
     if (e.key === "Escape") { e.preventDefault(); closeViewer(); }
     if (e.key === "ArrowLeft") $(".lb-prev", lightbox)?.click();
     if (e.key === "ArrowRight") $(".lb-next", lightbox)?.click();
   });
   function reuse(it, all) {
     s.prompt = it.prompt;
+    s.characters = cleanChars(it.characters);   // part of the prompt; images from before characters have none
+    s.charLayout = s.characters.some((c) => c.position !== "auto") ? "custom" : "auto";
     if (all) {
       const want = it.model || "wai-illustrious-17";   // images from before models could be chosen
       if (want !== s.model) {

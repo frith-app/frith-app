@@ -5,8 +5,8 @@
    from shiel.css.
 
    One persistent panel: its open state is a single saved preference (localStorage shiel.panel). Switching
-   Chat / Code / Image Create does not move the column; the panes cross-fade (.sp-leaving fades out in place,
-   .sp-in rises 6px and fades in; the title does the same with .sp-title-ghost / .sp-in). It only exists when
+   Chat / Code / Image Create does not move the column; the panes cross-fade (.sp-leaving fades out in place;
+   sidepanel.js drives both fades and the title swap with Anim "item"; CSS holds rest state only). It only exists when
    there is something to show: an existing chat, an open Code session, or Image Create (where it is forced
    open and #panelToggle is aria-disabled). Otherwise #panelToggle is aria-hidden (visibility:hidden, keeps
    its place), #panelInfo is display:none and the track closes without changing the preference.
@@ -73,8 +73,7 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sp-title-text { display: block; overflow: hidden; text-overflow: ellipsis; }
-.sp-title-ghost { position: absolute; inset: 0; pointer-events: none; animation: sp-pane-out var(--dur-2) var(--ease) both; }
-.sp-title-text.sp-in { animation: sp-pane-in var(--dur-2) var(--ease) both; }
+.sp-title-ghost { position: absolute; inset: 0; pointer-events: none; }
 .sp-head-btn { width: 2rem; height: 2rem; }
 .sp-head-btn[hidden] { display: none; }
 .sp-head-btn svg { width: 1.125rem; height: 1.125rem; }
@@ -85,14 +84,11 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
 }
 .sp-pane { min-width: 0; }
 .sp-pane[hidden] { display: none; }
-/* a mode switch with the panel open: the old pane fades out where it was, the new one rises into place */
-.sp-pane.sp-in { animation: sp-pane-in var(--dur-2) var(--ease) both; }
+/* a mode switch with the panel open: the old pane fades out where it was (Anim.leave), the new one rises in (Anim.enter) */
 .sp-pane.sp-leaving {
   position: absolute; inset: calc(var(--s1) - var(--sp-y, 0px)) var(--s5) 0; overflow: hidden;
-  pointer-events: none; animation: sp-pane-out var(--dur-2) var(--ease) both;
+  pointer-events: none;
 }
-@keyframes sp-pane-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@keyframes sp-pane-out { from { opacity: 1; } to { opacity: 0; } }
 .sp-foot { flex: none; padding: var(--s3) var(--s5); border-top: 1px solid var(--line); font-size: var(--t-xs); color: var(--muted); }
 .sp-foot:empty { display: none; }
 
@@ -115,17 +111,21 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
      centre tile. The Image section switch under the strip (image.css .img-bar) indents by this to line up with it. */
   .shell { --sbtn-inset: 0px; }
   html[data-panel="open"] .shell { --pn-track: calc(var(--panel) + var(--gap)); }
-  html[data-sp-anim] .shell { transition: grid-template-columns var(--dur-3) var(--ease); }
+  /* The tracks move with a short tween on the design ease: widths are layout, they re-lay out the work area on
+     every frame, so the move is kept brief (expo-out is visually settled well before the end, 280 ms is that
+     point without the dead tail). --sp-dur times the strip pieces and the drawer's hide too. */
+  .shell { --sp-dur: 280ms; }
+  html[data-sp-anim] .shell { transition: grid-template-columns var(--sp-dur) var(--ease); }
 
   /* the drawer keeps its width and slides out of its (shrinking) track; hidden once it has gone */
   .drawer { width: var(--drawer); justify-self: end; margin-right: var(--gap); }
-  html[data-sidebar="hidden"] .drawer { visibility: hidden; transition: visibility 0s linear var(--dur-3); }
+  html[data-sidebar="hidden"] .drawer { visibility: hidden; transition: visibility 0s linear var(--sp-dur); }
 
   /* the strip: [brand over the drawer] [sidebar button] [modes] ... [status] [new chat] [panel button].
      The brand column collapses with the drawer; in the macOS app the traffic-light clearance
      (desktop.css) keeps it from going narrower than the lights. */
   .brand { overflow: hidden; white-space: nowrap; }
-  html[data-sp-anim] .brand { transition: width var(--dur-3) var(--ease), padding-left var(--dur-3) var(--ease); }
+  html[data-sp-anim] .brand { transition: width var(--sp-dur) var(--ease), padding-left var(--sp-dur) var(--ease); }
   html[data-sidebar="hidden"] .brand { width: 0; padding-left: 0; overflow: visible; }
   /* with the sidebar hidden the lockup moves to the middle of the strip (the brand box stays as the spacer) */
   .topbar { position: relative; }
@@ -137,7 +137,7 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
   .sp-toggle { display: inline-grid; }
   #sidebarToggle { margin-left: var(--gap); }
   html[data-sidebar="hidden"] #sidebarToggle { margin-left: 0; }
-  html[data-sp-anim] #sidebarToggle { transition: margin-left var(--dur-3) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
+  html[data-sp-anim] #sidebarToggle { transition: margin-left var(--sp-dur) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
   #panelToggle { margin-left: var(--s1); }
   /* No panel to toggle: give up its slot so the status indicator rides to the strip's right edge */
   #panelToggle[aria-hidden="true"] { display: none; }
@@ -159,7 +159,7 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
     width: var(--panel); justify-self: start; margin-left: var(--gap);
     border-radius: var(--r-tile); background: var(--tile); color: var(--ink);
     overflow: hidden;
-    visibility: hidden; transition: visibility 0s linear var(--dur-3);
+    visibility: hidden; transition: visibility 0s linear var(--sp-dur);
   }
   html[data-panel="open"] .sidepanel { visibility: visible; transition-delay: 0s; }
 }
@@ -204,10 +204,9 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
     width: auto; max-width: 34rem; margin-inline: auto; max-height: 78dvh;
     border-radius: var(--r-tile); background: var(--tile); color: var(--ink); box-shadow: var(--shadow-pop);
     overflow: hidden;
-    visibility: hidden; opacity: 0; transform: translateY(1.25rem);
-    transition: opacity var(--dur-2) var(--ease), transform var(--dur-3) var(--ease), visibility 0s linear var(--dur-3);
+    visibility: hidden;   /* Anim "sheet" (sidepanel.js) slides it up and down; .sp-closing keeps it visible until it has gone */
   }
-  html[data-panel="open"] .sidepanel { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+  html[data-panel="open"] .sidepanel, .sidepanel.sp-closing { visibility: visible; }
   .sidepanel:focus { outline: none; }
   /* the flags pill sits under the card, same width, same gutter from the screen edge */
   .sp-flags {
@@ -216,7 +215,6 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
     bottom: calc(var(--s3) + env(safe-area-inset-bottom));
     max-width: 34rem; margin-inline: auto;
     box-shadow: var(--shadow-pop);
-    animation: sp-pane-in var(--dur-3) var(--ease) both;
   }
   html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel {
     bottom: calc(var(--s3) + env(safe-area-inset-bottom) + 2.75rem + var(--s2)); max-height: calc(78dvh - 2.75rem - var(--s2));
@@ -226,8 +224,6 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
 }
 @media (prefers-reduced-motion: reduce) {
   .shell, .brand, #sidebarToggle, .sidepanel, .drawer, .sp-toggle .sp-fill, .sp-bar > i { transition: none !important; }
-  .sidepanel { transform: none; }
-  .sp-pane, .sp-title-text, .sp-title-ghost { animation: none !important; }
 }
 
 /* ----------------------------------------------------------- pane building blocks */
@@ -293,6 +289,16 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
   font: 500 var(--t-xs)/1.3 var(--font); cursor: pointer; transition: color var(--dur-1) var(--ease);
 }
 .sp-more:hover { color: var(--ink); }
+@media (pointer: coarse) { .sp-more { min-height: 2.5rem; } }
 .sp-more:focus-visible { border-radius: var(--r-sm); }
 .sp-num { font-family: var(--font); font-variant-numeric: tabular-nums; }
 .sp-mono { font-family: var(--mono); font-size: var(--t-xs); font-variant-ligatures: none; overflow-wrap: anywhere; }
+
+/* phones, with an iPhone keyboard up (--app-h: the height above it): the card hangs from the top and fits
+   above the keys, so a field in it (Add a to-do) stays in sight */
+@media (max-width: 860px) {
+  .kb-open .sidepanel {
+    bottom: auto; top: calc(env(safe-area-inset-top) + var(--s3));
+    max-height: calc(var(--app-h, 100dvh) - env(safe-area-inset-top) - 2 * var(--s3));
+  }
+}

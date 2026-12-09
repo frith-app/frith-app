@@ -58,6 +58,36 @@
   // the menu (the rail drawn as grouped rows) and, after tapping a row, that section alone with a back
   // button to the menu. `page.dataset.level` is "menu" or "page"; CSS decides which one narrow shows.
   // Entries whose section is hidden (Code and Coding agents show only for some accounts) drop out.
+  // Back (Android's button, a browser's) goes up a level inside Settings on a phone, like the header's back
+  // arrow: each step down adds a history entry at the same address. Not in an iPhone Home Screen app, which
+  // keeps no history so the edge swipe stays the sidebar's (api.js).
+  const iosApp = window.nav?.standalone && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+  let levels = 0;
+  function stepDown() {
+    if (iosApp) return;
+    history.pushState({ shielSettings: ++levels }, "");
+  }
+  function stepUp(page) {
+    if (page.dataset.sub) {
+      const up = () => {
+        delete page.dataset.sub; page.dispatchEvent(new Event("subchange")); page.scrollTop = 0;
+        window.Anim?.enter(page.querySelector(".pf-groups"), "slideX", { dir: "left" });   // the menu comes back from the left
+      };
+      // the open group slides away to the right first, then the menu is back
+      const g = page.querySelector(`.pf-group[data-group="${page.dataset.sub}"]`);
+      if (window.Anim && g && g.getClientRects().length) window.Anim.leave(g, "slideX", { then: up }); else up();
+      return true;
+    }
+    if (page.dataset.level === "page") { page.dataset.level = "menu"; page.scrollTop = 0; page.querySelector(".set-nav [aria-current]")?.focus({ preventScroll: true }); return true; }
+    return false;
+  }
+  addEventListener("popstate", () => {
+    if (!levels) return;
+    levels--;
+    const page = !root.hidden && root.querySelector(".settings");
+    if (page) stepUp(page);
+  });
+
   function sectionNav(entries, page, onChange) {
     const nav = el("nav", "set-nav");
     nav.setAttribute("aria-label", "Settings sections");
@@ -78,12 +108,13 @@
       const text = el("span", "set-text"); text.append(el("span", "set-name", label));
       if (desc) text.append(el("span", "set-desc", desc));   // narrow menu only: what's inside
       b.append(text, el("span", "set-chev"));
-      b.addEventListener("click", () => select(sec, true));
+      b.addEventListener("click", () => { if (page.dataset.level !== "page" && page.clientWidth < 44 * parseFloat(getComputedStyle(document.documentElement).fontSize)) stepDown(); select(sec, true); });
       const li = el("li", "set-item"); li.append(b);
       list.append(li);
       const it = { sec, li, b, label };
       items[items.length - 1].members.push(it);
       sec.classList.add("set-page");
+      if (!sec.dataset.sec) sec.dataset.sec = label.toLowerCase().replace(/\s+/g, "-");   // #settings/<name> opens it
     }
     const flat = () => items.flatMap((g) => g.members);
     function select(sec, toPage) {
@@ -140,8 +171,10 @@
     // narrow, inside a section: back goes up to the menu; otherwise back to the chat
     back.addEventListener("click", (e) => {
       e.preventDefault();
-      if (page.dataset.sub && narrow()) { delete page.dataset.sub; page.dispatchEvent(new Event("subchange")); page.scrollTop = 0; }
-      else if (page.dataset.level === "page" && narrow()) { page.dataset.level = "menu"; page.scrollTop = 0; nav.querySelector("[aria-current]")?.focus({ preventScroll: true }); }
+      if ((page.dataset.sub || page.dataset.level === "page") && narrow()) {
+        if (levels && history.state?.shielSettings) history.back();   // the popstate goes up a level
+        else stepUp(page);
+      }
       else window.nav.back("");
     });
     const h1 = el("h1", "title");
@@ -160,15 +193,43 @@
     const authBox = el("div", "auth-account"); authBox.hidden = true;
     const profiles = profilesSection();
     profiles.querySelector(".profile-tabs").before(field("Your name", "What Shiel calls you.", name));
-    const memoryGraph = memoryGraphSection();
     const codeSec = el("section", "set-section"); codeSec.hidden = true;
-    main.append(profiles, memoryGraph, codeSec);
+    main.append(profiles, codeSec);
 
     // defaults
     const effort = el("select");
-    for (const [v, t] of [["off", "Off"], ["low", "Low"], ["high", "High"], ["xhigh", "Max"]]) { const o = el("option", null, t); o.value = v; effort.append(o); }
-    effort.value = s.defaults?.effort || "high";
+    // Off plus the levels the default model's template honors (as the composer's Thinking pill shows them)
+    const fillEffort = (levels) => {
+      const all = [["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Max"]];
+      let opts = all.filter(([v]) => v !== "medium");
+      if (Array.isArray(levels)) {
+        const known = all.filter(([v]) => v !== "off" && levels.includes(v));
+        opts = !levels.length ? [all[0], ["high", "On"]] : [all[0], ...(known.length ? known : levels.map((v) => [v, v]))];
+      }
+      effort.replaceChildren(...opts.map(([v, t]) => { const o = el("option", null, t); o.value = v; return o; }));
+      const want = window.Api.settings.defaults?.effort || "high";
+      effort.value = opts.some(([v]) => v === want) ? want : opts.some(([v]) => v === "high") ? "high" : opts[opts.length - 1][0];
+    };
+    fillEffort(null);
     effort.addEventListener("change", () => set("defaults", { effort: effort.value }));
+    // Answers (simple controls) or Thinking (advanced): the composer shows the same one
+    const d0 = s.defaults || {};
+    let advanced = d0.controls === "advanced" || (d0.controls !== "simple" && !!d0.effort && d0.effort !== "high");
+    let thinks = true;   // false when the default model can't think: no Answers choice to make
+    const answers = choice("answerMode", [["fast", "Fast"], ["balanced", "Balanced"], ["quality", "Quality"]],
+      ["fast", "balanced", "quality"].includes(d0.mode) ? d0.mode : "balanced", (v) => set("defaults", { mode: v }));
+    const answersField = labelled("Answers", answers);
+    answersField.insertBefore(el("p", "field-hint", "How much Shiel thinks before answering. You can also change this next to the message box."), answers);
+    const thinkingField = field("Thinking", "How long Shiel thinks before answering. You can also change this next to the message box.", effort);
+    const checkRow = sw("Check Quality answers", "Before showing a Quality answer, review it for unsupported quotes, wrong figures and gaps in its reasoning, and fix what it finds. Takes a little longer.",
+      d0.checkAnswers !== false, (v) => set("defaults", { checkAnswers: v }));
+    const paintControls = () => { answersField.hidden = checkRow.hidden = advanced || !thinks; thinkingField.hidden = !advanced; };
+    const controlsRow = sw("Show model and thinking controls", "Choose the model and thinking level yourself instead of a mode.", advanced, (v) => {
+      advanced = v;
+      set("defaults", { controls: v ? "advanced" : "simple" });
+      paintControls();
+    });
+    paintControls();
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
       account = c.user || ""; paintAccount(c.auth_mode);
@@ -177,6 +238,8 @@
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
       if (c.admin) adminItem.hidden = adminGroup.hidden = false;
+      if (c.thinking === false) { thinks = false; paintControls(); }
+      fillEffort(c.effort_levels?.[c.model_id]);
       if (loraAvailable !== !!c.lora_available) { loraAvailable = !!c.lora_available; root.querySelectorAll(".adapter-row").forEach((r) => { r.hidden = !loraAvailable; }); }
     }).catch(() => {});
     const MID_DESC = {
@@ -198,7 +261,10 @@
     const midShortcuts = el("p", "field-hint",
       `Shortcuts while replying: Enter follows the mode above · ${altKey}Enter queues · Shift+${altKey}Enter steers · ${modKey}Enter interrupts and sends now · ↑ edits the last queued message · Esc stops the reply.`);
     const replies = section("Replies",
-      field("Thinking", "How long Shiel thinks before answering. You can also change this next to the message box.", effort),
+      answersField,
+      checkRow,
+      thinkingField,
+      controlsRow,
       sw("Web search", "Search the web, read pages, and show photos and videos.", s.defaults?.web !== false, (v) => set("defaults", { web: v })),
       el("h3", null, "Mid-session messaging"),
       midField,
@@ -214,7 +280,8 @@
       el("p", "field-hint", "Apps, skills, and plugins Shiel can use in your chats. Private to your account — type / in the message box to use one."),
       cxRow);
     connectorsSec.append(skillsWaiting());
-    main.append(replies, connectorsSec, notes);
+    const routinesSec = routinesSection();
+    main.append(replies, routinesSec, connectorsSec, notes);
 
     // appearance
     const d = s.display || {};
@@ -271,23 +338,26 @@
     main.append(image, vault, data);
 
     const nav = sectionNav([
-      ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Memory graph", memoryGraph, "Everything Shiel remembers, drawn as a graph, coloured by profile"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
-      ["Shiel", "Replies", replies, "Thinking level, web search, and mid-session queue"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
+      ["Account", "Profiles", profiles, "Your name, plus each profile's instructions, knowledge and memory"], ["Account", "Notifications", notes, "Which events alert you, in the app or on this device"],
+      ["Shiel", "Replies", replies, "Answers, web search, and mid-session queue"], ["Shiel", "Routines", routinesSec, "Routines, reminders and your to-do list"], ["Shiel", "Appearance", appearance, "Theme, text size, Enter to send, technical details"], ["Shiel", "Connectors", connectorsSec, "Apps, skills and plugins Shiel can use"], ["Shiel", "Image", image, "Civitai key for downloading LoRAs"],
       ["Developer", "Code", codeSec, "Project folders, GitHub repos and plugins"], ["Developer", "Coding agents", agents, "An API key to use Shiel from other coding tools"],
-      ["Data", "Obsidian Vault", vault, "Connect a vault or create a private one on the Shiel host"],
+      ["Data", "Obsidian Vault", vault, "Where profile notes and memories are stored as Markdown"],
       ["Data", "Import", importSec, "Bring chats over from another app"], ["Data", "Data", data, "Download or delete your chats, sign-in details and the app version"]],
     page, (label) => { pageName = label; delete page.dataset.sub; retitle(); });
     // admins get a link out to the dashboard at the end of the menu
     const adminGroup = el("li", "set-group"); adminGroup.setAttribute("role", "presentation"); adminGroup.hidden = true;
     const adminItem = el("li", "set-item first last"); adminItem.hidden = true;
     const adminLink = el("a", "set-link", "Admin dashboard");
-    adminLink.href = "/admin"; adminLink.target = "_blank"; adminLink.rel = "noopener";
-    adminLink.append(el("span", "set-ext"));
+    adminLink.href = "/admin";
+    // a browser tab opens it beside the app; the installed app opens it in the same window (a new one is a
+    // separate Safari sheet on iPhone, with its own sign-in), and the Admin page's back arrow returns here
+    if (!window.nav?.standalone) { adminLink.target = "_blank"; adminLink.rel = "noopener"; adminLink.append(el("span", "set-ext")); }
     adminItem.append(adminLink);
     nav.querySelector("ul").append(adminGroup, adminItem);
     layout.append(nav, col);
     page.append(layout);
     root.append(page);
+    window.VaultDoc?.attach(root);   // the note panel (vault-doc.js) is the view's second tile
     root.__nav = nav;
     nav.attach();
     function paintAccount(mode) {
@@ -312,7 +382,7 @@
     const path = el("input"); path.type = "text"; path.maxLength = 4096;
     const folders = el("textarea"); folders.rows = 3; folders.maxLength = 32000;
     const instructions = el("input"); instructions.type = "text"; instructions.maxLength = 1024;
-    const modeField = field("Vault setup", "Shiel copies your existing memories to the vault you choose.", mode);
+    const modeField = field("Vault setup", "Shiel copies your profile notes and memories to the vault you choose.", mode);
     const pathField = field("Vault folder on the Shiel host", "Use this folder when opening the vault in Obsidian.", path);
     const folderField = field("Read folders", "Enter one vault-relative folder per line. Use a single dot for the whole vault. Leave blank to read the active profile’s saved notes only.", folders);
     const noteField = field("Instructions note", "Optional Markdown path inside a read folder, such as Instructions.md. Applies to every profile.", instructions);
@@ -327,12 +397,17 @@
     const sec = section("Obsidian Vault", status, form);
     let state;
 
+    // the private vault every account starts with can be swapped for one already on the host
     function paintMode() {
-      const existing = mode.value === "existing";
-      pathField.hidden = !existing && !state.connection;
+      const c = state.connection, existing = mode.value === "existing";
+      const moving = c?.mode === "managed" && existing;
+      pathField.hidden = !existing && !c;
       folderField.hidden = !existing;
-      noteField.hidden = !existing && !state.connection;
-      save.textContent = state.connection ? "Save vault settings" : existing ? "Connect vault" : "Create private vault";
+      noteField.hidden = !existing && !c;
+      path.value = moving ? state.host_path || "" : c?.path || state.host_path || "";
+      path.readOnly = (!!c && !moving) || !state.local_path;
+      pathBrowse.disabled = path.readOnly;
+      save.textContent = moving ? "Use this vault" : c ? "Save vault settings" : existing ? "Connect vault" : "Create private vault";
     }
 
     function show(result) {
@@ -340,13 +415,14 @@
       const c = result.connection;
       connect.disabled = !(result.local_path || result.host_path || c?.mode === "existing");
       mode.value = c?.mode || "managed";
-      modeField.hidden = !!c;
-      path.value = c?.path || result.host_path || "";
-      path.readOnly = !!c || !result.local_path;
-      pathBrowse.disabled = path.readOnly;
+      create.textContent = c?.mode === "managed" ? "Private vault (current)" : "Create a private vault";
+      connect.textContent = c?.mode === "managed" ? "Use an existing vault instead" : "Connect an existing vault";
+      modeField.hidden = !!c && !(c.mode === "managed" && !connect.disabled);
       folders.value = (c?.folders || []).join("\n");
       instructions.value = c?.instructions || "";
-      status.textContent = result.issue || (c ? "Vault connected. Shiel saves new notes and memories in the Shiel folder."
+      status.textContent = result.issue || (c ? (c.mode === "managed"
+        ? "Shiel keeps each profile's About, Instructions, notes and memories as Markdown in this private vault. Open the folder below as a vault in Obsidian to read and edit them there."
+        : "Vault connected. Each profile's About, Instructions, notes and memories are Markdown files in the Shiel folder.")
         : connect.disabled ? "Create a private vault, or ask the host operator to make an existing vault available."
           : "Create a private vault or connect a vault already on the Shiel host.");
       form.hidden = false;
@@ -395,6 +471,7 @@
       outBtn.disabled = true;
       try {
         await window.Api.req("POST", "/api/auth/logout", {});
+        window.ChatApp?.wipeDrafts();   // signing out leaves no half-written messages on this device
         location.href = "/login";
       } catch (e) { toast(e.message, { error: true }); outBtn.disabled = false; }
     });
@@ -530,8 +607,13 @@
     // opened before the account's settings had loaded (a fresh browser landing on #settings):
     // build again once they arrive, unless something was already changed here
     if (!builtFrom && cur._updated && !root.hidden && st.state === "idle") {
+      // keep the open section too (a cold start on #settings/<section> showed the first one instead)
       const lvl = root.querySelector(".settings")?.dataset.level;
-      build(); if (lvl) root.querySelector(".settings").dataset.level = lvl;
+      const sec = root.querySelector('.set-page[data-current="true"]')?.dataset.sec;
+      build();
+      const pg = sec && root.querySelector(`.set-page[data-sec="${sec}"]`);
+      if (pg && root.__nav) root.__nav.select(pg, lvl === "page");
+      if (lvl) root.querySelector(".settings").dataset.level = lvl;
       return;
     }
     statusEl.textContent = st.state === "saving" ? "Saving…" : st.state === "saved" ? "Saved" : st.state === "error" ? `Not saved: ${st.msg}` : "";
@@ -562,6 +644,317 @@
     return waiting;
   }
 
+  // ------------------------------------------------------------ routines, reminders and the to-do list
+  // routines.js has the data, the form and the confirm card (the same ones a chat reply shows). Spec:
+  // docs/superpowers/specs/2026-12-08-chat-routines-design.md, "Settings → Routines".
+  function routinesSection() {
+    const R = window.Routines;
+    const sec = section("Routines");
+    sec.dataset.sec = "routines";
+    if (!R) return sec;
+    const toast = (m, o) => window.appShell?.toast(m, o);
+    const req = (...a) => window.Api.req(...a);
+    const button = (cls, label, fn) => { const b = el("button", cls, label); b.type = "button"; if (fn) b.addEventListener("click", fn); return b; };
+
+    // always shown: where and when these run, and the zone
+    const about = el("p", "field-hint rt-about");
+    const zoneBtn = button("btn-quiet small", "Change");
+    zoneBtn.setAttribute("aria-label", "Change time zone");
+    const aboutRow = el("div", "rt-about-row");
+    aboutRow.append(about, zoneBtn);
+    const zoneBox = el("div", "rt-zone"); zoneBox.hidden = true;
+    const pushRow = el("div", "rt-push"); pushRow.hidden = true;
+    pushRow.append(el("p", "field-hint", "No device gets notifications from Shiel yet, so reminders only show here and in the app."),
+      button("btn-quiet small", "Turn on", () => window.nav("settings/notifications")));
+
+    // routines and reminders waiting to be started (from a chat, or imported from another app)
+    const waiting = el("div", "mem-waiting rt-waiting");
+    const wHead = el("h3", "mem-waiting-head");
+    const wList = el("ul", "mem-waiting-list");
+    waiting.append(wHead, wList);
+
+    const kinds = {
+      routine: { list: el("ul", "rt-list"), empty: el("p", "field-hint", "No routines yet. Ask in a chat, for example \"every weekday at 7:30, tell me what's on today\", or create one here."), slot: el("div", "rt-new") },
+      reminder: { list: el("ul", "rt-list"), empty: el("p", "field-hint", "No reminders yet. Ask in a chat, for example \"remind me at 5 to call Mum\", or create one here."), slot: el("div", "rt-new") },
+    };
+    const newRoutine = button("btn-quiet", "New routine", () => openNew("routine"));
+    const newReminder = button("btn-quiet", "New reminder", () => openNew("reminder"));
+    const rBtns = el("div", "btn-row"); rBtns.append(newRoutine);
+    const mBtns = el("div", "btn-row"); mBtns.append(newReminder);
+    const earlierHead = el("p", "rt-sub", "Earlier");
+    const earlier = el("ul", "rt-list rt-earlier");
+
+    // to-do
+    const todoForm = el("form", "mem-add rt-todo-add");
+    const todoInput = el("input", "input"); todoInput.type = "text"; todoInput.maxLength = 200; todoInput.placeholder = "Add a to-do";
+    todoInput.setAttribute("aria-label", "New to-do");
+    const todoAdd = el("button", "btn-quiet", "Add"); todoAdd.type = "submit";
+    todoForm.append(todoInput, todoAdd);
+    const todoErr = el("p", "learn-err"); todoErr.setAttribute("role", "alert"); todoErr.hidden = true;
+    const openList = el("ul", "mem-list rt-todos");
+    const todoEmpty = el("p", "field-hint", "Nothing on your list. Ask Shiel to add something, or add it here.");
+    const doneHead = el("p", "rt-sub", "Checked");
+    const doneList = el("ul", "mem-list rt-todos done");
+    const clearBtn = button("btn-quiet small", "Clear checked");
+    const clearRow = el("div", "btn-row"); clearRow.append(clearBtn);
+
+    sec.append(aboutRow, zoneBox, pushRow, waiting,
+      h3("Routines"), kinds.routine.empty, kinds.routine.list, kinds.routine.slot, rBtns,
+      h3("Reminders"), kinds.reminder.empty, kinds.reminder.list, kinds.reminder.slot, mBtns, earlierHead, earlier,
+      h3("To-do"), todoForm, todoErr, todoEmpty, openList, doneHead, doneList, clearRow);
+    function h3(t) { return el("h3", null, t); }
+
+    // ---- the lists
+    let busyEdit = 0, dirty = false;   // an open form holds repaints until it closes
+    function paint() {
+      if (busyEdit) { dirty = true; return; }
+      dirty = false;
+      const d = R.data || {};
+      const zoneName = d.zone_ok === false ? "" : d.zone || d.tz || "";
+      about.textContent = "Routines and reminders run on the computer running Shiel, while it's on. If it's asleep or off at the time, they run when it's back and say they were late. A computer that stays on runs them on time. "
+        + (zoneName ? `Times are in ${zoneName}.` : "Times are in this computer's time zone.");
+      pushRow.hidden = d.devices !== 0;
+      for (const k of ["routine", "reminder"]) {
+        const rows = (k === "routine" ? d.routines : d.reminders) || [];
+        kinds[k].list.replaceChildren(...rows.map(row));
+        kinds[k].empty.hidden = !!rows.length || !R.data;
+      }
+      const old = d.earlier || [];
+      earlier.replaceChildren(...old.map(earlierRow));
+      earlierHead.hidden = earlier.hidden = !old.length;
+    }
+    function nextText(r) {
+      if (!r.enabled) return r.paused_reason === "failed" ? "Paused after failed runs" : "Paused";
+      const t = r.upcoming?.[0] ?? r.next_at;
+      return t != null ? `Next: ${R.soon(t, r.tz)}` : "No more runs";
+    }
+    function lastText(r) {
+      const l = r.last;
+      if (!l) return "";
+      const late = l.late === true || (l.late_ms || 0) > 600000;
+      const sent = r.kind === "reminder";
+      if (l.status === "quiet") return "Nothing to report";
+      if (l.status === "error") return "Couldn't run";
+      if (l.status === "missed") return "Skipped";
+      if (l.ran == null) return "";
+      return late ? `${sent ? "Sent" : "Ran"} late at ${R.timeOf(l.ran, r.tz)}` : `${sent ? "Sent" : "Last ran"} ${R.soon(l.ran, r.tz)}`;
+    }
+    function row(r) {
+      const li = el("li", "rt-row" + (r.enabled ? "" : " off"));
+      li.dataset.id = r.id;
+      const top = el("div", "rt-row-top");
+      const main = el("div", "rt-row-main");
+      main.append(el("span", "rt-row-title", r.title || "Untitled"));
+      const meta = [r.describe, nextText(r)].filter(Boolean).join(" · ");
+      main.append(el("span", "rt-row-meta" + (r.paused_reason === "failed" ? " failed" : ""), meta));
+      const last = lastText(r);
+      if (last) main.append(el("span", "rt-row-meta", last));
+      const tog = el("input"); tog.type = "checkbox"; tog.className = "switch"; tog.setAttribute("role", "switch");
+      tog.checked = !!r.enabled;
+      tog.setAttribute("aria-label", `${r.title || "This"} ${r.kind === "reminder" ? "reminder" : "routine"} on`);
+      tog.addEventListener("change", () => setEnabled(r, tog.checked, tog));
+      top.append(main, tog);
+      const acts = el("div", "btn-row rt-row-acts");
+      if (r.paused_reason === "failed") acts.append(button("btn-primary small", "Resume", (e) => setEnabled(r, true, e.currentTarget)));
+      acts.append(button("btn-quiet small", "Edit", () => edit(li, r)));
+      const run = button("btn-quiet small", r.kind === "reminder" ? "Send now" : "Run now", async () => {
+        run.disabled = true;
+        try {
+          await req("POST", `/api/routines/${encodeURIComponent(r.id)}/run`, {});
+          toast(r.kind === "reminder" ? `Sent ${r.title}.` : `Running ${r.title}. The reply goes to its chat.`);
+          setTimeout(() => R.load(true).catch(() => {}), 1500);
+        } catch (e) { toast(e.message, { error: true }); }
+        finally { run.disabled = false; }
+      });
+      acts.append(run);
+      if (r.kind !== "reminder" && r.chat) acts.append(button("btn-quiet small", "Open chat", () => window.nav("c=" + r.chat)));
+      acts.append(button("btn-quiet small rt-del", "Delete", () => remove(r)));
+      li.append(top, acts);
+      return li;
+    }
+    function earlierRow(r) {
+      const li = el("li", "rt-row off");
+      const top = el("div", "rt-row-top");
+      const main = el("div", "rt-row-main");
+      main.append(el("span", "rt-row-title", r.title || "Untitled"), el("span", "rt-row-meta", lastText(r) || r.describe || ""));
+      top.append(main);
+      const acts = el("div", "btn-row rt-row-acts");
+      acts.append(button("btn-quiet small rt-del", "Delete", () => remove(r)));
+      li.append(top, acts);
+      return li;
+    }
+    async function setEnabled(r, on, ctl) {
+      if (ctl) ctl.disabled = true;
+      try { const doc = await req("PUT", `/api/routines/${encodeURIComponent(r.id)}`, { enabled: on }); await R.put(doc?.id ? doc : { ...r, enabled: on, paused_reason: on ? null : "user" }); }
+      catch (e) { toast(e.message, { error: true }); paint(); }
+    }
+    async function remove(r) {
+      const msg = r.kind === "reminder" ? `Delete ${r.title || "this reminder"}?` : `Delete ${r.title || "this routine"}? Its chat stays.`;
+      if (!await Dialog.confirm(msg, { ok: "Delete", danger: true })) return;
+      try { await req("DELETE", `/api/routines/${encodeURIComponent(r.id)}`); await R.load(true); toast("Deleted."); }
+      catch (e) { toast(e.message, { error: true }); }
+    }
+
+    // ---- New and Edit: the card's form, with Save / Cancel
+    function formBox(init, { save, onClose }) {
+      busyEdit++;
+      const box = el("div", "rt-edit");
+      const f = R.form(init, { idPrefix: "set" });
+      const err = el("p", "learn-err"); err.setAttribute("role", "alert"); err.hidden = true;
+      const ok = button("btn-primary small", init.id ? "Save" : init.kind === "routine" ? "Start routine" : "Set reminder");
+      const cancel = button("btn-quiet small", "Cancel");
+      const acts = el("div", "btn-row");
+      acts.append(ok, cancel);
+      box.append(f.node, acts, err);
+      let closed = false;
+      const close = () => { if (closed) return; closed = true; busyEdit--; onClose(); if (!busyEdit && dirty) paint(); };
+      cancel.addEventListener("click", close);
+      ok.addEventListener("click", async () => {
+        err.hidden = true;
+        await f.settle();
+        const problem = f.check();
+        if (problem) { err.textContent = problem; err.hidden = false; return; }
+        ok.disabled = cancel.disabled = true;
+        try { await save(f.value()); close(); await R.load(true); }
+        catch (e) { err.textContent = e.message || "Couldn't save. Try again."; err.hidden = false; ok.disabled = cancel.disabled = false; }
+      });
+      box.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+      requestAnimationFrame(() => f.focus());
+      return box;
+    }
+    function openNew(kind) {
+      const k = kinds[kind];
+      if (k.slot.firstChild) { k.slot.querySelector("input")?.focus(); return; }
+      const btn = kind === "routine" ? newRoutine : newReminder;
+      btn.hidden = true;
+      const d = R.data || {};
+      k.slot.append(formBox({ kind, tz: R.zone(), zone: d.zone, schedule: null, mode: "balanced", web: true }, {
+        save: (v) => req("POST", "/api/routines", { kind, title: v.title, text: v.text, schedule: v.schedule, tz: v.tz, ...(kind === "routine" ? { mode: v.mode, web: v.web } : {}) }),
+        onClose: () => { k.slot.replaceChildren(); btn.hidden = false; btn.focus(); },
+      }));
+    }
+    function edit(li, r) {
+      const kids = [...li.childNodes];
+      li.classList.add("editing");
+      li.replaceChildren(formBox({ ...r }, {
+        save: (v) => req("PUT", `/api/routines/${encodeURIComponent(r.id)}`, { title: v.title, text: v.text, schedule: v.schedule, ...(r.kind === "routine" ? { mode: v.mode, web: v.web } : {}) }),
+        onClose: () => { li.classList.remove("editing"); li.replaceChildren(...kids); },
+      }));
+    }
+
+    // ---- the zone
+    zoneBtn.addEventListener("click", () => {
+      if (!zoneBox.hidden) { zoneBox.hidden = true; zoneBtn.focus(); return; }
+      const d = R.data || {};
+      let zones = [];
+      try { zones = Intl.supportedValuesOf("timeZone"); } catch {}
+      const want = d.tz || R.zone();
+      if (want && !zones.includes(want)) zones = [want, ...zones];
+      if (R.zone() && !zones.includes(R.zone())) zones = [R.zone(), ...zones];
+      const sel = el("select", "input");
+      for (const z of zones) { const o = el("option", null, z.replace(/_/g, " ")); o.value = z; sel.append(o); }
+      sel.value = want;
+      const err = el("p", "learn-err"); err.setAttribute("role", "alert"); err.hidden = true;
+      const save = button("btn-primary small", "Save", async () => {
+        save.disabled = true; err.hidden = true;
+        try {
+          const r = await req("PUT", "/api/routines/zone", { tz: sel.value });
+          zoneBox.hidden = true;
+          toast(`Times are in ${r?.zone || sel.value}.${r?.moved ? ` Moved ${r.moved} ${r.moved === 1 ? "routine or reminder" : "routines and reminders"} with it.` : ""}`);
+          await R.load(true);
+          zoneBtn.focus();
+        } catch (e) { err.textContent = e.message; err.hidden = false; save.disabled = false; }
+      });
+      const here = R.zone() && R.zone() !== sel.value ? button("btn-quiet small", "Use this device's", () => { sel.value = R.zone(); }) : null;
+      const acts = el("div", "btn-row");
+      acts.append(save, ...(here ? [here] : []), button("btn-quiet small", "Cancel", () => { zoneBox.hidden = true; zoneBtn.focus(); }));
+      const f = el("div", "field");
+      const l = el("label", "field-label", "Time zone"); l.htmlFor = sel.id = "rt-zone-" + Math.random().toString(36).slice(2, 8);
+      f.append(l, sel);
+      zoneBox.replaceChildren(f, acts, err);
+      zoneBox.hidden = false;
+      sel.focus();
+    });
+
+    // ---- waiting for OK (the same cards as in a chat)
+    function paintWaiting() {
+      const ps = window.Learning?.forRoutines?.() || [];
+      const ids = new Set(ps.map((x) => String(x.id)));
+      const kept = [...wList.children].filter((li) => ids.has(li.dataset.pid) || li.querySelector(".learn-done"));
+      const have = new Set(kept.map((li) => li.dataset.pid));
+      waiting.hidden = !ps.length && !kept.length;
+      wHead.textContent = ps.length ? `Waiting to start (${ps.length})` : "Nothing waiting to start";
+      wList.replaceChildren(...kept, ...ps.filter((x) => !have.has(String(x.id))).map((x) => {
+        const li = el("li"); li.dataset.pid = String(x.id);
+        li.append(R.card(x, { source: true, onDone: () => R.load(true).catch(() => {}) }));
+        return li;
+      }));
+    }
+
+    // ---- to-dos
+    let todoSeq = 0;
+    async function loadTodos() {
+      const n = ++todoSeq;
+      try {
+        const t = await R.todos.list();
+        if (n !== todoSeq) return;
+        paintTodos(t || {});
+      } catch (e) { todoErr.textContent = e.message; todoErr.hidden = false; }
+    }
+    function todoRow(t, done) {
+      const li = el("li", "rt-todo-row");
+      const lab = el("label", "rt-check");
+      const box = el("input"); box.type = "checkbox"; box.checked = done;
+      box.addEventListener("change", async () => {
+        box.disabled = true;
+        try { await R.todos.set(t.id, box.checked); } catch (e) { box.checked = !box.checked; box.disabled = false; toast(e.message, { error: true }); }
+      });
+      lab.append(box, el("span", null, t.text));
+      const del = el("button", "icon-btn"); del.type = "button";
+      del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
+      del.dataset.tooltip = "Delete";
+      del.setAttribute("aria-label", `Delete "${t.text}"`);
+      del.addEventListener("click", async () => {
+        del.disabled = true;
+        try { await R.todos.remove(t.id); } catch (e) { del.disabled = false; toast(e.message, { error: true }); }
+      });
+      li.append(lab, del);
+      return li;
+    }
+    function paintTodos(t) {
+      const open = t.open || [], done = t.done || [];
+      openList.replaceChildren(...open.map((x) => todoRow(x, false)));
+      doneList.replaceChildren(...done.map((x) => todoRow(x, true)));
+      todoEmpty.hidden = !!open.length;
+      doneHead.hidden = doneList.hidden = clearRow.hidden = !done.length;
+    }
+    todoForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = todoInput.value.trim();
+      if (!text) return;
+      todoAdd.disabled = true; todoErr.hidden = true;
+      try { await R.todos.add(text); todoInput.value = ""; }
+      catch (e2) { todoErr.textContent = e2.message; todoErr.hidden = false; }
+      finally { todoAdd.disabled = false; todoInput.focus(); }
+    });
+    clearBtn.addEventListener("click", async () => {
+      clearBtn.disabled = true;
+      try { await R.todos.clearDone(); } catch (e) { toast(e.message, { error: true }); }
+      finally { clearBtn.disabled = false; }
+    });
+
+    // ---- follow changes while the page is open (a rebuilt Settings page drops these)
+    let seen = false;
+    const offR = R.on(() => { if (!sec.isConnected && seen) { offR(); return; } paint(); });
+    const offT = R.todos.on(() => { if (!sec.isConnected && seen) { offT(); return; } loadTodos(); });
+    const offL = window.Learning?.on(() => { if (!sec.isConnected && seen) { offL?.(); return; } paintWaiting(); });
+    requestAnimationFrame(() => { seen = sec.isConnected; });
+    paint(); paintWaiting();
+    R.load(true).catch((e) => { about.textContent = e.message; });
+    loadTodos();
+    return sec;
+  }
+
   // ------------------------------------------------------------ notifications
   // Per device: each browser or Home Screen app subscribes on its own (static/notify.js).
   function notificationsSection() {
@@ -580,6 +973,7 @@
       ["chat", "Chat replies", "A reply finished while you were in another chat or away.", true],
       ["code", "Code tasks", "A Code session finished its turn.", hasCode],
       ["image", "Images", "Your images are ready.", true],
+      ["reminder", "Reminders", "A reminder you set is due. Sent even while you're using Shiel.", true],
     ].filter((e) => e[3]);
     const all0 = P?.allPrefs?.() || { inapp: {}, system: {} };
     const grid = el("table", "notify-grid");
@@ -834,6 +1228,60 @@
     const sec = el("section", "set-section");
     sec.append(h2("Profiles"),
       el("p", "field-hint", "Each profile has its own chats, instructions, knowledge, and memory. Switch between them at the top of the chat list; a chat keeps the profile it started with."));
+    // A profile's About, Instructions, knowledge notes and memories are Markdown notes in the account's
+    // Obsidian vault (shiel/chat/profile_vault.py), opened in the note panel (vault-doc.js). Without a vault
+    // (the host turned the default off, or it couldn't be made) the older fields keep them in settings.
+    let vstate = { pid: null, data: undefined, error: null };   // data: the vault listing, null: no vault
+    const vaultPainters = new Set();
+    async function loadVault(pid) {
+      vstate = { pid, data: undefined, error: null };
+      try {
+        const r = await window.Api.req("GET", `/api/profiles/${encodeURIComponent(pid)}/vault`);
+        if (vstate.pid === pid) vstate = { pid, data: r.vault ? r : null, error: null };
+      } catch (e) { if (vstate.pid === pid) vstate = { pid, data: undefined, error: e.message || "Couldn't read the Obsidian vault." }; }
+    }
+    async function refreshVault() {
+      const pid = vstate.pid;
+      if (!pid) return;
+      try {
+        const r = await window.Api.req("GET", `/api/profiles/${encodeURIComponent(pid)}/vault`);
+        if (vstate.pid !== pid || !r.vault) return;
+        vstate = { pid, data: r, error: null };
+        for (const fn of [...vaultPainters]) fn();
+      } catch {}
+    }
+    function openNote(pid, path, title, from, extra = {}) {
+      const d = vstate.data;
+      window.VaultDoc?.open({ profile: pid, path, title, from, folder: d?.folder, vault: d?.vault, ...extra,
+        onChange: () => { refreshVault(); extra.onChange?.(); },
+        onClose: () => markOpen() });
+      markOpen(path);
+    }
+    function markOpen(path = window.VaultDoc?.current) {
+      for (const b of editor.querySelectorAll("[data-note]")) {
+        if (b.dataset.note === path) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+      }
+    }
+    function noteRow(pid, n, title, empty) {
+      const li = el("li");
+      const b = el("button", "vault-row"); b.type = "button"; b.dataset.note = n.path;
+      const t = el("span", "vault-row-text");
+      t.append(el("span", "vault-row-title", title || n.title), el("span", "vault-row-sub", n.missing || !n.excerpt ? empty : n.excerpt));
+      b.append(t, el("span", "vault-row-chev"));
+      b.onclick = () => openNote(pid, n.path, title || n.title, b, { kind: n.kind, empty });
+      li.append(b);
+      return li;
+    }
+    function vaultWhere(d) {
+      const p = el("p", "field-hint vault-where");
+      p.append(`Saved as Markdown in your Obsidian vault, in ${d.folder}. Edits made in Obsidian apply to the next reply. `);
+      if (d.vault?.local) {
+        const a = el("a", null, "Open in Obsidian");
+        a.href = `obsidian://open?path=${encodeURIComponent(`${d.vault.root}/${d.folder}`)}`;
+        p.append(a);
+      }
+      return p;
+    }
     const tabs = el("div", "profile-tabs"), editor = el("div", "profile-editor");
     sec.append(tabs, editor);
 
@@ -848,26 +1296,39 @@
       const text = el("span", "pf-text"); text.append(el("span", "pf-title", title), el("span", "pf-sum", summary));
       head.append(text, el("span", "pf-chev"));
       const body = el("div", "pf-body"); body.append(...children);
-      const setOpen = (on) => { g.classList.toggle("open", on); head.setAttribute("aria-expanded", String(on)); if (on) openGroups.add(key); else openGroups.delete(key); };
+      // animate: a click on the head springs the body's height (Disclose); data-closing lets the chevron turn back at once
+      const setOpen = (on, animate) => {
+        head.setAttribute("aria-expanded", String(on));
+        if (on) openGroups.add(key); else openGroups.delete(key);
+        const D = animate && !isNarrow() ? window.Disclose : null;
+        if (!D) { window.Disclose?.cancel(body); g.removeAttribute("data-closing"); g.classList.toggle("open", on); return; }
+        if (on) { g.removeAttribute("data-closing"); g.classList.add("open"); D.open(body); }
+        else { g.setAttribute("data-closing", ""); D.close(body, () => { g.removeAttribute("data-closing"); if (!openGroups.has(key)) g.classList.remove("open"); }); }
+      };
       setOpen(openGroups.has(key));
       g.openGroup = () => {
         if (isNarrow()) enter(key, title); else setOpen(true);
       };
-      head.addEventListener("click", () => { if (isNarrow()) enter(key, title); else setOpen(!g.classList.contains("open")); });
+      head.addEventListener("click", () => { if (isNarrow()) enter(key, title); else setOpen(!openGroups.has(key), true); });
       g.append(head, body);
       return g;
     }
     function enter(key, title) {
       const pg = pageEl(); if (!pg) return;
+      if (!pg.dataset.sub) stepDown();
       pg.dataset.sub = key; pg.dataset.subLabel = title; pg.scrollTop = 0;
       pg.dispatchEvent(new Event("subchange"));
+      window.Anim?.enter(pg.querySelector(`.pf-group[data-group="${key}"]`), "slideX", { dir: "right" });   // forward: in from the right
     }
 
     function paintTabs() {
       const ps = profilesList();
       // first open: the profile with notes waiting for your OK, if any (the Settings link's count leads here)
       if (!ps.some((p) => p.id === editing)) editing = (ps.find((p) => window.Learning?.forProfile(p.id).length) || ps[0])?.id || null;
-      const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, (v) => { editing = v; paintTabs(); paintEditor(); });
+      const g = choice("profile-tab", ps.map((p) => [p.id, p.name || "Untitled"]), editing, async (v) => {
+        if (window.VaultDoc?.current && !await window.VaultDoc.close()) { paintTabs(); return; }
+        editing = v; paintTabs(); paintEditor();
+      });
       g.setAttribute("aria-label", "Profile to edit");
       const add = el("button", "btn-quiet", "New profile"); add.type = "button";
       add.hidden = ps.length >= MAX_PROFILES;
@@ -883,8 +1344,17 @@
     function paintEditor() {
       const p = profilesList().find((x) => x.id === editing);
       editor.replaceChildren();
+      vaultPainters.clear();
       if (!p) return;
       const id = p.id;
+      if (vstate.pid !== id) {   // first look at this profile: find out where its notes are, then paint
+        editor.append(el("p", "field-hint", "Loading…"));
+        loadVault(id).then(() => { if (editing === id) paintEditor(); });
+        vstate.pid = id;
+        return;
+      }
+      if (vstate.data === undefined && !vstate.error) { editor.append(el("p", "field-hint", "Loading…")); return; }
+      const inVault = !!vstate.data || !!vstate.error;
 
       const nm = el("input"); nm.type = "text"; nm.maxLength = 40; nm.value = p.name || "";
       nm.addEventListener("input", () => { setProfile(id, { name: nm.value }); clearTimeout(nm.t); nm.t = setTimeout(paintTabs, 300); });
@@ -899,12 +1369,36 @@
       instr.addEventListener("input", () => setProfile(id, { instructions: instr.value }));
 
       const groups = el("div", "pf-groups");
-      groups.append(
-        group("info", "Personal info", "Name, unfiltered adapter, what Shiel knows about you, and your instructions", [field("Name", null, nm), lora,
-          field("What should Shiel know about you?", "Shiel reads this at the start of every chat with this profile.", about),
-          field("Instructions", "Tone, length, format, anything Shiel should always or never do.", instr)]),
-        group("knowledge", "Knowledge", "Notes and documents Shiel reads in every chat", knowledgeFields(p)),
-        group("memory", "Memory", "What Shiel remembers across chats, and what it suggests remembering", memoryFields(p)));
+      if (inVault) {
+        if (vstate.error) {
+          const err = el("p", "field-hint vault-error", `${vstate.error} `);
+          const retry = el("button", "btn-quiet small", "Try again"); retry.type = "button";
+          retry.onclick = () => { vstate.pid = null; paintEditor(); };
+          err.append(retry);
+          editor.append(err);
+        } else editor.append(vaultWhere(vstate.data));
+        const docs = el("ul", "vault-list");
+        const paintDocs = () => {
+          const d = vstate.data;
+          docs.replaceChildren(...(d ? [
+            noteRow(id, d.about, "About you", "Nothing written yet. Shiel reads this at the start of every chat with this profile."),
+            noteRow(id, d.instructions, "Instructions", "Tone, length, format, anything Shiel should always or never do."),
+          ] : []));
+          markOpen();
+        };
+        vaultPainters.add(paintDocs); paintDocs();
+        groups.append(
+          group("info", "Personal info", "Name, unfiltered adapter, what Shiel knows about you, and your instructions", [field("Name", null, nm), lora, docs]),
+          group("knowledge", "Knowledge", "Notes and documents Shiel reads in every chat", knowledgeFields(p, true)),
+          group("memory", "Memory", "What Shiel remembers across chats, and what it suggests remembering", memoryFields(p, true)));
+      } else {
+        groups.append(
+          group("info", "Personal info", "Name, unfiltered adapter, what Shiel knows about you, and your instructions", [field("Name", null, nm), lora,
+            field("What should Shiel know about you?", "Shiel reads this at the start of every chat with this profile.", about),
+            field("Instructions", "Tone, length, format, anything Shiel should always or never do.", instr)]),
+          group("knowledge", "Knowledge", "Notes and documents Shiel reads in every chat", knowledgeFields(p)),
+          group("memory", "Memory", "What Shiel remembers across chats, and what it suggests remembering", memoryFields(p)));
+      }
       editor.append(groups);
 
       if (profilesList().length > 1) {
@@ -914,8 +1408,9 @@
           if (!await Dialog.confirm(`Delete the ${p.name} profile and everything it remembers? Its chats stay, and continue with ${rest[0].name}. This can't be undone.`, { ok: "Delete", danger: true })) return;
           del.disabled = true;
           try {
-            await window.Api.deleteProfile(id); editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`);
-            document.dispatchEvent(new CustomEvent("shiel:memory-cleared", { detail: { profile: id } }));   // its memories went with it
+            await window.Api.deleteProfile(id);
+            if (window.VaultDoc?.current?.startsWith(`${vstate.data?.folder}/`)) { window.VaultDoc.close(); }
+            editing = null; paintTabs(); paintEditor(); window.appShell.toast(`Deleted ${p.name}.`);
           }
           catch (e) { del.disabled = false; window.appShell.toast(e.message, { error: true }); }
         };
@@ -924,7 +1419,7 @@
       }
     }
 
-    function knowledgeFields(p) {
+    function knowledgeFields(p, inVault = false) {
       const id = p.id;
       const notes = el("textarea"); notes.rows = 5; notes.maxLength = 12000; notes.value = p.notes || "";
       notes.placeholder = "Facts, references, or context Shiel should have in every chat with this profile.";
@@ -973,10 +1468,40 @@
       paint();
       const row = el("div", "btn-row"); row.append(addBtn, pick);
       box.append(lab, hint, list, row);
-      return [field("Notes", null, notes), box];
+      if (!inVault) return [field("Notes", null, notes), box];
+
+      // knowledge notes: Markdown files in Knowledge/, newest first
+      const nbox = el("div", "field");
+      const nhint = el("p", "field-hint");
+      const nlist = el("ul", "vault-list");
+      const newBtn = el("button", "btn-quiet", "New note"); newBtn.type = "button";
+      const paintNotes = () => {
+        const ns = vstate.data?.knowledge || [];
+        nlist.replaceChildren(...ns.map((n) => noteRow(id, n, n.title, "Empty note")));
+        nhint.textContent = ns.length ? "Shiel reads these notes in every chat with this profile, and opens longer ones when it needs them."
+          : "No notes yet. Shiel also saves notes here when you ask it to in chat.";
+        newBtn.hidden = !vstate.data;
+        markOpen();
+      };
+      newBtn.onclick = async () => {
+        const title = await Dialog.prompt({ title: "New note", label: "Title", placeholder: "Trip plans", ok: "Create",
+          validate: (v) => (v.trim() ? "" : "Give the note a title.") });
+        if (!title) return;
+        newBtn.disabled = true;
+        try {
+          const n = await window.Api.req("POST", `/api/profiles/${encodeURIComponent(id)}/vault/notes`, { title });
+          await refreshVault();
+          openNote(id, n.path, n.title, nlist.querySelector(`[data-note="${CSS.escape(n.path)}"]`), { kind: "knowledge", edit: true });
+        } catch (e) { window.appShell.toast(e.message, { error: true }); }
+        finally { newBtn.disabled = false; }
+      };
+      vaultPainters.add(paintNotes); paintNotes();
+      const nrow = el("div", "btn-row"); nrow.append(newBtn);
+      nbox.append(el("span", "field-label", "Notes"), nhint, nlist, nrow);
+      return [nbox, box];
     }
 
-    function memoryFields(p) {
+    function memoryFields(p, inVault = false) {
       const id = p.id;
       const box = el("div", "memory-box");
       const list = el("ul", "mem-list");
@@ -991,17 +1516,21 @@
           const li = el("li");
           const rm = el("button", "icon-btn", ""); rm.type = "button"; rm.setAttribute("aria-label", `Forget: ${m.text}`); rm.dataset.tooltip = "Forget";
           rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+          // it sits right beside the row that opens the memory: a slightly-off tap must not forget it outright
           rm.onclick = async () => {
-            try {
-              await window.Api.deleteMemory(id, m.id);
-              mems = mems.filter((x) => x.id !== m.id); paint();
-              document.dispatchEvent(new CustomEvent("shiel:memory-forgotten", { detail: { profile: id, id: m.id } }));
-            }
+            if (!await Dialog.confirm(`Forget “${m.text.length > 80 ? m.text.slice(0, 79) + "…" : m.text}”? This deletes the memory note.`, { title: "Forget memory", ok: "Forget", danger: true })) return;
+            try { await window.Api.deleteMemory(id, m.id); mems = mems.filter((x) => x.id !== m.id); paint(); }
             catch (e) { window.appShell.toast(e.message, { error: true }); }
           };
-          li.append(el("span", null, m.text), rm);
+          if (inVault && vstate.data) {
+            const path = `${vstate.data.folder}/Memories/m${m.id}.md`;
+            const open = el("button", "mem-open", m.text); open.type = "button"; open.dataset.note = path;
+            open.onclick = () => openNote(id, path, "Memory", open, { kind: "memory", onChange: reload });
+            li.append(open, rm);
+          } else li.append(el("span", null, m.text), rm);
           return li;
         }));
+        markOpen();
         count.textContent = mems.length ? `${mems.length} of ${MAX_MEMORIES} notes. Shiel reads them at the start of every chat with this profile.`
           : "No memories yet. Ask Shiel to remember something in chat, or add one below.";
         clear.hidden = !mems.length;
@@ -1010,12 +1539,7 @@
         const text = input.value.trim();
         if (!text) return;
         add.disabled = true;
-        try {
-          const m = await window.Api.addMemory(id, text);
-          if (!mems.some((x) => x.id === m.id)) mems.push(m);
-          input.value = ""; paint();
-          document.dispatchEvent(new CustomEvent("shiel:memory-written", { detail: { profile: id, memory: m } }));
-        }
+        try { const m = await window.Api.addMemory(id, text); if (!mems.some((x) => x.id === m.id)) mems.push(m); input.value = ""; paint(); }
         catch (e) { window.appShell.toast(e.message, { error: true }); }
         finally { add.disabled = false; }
       }
@@ -1023,10 +1547,7 @@
       input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); } });
       clear.onclick = async () => {
         if (!await Dialog.confirm(`Forget everything the ${p.name} profile remembers? This can't be undone.`, { ok: "Forget", danger: true })) return;
-        try {
-          await window.Api.clearMemories(id); mems = []; paint();
-          document.dispatchEvent(new CustomEvent("shiel:memory-cleared", { detail: { profile: id } }));
-        }
+        try { await window.Api.clearMemories(id); mems = []; paint(); }
         catch (e) { window.appShell.toast(e.message, { error: true }); }
       };
       const addRow = el("div", "mem-add"); addRow.append(input, add);
@@ -1060,6 +1581,7 @@
       const toggle = sw("Remember across chats", "Shiel saves what you tell it about yourself and recalls it in later chats with this profile. Other profiles never see it.",
         p.memory !== false, (v) => { setProfile(id, { memory: v }); box.hidden = !v; });
       count.textContent = "Loading…";
+      function reload() { window.Api.listMemories(id).then((r) => { mems = r; if (box.isConnected) paint(); }).catch(() => {}); }
       window.Api.listMemories(id).then((r) => { mems = r; paint(); }).catch((e) => { count.textContent = `Couldn't load memories: ${e.message}`; });
       return [toggle, box];
     }
@@ -1068,254 +1590,14 @@
     return sec;
   }
 
-  // ------------------------------------------------------------ memory graph
-  // Settings → Memory graph: the universal graph of every profile's memories,
-  // coloured by profile (graph/shiel-graph.js; memories don't store links —
-  // edges are text similarity). The section is rebuilt whenever Settings is
-  // rebuilt: the generation counter quiets the old listeners, and the old
-  // view (canvas included) is destroyed so nothing piles up.
-  let mgGen = 0, mgView = null, mgUnwatch = null;
-
-  function memoryGraphSection() {
-    const gen = ++mgGen;
-    mgView?.destroy(); mgView = null;
-    mgUnwatch?.(); mgUnwatch = null;
-    const sec = el("section", "set-section");
-    sec.append(h2("Memory graph"),
-      el("p", "field-hint", "Everything Shiel remembers across your profiles, drawn as a graph. Dots and lines are coloured by profile; click a profile in the legend to show or hide it."));
-    const root = el("div", "mg-root");
-    sec.append(root);
-    if (!window.ShielGraph || !window.ShielMemoryGraph) {
-      root.append(el("p", "field-hint", "The graph is still loading — open this page again in a moment."));
-      return sec;
-    }
-    const M = window.ShielMemoryGraph;
-    M.applyChrome(root, M.resolvedTheme());
-
-    const bar = el("div", "mg-bar");
-    const search = el("input", "input"); search.type = "search"; search.autocomplete = "off";
-    search.placeholder = "Search memories"; search.setAttribute("aria-label", "Search memories");
-    let listOn = false;
-    const viewSeg = choice(`mg-view-${gen}`, [["graph", "Graph"], ["list", "List"]], "graph", (v) => setView(v === "list"));
-    bar.append(search, viewSeg);
-
-    const legend = el("div", "mg-legend");
-    const toolbar = el("div", "mg-toolbar");
-    const seg = (values, labels, titles, active, onPick) => {
-      const g = el("div", "sg-segment");
-      const btns = values.map((v, i) => {
-        const b = el("button", "sg-btn" + (v === active ? " is-active" : ""), labels[i]);
-        b.type = "button"; b.title = titles[i];
-        b.addEventListener("click", () => {
-          for (const o of btns) o.classList.toggle("is-active", o === b);
-          onPick(v);
-        });
-        g.append(b);
-        return b;
-      });
-      return g;
-    };
-
-    const graphBox = el("div", "mg-graph");
-    const listBox = el("div", "mg-listwrap"); listBox.hidden = true;
-    const stats = el("p", "mg-stats"); stats.setAttribute("role", "status");
-    root.append(bar, legend, toolbar, graphBox, listBox, stats);
-
-    let view = null, data = { nodes: [], links: [], profiles: [] };
-    let matchCount = null, paused = false, pendingFocus = null;
-
-    // After unhiding, the component's ResizeObserver and the first draw land a
-    // couple of frames later, and fit/focus need the real canvas size by then.
-    function afterPaint(fn, depth = 3) {
-      requestAnimationFrame(() => {
-        if (gen !== mgGen) return;
-        if (depth > 0) afterPaint(fn, depth - 1);
-        else fn();
-      });
-    }
-
-    function focusNode(id) {
-      pendingFocus = id;
-      setView(false);
-    }
-
-    function setView(list) {
-      if (gen !== mgGen) return;
-      listOn = list;
-      for (const r of viewSeg.querySelectorAll("input")) r.checked = (r.value === "list") === list;
-      listBox.hidden = !list;
-      graphBox.hidden = list;
-      if (list) renderList();
-      else afterPaint(() => {
-        view?.fitToView({ animate: true });
-        if (pendingFocus) { const id = pendingFocus; pendingFocus = null; view?.focus(id); }
-      });
-    }
-
-    function renderLegend() {
-      const hidden = view.getHiddenFolders();
-      const counts = new Map();
-      for (const n of data.nodes) counts.set(n.folder, (counts.get(n.folder) || 0) + 1);
-      legend.textContent = "";
-      for (const item of view.palette.legend(view.getTheme())) {
-        const real = item.folders || [item.folder];
-        const isOff = real.every((f) => hidden.has(f));
-        const chip = el("button", "sg-chip" + (isOff ? " is-off" : ""));
-        chip.type = "button";
-        chip.title = `Show or hide ${item.folder}`;
-        const dot = el("span", "sg-chip-dot"); dot.style.background = item.color;
-        const count = real.reduce((s, f) => s + (counts.get(f) || 0), 0);
-        chip.append(dot, document.createTextNode(`${item.folder} · ${count}`));
-        chip.addEventListener("click", () => {
-          const target = !isOff;   // a fully hidden chip brings its folders back
-          for (const f of real) if (view.getHiddenFolders().has(f) !== target) view.toggleFolder(f);
-          renderLegend(); renderStats();
-        });
-        legend.append(chip);
-      }
-    }
-
-    function renderStats() {
-      const s = view.getStats();
-      let t = `${s.nodes} of ${s.totalNodes} memories · ${s.links} links`;
-      if (s.otherFolders.length) t += ` · ${s.otherFolders.length} profile${s.otherFolders.length === 1 ? "" : "s"} in Other`;
-      if (matchCount != null) t += ` · ${matchCount} match${matchCount === 1 ? "" : "es"}`;
-      stats.textContent = t;
-    }
-
-    // The accessible table companion (and the relief rendering of the graph).
-    function renderList() {
-      const degree = new Map(data.nodes.map((n) => [n.id, 0]));
-      for (const l of data.links) {
-        degree.set(l.source, (degree.get(l.source) || 0) + 1);
-        degree.set(l.target, (degree.get(l.target) || 0) + 1);
-      }
-      const hidden = view.getHiddenFolders();
-      const theme = view.getTheme();
-      const table = el("table", "sg-list");
-      const head = el("tr");
-      for (const h of ["Memory", "Profile", "Links", ""]) head.append(el("th", null, h));
-      const body = el("tbody");
-      const sorted = [...data.nodes].sort((a, b) =>
-        String(a.folder).localeCompare(String(b.folder)) || String(a.label).localeCompare(String(b.label)));
-      for (const n of sorted) {
-        const tr = el("tr");
-        if (hidden.has(n.folder)) tr.style.opacity = "0.45";
-        const tdT = el("td");
-        const btn = el("button", "list-title", n.label); btn.type = "button";
-        btn.title = n.meta?.text || n.label;
-        btn.addEventListener("click", () => focusNode(n.id));
-        tdT.append(btn);
-        const tdF = el("td");
-        const dot = el("span", "sg-chip-dot mg-dot"); dot.style.background = view.palette.colorFor(n.folder, theme);
-        tdF.append(dot, document.createTextNode(n.folder));
-        const tdL = el("td", "num", String(degree.get(n.id) || 0)); tdL.style.textAlign = "right";
-        const tdA = el("td");
-        const focusBtn = el("button", "sg-btn", "Focus"); focusBtn.type = "button";
-        focusBtn.addEventListener("click", () => focusNode(n.id));
-        tdA.append(focusBtn);
-        tr.append(tdT, tdF, tdL, tdA);
-        body.append(tr);
-      }
-      const thead = el("thead"); thead.append(head);
-      table.append(thead, body);
-      listBox.replaceChildren(table);
-    }
-
-    async function refresh() {
-      if (gen !== mgGen) return;
-      let r = null;
-      try { r = await M.loadAll(); } catch { /* offline: keep what's drawn */ }
-      if (gen !== mgGen || !r) return;
-      data = r;
-      if (!view) {
-        view = window.ShielGraph.createGraphView(graphBox, {
-          mode: "full", palette: M.paletteFor(), theme: M.resolvedTheme(),
-        });
-        mgView = view;
-        view.on("search", (e) => { matchCount = e.query ? e.matchCount : null; renderStats(); });
-        mgUnwatch = M.watchTheme((t) => {
-          if (gen !== mgGen) return;   // this section was rebuilt; the old one is gone
-          view.setTheme(t); M.applyChrome(root, t);
-          renderLegend(); if (listOn) renderList();
-        });
-        view.setData(data, { prewarmTicks: 120, fit: false });
-        requestAnimationFrame(() => { if (gen === mgGen) view.fitToView({ animate: false }); });
-      } else {
-        // A refresh re-reads the server; existing nodes keep their places.
-        view.setData(data, { reheat: 0.4, prewarmTicks: 0 });
-      }
-      renderLegend(); renderStats(); if (listOn) renderList();
-    }
-
-    // -- write-in events (settings.js, learning.js and the graph module's users) --
-    const onWritten = (e) => {
-      if (gen !== mgGen || !view) return;
-      const d = e.detail || {};
-      const prof = data.profiles.find((p) => p.id === d.profile);
-      if (!prof || !d.memory) return;
-      const node = M.nodeFor(prof, d.memory);
-      const links = M.linksFor(node, data.nodes);
-      view.ingest({ memory: node, links });
-      data.nodes = data.nodes.filter((n) => n.id !== node.id).concat([node]);
-      data.links = data.links.filter((l) => l.source !== node.id && l.target !== node.id).concat(links);
-      renderLegend(); renderStats(); if (listOn) renderList();
-    };
-    const onGone = (e) => {   // forgotten or cleared: drop the node(s), keep the rest of the layout
-      if (gen !== mgGen || !view) return;
-      const d = e.detail || {};
-      const ids = e.type === "shiel:memory-cleared"
-        ? new Set(data.nodes.filter((n) => n.meta?.profileId === d.profile).map((n) => n.id))
-        : new Set([`${d.profile}:m${d.id}`]);
-      if (!ids.size) return;
-      data.nodes = data.nodes.filter((n) => !ids.has(n.id));
-      data.links = data.links.filter((l) => !ids.has(l.source) && !ids.has(l.target));
-      view.setData(data, { reheat: 0.35, prewarmTicks: 0 });
-      renderLegend(); renderStats(); if (listOn) renderList();
-    };
-    document.addEventListener("shiel:memory-written", onWritten);
-    document.addEventListener("shiel:memory-forgotten", onGone);
-    document.addEventListener("shiel:memory-cleared", onGone);
-
-    // -- toolbar --
-    toolbar.append(
-      seg(["auto", "all", "off"], ["Auto", "All", "Off"], ["Node labels: only the important ones", "Node labels: every node", "Node labels: off"], "auto", (v) => view?.setLabelMode(v)),
-      seg(["source", "target", "neutral"], ["Source", "Target", "Neutral"],
-        ["Edge colour: from each link's source", "Edge colour: from each link's target", "Edge colour: neutral grey"], "source", (v) => view?.setEdgeColorMode(v)));
-    const physics = el("button", "sg-btn", "Pause physics"); physics.type = "button";
-    physics.setAttribute("aria-pressed", "false");
-    physics.addEventListener("click", () => {
-      paused = !paused;
-      view?.setPhysicsPaused(paused);
-      physics.textContent = paused ? "Resume physics" : "Pause physics";
-      physics.setAttribute("aria-pressed", String(paused));
-      physics.classList.toggle("is-active", paused);
-    });
-    const btn = (label, title, fn) => {
-      const b = el("button", "sg-btn", label); b.type = "button"; b.title = title;
-      b.addEventListener("click", fn);
-      return b;
-    };
-    toolbar.append(physics, el("span", "mg-spacer"),
-      btn("Fit", "Fit the graph to the view", () => view?.fitToView({ animate: true })),
-      btn("−", "Zoom out", () => view?.zoomBy(1 / 1.25)),
-      btn("+", "Zoom in", () => view?.zoomBy(1.25)),
-      btn("Refresh", "Reload the memories from the server", refresh));
-
-    search.addEventListener("input", () => view?.search(search.value));
-    search.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); view?.focusFirstMatch(); }
-    });
-
-    refresh();
-    return sec;
-  }
-
   // ------------------------------------------------------------ Code mode
   async function codeSection(sec) {
-    const api = window.Api.req;
+    // Same place as the Code page: the desktop's local service when "This computer" is chosen.
+    const route = window.CodeRoute;
+    const local = !!route?.isLocal();
+    const api = (method, path, body) => window.Api.req(method, route ? route.path(path) : path, body);
     let status, plug;
-    try { [status, plug] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/plugins")]); }
+    try { await route?.ensure(); [status, plug] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/plugins")]); }
     catch (e) { sec.hidden = false; sec.replaceChildren(h2("Code"), el("p", "field-hint", e.message)); return; }
     sec.hidden = false;
     let paths = status.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
@@ -1348,7 +1630,7 @@
       } catch (e) { window.appShell.toast(e.message, { error: true }); save.disabled = false; }
     });
     paintProjects();
-    const addRow = el("div", "code-set-add field"); addRow.append(addIn, window.Browse.attach(addIn, { kind: "folder", title: "Choose a project folder" }), addBtn); addIn.setAttribute("aria-label", "Folder to add");
+    const addRow = el("div", "code-set-add field"); addRow.append(addIn, local ? desktopBrowse(addIn) : window.Browse.attach(addIn, { kind: "folder", title: "Choose a project folder" }), addBtn); addIn.setAttribute("aria-label", "Folder to add");
 
     // GitHub repos: cloned into throwaway containers on the Mac, added and removed on their own
     let repos = status.projects.filter((p) => p.container);
@@ -1362,7 +1644,7 @@
         const t = el("span", "code-set-path"); t.append(el("strong", null, p.label || p.repo || p.name), el("span", "field-hint", ` ${[p.label && p.repo, p.branch].filter(Boolean).join(" · ")}`));
         const rm = el("button", "btn-danger small", "Remove"); rm.type = "button";
         rm.addEventListener("click", async () => {
-          if (!await Dialog.confirm(`Remove ${p.repo || p.name}? Its container and any unpushed changes will be deleted.`, { ok: "Remove", danger: true })) return;
+          if (!await Dialog.confirm(`Remove ${p.repo || p.name}? ${local ? "Its folder on this computer" : "Its server folder"} and any unpushed changes will be deleted.`, { ok: "Remove", danger: true })) return;
           rm.disabled = true;
           try { await api("DELETE", "/api/code/repos?path=" + encodeURIComponent(p.path)); repos = repos.filter((x) => x !== p); paintRepos(); }
           catch (e) { window.appShell.toast(e.message, { error: true }); rm.disabled = false; }
@@ -1393,7 +1675,7 @@
 
     // Admins only: the web UI's own folder as a project, to have Qwen Code work on this app
     let selfRow = null;
-    if (status.admin && status.self_dir) {
+    if (!local && status.admin && status.self_dir) {
       selfRow = sw("Work in Shiel's own folder",
         `Adds ${status.self_dir} as a project, so Shiel can change this app itself in Code mode. Only admins see it. Changes to its code take effect when Shiel restarts.`,
         status.projects.some((p) => p.self), async (v) => {
@@ -1440,18 +1722,35 @@
       " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Shiel docs.") : null;
     sec.replaceChildren(h2("Code"),
       el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
+      ...(local ? [el("p", "field-hint", "Showing Code on this computer. To change the Shiel server's Code settings, choose Shiel server under Run Code on in Code mode.")] : []),
       ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),
       el("p", "field-hint", "Local folders Shiel can access in Code mode. Folders you add are private until shared via the people button in Code mode. Saving restarts Code mode (active sessions stop; history is preserved)."),
       projList, addRow, el("div", "btn-row", null),
       ...(selfRow ? [selfRow] : []),
       el("h3", null, "GitHub repos"),
-      el("p", "field-hint", "Repositories cloned into isolated temporary containers (never into your local folders). Pushes use the server's GitHub credentials. Removing a repo deletes its container."),
+      el("p", "field-hint", local ? "Repositories are cloned into cache folders on this computer. Removing a repo deletes its folder and unpushed changes."
+        : "Repositories are cloned into server cache folders. These folders are not isolated computers. Removing a repo deletes its folder and unpushed changes."),
       repoList, repoRow,
       el("h3", null, "Plugins"),
       el("p", "field-hint", "MCP servers and tools installed in Code mode."), plugList,
       ...(log.childNodes.length ? [el("h3", null, "Recent installs"), log] : []));
     sec.querySelector(".btn-row").append(save);
+  }
+
+  // "Browse…" for local Code: the desktop app's own folder chooser, since the folder must exist on
+  // this computer (Browse.attach opens the chooser on the Shiel server's computer).
+  function desktopBrowse(input) {
+    const btn = el("button", "btn-quiet browse-btn", "Browse…"); btn.type = "button";
+    btn.setAttribute("aria-label", "Browse for project folder");
+    btn.hidden = !window.ShielDesktop?.pickFolder;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try { const pick = await window.ShielDesktop.pickFolder(); if (pick?.path) { input.value = pick.path; input.focus(); } }
+      catch (e) { window.appShell.toast(e.message, { error: true }); }
+      finally { btn.disabled = false; }
+    });
+    return btn;
   }
 
   function labelled(text, control) {
@@ -1470,6 +1769,8 @@
       root.scrollTop = 0;
       // came from the count of things waiting for your OK: go to them
       if (window.Learning?.takeJump()) pending = pending || ".mem-waiting:not([hidden])";
+      const sub = /^#settings\/([\w-]+)/.exec(location.hash)?.[1];   // #settings/routines: that section
+      if (sub && !pending && root.querySelector(`.set-page[data-sec="${sub}"]`)) pending = `.set-page[data-sec="${sub}"] > h2`;
       if (pending) { const sel = pending; pending = null; requestAnimationFrame(() => goTo(sel)); }
     },
     // Opens Settings (or stays) and brings the first element matching selector into view.

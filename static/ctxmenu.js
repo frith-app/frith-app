@@ -8,7 +8,7 @@
 //     { label: "Delete", key: "D", danger: true, run: () => … },
 //   ]);
 //   items may also carry `heading: "3 selected"` (a quiet, non-clickable line). A letter in `key` is the
-//   shortcut while the menu is open. The menu closes on Esc, a click outside, scrolling or resizing.
+//   shortcut while the menu is open. The menu closes on Esc, a click or tap outside, the wheel, or the window turning.
 //
 //   const sel = RowSelect.create({ container, row: ".chat-item", onMenu: (ids, e, row) => ContextMenu.show(…) });
 //   sel.paint()   after the rows are rebuilt: keeps the selection, marks the selected rows
@@ -22,13 +22,15 @@
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let open = null;   // { pop, off, restore }
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
   function close({ restoreFocus = false } = {}) {
     if (!open) return;
     const { pop, off, restore } = open;
     open = null;
     off();
-    pop.remove();
+    // the menu is already closed as far as the page can tell; only the picture lingers
+    if (window.Anim) Anim.leave(pop, "pop"); else pop.remove();
     if (restoreFocus && restore?.isConnected) restore.focus({ preventScroll: true });
   }
 
@@ -71,6 +73,8 @@
     const y = at.y + h + m > innerHeight ? Math.max(m, at.y - h) : at.y;
     pop.style.left = x + "px";
     pop.style.top = Math.max(m, y) + "px";
+    window.Anim?.origin(pop, { left: at.x, right: at.x, top: at.y, bottom: at.y }, { up: y !== at.y });   // grows from the cursor
+    window.Anim?.enter(pop, "pop");
 
     const live = () => rows.filter((r) => !r.it.disabled).map((r) => r.b);
     const onDown = (e) => { if (!pop.contains(e.target)) close(); };
@@ -89,17 +93,25 @@
         if (hit) { e.preventDefault(); e.stopPropagation(); if (!hit.it.disabled) hit.b.click(); }
       }
     };
-    const onAway = (e) => { if (e.type !== "scroll" || !pop.contains(e.target)) close(); };
+    // a phone's keyboard coming or going resizes the window without moving anything the menu belongs to
+    const w0 = innerWidth;
+    const onAway = (e) => {
+      if ((e.type === "scroll" || e.type === "wheel") && pop.contains(e.target)) return;
+      if (e.type === "resize" && innerWidth === w0) return;
+      close();
+    };
     const restore = document.activeElement;
     addEventListener("pointerdown", onDown, true);
     addEventListener("contextmenu", onDown, true);
     addEventListener("keydown", onKey, true);
-    addEventListener("scroll", onAway, true);
+    // the user scrolling (a wheel; a finger presses outside first) closes it, not a page that scrolls by itself
+    // (a streaming reply following its end closed it the moment it opened)
+    addEventListener("wheel", onAway, { capture: true, passive: true });
     addEventListener("resize", onAway);
     addEventListener("blur", onAway);
     open = { pop, restore, off() {
       removeEventListener("pointerdown", onDown, true); removeEventListener("contextmenu", onDown, true);
-      removeEventListener("keydown", onKey, true); removeEventListener("scroll", onAway, true);
+      removeEventListener("keydown", onKey, true); removeEventListener("wheel", onAway, { capture: true });
       removeEventListener("resize", onAway); removeEventListener("blur", onAway);
     } };
     // a menu opened from the keyboard starts on its first item; from the pointer it waits for one
@@ -130,7 +142,36 @@
     const clear = () => { if (picked.size || anchor) { picked.clear(); anchor = null; paint(); } };
     const ids = () => rows().map(idOf).filter((id) => picked.has(id));
 
+    // iPhone and iPad send no contextmenu for a long press, so the menu comes from a press held still
+    // (Android sends one; a mouse right-clicks). The tap that ends it doesn't open the row.
+    let held = null, swallow = false;
+    if (IOS) {
+      const drop = () => { clearTimeout(held?.timer); held = null; };
+      container.addEventListener("touchstart", (e) => {
+        drop(); swallow = false;
+        const r = e.touches.length === 1 && e.target.closest(rowSel);
+        if (!r || !container.contains(r) || !r.dataset.id || e.target.closest(".rename, input, textarea, button")) return;
+        const t = e.touches[0];
+        held = { x: t.clientX, y: t.clientY, timer: setTimeout(() => {
+          held = null; swallow = true;
+          const id = idOf(r);
+          if (!picked.has(id)) set([id], id);
+          navigator.vibrate?.(10);
+          onMenu?.(ids(), { x: t.clientX, y: t.clientY }, r);
+        }, 480) };
+      }, { passive: true });
+      container.addEventListener("touchmove", (e) => {
+        const t = e.touches[0];
+        if (held && (Math.abs(t.clientX - held.x) > 8 || Math.abs(t.clientY - held.y) > 8)) drop();
+      }, { passive: true });
+      container.addEventListener("touchend", (e) => {
+        drop();
+        if (swallow) { e.preventDefault(); setTimeout(() => { swallow = false; }, 400); }
+      }, { passive: false });
+      container.addEventListener("touchcancel", drop, { passive: true });
+    }
     container.addEventListener("click", (e) => {
+      if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); return; }
       const r = e.target.closest(rowSel);
       if (!r || !container.contains(r) || !r.dataset.id || e.button) return;
       if (e.target.closest(".chat-tools, .rename, input, textarea")) return;

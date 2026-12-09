@@ -38,7 +38,7 @@ your hardware.
 | **Built for your phone** | Install it to the Home Screen. Replies keep running when the phone sleeps, and push notifications say when they're done. |
 | **Bring your tools** | MCP servers, skills and Claude plugins per account, with OAuth sign-in and per-tool approval. |
 | **For a small group** | Separate accounts, chats, memories and API keys. Sign in with a password, GitHub or Discord. |
-| **Bring your history** | Import from Open WebUI or Hermes Agent. Memories live as Markdown in an Obsidian vault you can edit. |
+| **Bring your history** | Import from Open WebUI or Hermes Agent, and keep profile notes and memories in an Obsidian vault. |
 
 ## Runs on what you have
 
@@ -46,11 +46,10 @@ your hardware.
   <img src="docs/assets/runs-anywhere.png" alt="Runs on what you have. Your hardware: Apple Silicon (Metal), NVIDIA (CUDA 12 and 13, Blackwell, DGX Spark), AMD (ROCm and Vulkan, RDNA 3/4, Strix Halo) or no GPU, on macOS, Linux or Windows. The fastest engine: llama.cpp, Strata, Basalt, Radiance, or your own Ollama, LM Studio or llama-server. The model that fits: Qwen4 35B-A3B, Qwen3 30B-A3B, 8B and 4B, Gemma 3 27B, or any GGUF." width="100%">
 </p>
 
-Shiel isn't tied to one model or one kind of GPU. Setup reads your memory and graphics card, offers
-**Faster**, **Balanced** or **Smarter**, and picks the model, quantization and context length to match, from an
-8 GB laptop up. The **Model Broker** keeps several models on hand and swaps them in as each chat, image job or
-coding session needs them, and other coding agents can use them through OpenAI- and Anthropic-compatible APIs,
-with a key per account.
+Shiel isn't tied to one model or one kind of GPU. Setup reads your memory and graphics card, then picks the
+model, quantization and context length to match. The **Model Broker** keeps several models on hand and swaps them
+in as each chat, image job or coding session needs them, and other coding agents can use them through OpenAI- and
+Anthropic-compatible APIs, with a key per account.
 
 ## Three modes, one app
 
@@ -59,8 +58,7 @@ with a key per account.
 </p>
 
 - **Chat.** Web search and a page reader, file and image uploads, profiles with their own instructions and
-  memories you approve, routines and reminders, and Fast, Balanced or Quality answers, where Quality checks
-  its own work before you see it.
+  memories you approve, a memory graph, and push notifications when a reply finishes.
 - **Image** *(optional)*. A render queue with live previews and a gallery per account. FLUX.2 klein, Krea 2
   and SDXL run on Draw Things or ComfyUI, and Civitai LoRAs install from the app or from chat.
 - **Code** *(optional)*. Qwen Code, Claude Code, OpenCode or any agent that speaks the Agent Client

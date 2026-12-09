@@ -15,8 +15,7 @@ conversations stay on your machine; only the web searches, pages and connectors 
   <a href="https://shiel.app">shiel.app</a> ·
   <a href="https://docs.shiel.app">docs.shiel.app</a> ·
   <a href="https://github.com/shiel-app/shiel-app#quick-start">Quick start</a> ·
-  <a href="https://github.com/shiel-app/shiel-app/blob/main/docs/linux.md">Linux guide</a> ·
-  <a href="https://github.com/shiel-app/shiel-app/blob/main/DESIGN.md">Design system</a>
+  <a href="https://github.com/shiel-app/shiel-app/blob/main/docs/linux.md">Linux guide</a>
 </p>
 
 ## Why Shiel

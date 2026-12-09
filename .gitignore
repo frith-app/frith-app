@@ -9,3 +9,14 @@ venv
 MAINTENANCE.md
 .shiel-ref
 .shiel-files
+
+# Internal product design, implementation notes and research
+/AGENTS.md
+/DESIGN.md
+/desktop/README.md
+/docs/reference.md
+/docs/linux-fixes.md
+/docs/superpowers/
+/design/frith-logo/
+/reports/
+/research_notes/

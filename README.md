@@ -13,7 +13,6 @@
   <a href="https://shiel.app">Website</a> ·
   <a href="https://docs.shiel.app">Docs</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="docs/reference.md">Reference</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -65,7 +64,7 @@ Anthropic-compatible APIs, with a key per account.
   Protocol, in a Seatbelt or bubblewrap sandbox. Edits inside the project go ahead; commands wait for you to
   tap Allow, even from your phone.
 
-Every feature is described in [the reference](docs/reference.md#features-in-detail).
+Find feature guides at [docs.shiel.app](https://docs.shiel.app).
 
 ## Quick start
 
@@ -90,43 +89,24 @@ irm https://raw.githubusercontent.com/shiel-app/shiel-app/main/install.ps1 | iex
 
 Then `shiel` opens the app, and `shiel setup`, `shiel status`, `shiel update` and `shiel uninstall` do what they
 say. Installing by hand, requirements and every command are in
-[the reference](docs/reference.md#install-update-and-remove).
+[the documentation](https://docs.shiel.app).
 
 > [!WARNING]
 > Until you turn on sign-in, Shiel only answers the computer it runs on. To use it from your phone or share it,
-> set up [accounts and sign-in](docs/reference.md#accounts-and-sign-in) first, then reach it through a tunnel such
+> set up [accounts and sign-in](https://docs.shiel.app) first, then reach it through a tunnel such
 > as Cloudflare Tunnel or Tailscale.
-
-## How it works
-
-The server is Python with a handful of pip packages, and the app is plain HTML, CSS and JavaScript, with no
-build step. Every service listens on `127.0.0.1`; the only way in from outside is a tunnel you set up.
-
-```
-phone · browser · Shiel Desktop ─► server.py ─► Model Broker ─► llama.cpp · Strata · Basalt · Radiance · Ollama
-                                       ├─► Draw Things · ComfyUI   (Image)
-                                       ├─► Qwen Code · Claude Code · ACP agents, sandboxed   (Code)
-                                       └─► SearXNG · MCP servers   (tools)
-coding agents ─► api_proxy.py ─► the same models, one API key per account
-```
 
 ## Documentation
 
 | Read | For |
 |---|---|
 | [docs.shiel.app](https://docs.shiel.app) | Guides: setup, every feature, your own domain, troubleshooting |
-| [docs/reference.md](docs/reference.md) | Configuration, optional components, services, data and the repo layout |
 | [docs/linux.md](docs/linux.md) | Linux: GPU drivers, systemd units, ComfyUI, the Code sandbox |
-| [desktop/README.md](desktop/README.md) | Shiel Desktop: architecture, offline mirror, building |
-| [DESIGN.md](DESIGN.md) | The design system, before changing anything in `static/` |
-| [AGENTS.md](AGENTS.md) | How to contribute, for people and coding agents |
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep it dependency-light (no build step, no front-end framework), follow
-[DESIGN.md](DESIGN.md) for anything visual, add tests for server changes and run
-`venv/bin/python -m unittest discover tests` before opening a pull request. [AGENTS.md](AGENTS.md) has the
-details.
+Issues and pull requests are welcome. Keep it dependency-light (no build step, no front-end framework), add tests for server changes and run
+`venv/bin/python -m unittest discover tests` before opening a pull request.
 
 ## Security
 
@@ -137,7 +117,7 @@ issue.
 ## License
 
 [MIT](LICENSE). Vendored libraries and fonts keep their own licenses, and image models have their own terms
-(FLUX.2 klein is non-commercial; see [image generation](docs/reference.md#image-generation)).
+(FLUX.2 klein is non-commercial; see [image generation](https://docs.shiel.app)).
 
 Built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [Qwen](https://github.com/QwenLM),
 [Qwen Code](https://github.com/QwenLM/qwen-code), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),

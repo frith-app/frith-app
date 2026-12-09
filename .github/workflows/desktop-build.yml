@@ -42,6 +42,19 @@ on:
         description: "Git ref to build (default: the triggering ref)"
         type: string
         default: ""
+    secrets:
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
 
 jobs:
   # A push to a branch that already has an open PR is built by the PR run;
@@ -139,8 +152,46 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
-      - name: Build release bundle (macOS .app + .dmg)
-        if: runner.os == 'macOS'
+      - name: Import Developer ID certificate (release only)
+        if: runner.os == 'macOS' && inputs.ref != ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then echo "Missing release secret: $name" >&2; exit 1; fi
+          done
+          case "$APPLE_SIGNING_IDENTITY" in 'Developer ID Application:'*) ;; *) echo 'Expected a Developer ID Application identity' >&2; exit 1;; esac
+          keychain="$RUNNER_TEMP/shiel-signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          cert="$RUNNER_TEMP/shiel-signing.p12"
+          trap 'rm -f "$cert"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -F -- "$APPLE_SIGNING_IDENTITY"
+
+      - name: Build notarized release bundle (macOS)
+        if: runner.os == 'macOS' && inputs.ref != ''
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SHIEL_REQUIRE_NOTARIZATION: '1'
+        working-directory: desktop
+        run: npm run build:macos
+
+      - name: Build test bundle (macOS)
+        if: runner.os == 'macOS' && inputs.ref == ''
         working-directory: desktop
         run: npm run build:macos
 
@@ -148,6 +199,18 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: desktop
         run: npx tauri build --bundles deb
+
+      - name: Verify Linux package metadata
+        if: runner.os == 'Linux'
+        run: |
+          deb=(desktop/src-tauri/target/release/bundle/deb/*.deb)
+          test "${#deb[@]}" -eq 1 && test -f "${deb[0]}"
+          dpkg-deb -f "${deb[0]}" Description | grep -F 'Private AI workspace client'
+          mkdir -p "$RUNNER_TEMP/shiel-deb"
+          dpkg-deb -x "${deb[0]}" "$RUNNER_TEMP/shiel-deb"
+          test -f "$RUNNER_TEMP/shiel-deb/usr/share/applications/Shiel.desktop"
+          test -f "$RUNNER_TEMP/shiel-deb/usr/share/metainfo/works.feng.shiel.metainfo.xml"
+          test -f "$RUNNER_TEMP/shiel-deb/usr/share/doc/shiel/copyright"
 
       - name: Build release bundle (Windows .msi + NSIS)
         if: runner.os == 'Windows'

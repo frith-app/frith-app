@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<!-- Source for docs/assets/modes.png. Render at 2x with headless Chromium: chrome --headless --hide-scrollbars --force-device-scale-factor=2 --window-size=1280,HEIGHT --screenshot=modes.png modes.html (HEIGHT is the body height below). -->
+<link rel="stylesheet" href="../../../static/shiel.css">
+<style>
+  html, body { margin: 0; background: transparent; }
+  body { width: 1280px; height: 660px; overflow: hidden; }
+  .frame {
+    box-sizing: border-box; width: 1280px; height: 660px; border-radius: 20px; background: #0A0A0B;
+    padding: 52px 56px 48px; font-family: var(--font); display: flex; flex-direction: column; gap: 32px;
+  }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; }
+  h1 { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: 42px; line-height: 1.04; letter-spacing: -0.03em; color: var(--on-ground); white-space: nowrap; }
+  h1 .dim { color: var(--on-ground-muted); display: block; }
+  .lede { margin: 0; max-width: 330px; color: var(--on-ground-muted); font-size: 16px; line-height: 1.5; }
+  .lede b { color: var(--on-ground); font-weight: 500; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; flex: 1; min-height: 0; }
+  .tile { background: var(--tile); border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; color: var(--ink); }
+  .tile h2 { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: 22px; letter-spacing: -0.02em; }
+  .tile h2 .dim { color: var(--muted); font-weight: 500; }
+  .demo { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+
+  /* chat */
+  .bubble { align-self: flex-end; background: var(--raised); border-radius: 16px; padding: 9px 13px; font-size: 13.5px; max-width: 80%; box-shadow: var(--shadow-raise); }
+  .step { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+  .step svg { width: 14px; height: 14px; flex: none; }
+  .reply { font-size: 13.5px; line-height: 1.5; color: var(--ink); }
+  .reply b { font-weight: 600; }
+  .reply ul { margin: 4px 0 0; padding-left: 18px; }
+  .composer { margin-top: auto; background: var(--raised); border-radius: 16px; padding: 10px 12px; display: flex; align-items: center; gap: 8px; box-shadow: var(--shadow-raise); }
+  .composer .ph { flex: 1; font-size: 13px; color: var(--faint); }
+  .pill { font-size: 12px; padding: 5px 9px; border-radius: 999px; background: var(--sunk); color: var(--ink); white-space: nowrap; }
+  .send { width: 28px; height: 28px; border-radius: 50%; background: var(--inv); color: var(--on-inv); display: grid; place-items: center; }
+  .send svg { width: 14px; height: 14px; }
+
+  /* image */
+  .stage { background: var(--stage); border-radius: 14px; padding: 10px; display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; height: 214px; }
+  .stage { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+  .stage .big, .stage .sm { border-radius: 9px; overflow: hidden; min-height: 0; position: relative; }
+  .stage svg { position: absolute; inset: 0; display: block; }
+  .stage .col2 { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; min-height: 0; }
+  .art1 { background:
+      radial-gradient(60% 50% at 30% 72%, oklch(.70 .15 30) 0%, transparent 70%),
+      radial-gradient(70% 60% at 75% 30%, oklch(.62 .14 255) 0%, transparent 70%),
+      radial-gradient(50% 40% at 55% 95%, oklch(.75 .12 75) 0%, transparent 70%),
+      oklch(.32 .06 280); }
+  .art2 { background:
+      radial-gradient(70% 60% at 30% 30%, oklch(.78 .12 165) 0%, transparent 70%),
+      radial-gradient(60% 60% at 80% 80%, oklch(.6 .13 200) 0%, transparent 70%), oklch(.36 .05 210); }
+  .art3 { background:
+      radial-gradient(60% 60% at 70% 30%, oklch(.82 .11 85) 0%, transparent 70%),
+      radial-gradient(70% 60% at 20% 85%, oklch(.62 .16 350) 0%, transparent 70%), oklch(.34 .06 320); }
+  .qrow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .qrow .n { flex: 1; }
+  .qrow .m { color: var(--muted); font-size: 12px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--sunk); overflow: hidden; width: 70px; }
+  .bar i { display: block; height: 100%; width: 62%; background: var(--accent); }
+  .lora { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* code */
+  .term { background: var(--stage); color: var(--on-stage); border-radius: 14px; padding: 12px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.65; font-variant-ligatures: none; }
+  .term .f { color: var(--on-stage-muted); }
+  .term .add { color: var(--syn-add); }
+  .term .del { color: var(--syn-del); }
+  .ask { background: var(--raised); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow-raise); display: flex; flex-direction: column; gap: 9px; }
+  .ask .t { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .ask .t i { width: 8px; height: 8px; border-radius: 50%; background: var(--ask); display: inline-block; }
+  .ask code { font-family: var(--mono); font-size: 12px; background: var(--sunk); padding: 5px 8px; border-radius: 7px; display: block; }
+  .btns { display: flex; gap: 6px; }
+  .btn { font-size: 12.5px; padding: 6px 11px; border-radius: 999px; background: var(--sunk); color: var(--ink); }
+  .btn.primary { background: var(--inv); color: var(--on-inv); }
+  .agents { margin-top: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="head">
+    <h1>Chat, Image and Code<span class="dim">One app on every device you own</span></h1>
+    <p class="lede">Replies run on the server, so they <b>keep going when the tab closes</b> or the phone sleeps, and you <b>get a notification</b> when they finish.</p>
+  </div>
+  <div class="grid">
+    <!-- Chat -->
+    <div class="tile">
+      <h2>Chat <span class="dim">with tools and memory</span></h2>
+      <div class="demo">
+        <div class="bubble">Compare the three quotes in my inbox</div>
+        <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Searched the web, read 6 pages</div>
+        <div class="step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Used Gmail through a connector</div>
+        <div class="reply"><b>Northside Roofing</b> is cheapest per square foot, but only <b>Hale &amp; Sons</b> includes gutter repair.
+          <ul><li>Northside: $8,400, 10-year warranty</li><li>Ridgeline: $8,900, no warranty listed</li><li>Hale &amp; Sons: $9,150, gutters included</li></ul></div>
+        <div class="composer"><span class="ph">Ask anything</span><span class="pill">Balanced</span><span class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></div>
+      </div>
+    </div>
+    <!-- Image -->
+    <div class="tile">
+      <h2>Image <span class="dim">queue and gallery</span></h2>
+      <div class="demo">
+        <div class="stage"><div class="big"><svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" width="100%" height="100%">
+<defs><linearGradient id="s1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b2f6b"/><stop offset="1" stop-color="#e98a6a"/></linearGradient>
+<linearGradient id="w1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a3a6e"/><stop offset="1" stop-color="#0d1020"/></linearGradient></defs>
+<rect width="200" height="200" fill="url(#s1)"/>
+<circle cx="128" cy="112" r="22" fill="#ffd29a"/>
+<path d="M0 122 L28 104 L52 114 L80 96 L112 118 L146 102 L176 112 L200 100 V130 H0Z" fill="#3a2c55"/>
+<rect y="128" width="200" height="72" fill="url(#w1)"/>
+<g stroke="#ffd29a" stroke-linecap="round" opacity=".55"><path d="M112 138h32" stroke-width="2.5"/><path d="M118 148h20" stroke-width="2"/><path d="M122 158h12" stroke-width="1.6"/></g>
+<g fill="#0b0d18"><path d="M52 127 h34 l-5 7 h-24z"/><path d="M68 126 V92 L86 124z"/><path d="M66 126 V98 L52 124z" opacity=".9"/></g>
+<g fill="#0b0d18" opacity=".8"><path d="M150 129 h18 l-3 4 h-12z"/><path d="M158 128 V110 L168 127z"/></g>
+</svg></div><div class="col2"><div class="sm"><svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" width="100%" height="100%">
+<defs><linearGradient id="s2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#123a5a"/><stop offset="1" stop-color="#7fc8c0"/></linearGradient>
+<linearGradient id="w2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#235c66"/><stop offset="1" stop-color="#0d1020"/></linearGradient></defs>
+<rect width="200" height="200" fill="url(#s2)"/>
+<circle cx="128" cy="112" r="22" fill="#f4f1c9"/>
+<path d="M0 122 L28 104 L52 114 L80 96 L112 118 L146 102 L176 112 L200 100 V130 H0Z" fill="#1c4a52"/>
+<rect y="128" width="200" height="72" fill="url(#w2)"/>
+<g stroke="#f4f1c9" stroke-linecap="round" opacity=".55"><path d="M112 138h32" stroke-width="2.5"/><path d="M118 148h20" stroke-width="2"/><path d="M122 158h12" stroke-width="1.6"/></g>
+<g fill="#0b0d18"><path d="M52 127 h34 l-5 7 h-24z"/><path d="M68 126 V92 L86 124z"/><path d="M66 126 V98 L52 124z" opacity=".9"/></g>
+<g fill="#0b0d18" opacity=".8"><path d="M150 129 h18 l-3 4 h-12z"/><path d="M158 128 V110 L168 127z"/></g>
+</svg></div><div class="sm"><svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" width="100%" height="100%">
+<defs><linearGradient id="s3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b1d47"/><stop offset="1" stop-color="#f0a35e"/></linearGradient>
+<linearGradient id="w3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a2f55"/><stop offset="1" stop-color="#0d1020"/></linearGradient></defs>
+<rect width="200" height="200" fill="url(#s3)"/>
+<circle cx="128" cy="112" r="22" fill="#ffe3a3"/>
+<path d="M0 122 L28 104 L52 114 L80 96 L112 118 L146 102 L176 112 L200 100 V130 H0Z" fill="#4b2240"/>
+<rect y="128" width="200" height="72" fill="url(#w3)"/>
+<g stroke="#ffe3a3" stroke-linecap="round" opacity=".55"><path d="M112 138h32" stroke-width="2.5"/><path d="M118 148h20" stroke-width="2"/><path d="M122 158h12" stroke-width="1.6"/></g>
+<g fill="#0b0d18"><path d="M52 127 h34 l-5 7 h-24z"/><path d="M68 126 V92 L86 124z"/><path d="M66 126 V98 L52 124z" opacity=".9"/></g>
+<g fill="#0b0d18" opacity=".8"><path d="M150 129 h18 l-3 4 h-12z"/><path d="M158 128 V110 L168 127z"/></g>
+</svg></div></div></div>
+        <div>
+          <div class="qrow"><span class="n">Harbor at dusk, 4 images</span><span class="bar"><i></i></span></div>
+          <div class="qrow"><span class="n">Studio portrait, film grain</span><span class="m">Next</span></div>
+        </div>
+        <div class="lora" style="margin-top:auto"><span class="pill">FLUX.2 klein</span><span class="pill">Krea 2</span><span class="pill">SDXL</span><span class="pill">Civitai LoRAs</span></div>
+      </div>
+    </div>
+    <!-- Code -->
+    <div class="tile">
+      <h2>Code <span class="dim">a sandboxed agent</span></h2>
+      <div class="demo">
+        <div class="term"><span class="f">src/parse.py</span><br><span class="del">- return float(value)</span><br><span class="add">+ return Decimal(value.strip())</span><br><span class="add">+ # keep cents exact</span></div>
+        <div class="ask">
+          <span class="t"><i></i>Run a command?</span>
+          <code>pytest tests/test_parse.py</code>
+          <div class="btns"><span class="btn primary">Allow once</span><span class="btn">Always allow</span><span class="btn">Deny</span></div>
+        </div>
+        <div class="agents"><span class="pill">Qwen Code</span><span class="pill">Claude Code</span><span class="pill">OpenCode</span><span class="pill">Any ACP agent</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

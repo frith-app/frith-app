@@ -20,6 +20,13 @@ Shiel's policy is the only gate
   Hub decides. Permission answers are a one-time allow or reject; a request that offers no one-time
   allow is turned down at once (reject_once, else "cancelled") with a notice. "Always" is never chosen.
 
+Web search
+----------
+session/new and session/load give the agent Shiel's built-in MCP server `shiel` (code_web.py, served by the model proxy)
+beside the Connectors' servers, as an http server with the owner's model key (credentials "web_origin" / "web_key",
+addressed as the sandboxed agent sees the proxy). Agents that don't advertise mcpCapabilities.http don't get it. Its
+tools are judged like WebFetch / WebSearch (code_agents.normalize_acp).
+
 Lifecycle
 ---------
 - A session's process starts with the session. Stopped (idle, or Shiel restarted), it starts again
@@ -60,6 +67,7 @@ from shiel.code import code_agents
 from shiel.code import code_claude_ui
 from shiel.code import code_policy
 from shiel.code import code_sandbox
+from shiel.code import code_web
 import hostos
 from shiel.code.code_agents import AgentDown
 
@@ -90,7 +98,10 @@ def load_definitions(path=DEFS_PATH, extra=None):
     each launch, mode (the ask-for-everything session mode id Shiel holds it to), capabilities
     {"images", "resume"}, normalize (code_agents spec overrides), guarded (config folder or file
     names to guard in projects), tasks_method (optional extension method that lists the session's
-    running background tasks, answering in Qwen Code's task-status shape), notes. Templates: {home} the agent's home for the session's owner,
+    running background tasks, answering in Qwen Code's task-status shape), instructions_arg (the
+    flag that appends text to the agent's system prompt, e.g. "--append-system-prompt"; Shiel passes
+    the sandbox note (code_sandbox.note) there, and without it puts the note in front of the first
+    prompt after each launch), notes. Templates: {home} the agent's home for the session's owner,
     {base_url} {api_key} {model} from Shiel's API proxy, {project} the session's folder.
     """
     try:
@@ -553,6 +564,7 @@ class _Sess:
         self.last = time.time()
         self.start_lock = threading.Lock()
         self.tmp = None            # the per-session temp folder of the running process
+        self.pending_note = None   # sandbox note still to go in front of the next prompt (agents with no instructions_arg)
         self.relay = None          # code_sandbox.HostRelay (bwrap, network "model")
         self.plan = None           # code_sandbox.Plan of the running process (None: not sandboxed)
         self.call_usage = False    # this turn already reported its tokens call by call
@@ -699,19 +711,31 @@ class AcpAdapter:
             with open(os.path.join(dst, ".shiel-managed"), "w", encoding="utf-8") as f:
                 f.write("1")
 
+    def _web_server(self, owner):
+        creds = (self.credentials(owner) if self.credentials else None) or {}
+        origin, key = creds.get("web_origin"), creds.get("web_key")
+        if not (origin and key):
+            return None
+        e = code_web.entry(self.sandbox.model_url_inside(str(origin)), key)
+        return {"type": "http", "name": code_web.SERVER_NAME, "url": e["url"],
+                "headers": [{"name": k, "value": v} for k, v in e["headers"].items()]}
+
     def _mcp_servers(self, owner):
-        """ACP mcpServers list for session/new and session/load, respecting agent capabilities."""
-        if not self.connectors_fn:
-            return []
-        conn = self.connectors_fn(owner) or {}
-        servers = conn.get("mcp_servers") or {}
-        if not isinstance(servers, dict) or not servers:
-            return []
+        """ACP mcpServers list for session/new and session/load, respecting agent capabilities. Shiel's
+        built-in web server (code_web) comes first, when the agent speaks http MCP, and replaces a connector
+        of the same name; it is addressed as the sandboxed agent sees the model proxy."""
         caps = (self.agent_caps or {}).get("mcpCapabilities") if isinstance(self.agent_caps, dict) else {}
         caps = caps if isinstance(caps, dict) else {}
         out = []
+        web = self._web_server(owner) if caps.get("http") else None
+        if web:
+            out.append(web)
+        conn = (self.connectors_fn(owner) or {}) if self.connectors_fn else {}
+        servers = conn.get("mcp_servers") or {}
+        if not isinstance(servers, dict):
+            return out
         for sid, spec in servers.items():
-            if not isinstance(spec, dict):
+            if not isinstance(spec, dict) or sid == code_web.SERVER_NAME:
                 continue
             t = spec.get("transport") or spec.get("type")
             if t == "stdio" and spec.get("command"):
@@ -774,10 +798,19 @@ class AcpAdapter:
             s.tmp = code_sandbox.tmp_dir(os.path.join(self.state_dir, "tmp"), s.sid)
             path = _path_for(self.defn, cmd)
             env = {k: os.environ[k] for k in _PASS_ENV if k in os.environ}
-            env.update(PATH=path, PWD=project, HOME=own, TMPDIR=s.tmp, GIT_TERMINAL_PROMPT="0")
+            shims = code_sandbox.install_shims(os.path.join(home, "shims")) if self.sandbox.active else None
+            env.update(PATH=os.pathsep.join([shims, path]) if shims else path, PWD=project, HOME=own,
+                       GIT_TERMINAL_PROMPT="0", **code_sandbox.temp_env(s.tmp))
             env.update({str(k): str(v) for k, v in _fill(self.defn.get("env") or {}, ctx).items()})
             env.update(code_sandbox.push_access(owner, project)["env"])
             argv = [cmd] + [str(a) for a in _fill(self.defn.get("args") or [], ctx)]
+            note = self.sandbox.note(s.tmp)
+            arg = self.defn.get("instructions_arg")
+            s.pending_note = None
+            if note and isinstance(arg, str) and arg:
+                argv += [arg, note]
+            else:
+                s.pending_note = note
             argv, s.plan, s.relay = self.sandbox.launch(argv, project, s.tmp, home, os.path.join(self.state_dir, "users"),
                                                          exe=cmd, path_dirs=path.split(os.pathsep),
                                                          relay_dir=os.path.join(self.state_dir, "relay"))
@@ -950,6 +983,13 @@ class AcpAdapter:
                     out.append({"type": "text", "text": txt})
                     disp_texts.append(disp)
                     self._emit(s, {"type": "user_chunk", "text": disp})
+            if s.pending_note:
+                first = next((b for b in out if b.get("type") == "text"), None)
+                if first:
+                    first["text"] = s.pending_note + "\n\n" + first["text"]
+                else:
+                    out.insert(0, {"type": "text", "text": s.pending_note})
+                s.pending_note = None
             summary = s.meta.pop("compact_summary", None)
             if summary:
                 preface = compaction.PREFACE.format(summary=summary)

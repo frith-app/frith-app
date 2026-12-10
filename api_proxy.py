@@ -20,6 +20,10 @@ Token counts of each reply are recorded for the web UI's admin dashboard (shiel/
 source "api" for requests that came through Cloudflare (the public API), "code" for local
 ones (Qwen Code on this Mac), under the account whose key was used.
 
+The Code agents' web search is served here too: POST /mcp is a small MCP server (shiel/code/code_web.py)
+exposing Chat's web_search and fetch_url. It needs an account key or llama-server's key, is answered by the
+proxy itself (nothing goes to llama-server, no tokens are counted), and account keys may use it.
+
 Standard library only. Config: ~/.config/shiel/api-proxy.json (SHIEL_API_PROXY_CONFIG overrides)
   {"listen": "127.0.0.1", "port": 8081, "upstream": "http://127.0.0.1:8080",
    "api_key_path": "~/.config/shiel/api-key",   (optional) llama-server's key, for account keys
@@ -49,6 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # runs with -I
 from shiel.accounts import api_keys  # noqa: E402  (per-account keys)
 import hostos  # noqa: E402  (config dir per OS)
 from shiel.ops import telemetry  # noqa: E402  (token usage for the admin dashboard)
+from shiel.code import code_web  # noqa: E402  (built-in web search MCP server for Code agents)
 from shiel.guard import proxy as guard_proxy  # noqa: E402  (context guard)
 from shiel.runtime import (  # noqa: E402  (multi-model broker & registry)
     BrokerError,
@@ -116,6 +121,106 @@ def rewrite_request(body, models, mode="send"):
                           f"(/v1/messages). Use the OpenAI API (/v1/chat/completions) for {name}, "
                           f"or {out['model']} here.")
     return out, None
+
+
+def _text(s):
+    return {"type": "text", "text": s}
+
+
+def _flat_text(blocks):
+    """The text of a list of content blocks (a search_result's content), one per line."""
+    if isinstance(blocks, str):
+        return blocks
+    if not isinstance(blocks, list):
+        return ""
+    return "\n".join(b["text"] for b in blocks if isinstance(b, dict) and isinstance(b.get("text"), str))
+
+
+def _plain_block(b):
+    """(replacement block or None to drop, True when it changed) for one content block."""
+    t = b.get("type")
+    if t == "text":
+        if isinstance(b.get("text"), str):
+            return b, False
+        return {**b, "text": ""}, True
+    if t in ("thinking", "tool_use", "tool_result"):
+        return b, False
+    if t == "image":
+        src = b.get("source")
+        if isinstance(src, dict) and src.get("type") == "base64":
+            return b, False
+        return _text("[Image omitted: only inline (base64) images are supported]"), True
+    if t == "tool_reference":
+        return _text(f"Tool loaded: {b.get('tool_name') or b.get('name') or '?'}"), True
+    if t == "document":
+        src = b.get("source") if isinstance(b.get("source"), dict) else {}
+        title = b.get("title") if isinstance(b.get("title"), str) and b.get("title") else ""
+        if src.get("type") == "text" and isinstance(src.get("data"), str):
+            return _text(f"{title}\n{src['data']}" if title else src["data"]), True
+        media = src.get("media_type") if isinstance(src.get("media_type"), str) else "application/pdf"
+        kind = "PDF" if media == "application/pdf" else media
+        return _text(f"[{kind} document omitted: this model can't read {kind} attachments. "
+                     "Read it with the pages parameter or extract its text.]"), True
+    if t == "search_result":
+        parts = [p for p in (b.get("title"), b.get("source"), _flat_text(b.get("content"))) if isinstance(p, str) and p]
+        return _text("\n".join(parts)), True
+    return None, True
+
+
+def sanitize_anthropic(doc):
+    """Anthropic API: rewrites a /v1/messages body, in place, into what llama-server's chat templates take.
+    They know only text and media parts: llama-server drops other block types without a word (a tool result
+    the model then sees empty, or a whole message gone, which can leave a tool_use last: 400) and a few it
+    fails on (`tool_reference`, `text` without text, a URL or file image: 400/500). So, in messages[].content
+    and inside tool_result content: tool_reference, document and search_result become text; an image that
+    isn't base64 becomes a note; server-side blocks (server_tool_use, *_tool_result, mcp_*, redacted_thinking,
+    container_upload, ...) and any unknown type are dropped; text without a string gets "". A message or tool
+    result this empties gets a placeholder (a system message is removed instead). The Qwen4 template takes
+    reasoning effort low, high, xhigh or off only, so output_config.effort medium becomes high, max becomes
+    xhigh and anything else is deleted. Returns how many things changed."""
+    n = 0
+
+    def clean(blocks, placeholder):
+        nonlocal n
+        out = []
+        for b in blocks:
+            if not isinstance(b, dict):
+                n += 1
+                continue
+            nb, changed = _plain_block(b)
+            n += changed
+            if nb is None:
+                continue
+            if nb.get("type") == "tool_result" and isinstance(nb.get("content"), list) and nb["content"]:
+                clean(nb["content"], True)
+            out.append(nb)
+        if not out and blocks and placeholder:
+            out = [_text("(omitted)")]
+        blocks[:] = out
+
+    if not isinstance(doc, dict):
+        return 0
+    msgs = doc.get("messages")
+    if isinstance(msgs, list):
+        for m in list(msgs):
+            if not (isinstance(m, dict) and isinstance(m.get("content"), list) and m["content"]):
+                continue
+            clean(m["content"], m.get("role") != "system")
+            if not m["content"]:
+                msgs.remove(m)
+    oc = doc.get("output_config")
+    if isinstance(oc, dict) and "effort" in oc:
+        eff = oc["effort"]
+        new = {"medium": "high", "max": "xhigh"}.get(eff, eff if eff in ("low", "high", "xhigh", "off") else None)
+        if new != eff:
+            n += 1
+            if new is None:
+                del oc["effort"]
+                if not oc:
+                    del doc["output_config"]
+            else:
+                oc["effort"] = new
+    return n
 
 
 def caller_key(headers):
@@ -313,6 +418,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/runtime" or path.startswith("/api/runtime/"):
             return self._handle_runtime(path, body, key, keys, master, cfg, broker)
 
+        if path.rstrip("/") == code_web.PATH:
+            return self._handle_mcp(body, key, keys, master)
+
         if keys and key and key.startswith(api_keys.PREFIX):
             self._account = keys.lookup(key)
             if not self._account:
@@ -338,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "Request body must be a JSON object.", anthropic=anthropic)
             if self._meter and isinstance(doc, dict) and isinstance(doc.get("model"), str):
                 self._meter["model"] = doc["model"][:100]
+            if anthropic and sanitize_anthropic(doc):
+                body = json.dumps(doc, ensure_ascii=False).encode()
 
         if broker is not None:
             return self._proxy_with_broker(path, body, doc, cfg, key, master, broker, anthropic)
@@ -367,6 +477,34 @@ class Handler(BaseHTTPRequestHandler):
         if body or self.command in ("POST", "PUT", "PATCH"):
             headers["Content-Length"] = str(len(body))
         self._forward_http(cfg["upstream"], self.path, path, body, headers, ofilter=ofilter)
+
+    def _handle_mcp(self, body, key, keys, master):
+        """POST /mcp: the web search MCP server. An account key or the master key; nothing is forwarded."""
+        ok = bool(key) and (_constant_time_eq(key, master) or bool(keys and key.startswith(api_keys.PREFIX)
+                                                                   and keys.lookup(key)))
+        if not ok:
+            data = json.dumps({"error": {"message": "A valid API key is required.", "code": 401}}).encode()
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Bearer realm="shiel"')
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            return
+        if len(body) > 1 << 20:
+            return self._error(413, "Request too large.")
+        status, reply, extra = code_web.handle(body, self.command)
+        data = json.dumps(reply, ensure_ascii=False).encode("utf-8") if reply is not None else b""
+        self.send_response(status)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        if data:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data and self.command != "HEAD":
+            self.wfile.write(data)
 
     def _forward_http(self, endpoint_url, req_path, clean_path, body, headers, ofilter=None):
         conn, base_path = _open_http_connection(endpoint_url, timeout=10)

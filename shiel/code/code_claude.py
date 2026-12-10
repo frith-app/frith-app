@@ -6,6 +6,8 @@ code_sandbox.Box, code_policy, and code_subagents.
 
 Features supported:
 - Optional per-session sandboxed processes (`seatbelt` on macOS, `bwrap` on Linux) with isolated HOME
+- A sandboxed session gets code_sandbox's note (what the sandbox forbids) through `--append-system-prompt`, TMPDIR and
+  TMPPREFIX in its session temp folder, and (macOS) a mktemp shim first on PATH: macOS mktemp ignores TMPDIR
 - Shiel's policy gate (`plan`, `manual`, `auto`, `full`) via `--permission-prompt-tool stdio`
   and `permissions.ask` covering every built-in tool
 - Thinking effort (`--effort low|medium|high|xhigh|max`), live model switching, fallback model
@@ -14,6 +16,12 @@ Features supported:
 - Prompt suggestions (`--prompt-suggestions`), hook lifecycle events (`--include-hook-events`),
   per-session cost/budget caps (`--max-budget-usd`), and `--restricted` mode
 - Connectors & MCP servers (`--mcp-config`, `--strict-mcp-config`, `--plugin-dir`)
+- Web search and page reading: the MCP config always holds Shiel's built-in server `shiel` (code_web.py, served by the
+  model proxy; it replaces a connector of the same name). It is addressed as the sandboxed agent sees the proxy
+  (box.model_url_inside) with the account's model key (credentials "web_origin" / "web_key"), and its tools ask through
+  can_use_tool like every other. Claude's own web tools are turned off (`--disallowedTools`) where they can't work:
+  WebSearch when the model is Shiel's proxy (it is an Anthropic server-side tool), WebFetch when the sandbox is on
+  and the network isn't "all".
 """
 import atexit
 import base64
@@ -40,6 +48,7 @@ from shiel.code import code_claude_ui as ui
 from shiel.code import code_policy
 from shiel.code import code_sandbox
 from shiel.code import code_subagents
+from shiel.code import code_web
 import hostos
 from shiel.code.code_agents import AgentDown
 
@@ -85,6 +94,19 @@ def _is_local(creds):
         return True
     host = urllib.parse.urlsplit(str(creds.get("anthropic_url") or "")).hostname or ""
     return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def disallowed_tools(creds, box):
+    """Claude's built-in web tools that can't work in this launch: WebSearch is an Anthropic API server tool,
+    so it never works through Shiel's proxy; WebFetch needs the internet, which a sandbox with the network
+    tier "model" or "off" doesn't give. Shiel's own web tools (code_web) take their place."""
+    out = []
+    if creds.get("provider") == "proxy":
+        out.append("WebSearch")
+    settings = getattr(box, "settings", None)
+    if getattr(box, "active", False) and isinstance(settings, dict) and settings.get("network") != "all":
+        out.append("WebFetch")
+    return out
 
 
 def _path_for(cmd):
@@ -439,7 +461,8 @@ class ClaudeAdapter:
                 s.q.append(frame)
                 s.cond.notify_all()
 
-    def _write_settings(self, owner, prefs=None):
+    def _write_settings(self, owner, prefs=None, web=None):
+        """web: (origin, key) of Shiel's built-in web server as the agent reaches it (code_web.entry)."""
         home = self.home(owner)
         spath = self._settings_path(owner)
         doc = {
@@ -461,6 +484,9 @@ class ClaudeAdapter:
             for k, v in conn["mcp_servers"].items():
                 if k not in servers and isinstance(v, dict):
                     servers[k] = v
+        servers.pop(code_web.SERVER_NAME, None)      # Shiel's own entry replaces any other of that name
+        if web and web[0] and web[1]:
+            servers[code_web.SERVER_NAME] = code_web.entry(web[0], web[1])
         mtmp = mpath + ".tmp"
         with open(mtmp, "w", encoding="utf-8") as f:
             json.dump({"mcpServers": servers}, f, indent=2)
@@ -549,12 +575,15 @@ class ClaudeAdapter:
             os.makedirs(own, mode=0o700, exist_ok=True)
             with open(os.path.join(own, ".gitconfig"), "w", encoding="utf-8") as f:
                 f.write(code_sandbox.git_identity(owner))
-            spath, mpath, agents_path, plugin_dirs = self._write_settings(owner)
+            web = (box.model_url_inside(str(creds["web_origin"])), creds.get("web_key")) if creds.get("web_origin") else None
+            spath, mpath, agents_path, plugin_dirs = self._write_settings(owner, **({"web": web} if web else {}))
             s.tmp = code_sandbox.tmp_dir(os.path.join(self.state_dir, "tmp"), s.sid)
             path = _path_for(cmd)
+            shims = code_sandbox.install_shims(os.path.join(home, "shims")) if box.active else None
             env = {k: os.environ[k] for k in _PASS_ENV if k in os.environ}
             env.update(
-                PATH=path, PWD=project, HOME=own, TMPDIR=s.tmp, GIT_TERMINAL_PROMPT="0",
+                PATH=os.pathsep.join([shims, path]) if shims else path, PWD=project, HOME=own,
+                GIT_TERMINAL_PROMPT="0", **code_sandbox.temp_env(s.tmp),
                 CLAUDE_CODE_TMPDIR=s.tmp,   # it ignores TMPDIR, and the sandbox refuses its /tmp/claude-<uid>
                 # The model proxy's context guard may keep a freehand session's editable context file here.
                 ANTHROPIC_CUSTOM_HEADERS=f"X-Shiel-Context-Dir: {s.tmp}",
@@ -587,6 +616,9 @@ class ClaudeAdapter:
                 "--settings", spath,
                 "--forward-subagent-text", "--prompt-suggestions", "--include-hook-events",
             ]
+            off = disallowed_tools(creds, box)
+            if off:
+                argv += ["--disallowedTools", ",".join(off)]
             if s.fork_from:
                 src_sid, at_uuid = s.fork_from
                 argv += ["--resume", src_sid, "--fork-session"]
@@ -599,6 +631,9 @@ class ClaudeAdapter:
             elif s.agent_sid:
                 argv += ["--session-id", s.agent_sid]
 
+            note = box.note(s.tmp)
+            if note:
+                argv += ["--append-system-prompt", note]    # what the sandbox forbids, so it isn't rediscovered
             if model:
                 argv += ["--model", str(model)]
             if creds.get("fallback_model"):
@@ -1097,12 +1132,14 @@ class ClaudeAdapter:
         m = self._read_mcp_file(self._mcp_path(owner)).get("mcpServers") or {}
         out = []
         for name, c in m.items():
-            if isinstance(c, dict):
+            if isinstance(c, dict) and name != code_web.SERVER_NAME:     # Shiel's own: not the user's to list
                 out.append({"name": name, "command": c.get("command") or c.get("url") or "",
                             "args": c.get("args") or [], "trust": False})
         return out
 
     def remove_plugin(self, name, owner="local"):
+        if name == code_web.SERVER_NAME:
+            return False        # Shiel's built-in web server stays
         mpath = self._mcp_path(owner)
         doc = self._read_mcp_file(mpath)
         servers = doc.get("mcpServers") or {}

@@ -47,6 +47,10 @@ Adapter interface
   Optional project/plugin hooks: add_project(path) -> True | False (needs a restart) | None (down),
     remove_project(path), plugins(), remove_plugin(name), reload_plugins(project),
     changes_plugins(command) -> bool (an approved command changed the agent's plugins)
+  Web search and page reading: every agent is given Shiel's built-in MCP server `shiel` (code_web.py, served by the
+    model proxy) with no setup: Claude Code through its MCP config (code_claude), ACP agents through session/new
+    (code_acp), and the shared Qwen Code daemon through its settings.json (install_web_server). Its tools are
+    judged and titled like WebFetch / WebSearch: kind "fetch" (normalize_acp, normalize_claude, web_title).
   Errors: AgentDown when the agent can't be reached; RuntimeError(message) when it refuses.
 
 Shiel frames (what events() and load() yield; the Hub numbers and keeps them, the page draws them)
@@ -92,6 +96,7 @@ import urllib.request
 from shiel.code import code_claude_ui
 from shiel.code import code_policy
 from shiel.code import code_subagents
+from shiel.code import code_web
 
 READ_TIMEOUT = 45          # qwen serve sends a heartbeat every 15 s
 
@@ -219,6 +224,48 @@ def make_spec(overrides=None, base=ACP_SPEC):
     return spec
 
 
+def web_server_env_key(doc):
+    """The environment variable Qwen Code's model providers read the model key from (the daemon's
+    own environment names it: SHIEL_MODEL_KEY, or QWEN4_API_KEY in older settings), else SHIEL_MODEL_KEY."""
+    providers = doc.get("modelProviders") if isinstance(doc, dict) else None
+    for items in (providers.values() if isinstance(providers, dict) else []):
+        for item in items if isinstance(items, list) else []:
+            key = item.get("envKey") if isinstance(item, dict) else None
+            if isinstance(key, str) and re.fullmatch(r"[A-Za-z_]\w*", key):
+                return key
+    return "SHIEL_MODEL_KEY"
+
+
+def install_web_server(path, origin):
+    """Adds Shiel's built-in web server (code_web) to a Qwen Code settings.json as mcpServers.shiel:
+    {"httpUrl", "headers": {"Authorization": "Bearer ${ENV}"}, "trust": false}. Qwen Code expands $VAR /
+    ${VAR} in its settings from the daemon's environment, so the model key (web_server_env_key) is never
+    written to disk. Other servers and settings are kept; the built-in entry replaces one of the same name.
+    A settings file that doesn't parse is left alone. Returns True when the file changed."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except OSError:
+        doc = {}
+    except ValueError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    want = {"httpUrl": code_web.url(origin), "headers": {"Authorization": "Bearer ${%s}" % web_server_env_key(doc)},
+            "trust": False}
+    servers = doc.get("mcpServers") if isinstance(doc.get("mcpServers"), dict) else {}
+    if servers.get(code_web.SERVER_NAME) == want:
+        return False
+    doc["mcpServers"] = dict(servers, **{code_web.SERVER_NAME: want})
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return True
+
+
 def _tool_name(tc, spec):
     for key in spec["tool_name"]:
         v = tc
@@ -246,6 +293,8 @@ def normalize_acp(tc, spec=QWEN_SPEC):
     kind = tc.get("kind") if tc.get("kind") in code_policy.KINDS else "other"
     raw = _dict(tc.get("rawInput"))
     tool = _tool_name(tc, spec)
+    if code_web.is_web_tool(tool):
+        kind = "fetch"          # Shiel's own web tools are judged like the built-in ones
     paths = []
     if kind in code_policy.FILE_KINDS:
         locs = tc.get("locations") or []
@@ -264,7 +313,7 @@ def normalize_acp(tc, spec=QWEN_SPEC):
                               install=code_policy.install_target(command) if command else None,
                               trust=bool(command) and code_policy.grants_trust(command),
                               builtin=kind == "edit" and tool in spec["edit_tools"],
-                              title=str(tc.get("title") or ""), tool=tool)
+                              title=web_title(tool, raw) or str(tc.get("title") or ""), tool=tool)
 
 
 def normalize_qwen(tc):
@@ -304,14 +353,27 @@ def _claude_kind(name, raw=None):
         return "read"
     if name in CLAUDE_SEARCH_TOOLS:
         return "search"
-    if name in CLAUDE_FETCH_TOOLS:
+    if name in CLAUDE_FETCH_TOOLS or code_web.is_web_tool(name):
         return "fetch"
     if name in CLAUDE_SHELL_TOOLS:
         return "execute"
     return "other"
 
 
+def web_title(name, raw):
+    """"Search the web: <query>" / "Fetch a web page: <url>" for Shiel's built-in web tools (code_web), else None."""
+    raw = _dict(raw)
+    tool = code_web.tool_name(name)
+    if tool == "web_search":
+        return ("Search the web: " + str(raw["query"]) if raw.get("query") else "Search the web")[:200]
+    if tool == "fetch_url":
+        return ("Fetch a web page: " + str(raw["url"]) if raw.get("url") else "Fetch a web page")[:200]
+    return None
+
+
 def _claude_title(name, raw):
+    if code_web.is_web_tool(name):
+        return web_title(name, raw)
     if name in CLAUDE_SHELL_TOOLS:
         return str(raw.get("description") or raw.get("command") or name)[:200]
     for k in ("file_path", "path", "notebook_path", "url", "pattern", "query", "description"):
@@ -930,12 +992,14 @@ class QwenAdapter:
     def plugins(self):
         out = []
         for name, c in (self._read_settings().get("mcpServers") or {}).items():
-            if isinstance(c, dict):
+            if isinstance(c, dict) and name != code_web.SERVER_NAME:     # Shiel's own: not the user's to list
                 out.append({"name": name, "command": c.get("command") or c.get("url") or c.get("httpUrl") or "",
                             "args": c.get("args") or [], "trust": c.get("trust") is True})
         return out
 
     def remove_plugin(self, name):
+        if name == code_web.SERVER_NAME:
+            return False        # Shiel's built-in web server stays
         s = self._read_settings()
         servers = s.get("mcpServers") or {}
         if name not in servers:

@@ -3,10 +3,14 @@
 Claude Code's terminal draws its own components (plan approval, the task checklist, review findings,
 forms an MCP server asks for, scheduled prompts). Headless it only says what happened, so this module
 turns that into the fields and frames the page draws. Pure functions: code_claude.py keeps the state.
+Shiel's built-in web tools (code_web: mcp__shiel__web_search, mcp__shiel__fetch_url) are labelled, titled
+and detailed exactly like WebSearch / WebFetch (web_alias).
 """
 import json
 import os
 import re
+
+from shiel.code import code_web
 
 MAX_DETAIL = 4000
 MAX_PLAN = 60000
@@ -42,8 +46,18 @@ def mcp_parts(name):
     return (m.group(1), m.group(2)) if m else None
 
 
+_WEB_AS = {"web_search": "WebSearch", "fetch_url": "WebFetch"}
+
+
+def web_alias(name):
+    """WebSearch / WebFetch for Shiel's built-in web tools (code_web: mcp__shiel__web_search, ...), so the
+    page labels them exactly like the built-in ones; any other name comes back unchanged."""
+    return _WEB_AS.get(code_web.tool_name(name), name)
+
+
 def title(name, raw):
     """A step's line for the tools whose raw name says nothing to a person; None to keep the default."""
+    name = web_alias(name)
     mcp = mcp_parts(name)
     if mcp:
         return f"{mcp[0]}: {mcp[1].replace('_', ' ')}"[:200]
@@ -96,6 +110,7 @@ _ASK = {
 
 def ask_title(name, raw):
     """The heading of an approval card ("Use <title>" when this gives None)."""
+    name = web_alias(name)
     if name == "Skill":
         return f"Use the {_text(raw.get('skill'), 80)} skill"
     mcp = mcp_parts(name)
@@ -116,6 +131,7 @@ def detail(name, raw):
     """What a tool is about to do, for the approval card of tools that are neither commands nor files."""
     if not isinstance(raw, dict) or not raw:
         return None
+    name = web_alias(name)
     if name == "CronCreate":
         lines = [f"When: {_text(raw.get('cron'), 60)}", "Repeats" if raw.get("recurring", True) else "Runs once",
                  "", _text(raw.get("prompt"), MAX_DETAIL)]
@@ -161,6 +177,7 @@ def findings(raw):
 
 def decorate(frame, name, raw):
     """Adds the page's extra fields to a tool frame (in place)."""
+    name = web_alias(name)
     line = title(name, raw)
     if line:
         frame["title"] = line

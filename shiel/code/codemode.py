@@ -24,6 +24,10 @@ Which agents are on (webui.json; without it only "qwen", as before):
   "code_subagents":  {"enabled": true, "max_parallel": 2, "slots": 2}: the scout/builder/checker subagent roles
                      and how many run at once (code_subagents.py)
 
+Web search and page reading: the model proxy serves a built-in MCP server (code_web.py), and every agent is
+given it with no setup: Claude Code and ACP agents get it per session with the account's model key (the
+credentials' "web_origin" / "web_key"), the shared Qwen Code daemon through its settings.json (setup_web).
+
 Projects belong to the account that added them and are private until shared (store.code_projects;
 projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
@@ -37,6 +41,7 @@ docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
 import base64
 import copy
+import hashlib
 import json
 import os
 import re
@@ -71,7 +76,7 @@ PING_S = 15
 # ~/Library/Caches/Qwen Code/containers on macOS, ~/.cache/qwen-code/containers on Linux
 CONTAINERS = os.path.join(hostos.cache_dir("Qwen Code"), "containers")
 MAX_ATTACH = 8 * 1024 * 1024          # qwen serve takes up to 8 MiB per attachment
-_clones = {}                          # "owner/name" -> {"repo", "path", "state": cloning|error, "error"}
+_clones = {}                          # (account, lowercase repo) -> clone job
 # The web UI's own folder (this checkout). Admins may add it as a Code project to work on the
 # web UI itself; it's hidden (~/.local/share), so it never passes check_project, and other
 # Code users never see it or its sessions.
@@ -121,6 +126,7 @@ def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=N
         _models_cache["ts"] = 0.0
         _models_cache["items"] = None
     setup_subagents()
+    setup_web()
     if store and notifier and getattr(notifier, "code_owners", None):
         # owners recorded before they were kept in the store; an owner already on record wins
         for sid, who in list(notifier.code_owners.items()):
@@ -147,6 +153,18 @@ def setup_subagents():
         return code_subagents.install(code_home(), _cfg, _cfg.get("upstream"), sorted(set(code_models(_cfg).values())))
     except (OSError, ValueError):
         return None
+
+
+def setup_web():
+    """Gives the shared Qwen Code daemon Shiel's built-in web search server (code_web) in its settings.json,
+    as mcpServers.shiel (the model key is an environment reference, never written). The daemon reads it when
+    it starts. Never stops the web UI starting; writes nothing on a computer with no Qwen Code."""
+    if not os.path.isdir(code_home()) and not _tool("qwen"):
+        return False
+    try:
+        return code_agents.install_web_server(os.path.join(code_home(), "settings.json"), _anthropic_origin())
+    except OSError:
+        return False
 
 
 def _safe(fn, *a):
@@ -490,7 +508,8 @@ def _credentials(owner):
     """What an ACP agent needs to reach the model as the session's owner: Shiel's API proxy and the
     owner's own API key (made for the account if it has none yet)."""
     key = _agent_model_key(owner)
-    return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"]}
+    return {"base_url": model_api(), "api_key": key, "model": code_models(_cfg)["normal"],
+            "web_origin": _anthropic_origin(), "web_key": key}
 
 
 def _read_model_key(path):
@@ -557,10 +576,12 @@ def _claude_credentials(owner):
         if cc.get("use_oauth"):
             out["use_oauth"] = True
         out["model"] = cc.get("model") or "sonnet"
+        out["web_origin"], out["web_key"] = _anthropic_origin(), _agent_model_key(owner)
     else:
         key = _agent_model_key(owner)
         out["anthropic_url"] = _anthropic_origin()
         out["auth_token"] = key
+        out["web_origin"], out["web_key"] = out["anthropic_url"], key
         out["model"] = cc.get("model") or code_models(_cfg)["normal"]
     return out
 
@@ -1003,15 +1024,26 @@ def _env():
 
 def add_repo(repo, run=subprocess.run, register=None, owner=None, token=None):
     """Starts cloning a GitHub repo into its own container folder, private to owner. Returns the job."""
+    owner = store_mod.owner_key(owner) if owner else None
+    key = (owner, repo.lower())
     with _lock:
+        records = _records()
         for p in projects():
-            if is_container(p) and (repo_info(p).get("repo") or "").lower() == repo.lower():
+            access = project_access(p, records)
+            if (is_container(p) and (owner is None or access["owner"] == owner or access["legacy"])
+                    and (repo_info(p).get("repo") or "").lower() == repo.lower()):
                 raise ValueError(f"{repo} is already added.")
-        if repo in _clones and _clones[repo]["state"] == "cloning":
-            return _clones[repo]
-        os.makedirs(containers_root(), mode=0o700, exist_ok=True)
-        dest = os.path.join(containers_root(), f"{repo.replace('/', '-')}-{secrets.token_hex(3)}")
-        job = _clones[repo] = {"repo": repo, "path": dest, "state": "cloning", "error": None, "owner": owner}
+        if key in _clones and _clones[key]["state"] == "cloning":
+            return _clones[key]
+        root = containers_root()
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        # Separate accounts' new clones without moving existing projects. Hashing keeps
+        # account identifiers out of folder names; project access remains authoritative.
+        if owner:
+            root = os.path.join(root, "account-" + hashlib.sha256(owner.encode("utf-8")).hexdigest())
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        dest = os.path.join(root, f"{repo.replace('/', '-')}-{secrets.token_hex(3)}")
+        job = _clones[key] = {"repo": repo, "path": dest, "state": "cloning", "error": None, "owner": owner}
     threading.Thread(target=_clone, args=(job, run, register or _register, token), daemon=True, name="code-clone").start()
     return job
 
@@ -1039,7 +1071,7 @@ def _clone(job, run, register, token=None):
         shutil.rmtree(dest, ignore_errors=True)
         job.update(state="error", error=(err[0] if err else "git clone failed")[:300])
         return
-    if gh:   # pushes from the container use the Mac's GitHub sign-in, set for this repo only
+    if gh and not token:   # a connected account's clone must not inherit the host's gh identity
         run(["git", "-C", dest, "config", "credential.https://github.com.helper", ""], capture_output=True, timeout=10)
         run(["git", "-C", dest, "config", "--add", "credential.https://github.com.helper", f"!{gh} auth git-credential"],
             capture_output=True, timeout=10)
@@ -1050,7 +1082,9 @@ def _clone(job, run, register, token=None):
         _save_projects(cur + [dest] if dest not in cur else cur)
     register(dest)
     with _lock:
-        _clones.pop(repo, None)
+        key = (job.get("owner"), repo.lower())
+        if _clones.get(key) is job:
+            _clones.pop(key, None)
 
 
 def _register(path):

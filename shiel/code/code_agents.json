@@ -12,6 +12,7 @@
       "find": ["~/.local/share/qwen-code/node_modules/.bin/qwen"],
       "path": ["~/.nvm/versions/node/*/bin"],
       "args": ["--acp", "--approval-mode", "default"],
+      "instructions_arg": "--append-system-prompt",
       "version_args": ["--version"],
       "env": {"QWEN_HOME": "{home}", "SHIEL_MODEL_KEY": "{api_key}"},
       "files": {

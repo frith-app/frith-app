@@ -30,6 +30,17 @@ What the sandbox allows (Plan)
   network "model" (default): only the loopback port(s) of Shiel's model proxy; "all": anything;
           "off": nothing, not even the model (only for agents that don't need it)
 
+What the agent is told (note) and how its temp files are steered (temp_env, install_shims)
+  note(tmp, network) is a short plain-text description of this session's actual limits (network tier, hidden
+  folders, the temp folder). Every adapter gives it to its agent through that agent's own mechanism
+  (Claude Code: --append-system-prompt; ACP agents: the definition's "instructions_arg", else the
+  first prompt of each launch); this module knows no agent. Sessions without a sandbox get none.
+  temp_env(tmp) is the environment that keeps scratch files in the session's temp folder: TMPDIR for
+  most tools, TMPPREFIX for zsh here-documents (default /tmp/zsh, which the sandbox refuses). macOS's
+  /usr/bin/mktemp ignores TMPDIR (it asks for the account's own /var/folders temp folder, which the
+  sandbox hides), so install_shims() writes a small mktemp in front of it on PATH that adds
+  "-p $TMPDIR" when no template is given.
+
 Admin settings (webui.json, see docs/linux.md §7 and this docstring):
   "code_sandbox": {"mode": "on",            off | on (sandbox when this computer can) | required
                    "network": "model",      off | model | all, or {"tier": ..., "domains": [...],
@@ -542,6 +553,10 @@ class Box:
         except ValueError:
             return url
 
+    def note(self, tmp):
+        """The sandbox note for a session launched with temp folder tmp, or None when it runs unsandboxed."""
+        return note(tmp, self.settings["network"]) if self.active else None
+
     def check(self):
         """Raises Refused when the admin requires a sandbox and this computer has none."""
         if self.settings["mode"] == "required" and not self.have:
@@ -624,6 +639,74 @@ def git_identity(owner):
         email = "shiel@localhost"
     name = re.sub(r"[^\w .-]", "", email.split("@")[0]) or "Shiel"
     return f"[user]\n\tname = {name}\n\temail = {email}\n"
+
+
+def temp_env(tmp):
+    """Environment that sends scratch files to the session's temp folder (TMPPREFIX: zsh here-documents)."""
+    return {"TMPDIR": tmp, "TMPPREFIX": os.path.join(tmp, "zsh")}
+
+
+_MKTEMP_SHIM = """#!/bin/sh
+# Shiel: macOS mktemp ignores TMPDIR and writes to the account's own temp folder, which the sandbox
+# hides. When no template is given (mktemp, mktemp -d, mktemp -t name) it uses TMPDIR instead.
+real=/usr/bin/mktemp
+case "$TMPDIR" in /*) [ -d "$TMPDIR" ] || exec "$real" "$@" ;; *) exec "$real" "$@" ;; esac
+tmpl=0 skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -p*|-[dqu]*p*) exec "$real" "$@" ;;
+    -t|-[dqu]*t) skip=1 ;;
+    -*) ;;
+    *) tmpl=1 ;;
+  esac
+done
+[ "$tmpl" = 1 ] && exec "$real" "$@"
+exec "$real" -p "${TMPDIR%/}" "$@"
+"""
+
+
+def install_shims(folder):
+    """macOS: writes the mktemp shim into folder and returns it (put it first on PATH); elsewhere
+    (GNU mktemp honors TMPDIR) None."""
+    if sys.platform != "darwin":
+        return None
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "mktemp")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == _MKTEMP_SHIM:
+                return folder
+    except OSError:
+        pass
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        f.write(_MKTEMP_SHIM)
+    os.chmod(path + ".new", 0o755)
+    os.replace(path + ".new", path)
+    return folder
+
+
+def note(tmp, network="model"):
+    """The sandbox note for an agent whose session runs sandboxed with temp folder tmp and network tier
+    network (plain text, six short lines)."""
+    net = {"off": "There is no network at all, not even the model's.",
+           "model": "The only network allowed is the connection to the model. Opening a socket, binding a port, "
+                    "starting a server or reaching any other host fails with \"Operation not permitted\".",
+           "all": "The network is open."}.get(network, "")
+    lines = [
+        "You are running inside Shiel's sandbox, which the operating system enforces.",
+        f"You can write to the project, your own home and your temp folder {tmp}. Shell commands that make "
+        "scratch files use that folder (TMPDIR points to it); /tmp and the system temp folders are not "
+        "writable. Editor tools ask the user before writing outside the project.",
+        "The real home folder, other projects, and Shiel's own data and config folders are hidden: "
+        "\"Operation not permitted\" there is the sandbox, not a fault to fix.",
+        net,
+        "Your own options to bypass a sandbox (such as a dangerouslyDisableSandbox setting or an unsandboxed "
+        "retry) do not lift this one. Don't retry with them and don't look for ways around it.",
+        "Tests and tools that need sockets or a server will fail here: skip them, and say in your answer "
+        "that you did not run them.",
+    ]
+    return "\n".join(x for x in lines if x)
 
 
 def tmp_dir(root, sid):

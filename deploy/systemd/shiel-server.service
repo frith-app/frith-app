@@ -1,14 +1,15 @@
-# llama-server for Shiel, on 127.0.0.1:8080. Paths and sizes come from
+# llama-server for Shiel, on 127.0.0.1, port 8080 unless PORT is set in the env file. Paths and sizes come from
 # ~/.config/shiel/llama-server.env (copy llama-server.env.example from this folder).
 # Assumes config and api-key live in ~/.config/shiel.
 [Unit]
 Description=llama-server (Shiel's model)
 
 [Service]
+Environment=PORT=8080
 EnvironmentFile=%h/.config/shiel/llama-server.env
 # /usr/bin/env lets LLAMA_SERVER come from the env file (systemd forbids a variable as the
 # first token of ExecStart). ${VAR} stays one argument; $EXTRA_ARGS is split on spaces.
-ExecStart=/usr/bin/env ${LLAMA_SERVER} -m ${MODEL} --alias ${MODEL_ALIAS} --host 127.0.0.1 --port 8080 --api-key-file %h/.config/shiel/api-key --jinja -fa on -ngl ${GPU_LAYERS} -c ${CTX} -np ${PARALLEL} $EXTRA_ARGS
+ExecStart=/usr/bin/env ${LLAMA_SERVER} -m ${MODEL} --alias ${MODEL_ALIAS} --host 127.0.0.1 --port ${PORT} --api-key-file %h/.config/shiel/api-key --jinja -fa on -ngl ${GPU_LAYERS} -c ${CTX} -np ${PARALLEL} $EXTRA_ARGS
 Restart=always
 RestartSec=10
 

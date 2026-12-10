@@ -89,6 +89,7 @@
   });
 
   function sectionNav(entries, page, onChange) {
+    entries = window.SettingsMode?.entries(entries) || entries;   // Simple mode: developer sections under "Advanced" (settings-mode.js)
     const nav = el("nav", "set-nav");
     nav.setAttribute("aria-label", "Settings sections");
     const list = el("ul");
@@ -360,6 +361,7 @@
     window.VaultDoc?.attach(root);   // the note panel (vault-doc.js) is the view's second tile
     root.__nav = nav;
     nav.attach();
+    window.SettingsMode?.attach(nav, main, root);   // the Simple | Technical switch (settings-mode.js)
     function paintAccount(mode) {
       acct.textContent = account
         ? `Signed in as ${account}.`

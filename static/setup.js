@@ -1134,10 +1134,10 @@
       const mc = M();
       const host = S.accessUrl || ({ tailscale: `https://${mc.tailscaleDns || mc.host + ".your-tailnet.ts.net"}` }[S.access]) || "http://127.0.0.1:8090";
       const svcs = [
-        S.backend === "managed" && ["Model server", "llama.cpp, port 8080"],
+        S.backend === "managed" && ["Model server", `llama.cpp, port ${S.ports?.model || 8080}`],
         S.backend === "ollama" && ["Model server", `Ollama (${S.ollamaTag})`],
         S.backend === "server" && ["Model server", S.serverUrl],
-        ["Web app", "port 8090"],
+        ["Web app", `port ${S.ports?.web || 8090}`],
         usesComfy() && ["ComfyUI", S.comfy === "url" ? S.comfyUrl : "port 8188"],
         usesDt() && ["Draw Things", "draw-things-cli, started per picture"],
         S.code && S.codeHarness === "native" && ["Shiel Code", "built-in, sandboxed per session"],
@@ -1159,6 +1159,7 @@
             : TECH || S.access !== "local"
               ? `Open it at <code>${esc(host)}</code>. ${S.access === "local" ? "Bookmark it, or add it to your Dock or Home Screen from the browser's menu." : "Share that address with the people who'll use it."}`
               : "Your private assistant runs on this computer. Press Open Shiel, then bookmark the page so it's easy to find next time."}</p>
+          ${S.portNotice ? `<p class="group-hint">${esc(S.portNotice)}</p>` : ""}
           <p class="done-go">${EMBEDDED
             ? `<button type="button" class="btn-ground btn-lg" data-act="open-embedded">Open Shiel ${ico("arrow")}</button>`
             : `<a class="btn-ground btn-lg" href="${esc(host)}" target="_blank" rel="noopener">Open Shiel ${ico("ext")}</a>`}</p>
@@ -1243,6 +1244,7 @@
     if (!snap) return;
     S.install = { items: snap.items || [], log: snap.log || [] };
     if (snap.access_url) { S.accessUrl = snap.access_url; S.accessKnown = true; }
+    S.ports = snap.ports || null; S.portNotice = snap.port_notice || "";
     paintInstall();
   }
 

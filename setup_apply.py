@@ -335,6 +335,93 @@ def _answers_json(url, timeout=3.0):
         return False
 
 
+# ------------------------------------------------------------------ port choice
+
+DEFAULT_WEB_PORT = 8090
+DEFAULT_MODEL_PORT = 8080
+PORT_SPAN = 10                         # 8090..8099 for the web app, 8080..8089 for the model server
+RESERVED_PORTS = (8081, 8188, 8888, 4170)   # the model API proxy, ComfyUI, SearXNG, Qwen Code
+
+
+def _can_bind(host, port):
+    """True when `host:port` can be bound right now (the address Shiel will actually listen on)."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    s = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if os.name != "nt":   # on Windows SO_REUSEADDR would let a second program share a live port
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def pick_free_port(preferred, *, host="127.0.0.1", span=PORT_SPAN, skip=(), can_bind=None, is_ours=None):
+    """The first usable port in `preferred .. preferred+span-1`, or None when every one is taken.
+
+    `preferred` is used even when busy if `is_ours(port)` says Shiel itself holds it (a re-run or a
+    restart). Ports in `skip` belong to other Shiel services and are never picked."""
+    can_bind = can_bind or _can_bind
+    for port in range(int(preferred), min(int(preferred) + int(span), 65536)):
+        if port in skip:
+            continue
+        if can_bind(host, port):
+            return port
+        if port == int(preferred) and is_ours and is_ours(port):
+            return port
+    return None
+
+
+def _loopback_port(url, default):
+    try:
+        sp = urllib.parse.urlsplit(url or "")
+        if sp.hostname in ("127.0.0.1", "localhost", "::1") and sp.port:
+            return sp.port
+    except ValueError:
+        pass
+    return default
+
+
+def model_port(stack):
+    """The port Shiel's own model server listens on: the port in stack.json's upstream URL, else 8080."""
+    return _loopback_port((stack or {}).get("upstream"), DEFAULT_MODEL_PORT)
+
+
+def resolve_ports(config_dir, managed, *, can_bind=None, web_is_ours=None, model_is_ours=None,
+                  web_base=None, model_base=None, span=PORT_SPAN):
+    """Pick the web app and model server ports, moving to the next free one when the usual is busy.
+
+    Starts from the ports already in webui.json / stack.json (so a re-run keeps them), else 8090 and
+    8080. Returns {"web", "model" (None unless `managed`), "notes": [plain sentences]}.
+    Raises SetupError(kind="port") when none in a range is free."""
+    cfg = _read_json(os.path.join(config_dir, "webui.json"), {})
+    stack = _read_json(os.path.join(config_dir, "stack.json"), {})
+    try:
+        web_pref = int(web_base or cfg.get("port") or DEFAULT_WEB_PORT)
+    except (TypeError, ValueError):
+        web_pref = DEFAULT_WEB_PORT
+    model_pref = int(model_base or model_port(stack))
+    notes = []
+    web = pick_free_port(web_pref, span=span, skip=RESERVED_PORTS, can_bind=can_bind, is_ours=web_is_ours)
+    if web is None:
+        raise SetupError(f"Every port from {web_pref} to {web_pref + span - 1} (Shiel's web app) is used by another program",
+                         kind="port")
+    if web != web_pref:
+        notes.append(f"Port {web_pref} was busy, so Shiel uses {web}.")
+    model = None
+    if managed:
+        model = pick_free_port(model_pref, span=span, skip=RESERVED_PORTS + (web,), can_bind=can_bind,
+                               is_ours=model_is_ours)
+        if model is None:
+            raise SetupError(f"Every port from {model_pref} to {model_pref + span - 1} (the model server) is used by another program",
+                             kind="port")
+        if model != model_pref:
+            notes.append(f"Port {model_pref} was busy, so the assistant uses {model}.")
+    return {"web": web, "model": model, "notes": notes}
+
+
 def friendly_error(exc, item=None):
     """Return (errKind, plain message, raw detail) for a failed step.
 
@@ -912,7 +999,7 @@ def llama_server_args(stack, paths):
         "-m", stack["model_path"],
         "--alias", stack["model_id"],
         "--host", "127.0.0.1",
-        "--port", "8080",
+        "--port", str(model_port(stack)),
         "--api-key-file", os.path.join(paths["config_dir"], "api-key"),
         "--jinja",
         "-fa", "on",
@@ -935,7 +1022,7 @@ def engine_server_spec(stack, paths):
     """Return `{argv, env, working_dir, ...}` for the active managed inference engine (llama, Strata, Basalt, Radiance)."""
     eng = stack.get("engine")
     if isinstance(eng, dict) and eng.get("family"):
-        return engine_bench.engine_launch_spec(eng, stack, paths, host="127.0.0.1", port=8080)
+        return engine_bench.engine_launch_spec(eng, stack, paths, host="127.0.0.1", port=model_port(stack))
     argv = llama_server_args(stack, paths)
     env = {}
     if sys.platform.startswith("linux"):
@@ -1158,6 +1245,10 @@ def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s
 LLAMA_MARKER = ".shiel-llama-complete"
 
 
+PORT_AWARE_KINDS = frozenset({"tailscale_serve", "write_config", "install_services", "health_check",
+                              "code_install", "claude_install", "claude_setup"})
+
+
 class InstallJob:
     """Executes a `setup_plan.build_plan()` action list in a background thread with SSE updates."""
 
@@ -1240,6 +1331,8 @@ class InstallJob:
                 "items": [{k: v for k, v in x.items() if k != "params"} for x in self.items],
                 "log": list(self.log),
                 "access_url": self.plan.get("access_url", "http://127.0.0.1:8090"),
+                "ports": {k: v for k, v in (self.state_ctx.get("ports") or {}).items() if k in ("web", "model")},
+                "port_notice": " ".join((self.state_ctx.get("ports") or {}).get("notes") or []),
                 "done": all(x["state"] == "done" for x in self.items),
                 "failed": any(x["state"] == "fail" for x in self.items),
             }
@@ -1313,13 +1406,57 @@ class InstallJob:
 
     def _execute(self, idx, item):
         kind = item["kind"]
-        p = item["params"]
         if kind == "noop":
             return
+        if kind in PORT_AWARE_KINDS or "upstream" in item["params"]:
+            self._ensure_ports()
+        p = item["params"]   # after _ensure_ports, which rewrites addresses in place
         handler = getattr(self, f"_do_{kind}", None)
         if not handler:
             raise RuntimeError(f"Unknown install step: {kind}")
         handler(idx, p)
+
+    def _ensure_ports(self):
+        """Once per install, before any step that uses a port: pick free ports and put them into the
+        remaining steps (addresses, tailscale serve, the saved config)."""
+        if "ports" in self.state_ctx:
+            return
+        config_dir = self.paths["config_dir"]
+        managed = any(it["kind"] == "health_check" and it["params"].get("managed_llama") for it in self.items)
+
+        def ours(path):
+            return lambda port: _answers_json(f"http://127.0.0.1:{port}{path}")
+
+        ports = resolve_ports(config_dir, managed, web_is_ours=ours("/api/config"), model_is_ours=ours("/v1/models"))
+        with self.lock:
+            self.state_ctx["ports"] = ports
+            urls = {}
+            if ports["web"] != DEFAULT_WEB_PORT:
+                urls["http://127.0.0.1:8090"] = f"http://127.0.0.1:{ports['web']}"
+            if ports["model"] and ports["model"] != DEFAULT_MODEL_PORT:
+                urls["http://127.0.0.1:8080"] = f"http://127.0.0.1:{ports['model']}"
+
+            def swap(v):
+                if isinstance(v, str):
+                    for old, new in urls.items():
+                        if v == old or v.startswith(old + "/"):
+                            return new + v[len(old):]
+                    return v
+                if isinstance(v, dict):
+                    return {k: swap(x) for k, x in v.items()}
+                if isinstance(v, list):
+                    return [swap(x) for x in v]
+                return v
+
+            for it in self.items:
+                it["params"] = swap(it["params"])
+                if it["kind"] == "tailscale_serve":
+                    it["params"]["port"] = ports["web"]
+                if it["kind"] == "health_check":
+                    it["detail"] = f"Checks Shiel on http://127.0.0.1:{ports['web']}"
+            self.plan["access_url"] = swap(self.plan.get("access_url", ""))
+        for note in ports["notes"]:
+            self._log(note)
 
     def _do_runtime(self, idx, p):
         rt = self.runtime or {}
@@ -2221,7 +2358,7 @@ class InstallJob:
         webui = _read_json(webui_path, {})
         webui.update({
             "listen": "127.0.0.1",
-            "port": int(webui.get("port", 8090)),
+            "port": int(self.state_ctx.get("ports", {}).get("web") or webui.get("port", 8090)),
             "upstream": p["upstream"],
             "model_id": p["model_id"],
             "model_name": p["model_name"],
@@ -2413,6 +2550,7 @@ class InstallJob:
                     f"GPU_LAYERS={run.get('ngl', 999)}\n"
                     f"CTX={run.get('ctx', 65536)}\n"
                     f"PARALLEL={run.get('parallel', 2)}\n"
+                    f"PORT={model_port(stack)}\n"
                     f"EXTRA_ARGS={' '.join(extra)}\n"
                 )
 

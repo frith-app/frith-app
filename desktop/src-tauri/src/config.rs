@@ -128,4 +128,35 @@ impl DesktopConfig {
     pub fn mirror_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join("mirrors").join(self.namespace_key())
     }
+
+    /// True when the configured server runs on this same computer (a loopback address). The tray
+    /// hides "Sync Now" then: the app and the server share one copy of the data.
+    pub fn server_is_local(&self) -> bool {
+        match url::Url::parse(&self.server_url).ok().and_then(|u| u.host_str().map(str::to_lowercase)) {
+            Some(h) => matches!(h.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1"),
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DesktopConfig;
+
+    #[test]
+    fn loopback_servers_are_local() {
+        for (url, local) in [
+            ("http://127.0.0.1:8090", true),
+            ("http://127.0.0.1:8093", true),
+            ("http://localhost:8090", true),
+            ("http://[::1]:8090", true),
+            ("https://chat.example.com", false),
+            ("http://192.168.1.20:8090", false),
+            ("http://127.0.0.1.example.com", false),
+            ("", false),
+        ] {
+            let cfg = DesktopConfig { server_url: url.into(), ..Default::default() };
+            assert_eq!(cfg.server_is_local(), local, "{url}");
+        }
+    }
 }

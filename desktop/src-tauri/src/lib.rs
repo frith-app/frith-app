@@ -175,6 +175,16 @@ pub fn open_auth_window(state: Arc<AppState>, server_url: &str) -> Result<(), St
     Ok(())
 }
 
+/// Show or hide the tray's "Sync Now" row (it sits after Search History).
+fn tray_sync_item(menu: &Menu<tauri::Wry>, item: &MenuItem<tauri::Wry>, local: bool) {
+    let shown = menu.get("sync").is_some();
+    if local && shown {
+        let _ = menu.remove(item);
+    } else if !local && !shown {
+        let _ = menu.insert(item, 3);
+    }
+}
+
 fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Shiel", true, None::<&str>)?;
     let new_chat = MenuItem::with_id(app, "new_chat", "New Chat", true, Some("CmdOrCtrl+N"))?;
@@ -185,6 +195,17 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Shiel", true, Some("CmdOrCtrl+Q"))?;
 
     let menu = Menu::with_items(app, &[&show, &new_chat, &search, &sync_now, &setup_wizard, &sep, &quit])?;
+    // "Sync Now" means nothing when the server is on this computer: hide it, and follow a server switch
+    tray_sync_item(&menu, &sync_now, state.current_config().server_is_local());
+    {
+        let (menu, sync_now, state) = (menu.clone(), sync_now.clone(), state.clone());
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                tray_sync_item(&menu, &sync_now, state.current_config().server_is_local());
+            }
+        });
+    }
 
     let mut builder = TrayIconBuilder::with_id("shiel-tray")
         .menu(&menu)

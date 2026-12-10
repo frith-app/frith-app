@@ -8,6 +8,8 @@ pre-releases.
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-09
+
 ### Character interactions in images
 - Keep the shared scene separate from character details when placing SDXL characters, and use Attention Couple when its ComfyUI node is available.
 

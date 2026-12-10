@@ -460,6 +460,129 @@ def decide(intent, project, mode):
     return mode == "full"
 
 
+# ---------------------------------------------------------------- "allow for this session"
+# What the user may approve once and have Shiel wave through for the rest of a live session. The pattern is
+# derived here from the call itself, never taken from a page, and a later call is waved through only when it
+# derives the very same pattern. Everything unusual derives None, so it keeps asking.
+#
+# Shell commands: an executable that runs the project's own checks, plus at most one subcommand. None means the
+# executable alone is enough (its arguments are free, but all must stay inside the project: safe_command).
+_SESSION_EXES = {
+    "pytest": None, "py.test": None, "mypy": None, "jest": None, "vitest": None, "tsc": None,
+    "ruff": {"check"},
+    "npm": {"test"}, "pnpm": {"test"}, "yarn": {"test"}, "bun": {"test"},
+    "git": {"status", "diff", "log", "show", "blame", "rev-parse", "ls-files"},
+    "cargo": {"test", "check", "build", "clippy"},
+    "go": {"test", "vet", "build"},
+}
+_SESSION_PY_MODULES = {"pytest", "unittest"}          # python -m pytest / unittest
+_SESSION_META = re.compile(r"[&|;<>\n\r`$()\\{}*?\[\]~!#]")
+# git options that write files, run a configured program or reach for other paths
+_SESSION_BAD_ARGS = ("--output", "--ext-diff", "--textconv", "--open-files-in-pager", "-O", "--no-index", "--exec")
+_SENSITIVE_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".pypirc",
+                   "library", "keychains", "etc", "system", "usr", "bin", "sbin"}
+
+
+def _session_command(command, project):
+    """("cmd", "<exe> [<subcommand>]") for a command safe to allow for the session, or None."""
+    if not isinstance(command, str):
+        return None
+    text = command.strip()
+    if not text or len(text) > 2000 or _SESSION_META.search(text) or not safe_command(text, project):
+        return None
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    if not words or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+        return None
+    exe = words[0]
+    if "/" in exe or exe.startswith("-"):
+        return None
+    if exe in ("python", "python3"):
+        if words[1:2] != ["-m"] or len(words) < 3 or words[2] not in _SESSION_PY_MODULES:
+            return None
+        return ("cmd", f"{exe} -m {words[2]}")
+    if exe not in _SESSION_EXES:
+        return None
+    subs = _SESSION_EXES[exe]
+    if subs is None:
+        return ("cmd", exe)
+    if len(words) < 2 or words[1] not in subs:
+        return None
+    if any(a == b or a.startswith(b + "=") or (len(b) == 2 and a.startswith(b) and not a.startswith("--"))
+           for a in words[2:] for b in _SESSION_BAD_ARGS):
+        return None
+    return ("cmd", f"{exe} {words[1]}")
+
+
+def _session_path_ok(path):
+    """A path worth remembering: absolute, plain, and not in a config, key or system place."""
+    if not isinstance(path, str) or not os.path.isabs(path) or len(path) > 1000:
+        return False
+    parts = path.split("/")
+    if any(p in (".", "..") for p in parts) or "//" in path.rstrip("/")[1:]:
+        return False
+    real = _resolve(path)
+    names = [p.casefold() for p in real.split("/") if p]
+    return len(names) >= 2 and not any(n in _GUARDED or n in _SENSITIVE_DIRS for n in names)
+
+
+def session_pattern(intent, project):
+    """The pattern that "allow for this session" would remember for a request (an Intent), or None when it
+    is never allowed that way (installs, trust prompts, questions, plans, subagents, anything guarded,
+    chained or unusual commands). A pattern is a (kind, value) tuple:
+      ("cmd", "pytest" | "git status" | "python -m pytest" ...)   a shell command
+      ("read_dir", "/real/dir")                                    reads of files directly in one folder
+      ("edit", "/real/file")                                       one file, by exact path
+      ("tool", "name")                                             a named tool (an MCP tool), exact name
+      ("fetch", "https://exact/url")"""
+    if not isinstance(intent, Intent) or intent.questions or intent.ask or intent.install or intent.trust \
+            or intent.subagent or intent.guarded:
+        return None
+    kind = intent.kind
+    if kind == "execute":
+        return _session_command(intent.command, project)
+    if kind in ("read", "edit"):
+        paths = _file_paths(intent)
+        if not paths or len(paths) != 1 or not _session_path_ok(paths[0]):
+            return None
+        real = _resolve(paths[0])
+        return ("read_dir", os.path.dirname(real)) if kind == "read" else ("edit", real)
+    if kind == "fetch":
+        u = intent.url
+        return ("fetch", u) if isinstance(u, str) and re.fullmatch(r"https?://[^\s]{1,1000}", u) else None
+    if kind == "other":
+        t = intent.tool
+        return ("tool", t) if isinstance(t, str) and re.fullmatch(r"[\w.:@/ -]{1,200}", t) and t.strip() else None
+    return None
+
+
+def session_label(pattern):
+    """The words for a pattern on the Allow for session button, e.g. "Allow pytest for this session"."""
+    if not pattern:
+        return None
+    kind, value = pattern
+    if kind == "cmd":
+        return f"Allow {value} for this session"
+    if kind == "read_dir":
+        return f"Allow reading files in {value} for this session"
+    if kind == "edit":
+        return f"Allow editing {value} for this session"
+    if kind == "tool":
+        return f"Allow {value} for this session"
+    return f"Allow fetching {value[:80]} for this session"
+
+
+def session_allows(intent, project, mode, allowed):
+    """True when a request matches a pattern the user allowed for the session. Plan mode stays read-only,
+    so it never applies there."""
+    if mode == "plan" or not allowed:
+        return False
+    p = session_pattern(intent, project)
+    return p is not None and p in allowed
+
+
 def _in_scope(path, project):
     """Inside the project folder, guarded folders included (full access works on .git too)."""
     if not isinstance(path, str) or not os.path.isabs(path):

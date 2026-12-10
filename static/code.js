@@ -66,6 +66,7 @@
     warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
     chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
     repo: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 017.5 2H19v16H7.5A2.5 2.5 0 005 20.5zM5 20.5A2.5 2.5 0 007.5 23H19v-5"/></svg>',
     branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-4 4.5-9.2 7.4"/></svg>',
     archive: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM5.5 9v9a1.5 1.5 0 001.5 1.5h10a1.5 1.5 0 001.5-1.5V9M10 13h4"/></svg>',
@@ -1304,12 +1305,12 @@
       case "permission": {
         const tc = f.tool || {};
         const t = tool(tc.id || f.rid, tc);
-        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", questions: f.questions || null, ui: f.ui || null, state: "pending" };
+        t.perm = { rid: f.rid, install: f.install || null, trust: !!f.trust, diff: f.diff || "", questions: f.questions || null, ui: f.ui || null, session: f.allow_session_label || null, state: "pending" };
         return;
       }
       case "auto_approved": { const t = byRid(f.rid); if (t) { t.perm.state = "auto"; t.perm.mode = f.mode || "manual"; } return; }
       case "prefs": if (f.prefs) { st.prefs = { ...DEFAULT_PREFS, ...f.prefs }; paintPrefs(); } return;
-      case "answered": { const t = byRid(f.rid); if (t) { t.perm.by = f.by; } return; }
+      case "answered": { const t = byRid(f.rid); if (t) { t.perm.by = f.by; if (f.scope) t.perm.scope = f.scope; } return; }
       case "resolved": {
         const t = byRid(f.rid);
         if (t && t.perm.state !== "auto") t.perm.state = f.allowed ? "allowed" : "rejected";
@@ -1619,8 +1620,8 @@
     const sum = h("summary", { html: ico });
     sum.append(h("span", { class: "step-label" + (live ? " live-text" : ""), text: label(t) }));
     const meta = asks(t) ? (waiting ? "needs an answer" : { allowed: "you answered", rejected: "you skipped" }[t.perm?.state] || "")
-      : t.blocked ? "blocked by the sandbox" : waiting ? "needs approval" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access" }[t.perm.mode] || "in project")
-      : t.perm?.state === "allowed" ? "you allowed" : t.perm?.state === "rejected" ? "you rejected" : "";
+      : t.blocked ? "blocked by the sandbox" : waiting ? "needs approval" : t.perm?.state === "auto" ? ({ auto: "auto", full: "full access", session: "allowed for session" }[t.perm.mode] || "in project")
+      : t.perm?.state === "allowed" ? (t.perm.scope === "session" ? "allowed for session" : "you allowed") : t.perm?.state === "rejected" ? "you rejected" : "";
     if (meta) sum.append(h("span", { class: "step-meta", text: meta }));
     d.append(sum);
     const detail = toolDetail(t);
@@ -1816,9 +1817,10 @@
   }
   // The one moment Shiel waits for you: pinned above the message box until it's answered. Once
   // answered it leaves, and the step in the thread says what you chose.
-  async function sendAnswer(t, allow, answers, reply) {
-    await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/answer`, { requestId: t.perm.rid, allow, answers, reply });
+  async function sendAnswer(t, allow, answers, reply, scope) {
+    await api("POST", `/api/code/sessions/${encodeURIComponent(st.sid)}/answer`, { requestId: t.perm.rid, allow, answers, reply, scope });
     t.perm.state = allow ? "allowed" : "rejected";
+    if (allow && scope === "session") t.perm.scope = "session";
     render();
   }
   // The agent's own questions (Claude Code's AskUserQuestion): picked here, sent back with the Allow.
@@ -1884,6 +1886,17 @@
       onError: (e) => toast(e.message, { error: true }),
     });
   }
+  // With several requests waiting, "‹ 1 / 3 ›" steps through them (the chat's .versions switcher); the card
+  // shows the one picked, and falls back to the oldest when it has been answered.
+  let pendingPick = null;
+  function pendingNav(pos, total, go) {
+    const step = (d, label, tip, icon) => h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tooltip": tip, html: icon,
+      disabled: pos + d < 0 || pos + d >= total, onclick: (e) => { e.preventDefault(); go(pos + d, label); } });
+    return h("span", { class: "versions code-card-nav", role: "group", "aria-label": `Waiting request ${pos + 1} of ${total}` },
+      step(-1, "Previous request", "Previous", ICON.back),
+      h("span", { class: "vnum", "aria-hidden": "true", text: `${pos + 1} / ${total}` }),
+      step(1, "Next request", "Next", ICON.chevron));
+  }
   // the approval card showing now (one that is fading out stays in the area, inert, until it is gone)
   const liveCard = () => [...els.pending.children].find((c) => !c.inert) || null;
   function settlePending() { if (!els.pending.children.length) els.pending.hidden = true; if (!els.pending.querySelector(":scope > [inert]")) els.pending.style.position = ""; }
@@ -1923,19 +1936,30 @@
       els.pending.style.position = "";
       if (motionNow() && next) window.Anim.enter(card, "item");
     };
-    const t = waiting[0];
+    const pos = Math.max(0, waiting.findIndex((w) => w.perm.rid === pendingPick));
+    const t = waiting[pos];
+    // swaps the card's "+N more" for the switcher; a step keeps the keyboard on the button it used
+    const withNav = (card) => {
+      const tag = card.querySelector(".code-card-more");
+      if (tag) tag.replaceWith(pendingNav(pos, waiting.length, (to, label) => {
+        pendingPick = waiting[to].perm.rid; paintPending();
+        const keys = liveCard()?.querySelectorAll(".code-card-nav button:not(:disabled)") || [];
+        ([...keys].find((b) => b.getAttribute("aria-label") === label) || keys[0])?.focus();
+      }));
+      return card;
+    };
     if (t.perm.questions || (t.perm.ui && window.CodeCards)) {
       // left in place while the same request waits, so a repaint doesn't take the focus out of it
       const old = liveCard(), more = waiting.length - 1;
-      if (old?.perm === t.perm && old.more === more) return;
-      const card = Object.assign((t.perm.questions ? questionCard : askCard)(t, more), { perm: t.perm, more });
+      if (old?.perm === t.perm && old.more === more && old.pos === pos) return;
+      const card = Object.assign(withNav((t.perm.questions ? questionCard : askCard)(t, more)), { perm: t.perm, more, pos });
       enterCard(card, old);
       return;
     }
     // the same request still waiting: keep the card as it is (repaints come every second while a
     // subagent runs; rebuilding threw a long diff back to its top and replayed the card's entrance)
     { const old = liveCard();
-      if (old?.perm === t.perm && old.more === waiting.length - 1) return; }
+      if (old?.perm === t.perm && old.more === waiting.length - 1 && old.pos === pos) return; }
     const [title, what] = cardTitle(t);
     const body = h("div", { class: "code-card-body" });
     if (t.kind === "execute") body.append(runBlock(cmdOf(t) || t.title));
@@ -1951,21 +1975,46 @@
     if (t.perm.trust) body.append(h("p", { class: "code-warn" }, svg(ICON.warn), h("span", { text: "This adds the plugin with --trust: its tools would run without asking you. Decline and ask Shiel to install it without --trust." })));
     const allow = h("button", { type: "button", class: "btn-primary code-allow", text: t.perm.install ? "Install" : "Allow" });
     const reject = h("button", { type: "button", class: "btn-quiet code-reject", text: t.perm.install ? "Decline" : "Reject" });
-    const answer = async (yes) => {
-      allow.disabled = reject.disabled = true;
-      try { await sendAnswer(t, yes); }
-      catch (e) { toast(e.message, { error: true }); allow.disabled = reject.disabled = false; }
+    // offered only when the server says this kind of request may be allowed for the session (never installs or trust)
+    const label = !t.perm.install && !t.perm.trust ? t.perm.session : null;
+    const session = label ? h("button", { type: "button", class: "btn code-allow-session", text: "Allow for session" }) : null;
+    if (label) body.append(h("p", { class: "code-why", text: `${label}. Asks again for anything else, and when the session ends.` }));
+    const buttons = [reject, allow, session].filter(Boolean);
+    const answer = async (yes, scope) => {
+      for (const b of buttons) b.disabled = true;
+      try { await sendAnswer(t, yes, undefined, undefined, scope); }
+      catch (e) { toast(e.message, { error: true }); for (const b of buttons) b.disabled = false; }
     };
     allow.onclick = () => answer(true);
     reject.onclick = () => answer(false);
+    if (session) session.onclick = () => answer(true, "session");
+    if (!t.perm.install && !t.perm.trust) {
+      allow.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
+      reject.setAttribute("aria-keyshortcuts", "Control+Backspace Meta+Backspace");
+    }
     const was = liveCard();
-    enterCard(Object.assign(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Approval needed: ${title}` },
+    enterCard(Object.assign(withNav(h("div", { class: "code-card" + (t.perm.install ? " install" : ""), role: "group", "aria-label": `Approval needed: ${title}` },
       h("div", { class: "code-card-head" },
         h("span", { class: "code-card-dot", "aria-hidden": "true" }), h("span", { class: "code-card-ask", text: "Approval needed" }),
         waiting.length > 1 ? h("span", { class: "code-card-more", text: `+${waiting.length - 1} more` }) : null),
       h("p", { class: "code-card-what" }, h("span", { text: title }), what ? h("code", { text: what }) : null),
-      body, h("div", { class: "code-card-actions" }, reject, allow)), { perm: t.perm, more: waiting.length - 1 }), was);
+      body, h("div", { class: "code-card-actions" }, session ? [session, reject, allow] : [reject, allow]))), { perm: t.perm, more: waiting.length - 1, pos }), was);
   }
+
+  // ⌘/Ctrl+Enter allows and ⌘/Ctrl+Backspace rejects the standard approval card pinned above the composer. Plain
+  // Enter is never taken, and neither is a chord typed in a field that holds text (it keeps its own meaning there).
+  // Install, trust, question and plan cards have no shortcut: they need a deliberate click.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing || e.repeat || !["Enter", "Backspace"].includes(e.key)) return;
+    if (!root.getClientRects().length || document.querySelector("dialog[open]")) return;
+    const card = liveCard();
+    const btn = card && card.querySelector(e.key === "Enter" ? ".code-allow" : ".code-reject");
+    if (!btn || btn.disabled || !btn.hasAttribute("aria-keyshortcuts")) return;
+    const a = document.activeElement;
+    if (a && (a.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== "checkbox" && a.type !== "radio" && a.type !== "button")) && (a.isContentEditable ? a.textContent : a.value).trim()) return;
+    e.preventDefault(); e.stopPropagation();
+    btn.click();
+  }, true);
 
   // ---------------------------------------------------------------- message tools: copy, edit, rewind, fork
   function actBtn(svgText, label, fn, tooltip = label) {

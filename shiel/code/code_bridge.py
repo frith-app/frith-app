@@ -74,6 +74,7 @@ class Session:
         self.n = 0
         self.pending = {}             # requestId -> {"intent", "install", "command"}
         self.answers = {}             # requestId -> who answered from the page
+        self.session_allows = set()   # patterns the user allowed for this live session (code_policy.session_pattern)
         self.cond = threading.Condition()
         self.alive = True
         self.closed = False
@@ -372,7 +373,8 @@ class Hub:
         with s.cond:
             waiting = list(s.pending.items())
         for rid, req in waiting:
-            if not code_policy.decide(req.get("intent"), s.root, prefs["mode"]):
+            by_mode = code_policy.decide(req.get("intent"), s.root, prefs["mode"])
+            if not by_mode and not self._session_ok(s, req.get("intent"), prefs["mode"]):
                 continue
             with s.cond:
                 if s.pending.pop(rid, None) is None:
@@ -381,7 +383,7 @@ class Hub:
                 with s.cond:
                     s.pending[rid] = req
                 continue
-            s.add({"type": "auto_approved", "rid": rid, "mode": prefs["mode"]})
+            s.add({"type": "auto_approved", "rid": rid, "mode": prefs["mode"] if by_mode else "session"})
             if req.get("install"):
                 self._log_install(s, req.get("command"), req["install"], "allowed")
         if waiting:
@@ -560,9 +562,38 @@ class Hub:
         except Exception:  # noqa: BLE001  (a busy or older agent must not break the side panel)
             return []
 
-    def answer(self, sid, rid, allow, who, answers=None, reply=None):
+    def _session_ok(self, s, intent, mode):
+        """True when the user allowed a request like this one for the rest of the session."""
+        if not s.session_allows or not isinstance(intent, code_policy.Intent):
+            return False
+        intent.guarded = code_policy.guarded_write(intent, s.root)
+        with s.cond:
+            allowed = set(s.session_allows)
+        return code_policy.session_allows(intent, s.root, mode, allowed)
+
+    def _approve_waiting(self, s):
+        """Requests already waiting that a newly allowed session pattern covers go ahead now."""
+        with s.cond:
+            waiting = [(k, v) for k, v in s.pending.items() if k not in s.answers]   # answered ones await "resolved"
+        for rid, req in waiting:
+            if req.get("install") or not self._session_ok(s, req.get("intent"), s.prefs.get("mode")):
+                continue
+            with s.cond:
+                if s.pending.pop(rid, None) is None:
+                    continue          # answered meanwhile
+            if not self._vote(s, rid, True):
+                with s.cond:
+                    s.pending[rid] = req
+                continue
+            s.add({"type": "auto_approved", "rid": rid, "mode": "session"})
+        if waiting:
+            self._settled(s)
+
+    def answer(self, sid, rid, allow, who, answers=None, reply=None, scope=None):
         """Allow or reject a waiting request. A question is allowed only with its answers; reply is what
-        else the user said (a plan's next mode or what to change, a form's fields)."""
+        else the user said (a plan's next mode or what to change, a form's fields). scope "session" with an
+        allow also remembers the request's server-derived pattern (code_policy.session_pattern) so matching
+        later requests in this live session go ahead; a request that has none raises ValueError."""
         s = self.get(sid)
         if not s:
             return False
@@ -570,6 +601,12 @@ class Hub:
             req = s.pending.get(rid)
         if not req:
             return False
+        pattern = None
+        if scope == "session" and allow:
+            req["intent"].guarded = code_policy.guarded_write(req["intent"], s.root)
+            pattern = code_policy.session_pattern(req["intent"], s.root)
+            if pattern is None:
+                raise ValueError("This request can't be allowed for the whole session. Allow it once instead.")
         questions = req["intent"].questions
         answers = _answers(questions, answers) if allow and questions else None
         reply = dict(reply) if isinstance(reply, dict) and req["intent"].ask else None
@@ -585,7 +622,11 @@ class Hub:
             self.set_prefs(sid, {"mode": next_mode})
         with s.cond:
             s.answers[rid] = who
-        s.add({"type": "answered", "rid": rid, "allow": bool(allow), "by": who})
+            if pattern:
+                s.session_allows.add(pattern)
+        s.add(dict({"type": "answered", "rid": rid, "allow": bool(allow), "by": who}, **({"scope": "session"} if pattern else {})))
+        if pattern:
+            self._approve_waiting(s)
         self._settled(s, rid)
         return True
 
@@ -728,9 +769,10 @@ class Hub:
                 if code_policy.decide(intent, s.root, mode):
                     s.add({"type": "auto_approved", "rid": rid})
                 return
-            if rid and code_policy.decide(intent, s.root, mode) and self._vote(s, rid, True):
+            by_mode = code_policy.decide(intent, s.root, mode)
+            if rid and (by_mode or self._session_ok(s, intent, mode)) and self._vote(s, rid, True):
                 s.add(self._permission_frame(s, f, intent))
-                s.add({"type": "auto_approved", "rid": rid, "mode": mode})
+                s.add({"type": "auto_approved", "rid": rid, "mode": mode if by_mode else "session"})
                 if intent.install:        # full access installs still go in the install log
                     self._log_install(s, intent.command, intent.install, "allowed")
                 return
@@ -742,6 +784,9 @@ class Hub:
             diff = _diff(f.get("tool") or {})
             if diff:
                 frame["diff"] = diff
+            label = code_policy.session_label(code_policy.session_pattern(intent, s.root))
+            if label:
+                frame["allow_session_label"] = label
             with s.cond:
                 s.pending[rid] = {"intent": intent, "install": intent.install, "command": intent.command}
             s.busy = True     # requests only come in a turn (and a session picked up mid-turn didn't see it start)
@@ -753,6 +798,7 @@ class Hub:
             with s.cond:
                 s.frames = []
                 s.pending.clear()
+                s.session_allows.clear()
             s.add({"type": "reset"})
             return
         if t == "resolved":
@@ -764,6 +810,8 @@ class Hub:
                 self._log_install(s, req.get("command"), req["install"], "allowed" if f.get("allowed") else "rejected")
         elif t == "session_end":
             s.alive = False
+            with s.cond:
+                s.session_allows.clear()
             self._report(s, None)
         elif t == "turn_end":
             s.busy = False

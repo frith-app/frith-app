@@ -82,6 +82,12 @@ Shiel frames (what events() and load() yield; the Hub numbers and keeps them, th
                                                     Hub adds them up for the session panel; never stored or shown)
     {"type": "context", "used", "size"}             tokens in the model's context now, and its size (likewise)
   The Hub adds its own: busy, prefs, auto_approved, answered, reset, history_trimmed.
+    {"type": "auto_approved", "rid"[, "mode"]}      "mode" is the permission mode, or "session" when the user allowed
+                                                    this kind of request for the session
+    {"type": "answered", "rid", "allow", "by"[, "scope": "session"]}
+  A pending "permission" frame the Hub forwards may carry "allow_session_label" ("Allow pytest for this session")
+  when the user may allow requests like it for the rest of the session (code_policy.session_pattern); the
+  answer route then accepts "scope": "session" (the Hub derives the pattern itself, never from the page).
 """
 import json
 import os

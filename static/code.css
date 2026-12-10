@@ -293,6 +293,12 @@
   background: var(--fill-1); color: var(--muted);
   font: 500 var(--t-xs)/1.3 var(--font); font-variant-numeric: tabular-nums;
 }
+/* "‹ 1 / 3 ›" in place of the count: the chat's .versions switcher, sized to sit in the card's header line */
+.code-card-nav { margin: -.5rem -.4rem -.5rem auto; padding: 0; background: none; font: 500 var(--t-xs)/1.3 var(--font); }
+.code-card-nav .vnum { min-width: 2.25rem; color: var(--muted); }
+.code-card-nav .icon-btn { width: 2rem; height: 2rem; }
+.code-card-nav .icon-btn svg { width: 1rem; height: 1rem; }
+@media (pointer: coarse) { .code-card-nav .icon-btn { width: 2.5rem; height: 2.5rem; } }
 .code-card-what {
   margin: -.25rem 0 0;
   color: var(--ink); font: 500 var(--t-md)/1.4 var(--font); letter-spacing: var(--track-md);
@@ -497,6 +503,12 @@ button.code-repo-toggle:hover { background: var(--fill-1); color: var(--ink); }
   }
   .code-card-actions { flex-direction: column-reverse; gap: var(--s2); }
   .code-card-actions button { width: 100%; min-height: 2.75rem; font-size: var(--t-base); }
+  /* Allow for session: Allow on its own line, the other two side by side, so the command keeps its room */
+  .code-card-actions:has(.code-allow-session) { display: grid; grid-template-columns: 1fr 1fr; }
+  .code-card-actions:has(.code-allow-session) .code-allow { grid-column: 1 / -1; grid-row: 1; }
+  .code-card-actions:has(.code-allow-session) :is(.code-reject, .code-allow-session) { grid-row: 2; min-width: 0; padding: 0 .5rem; }
+  .code-card-actions:has(.code-allow-session) .code-reject { grid-column: 1; }
+  .code-card-actions:has(.code-allow-session) .code-allow-session { grid-column: 2; }
 
   .code-detail { margin-left: 1.5rem; }
   .code-files { max-width: 88%; }

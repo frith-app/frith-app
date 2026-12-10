@@ -37,7 +37,10 @@ check as sessions and branches) and are open only to the emails in `code_users` 
 ("*" means every signed-in account), or to the local account when Cloudflare Access is off. A session belongs to the account that
 created it (store.code_sessions): only its owner sees and works in it; admins see every session,
 may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
-permission mode of non-admins (code_policy.max_mode). See code_bridge.py for how sessions
+permission mode of non-admins (code_policy.max_mode). POST sessions/<sid>/answer takes
+{requestId, allow[, answers, reply, scope]}: scope "session" (with allow) also lets later requests like this
+one go ahead for the live session when the permission frame carried allow_session_label (400 if it isn't
+eligible). See code_bridge.py for how sessions
 and approvals work, code_agents.py for the adapter interface, and
 docs/superpowers/specs/2026-12-04-code-mode-design.md.
 """
@@ -1630,7 +1633,8 @@ def handle(h, method, path, query, email, owner, read_json):
                 if action == "answer":
                     try:
                         ok = hub().answer(sid, str(body.get("requestId") or ""), bool(body.get("allow")), email or "local",
-                                          body.get("answers"), body.get("reply"))
+                                          body.get("answers"), body.get("reply"),
+                                          body.get("scope") if body.get("scope") in ("once", "session") else None)
                     except ValueError as e:
                         return h._json(400, {"error": str(e)}) or True
                     return (h._json(200, {"ok": True}) if ok else

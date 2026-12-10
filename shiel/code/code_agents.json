@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "about": "Coding agents Code mode can run over the Agent Client Protocol (code_acp.py documents every field). Admins choose which are on in webui.json: \"code_agents\": {\"enabled\": [...], \"default\": \"...\"}. \"qwen\" (the shared Qwen Code service) is built in and isn't listed here. Definitions with \"verified\": false are never turned on unless code_agents.allow_unverified is true.",
+  "about": "Coding agents Code mode can run over the Agent Client Protocol (code_acp.py documents every field). Admins choose which are on in webui.json: \"code_agents\": {\"enabled\": [...], \"default\": \"...\"}. \"qwen\" (the shared Qwen Code service) is built in and isn't listed here. Definitions with \"verified\": false are never turned on unless code_agents.allow_unverified is true. \"support\" is the support tier shown in the UI: \"supported\" or \"experimental\" (Shiel Code and Claude Code are supported; every agent here is experimental).",
   "agents": [
     {
       "id": "qwen-acp",
       "label": "Qwen Code, private",
+      "support": "experimental",
       "description": "Dedicated per-session process; stops when idle and resumes automatically.",
       "protocol": "acp",
       "verified": true,
@@ -43,6 +44,7 @@
     {
       "id": "opencode",
       "label": "OpenCode",
+      "support": "experimental",
       "description": "Open-source coding agent.",
       "protocol": "acp",
       "verified": false,

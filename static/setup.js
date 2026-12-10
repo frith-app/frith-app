@@ -140,17 +140,17 @@
   };
 
   let CHAT_MODELS = [
-    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, sizeParams: 55.4, moe: true, vision: true, lora: true, kvKB: 20,
+    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", license: "unknown", commercial_ok: false, repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, sizeParams: 55.4, moe: true, vision: true, lora: true, kvKB: 20,
       kv: { kvBytesPerToken: 20480, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 256, used: 8, expertFrac: 0.555, moeLayers: 41, leadingDense: 0 } },
       desc: "A mixture of experts, so it's quick for its size. Reads images." },
-    { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
+    { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
       kv: { kvBytesPerToken: 98304, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 128, used: 8, expertFrac: 0.95, moeLayers: 48, leadingDense: 0 } },
       desc: "A mixture of experts too. Text only." },
-    { id: "gemma3-27b", name: "Gemma 3 27B", repo: "unsloth/gemma-3-27b-it-GGUF", params: 27, vision: true, kvKB: 80, kv: { kvBytesPerToken: 81920, swaBytesPerToken: 425984, swaWindow: 1024 },
+    { id: "gemma3-27b", name: "Gemma 3 27B", license: "Gemma", commercial_ok: true, repo: "unsloth/gemma-3-27b-it-GGUF", params: 27, vision: true, kvKB: 80, kv: { kvBytesPerToken: 81920, swaBytesPerToken: 425984, swaWindow: 1024 },
       desc: "Dense and reads images. Slower than a mixture of experts of the same size." },
-    { id: "qwen3-8b", name: "Qwen3 8B", repo: "Qwen/Qwen3-8B-GGUF", params: 8.2, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
+    { id: "qwen3-8b", name: "Qwen3 8B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-8B-GGUF", params: 8.2, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
       desc: "Small and quick. The pick for a processor or a small GPU." },
-    { id: "qwen3-4b", name: "Qwen3 4B", repo: "Qwen/Qwen3-4B-GGUF", params: 4.0, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
+    { id: "qwen3-4b", name: "Qwen3 4B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-4B-GGUF", params: 4.0, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
       desc: "Lightweight and fast. Fits easily on 8 GB laptops and mini PCs." },
   ];
   let QUANTS = [
@@ -160,28 +160,28 @@
   ];
   let CTX = [16, 32, 64, 128, 256, 512];
   let IMAGE_MODELS = [
-    { id: "wai", name: "WAI-Illustrious v17", base: "SDXL", desc: "Anime and illustration. Prompted with Danbooru tags.",
+    { id: "wai", name: "WAI-Illustrious v17", base: "SDXL", license: "unknown", commercial_ok: false, desc: "Anime and illustration. Prompted with Danbooru tags.",
       variants: { mac: { engine: "drawthings", label: "Draw Things, fp16", dl: 6.8, peak: 2.5 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 7.3, peak: 8.5 },
         rocm: { engine: "comfy", label: "ComfyUI, fp16", dl: 7.3, peak: 8.5 }, cpu: { engine: "comfy", label: "ComfyUI on the processor", dl: 7.3, peak: 9, slow: true } } },
     { id: "flux2", name: "FLUX.2 klein 9B", base: "FLUX.2", gated: true, page: "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
-      license: "FLUX Non-Commercial License", terms: "It doesn't allow commercial use.",
+      license: "FLUX Non-Commercial License", commercial_ok: false, terms: "It doesn't allow commercial use.",
       desc: "Photos, illustration and lettering. Prompted in plain sentences.",
       variants: { mac: { engine: "drawthings", label: "Draw Things, 6-bit", dl: 15.8, peak: 10 }, cuda: { engine: "comfy", label: "ComfyUI, fp8", dl: 18.4, peak: 12.5, hf_repo: "black-forest-labs/FLUX.2-klein-9b-fp8" },
         rocm: { engine: "comfy", label: "ComfyUI, fp8", dl: 18.4, peak: 12.5, hf_repo: "black-forest-labs/FLUX.2-klein-9b-fp8" } }, none: "Too slow without a GPU." },
     { id: "krea2", name: "Krea 2 Turbo", base: "Krea 2", gated: true, page: "https://huggingface.co/krea/Krea-2-Turbo",
-      license: "Krea 2 Community License", terms: "It makes whoever runs it responsible for filtering content.",
+      license: "Krea 2 Community License", commercial_ok: false, terms: "It makes whoever runs it responsible for filtering content.",
       desc: "Photoreal people and scenes. Prompted in plain sentences.",
       variants: { mac: { engine: "drawthings", label: "Draw Things, 4-bit", dl: 12.4, peak: 2 } }, none: "Runs on Apple Silicon only, for now." },
   ];
   let INFERENCE_ENGINES = {
-    "llama-cuda": { name: "llama.cpp (CUDA 12)", family: "llama", backend: "cuda", accel: "cuda", mb: 612, desc: "Universal GGUF engine with bundled CUDA 12 runtime." },
-    "llama-cuda13": { name: "llama.cpp (CUDA 13)", family: "llama", backend: "cuda", accel: "cuda", mb: 640, desc: "Universal GGUF engine with bundled CUDA 13 runtime." },
-    "llama-vulkan": { name: "llama.cpp (Vulkan)", family: "llama", backend: "vulkan", accel: "rocm", mb: 41, desc: "GGUF engine using Mesa RADV Vulkan cooperative matrices." },
-    "llama-rocm": { name: "llama.cpp (ROCm/HIP)", family: "llama", backend: "rocm", accel: "rocm", mb: 140, desc: "GGUF engine using AMD ROCm/HIP (with bundled user-space ROCm libs when needed)." },
-    strata: { name: "Strata", family: "strata", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 700, desc: "High-throughput MoE engine with bundled CUDA runtime and tiered expert caching." },
-    basalt: { name: "Basalt", family: "basalt", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 115, desc: "Blackwell-optimized (RTX 50-series / DGX Spark) CUDA 13 engine with speculative drafting." },
-    "radiance-rocm": { name: "Radiance (ROCm)", family: "radiance", backend: "rocm", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Native AMD C++/HIP engine with bundled ROCm runtime." },
-    "radiance-vulkan": { name: "Radiance (Vulkan)", family: "radiance", backend: "vulkan", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Radiance Vulkan backend (benchmarked alongside ROCm)." },
+    "llama-cuda": { support: "supported", name: "llama.cpp (CUDA 12)", family: "llama", backend: "cuda", accel: "cuda", mb: 612, desc: "Universal GGUF engine with bundled CUDA 12 runtime." },
+    "llama-cuda13": { support: "supported", name: "llama.cpp (CUDA 13)", family: "llama", backend: "cuda", accel: "cuda", mb: 640, desc: "Universal GGUF engine with bundled CUDA 13 runtime." },
+    "llama-vulkan": { support: "supported", name: "llama.cpp (Vulkan)", family: "llama", backend: "vulkan", accel: "rocm", mb: 41, desc: "GGUF engine using Mesa RADV Vulkan cooperative matrices." },
+    "llama-rocm": { support: "experimental", name: "llama.cpp (ROCm/HIP)", family: "llama", backend: "rocm", accel: "rocm", mb: 140, desc: "GGUF engine using AMD ROCm/HIP (with bundled user-space ROCm libs when needed)." },
+    strata: { support: "experimental", name: "Strata", family: "strata", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 700, desc: "High-throughput MoE engine with bundled CUDA runtime and tiered expert caching." },
+    basalt: { support: "experimental", name: "Basalt", family: "basalt", backend: "cuda", accel: "cuda", models: ["qwen4-35b-a3b"], mb: 115, desc: "Blackwell-optimized (RTX 50-series / DGX Spark) CUDA 13 engine with speculative drafting." },
+    "radiance-rocm": { support: "experimental", name: "Radiance (ROCm)", family: "radiance", backend: "rocm", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Native AMD C++/HIP engine with bundled ROCm runtime." },
+    "radiance-vulkan": { support: "experimental", name: "Radiance (Vulkan)", family: "radiance", backend: "vulkan", accel: "rocm", models: ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"], mb: 950, desc: "Radiance Vulkan backend (benchmarked alongside ROCm)." },
   };
 
   const STEPS = [
@@ -760,6 +760,12 @@
   const head = (title, lead, dim = "") => `<header class="step-head"><h2 class="display">${title}${dim ? ` <span class="dim">${dim}</span>` : ""}</h2><p class="lead">${lead}</p></header>`;
   const recheck = (k, label = "Check again") => `<button type="button" class="btn small" data-act="recheck" data-what="${k}" ${S.checking === k ? 'aria-busy="true"' : ""}>${
     S.checking === k ? '<span class="door sm live" aria-hidden="true"></span><span class="live-text">Checking</span>' : ico("retry") + " " + label}</button>`;
+  // Technical mode only: what the model is licensed under and whether work use is allowed
+  const licenseLine = (m) => {
+    if (!TECH || !m || !m.license) return "";
+    const unknown = m.license === "unknown";
+    return `<span class="meta">License: ${unknown ? "Unknown" : esc(m.license)} · Commercial use: ${unknown ? "Check the model page" : m.commercial_ok ? "Yes" : "No"}</span>`;
+  };
   const ok = (text) => `<span class="inline-ok">${ico("check")} ${esc(text)}</span>`;
   const errMsg = (text) => `<span class="inline-err">${ico("fail")} ${esc(text)}</span>`;
 
@@ -939,11 +945,11 @@
                 </div>
                 ${mc.accel === "rocm" && has("docker") ? `<div class="panel" style="margin-top:8px">${sw("radianceVulkan", "Also benchmark Radiance Vulkan vs ROCm", "Includes Radiance's Vulkan backend alongside ROCm when supported by the build.")}</div>` : ""}` : "",
             })}
-          ${engCands.map((e) => choice("engine", e.id, esc(e.name), `${esc(e.desc)} (${e.mb} MB)`, { checked: S.engine === e.id })).join("")}
+          ${engCands.map((e) => choice("engine", e.id, esc(e.name), `${esc(e.desc)} (${e.mb} MB)`, { checked: S.engine === e.id, tag: e.support === "experimental" ? "Experimental" : "", tagCls: "warn" })).join("")}
         </div></fieldset>` : "";
       return head("Chat model", lead + " The memory plan shows what fits.") + backends + `
         <fieldset class="group"><legend class="group-title">Model</legend><div class="choices">
-          ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
+          ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc) + licenseLine(x), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
           ${choice("model", "custom", "Another model from Hugging Face", "Paste any GGUF repository. Setup reads its files and sizes before anything downloads.", { checked: S.model === "custom", disabled: !LIVE, why: LIVE ? "" : "Available in live setup.", more: customMore })}
         </div></fieldset>
         ${engineSection}
@@ -980,10 +986,10 @@
 
       const models = IMAGE_MODELS.map((im) => {
         const v = variant(im), on = S.images.has(im.id) && !!v;
-        const lic = v && im.license && on
+        const lic = v && im.terms && on
           ? `<label class="license${S.reveal === im.id ? " swing" : ""}"><input class="mk" type="checkbox" data-lic="${im.id}" ${S.licenses.has(im.id) ? "checked" : ""}>
              <span>I accept the ${ext(im.page, im.license)}. ${esc(im.terms)}</span></label>` : "";
-        return choice("img", im.id, esc(im.name), `${esc(im.desc)}${v ? `<span class="meta num">${esc(v.label)} · ${fmt(v.dl)} download · up to ${fmt(v.peak)} while it draws</span>` : ""}`,
+        return choice("img", im.id, esc(im.name), `${esc(im.desc)}${licenseLine(im)}${v ? `<span class="meta num">${esc(v.label)} · ${fmt(v.dl)} download · up to ${fmt(v.peak)} while it draws</span>` : ""}`,
           { type: "checkbox", checked: on, disabled: !v, tag: im.base, why: !v ? im.none : v.slow ? "Takes several minutes per picture without a GPU." : "", more: lic });
       }).join("");
       const comfyModels = selectedImages().filter((im) => variant(im).engine === "comfy");
@@ -1448,7 +1454,7 @@
     }
     if (id === "images" && S.wantImages) {
       if (!selectedImages().length) return "Pick at least one image model, or choose Not now.";
-      const need = selectedImages().filter((im) => im.license && !S.licenses.has(im.id));
+      const need = selectedImages().filter((im) => im.terms && !S.licenses.has(im.id));
       if (need.length) return `Accept the license for ${need.map((im) => im.name).join(" and ")}, or untick it.`;
       if (selectedImages().some(needsHf) && S.hfToken.length < 8) return "Paste a Hugging Face token for the gated models.";
       if (usesComfy() && !S.comfy) return "Choose where ComfyUI runs.";

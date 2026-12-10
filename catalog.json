@@ -27,16 +27,19 @@
     "targets": {
       "mac-arm64": {
         "label": "macOS arm64, Metal",
+        "support": "supported",
         "mb": 34,
         "patterns": ["llama-.*-bin-macos-arm64\\.(tar\\.gz|zip)$"]
       },
       "mac-x64": {
         "label": "macOS x64",
+        "support": "experimental",
         "mb": 32,
         "patterns": ["llama-.*-bin-macos-x64\\.(tar\\.gz|zip)$"]
       },
       "linux-cuda": {
         "label": "Linux x64, CUDA 12 (bundled runtime)",
+        "support": "supported",
         "mb": 612,
         "patterns": [
           "llama-.*-bin-ubuntu-cuda-12\\..*-x64\\.(tar\\.gz|zip)$",
@@ -52,6 +55,7 @@
       },
       "linux-cuda13": {
         "label": "Linux x64, CUDA 13 (bundled runtime)",
+        "support": "supported",
         "mb": 640,
         "patterns": [
           "llama-.*-bin-ubuntu-cuda-13\\..*-x64\\.(tar\\.gz|zip)$",
@@ -66,6 +70,7 @@
       },
       "linux-arm64-cuda13": {
         "label": "Linux arm64, CUDA 13 (bundled runtime)",
+        "support": "experimental",
         "mb": 590,
         "patterns": [
           "llama-.*-bin-ubuntu-cuda-13\\..*-arm64\\.(tar\\.gz|zip)$",
@@ -78,6 +83,7 @@
       },
       "linux-rocm": {
         "label": "Linux x64, ROCm/HIP",
+        "support": "experimental",
         "mb": 140,
         "patterns": [
           "llama-.*-bin-ubuntu-rocm-.*-x64\\.(tar\\.gz|zip)$",
@@ -87,6 +93,7 @@
       },
       "linux-vulkan": {
         "label": "Linux x64, Vulkan",
+        "support": "supported",
         "mb": 41,
         "patterns": [
           "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$",
@@ -96,25 +103,35 @@
       },
       "linux-cpu": {
         "label": "Linux x64, CPU",
+        "support": "supported",
         "mb": 28,
         "patterns": ["llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"]
       },
       "win-cuda": {
         "label": "Windows x64, CUDA 12",
+        "support": "supported",
         "mb": 580,
         "patterns": [
           "llama-.*-bin-win-cuda-12.*-x64\\.zip$",
           "llama-.*-bin-win-cuda-cu12.*-x64\\.zip$",
           "llama-.*-bin-win-vulkan-x64\\.zip$"
-        ]
+        ],
+        "cudart_patterns": [
+          "cudart-llama-bin-win-cuda-12.*-x64\\.zip$",
+          "cudart-llama-.*-bin-win-cuda-12.*-x64\\.zip$",
+          "cudart-llama-.*win-cuda.*-x64\\.zip$"
+        ],
+        "fallback_target": "win-vulkan"
       },
       "win-vulkan": {
         "label": "Windows x64, Vulkan",
+        "support": "supported",
         "mb": 44,
         "patterns": ["llama-.*-bin-win-vulkan-x64\\.zip$"]
       },
       "win-cpu": {
         "label": "Windows x64, CPU",
+        "support": "supported",
         "mb": 30,
         "patterns": [
           "llama-.*-bin-win-cpu-x64\\.zip$",
@@ -139,6 +156,7 @@
   "inference_engines": {
     "llama-cuda": {
       "name": "llama.cpp (CUDA 12)",
+      "support": "supported",
       "family": "llama",
       "backend": "cuda",
       "accel": "cuda",
@@ -148,6 +166,7 @@
     },
     "llama-cuda13": {
       "name": "llama.cpp (CUDA 13)",
+      "support": "supported",
       "family": "llama",
       "backend": "cuda",
       "accel": "cuda",
@@ -158,6 +177,7 @@
     },
     "llama-vulkan": {
       "name": "llama.cpp (Vulkan)",
+      "support": "supported",
       "family": "llama",
       "backend": "vulkan",
       "accel": "rocm",
@@ -167,6 +187,7 @@
     },
     "llama-rocm": {
       "name": "llama.cpp (ROCm/HIP)",
+      "support": "experimental",
       "family": "llama",
       "backend": "rocm",
       "accel": "rocm",
@@ -176,6 +197,7 @@
     },
     "strata": {
       "name": "Strata",
+      "support": "experimental",
       "family": "strata",
       "backend": "cuda",
       "accel": "cuda",
@@ -198,6 +220,7 @@
     },
     "basalt": {
       "name": "Basalt",
+      "support": "experimental",
       "family": "basalt",
       "backend": "cuda",
       "accel": "cuda",
@@ -217,6 +240,7 @@
     },
     "radiance-rocm": {
       "name": "Radiance (ROCm)",
+      "support": "experimental",
       "family": "radiance",
       "backend": "rocm",
       "accel": "rocm",
@@ -232,6 +256,7 @@
     },
     "radiance-vulkan": {
       "name": "Radiance (Vulkan)",
+      "support": "experimental",
       "family": "radiance",
       "backend": "vulkan",
       "accel": "rocm",
@@ -248,12 +273,15 @@
     }
   },
   "draw_things": {
+    "support": "supported",
     "repo": "drawthingsai/draw-things-community",
     "version": "v26.1128.0",
     "asset": "draw-things-cli",
     "mb": 280
   },
   "comfyui": {
+    "support": "supported",
+    "support_by_os": { "linux": "supported", "mac": "experimental", "windows": "experimental" },
     "repo": "comfyanonymous/ComfyUI",
     "mb": 4600,
     "torch_index": {
@@ -265,10 +293,12 @@
     }
   },
   "qwen_code": {
+    "support": "experimental",
     "package": "@qwen-code/qwen-code",
     "mb": 250
   },
   "claude_code": {
+    "support": "supported",
     "install_url": "https://claude.ai/install.sh",
     "mb": 120
   },
@@ -284,6 +314,9 @@
   "chat_models": [
     {
       "id": "qwen4-35b-a3b",
+      "license": "unknown",
+      "commercial_ok": false,
+      "license_note": "License not checked yet. Read the model page before using it for work.",
       "name": "Qwen4 35B-A3B",
       "display_name": "Qwen4 35B",
       "repo": "Qwen/Qwen4-35B-A3B-GGUF",
@@ -342,6 +375,8 @@
     },
     {
       "id": "qwen3-30b-a3b",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
       "name": "Qwen3 30B-A3B",
       "display_name": "Qwen3 30B",
       "repo": "Qwen/Qwen3-30B-A3B-GGUF",
@@ -356,6 +391,9 @@
     },
     {
       "id": "gemma3-27b",
+      "license": "Gemma",
+      "commercial_ok": true,
+      "license_note": "Gemma Terms of Use and Prohibited Use Policy apply.",
       "name": "Gemma 3 27B",
       "display_name": "Gemma 3 27B",
       "repo": "unsloth/gemma-3-27b-it-GGUF",
@@ -371,6 +409,8 @@
     },
     {
       "id": "qwen3-8b",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
       "name": "Qwen3 8B",
       "display_name": "Qwen3 8B",
       "repo": "Qwen/Qwen3-8B-GGUF",
@@ -385,6 +425,8 @@
     },
     {
       "id": "qwen3-4b",
+      "license": "Apache-2.0",
+      "commercial_ok": true,
       "name": "Qwen3 4B",
       "display_name": "Qwen3 4B",
       "repo": "Qwen/Qwen3-4B-GGUF",
@@ -401,6 +443,9 @@
   "image_models": [
     {
       "id": "wai",
+      "license": "unknown",
+      "commercial_ok": false,
+      "license_note": "Built on Illustrious XL. Terms are set on the Civitai model page; not checked yet.",
       "name": "WAI-Illustrious v17",
       "base": "SDXL",
       "desc": "Anime and illustration. Prompted with Danbooru tags.",
@@ -505,6 +550,7 @@
       "page": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B",
       "license": "FLUX Non-Commercial License",
       "terms": "It doesn't allow commercial use.",
+      "commercial_ok": false,
       "desc": "Photos, illustration and lettering. Prompted in plain sentences.",
       "none": "Too slow without a GPU.",
       "variants": {
@@ -597,6 +643,8 @@
       "page": "https://huggingface.co/krea/Krea-2-Turbo",
       "license": "Krea 2 Community License",
       "terms": "It makes whoever runs it responsible for filtering content.",
+      "commercial_ok": false,
+      "license_note": "Terms not checked yet. Read the license page before using it for work.",
       "desc": "Photoreal people and scenes. Prompted in plain sentences.",
       "none": "Runs on Apple Silicon only, for now.",
       "variants": {

@@ -115,6 +115,7 @@ _models_lock = threading.Lock()
 _models_cache = {"key": None, "ts": 0.0, "items": None}
 _MODELS_TTL = 15.0
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
+SUPPORTED_AGENTS = ("native", "claude")   # support tiers (docs/reference.md); every other agent is experimental
 
 
 def configure(cfg, store, home=None, reopen=False, notifier=None, github_token=None, connectors_fn=None, slash_fn=None):
@@ -1871,6 +1872,8 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
     h._json(200, {"up": up, "version": version, "agent": mine[0] if mine else None,
                   "agents": [{"name": n, "label": a.label, "description": getattr(a, "description", ""),
                               "capabilities": a.capabilities, "protected": n in acp and box.active,
+                              # support tier (L0.8): Shiel Code and Claude Code are supported, the rest experimental
+                              "support": "supported" if n in SUPPORTED_AGENTS else "experimental",
                               "models": _claude_models() if n == "claude" else None,
                               "commands": a.slash_commands(owner) if hasattr(a, "slash_commands") else None}
                              for n, a in hub().agents.items() if n in mine],

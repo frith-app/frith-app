@@ -612,7 +612,7 @@
   const agentOf = (name) => st.agents.find((a) => a.name === name);
   function paintAgent() {
     const many = st.agents.length > 1;
-    els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: a.description || "" })));
+    els.agentMenu.setOptions(st.agents.map((a) => ({ value: a.name, label: a.label, desc: (a.support === "experimental" ? "Experimental · " : "") + (a.description || "") })));
     els.agentMenu.setValue(st.agent || "");
     els.agentPill.hidden = !many || !!st.sid;
     paintRowEnd();

@@ -385,6 +385,10 @@ def friendly_error(exc, item=None):
 
 # ------------------------------------------------------------------ GitHub & Hugging Face resolution
 
+class CudaRuntimeUnavailable(RuntimeError):
+    """A CUDA llama.cpp build has no CUDA runtime libraries to go with it."""
+
+
 def match_release_asset(assets, patterns):
     """Find the first release asset matching any regex in `patterns` (priority order)."""
     for pat in patterns:
@@ -1337,7 +1341,43 @@ class InstallJob:
         if os.path.isfile(marker):
             os.remove(marker)
 
-        rel = resolve_llama_release(p["target"], self.catalog, fetch_json=self.fetch_json)
+        target = p["target"]
+        fallback = ((self.catalog.get("llama_cpp") or {}).get("targets", {}).get(target) or {}).get("fallback_target")
+        rel = resolve_llama_release(target, self.catalog, fetch_json=self.fetch_json)
+        try:
+            self._install_llama_release(idx, rel, bin_dir, exe_name, bench_name, strict_cudart=bool(fallback))
+        except CudaRuntimeUnavailable as e:
+            if not fallback:
+                raise
+            # No CUDA runtime to bundle: llama-server.exe would not start. Use the fallback build instead.
+            self._log(f"  CUDA runtime unavailable ({e}); using the {fallback} build instead")
+            self._update_item(idx, note="The NVIDIA runtime was not available, so Shiel is using the build that "
+                                        "works on any graphics card. It is a little slower.")
+            self._remove_cuda_files(bin_dir)
+            rel = resolve_llama_release(fallback, self.catalog, fetch_json=self.fetch_json)
+            self._install_llama_release(idx, rel, bin_dir, exe_name, bench_name, strict_cudart=False)
+
+    @staticmethod
+    def _remove_cuda_files(bin_dir):
+        """Delete CUDA libraries from an install that is being redone with a build that has none."""
+        try:
+            names = os.listdir(bin_dir)
+        except OSError:
+            return
+        for n in names:
+            low = n.lower()
+            if low.endswith(".dll") and low.startswith(("ggml-cuda", "cudart", "cublas", "nvrtc")):
+                try:
+                    os.remove(os.path.join(bin_dir, n))
+                except OSError:
+                    pass
+
+    def _install_llama_release(self, idx, rel, bin_dir, exe_name, bench_name, strict_cudart=False):
+        """Download and unpack one llama.cpp release (plus its CUDA runtime) into `bin_dir`.
+        With `strict_cudart`, a CUDA build whose runtime cannot be fetched raises CudaRuntimeUnavailable."""
+        marker = os.path.join(bin_dir, LLAMA_MARKER)
+        if strict_cudart and "cuda" in (rel.get("name") or "").lower() and not rel.get("cudart"):
+            raise CudaRuntimeUnavailable("no matching cudart asset in the release")
         self._log(f"  release {rel['tag']} ({rel['name']})")
         archive = os.path.join(bin_dir, rel["name"])
         self.downloader(
@@ -1373,19 +1413,31 @@ class InstallJob:
         if cudart:
             self._log(f"  bundling CUDA runtime: {cudart['name']}")
             rt_archive = os.path.join(bin_dir, cudart["name"])
-            self.downloader(
-                cudart["url"], rt_archive,
-                expected_sha256=cudart.get("sha256"),
-                on_progress=lambda frac: self._update_item(idx, p=round(0.7 + frac * 0.25, 3)),
-                catalog=self.catalog,
-            )
             rt_stage = os.path.join(bin_dir, "_cudart")
-            if os.path.isdir(rt_stage):
-                shutil.rmtree(rt_stage)
-            rt_files = extract_archive(rt_archive, rt_stage)
-            cuda_lib = os.path.join(self.paths["runtimes_dir"], "cuda", "lib")
-            engine_bench._copy_shared_libs(rt_files, cuda_lib)
-            engine_bench._copy_shared_libs(rt_files, bin_dir)
+            try:
+                self.downloader(
+                    cudart["url"], rt_archive,
+                    expected_sha256=cudart.get("sha256"),
+                    on_progress=lambda frac: self._update_item(idx, p=round(0.7 + frac * 0.25, 3)),
+                    catalog=self.catalog,
+                )
+                if os.path.isdir(rt_stage):
+                    shutil.rmtree(rt_stage)
+                rt_files = extract_archive(rt_archive, rt_stage)
+                if strict_cudart and not any(os.path.basename(f).lower().startswith("cudart") for f in rt_files):
+                    raise RuntimeError("the runtime archive has no cudart library")
+                cuda_lib = os.path.join(self.paths["runtimes_dir"], "cuda", "lib")
+                engine_bench._copy_shared_libs(rt_files, cuda_lib)
+                engine_bench._copy_shared_libs(rt_files, bin_dir)
+            except Exception as e:
+                if not strict_cudart:
+                    raise
+                shutil.rmtree(rt_stage, ignore_errors=True)
+                try:
+                    os.remove(rt_archive)
+                except OSError:
+                    pass
+                raise CudaRuntimeUnavailable(str(e)) from e
             shutil.rmtree(rt_stage, ignore_errors=True)
             try:
                 os.remove(rt_archive)

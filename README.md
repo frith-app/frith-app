@@ -51,6 +51,19 @@ Shiel isn't tied to one model or one kind of GPU. Setup reads your memory and gr
 coding session needs them, and other coding agents can use them through OpenAI- and Anthropic-compatible APIs,
 with a key per account.
 
+## Supported platforms
+
+**Supported** means we test it and fix what breaks. **Experimental** means it usually works, but expect rough edges.
+
+| | Supported | Experimental |
+|---|---|---|
+| **Computer** | macOS on Apple Silicon, Windows 11 (x64), Ubuntu and Debian | Intel Macs, other Linux distributions, Linux arm64 |
+| **Chat engine** | llama.cpp (Metal, CUDA, Vulkan, CPU) | Strata, Basalt, Radiance, ROCm builds, MLX |
+| **Images** | Draw Things on Mac, ComfyUI on Linux | ComfyUI on Mac and Windows |
+| **Code agents** | Shiel Code, Claude Code | Qwen Code, OpenCode, other ACP agents |
+
+Setup marks experimental choices. See [docs/compatibility.md](docs/compatibility.md) for the full matrix.
+
 ## Three modes, one app
 
 <p align="center">

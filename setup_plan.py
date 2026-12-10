@@ -48,6 +48,8 @@ def _find_model(model_id, choices, catalog):
             "localPath": custom.get("localPath") or "",
             "localBytes": int(custom.get("localBytes") or 0),
             "localQuant": custom.get("localQuant") or "",
+            "license": custom.get("license") or "unknown",
+            "commercial_ok": bool(custom.get("commercial_ok")),
         }
     models = catalog.get("chat_models") or []
     return next((m for m in models if m["id"] == model_id), models[0])
@@ -161,6 +163,20 @@ def match_local_gguf(probe, model, quant):
             break
     return {"path": e["path"], "name": e.get("name") or "", "file": e.get("file") or os.path.basename(str(e["path"])),
             "sizeBytes": int(e.get("sizeBytes") or 0), "source": e.get("source") or "", "quant": quant, "how": how, "mmproj": mm}
+
+
+def image_needs_license(im):
+    """True when the model has terms the person must accept before download (catalog `terms`).
+    `license` is only a name for display now, so it no longer gates anything."""
+    return bool(im.get("terms"))
+
+
+def license_info(model):
+    """The license facts the UI shows in Technical mode: `{license, commercial_ok, license_note}`.
+    A model with no recorded license reads as unknown and not cleared for commercial use."""
+    return {"license": model.get("license") or "unknown",
+            "commercial_ok": bool(model.get("commercial_ok")),
+            "license_note": model.get("license_note") or ""}
 
 
 def _image_variant(im, accel):
@@ -845,7 +861,7 @@ def validate_choices(probe, choices, catalog):
         if not imgs:
             return "Pick at least one image model, or choose Not now."
         accepted = set(choices.get("licenses") or [])
-        missing_lic = [im["name"] for im in imgs if im.get("license") and im["id"] not in accepted]
+        missing_lic = [im["name"] for im in imgs if image_needs_license(im) and im["id"] not in accepted]
         if missing_lic:
             return f"Accept the license for {' and '.join(missing_lic)}, or untick it."
         accel = probe.get("accel", "cpu")
@@ -1002,6 +1018,7 @@ def build_plan(probe, choices, catalog):
                 "fallback_repos": model.get("fallback_repos") or [],
                 "quant": quant,
                 "hf_token": c.get("hfToken", ""),
+                **license_info(model),
             }
             if local:
                 model_params["local_path"] = local["path"]
@@ -1279,7 +1296,8 @@ def build_plan(probe, choices, catalog):
                     "downloads": downloads,
                     "hf_token": c.get("hfToken", "") if any(d["auth"] == "hf" for d in downloads) else "",
                     "civitai_key": c.get("civitaiKey", "") if any(d["auth"] == "civitai" for d in downloads) else "",
-                    "license_accepted": (not im.get("license")) or im["id"] in accepted,
+                    "license_accepted": (not image_needs_license(im)) or im["id"] in accepted,
+                    **license_info(im),
                     "license_page": ("https://huggingface.co/" + v["hf_repo"]) if v.get("hf_repo") else im.get("page", ""),
                 },
             })

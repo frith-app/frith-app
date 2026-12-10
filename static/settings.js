@@ -1746,8 +1746,10 @@
       (sb.on ? `Sandbox on (${sb.backend === "seatbelt" ? "macOS sandbox" : "bubblewrap"}, network: ${{ off: "none", model: "model only", all: "open" }[sb.network]}). `
              : "Not sandboxed. ") + sb.detail +
       " It covers agents that run one process per session (Qwen Code, private, and other agent-protocol agents); the shared Qwen Code service isn't sandboxed per session. See the Linux guide in the Shiel docs.") : null;
+    const qwenLine = el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now.");
+    qwenLine.append(" ", el("span", "tag warn", "Experimental"));
     sec.replaceChildren(h2("Code"),
-      el("p", "field-hint", status.up ? "Qwen Code is running." : "Qwen Code isn't running right now."),
+      qwenLine,
       ...(local ? [el("p", "field-hint", "Showing Code on this computer. To change the Shiel server's Code settings, choose Shiel server under Run on in the project menu in Code mode.")] : []),
       ...(sbNote ? [sbNote] : []),
       el("h3", null, "Projects"),

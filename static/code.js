@@ -1858,33 +1858,112 @@
       if (l.startsWith("+")) { f.rows.push({ t: "+", s: l.slice(1), num: f.numbered ? n : null }); n++; f.add++; }
       else if (l.startsWith("-")) { f.rows.push({ t: "-", s: l.slice(1), num: f.numbered ? o : null }); o++; f.del++; }
       else if (l.startsWith("\\")) f.rows.push({ t: "@", s: l.slice(1).trim() });
-      else { f.rows.push({ t: " ", s: l.startsWith(" ") ? l.slice(1) : l, num: f.numbered ? n : null }); o++; n++; }
+      else { f.rows.push({ t: " ", s: l.startsWith(" ") ? l.slice(1) : l, num: f.numbered ? n : null, old: f.numbered ? o : null }); o++; n++; }
     }
     return files.filter((x) => x.rows.length || x.path);
   }
-  const MAX_ROWS = 160;
   function counts(f) {
     return h("span", { class: "code-count" },
       f.add ? h("span", { class: "plus", text: `+${f.add}` }) : null,
       f.del ? h("span", { class: "minus", text: `−${f.del}` }) : null);
   }
-  function fileBlock(f, fallbackPath) {
-    const shown = f.rows.slice(0, MAX_ROWS);
-    const widest = Math.max(1, ...shown.map((r) => String(r.num ?? "").length));
-    const rows = shown.map((r) => {
-      if (r.t === "@") return h("div", { class: "code-ln hunk" }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
-        h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: r.s }));
-      return h("div", { class: "code-ln" + (r.t === "+" ? " add" : r.t === "-" ? " del" : "") },
-        f.numbered ? h("span", { class: "code-ln-n", text: r.num ?? "" }) : null,
-        h("span", { class: "code-ln-g", text: r.t === "+" ? "+" : r.t === "-" ? "−" : "" }),
-        h("span", { class: "code-ln-s", text: r.s }));
-    });
-    if (f.rows.length > MAX_ROWS) rows.push(h("div", { class: "code-ln hunk more" }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
-      h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: `${f.rows.length - MAX_ROWS} more lines` })));
+  // ---- one file's block: highlighted rows, "show more" for long diffs, and the drawer's split view
+  const MAX_ROWS = 160, MORE_ROWS = 200;
+  const revealed = new Map();      // diff key -> rows shown so far; survives the repaints a streaming reply causes
+  const LANG_ALIAS = { html: "xml", htm: "xml", xhtml: "xml", vue: "xml", svg: "xml", jsx: "javascript", mjs: "javascript",
+    cjs: "javascript", tsx: "typescript", zsh: "bash", toml: "ini", h: "c", hpp: "cpp", cc: "cpp", yml: "yaml", mdx: "markdown", kts: "kotlin" };
+  // the highlight.js language for a file name, or null (also when highlight.js isn't loaded)
+  function langOf(path) {
+    const hl = window.hljs;
+    if (!hl?.getLanguage) return null;
+    const base = String(path || "").split("/").pop().toLowerCase();
+    const m = /\.([a-z0-9+_-]{1,12})$/.exec(base);
+    const name = m ? (LANG_ALIAS[m[1]] || m[1]) : (base === "dockerfile" ? "dockerfile" : base === "makefile" ? "makefile" : "");
+    return name && hl.getLanguage(name) ? name : null;
+  }
+  const hlCache = new Map();       // "lang\0text" -> highlighted HTML, so a repaint costs nothing
+  function hlHtml(lang, text) {
+    if (!lang || !text || text.length > 800) return null;
+    const k = lang + "\0" + text;
+    let v = hlCache.get(k);
+    if (v === undefined) {
+      try { v = window.hljs.highlight(text, { language: lang, ignoreIllegals: true }).value; } catch { v = null; }
+      if (hlCache.size > 5000) hlCache.clear();
+      hlCache.set(k, v);
+    }
+    return v;
+  }
+  const codeText = (lang, text) => {
+    const n = h("span", { class: "code-ln-s" });
+    const html = hlHtml(lang, text);
+    if (html != null) n.innerHTML = html; else n.textContent = text;     // highlight.js escapes its output
+    return n;
+  };
+  // ghost: the same row with nothing showing, so the other side of a split lines up with it
+  const hunkRow = (f, r, ghost) => h("div", { class: "code-ln hunk" + (ghost ? " ghost" : ""), "aria-hidden": ghost ? "true" : null }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
+    h("span", { class: "code-ln-g", "aria-hidden": "true", text: "⋯" }), h("span", { class: "code-ln-s", text: r.s }));
+  const lineRow = (f, r, lang, num) => h("div", { class: "code-ln" + (r.t === "+" ? " add" : r.t === "-" ? " del" : "") },
+    f.numbered ? h("span", { class: "code-ln-n", text: num ?? "" }) : null,
+    h("span", { class: "code-ln-g", text: r.t === "+" ? "+" : r.t === "-" ? "−" : "" }),
+    codeText(lang, r.s));
+  const blankRow = (f) => h("div", { class: "code-ln blank", "aria-hidden": "true" }, f.numbered ? h("span", { class: "code-ln-n" }) : null,
+    h("span", { class: "code-ln-g" }), h("span", { class: "code-ln-s", text: " " }));
+  // split view: each run of removed lines sits beside the run of added lines that follows it
+  function pairUp(rows) {
+    const out = [];
+    for (let i = 0; i < rows.length;) {
+      const r = rows[i];
+      if (r.t === "@") { out.push({ hunk: r }); i++; continue; }
+      if (r.t === " ") { out.push({ l: r, r }); i++; continue; }
+      const dels = [], adds = [];
+      while (i < rows.length && rows[i].t === "-") dels.push(rows[i++]);
+      while (i < rows.length && rows[i].t === "+") adds.push(rows[i++]);
+      for (let k = 0, n = Math.max(dels.length, adds.length); k < n; k++) out.push({ l: dels[k] || null, r: adds[k] || null });
+    }
+    return out;
+  }
+  // a stable name for a diff, so a repaint finds the "show more" state it had
+  const diffKey = (f, path, split) => path + "\0" + f.rows.slice(0, 3).map((r) => r.t + r.s).join("\n") + (split ? "\0s" : "");
+  const nOf = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
+  // opts: { split: side by side, key: a name for the diff (default: from its path and first rows) }
+  function fileBlock(f, fallbackPath, opts = {}) {
     const path = f.path || fallbackPath || "";
-    return h("div", { class: "code-diff", style: `--nw: ${widest}ch` },
-      h("div", { class: "code-file-head" }, pathLabel(path), counts(f)),
-      h("div", { class: "code-unified" }, h("div", { class: "code-lines" }, ...rows)));
+    const lang = langOf(path), split = !!opts.split;
+    const key = opts.key || diffKey(f, path, split);
+    const units = split ? pairUp(f.rows) : f.rows;
+    const body = h("div", { class: split ? "code-split" : "code-unified" });
+    const more = h("div", { class: "code-more" });
+    const widest = Math.max(1, ...f.rows.slice(0, Math.max(MAX_ROWS, revealed.get(key) || 0)).map((r) => String(r.num ?? "").length));
+    const box = h("div", { class: "code-diff", style: `--nw: ${widest}ch` },
+      h("div", { class: "code-file-head" }, pathLabel(path), counts(f)), body, more);
+    const paint = (focus) => {
+      const limit = Math.min(units.length, revealed.get(key) || MAX_ROWS);
+      const shown = units.slice(0, limit);
+      if (split) {
+        const left = [], right = [];
+        for (const u of shown) {
+          if (u.hunk) { left.push(hunkRow(f, u.hunk)); right.push(hunkRow(f, u.hunk, true)); continue; }
+          left.push(u.l ? lineRow(f, u.l, lang, u.l.t === "-" ? u.l.num : u.l.old) : blankRow(f));
+          right.push(u.r ? lineRow(f, u.r, lang, u.r.num) : blankRow(f));
+        }
+        body.replaceChildren(...[left, right].map((col, i) => h("div", { class: "code-side", role: "group", "aria-label": i ? "New" : "Old", tabindex: "0" }, h("div", { class: "code-lines" }, ...col))));
+      } else {
+        body.replaceChildren(h("div", { class: "code-lines" }, ...shown.map((r) => r.t === "@" ? hunkRow(f, r) : lineRow(f, r, lang, r.num))));
+      }
+      const hidden = units.length - limit;
+      more.hidden = hidden <= 0;
+      more.replaceChildren();
+      if (hidden > 0) {
+        const next = Math.min(MORE_ROWS, hidden);
+        more.append(h("button", { type: "button", class: "code-more-btn", text: `Show ${nOf(next, "more line")}`, onclick: () => { revealed.set(key, limit + next); paint(true); } }));
+        if (hidden > MORE_ROWS) more.append(h("button", { type: "button", class: "code-more-btn", text: `Show all ${hidden.toLocaleString()}`, onclick: () => { revealed.set(key, units.length); paint(true); } }));
+        more.append(h("span", { class: "code-more-n", text: `${nOf(hidden, "line")} hidden` }));
+      } else if (focus) body.querySelector("[tabindex], .code-lines")?.focus?.();
+    };
+    body.tabIndex = split ? -1 : 0;
+    body.setAttribute("role", "group"); body.setAttribute("aria-label", `Changes in ${path || "file"}`);
+    paint();
+    return box;
   }
   // a file's path that, cut short, loses its folders and keeps the file's name (touch has no tooltip to show the rest)
   function pathLabel(path) {
@@ -1912,6 +1991,8 @@
     return diffs.length ? diffView(diffs.map(snippetFile)) : null;
   }
   function unified(text, fallbackPath) { return diffView(parseUnified(text), fallbackPath); }
+  // for the Diff drawer (diffview.js): the same renderer, over `git diff` text
+  window.CodeDiff = { parse: parseUnified, block: fileBlock };
 
   function toolDetail(t) {
     const box = h("div", { class: "code-detail" });

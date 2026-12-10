@@ -459,6 +459,14 @@ class EnvStore:
                 return v
         return None
 
+    def count_path(self, path):
+        """How many sessions record the worktree folder path."""
+        real = os.path.realpath(path)
+        with self.lock:
+            d = self._read()
+        return sum(1 for v in d.values() if isinstance(v, dict) and v.get("kind") == "worktree"
+                   and isinstance(v.get("path"), str) and os.path.realpath(v["path"]) == real)
+
     def paths_for(self, project):
         """Worktree folders recorded for sessions of project."""
         real = os.path.realpath(project)
@@ -470,6 +478,11 @@ class EnvStore:
 
 
 # ---------------------------------------------------------------- the report
+def _base_ahead(path, base):
+    n = _out(path, "rev-list", "--count", f"{base}..HEAD") if _BRANCH.fullmatch(base or "") else None
+    return int(n) if n and n.isdigit() else 0
+
+
 def report(path, project, rec=None, name=None):
     """The "environment" and "changes" parts of the session panel for the folder the agent runs in.
     path: that folder (a project, or a recorded worktree); project: the base project; rec: the worktree record."""
@@ -483,6 +496,8 @@ def report(path, project, rec=None, name=None):
            "head": info["head"], "upstream": info["upstream"], "ahead": info["ahead"], "behind": info["behind"],
            "repo": repo_slug(project if kind == "worktree" else path) if repo else None,
            "is_git": repo, "dirty": ch["count"] > 0}
+    if kind == "worktree" and repo and env["base_branch"]:
+        env["base_ahead"] = _base_ahead(path, env["base_branch"])    # commits the worktree has that its base doesn't
     return env, ch
 
 

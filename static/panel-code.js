@@ -28,6 +28,7 @@
     data: null, error: null, loaded: false, forKey: "", shown: "",
     seq: 0, ctrl: null, timer: 0, last: 0,
     allFiles: false,
+    fin: { busy: false, msg: null, error: false, cleanup: false },   // the Finish worktree section
   };
   const key = (c) => `${c.sid}|${c.project}`;
   const codeOf = (d) => ({ sid: d.sid || null, project: d.project || null, busy: !!d.busy, alive: d.alive !== false,
@@ -145,15 +146,21 @@
   }
 
   const STATUS = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", "?": "Untracked", U: "Conflict" };
+  const JUMP = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 6h14M5 12h14M5 18h8"/></svg>';
+  // the diff drawer needs the server to see the session's files
+  const canDiff = () => !!(window.DiffView && window.DiffView.available() && S.code.sid);
+  const openDiff = (path) => window.DiffView.open({ sid: S.code.sid, project: S.code.project, path });
   function fileRow(f) {
     const path = String(f.path || "");
     const i = path.lastIndexOf("/");
     const dir = i >= 0 ? path.slice(0, i + 1) : "", name = i >= 0 ? path.slice(i + 1) : path;
     const st = STATUS[f.status] ? f.status : "M";
-    // a file is clickable only when the transcript really shows its diff
+    // a file is shown in the transcript only when the transcript really has its diff
     const canJump = !!window.CodeView?.hasFile?.(path);
-    const r = el(canJump ? "button" : "div", "pc-file-row");
-    if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => { closeCard(); window.CodeView.revealFile(path); }; }
+    const drawer = canDiff();
+    const r = el(drawer || canJump ? "button" : "div", "pc-file-row");
+    if (drawer) { r.type = "button"; r.setAttribute("aria-label", `Review changes in ${path}`); r.onclick = () => openDiff(path); }
+    else if (canJump) { r.type = "button"; r.setAttribute("aria-label", `Show ${path} in the session`); r.onclick = () => { closeCard(); window.CodeView.revealFile(path); }; }
     else r.title = path;
     const s = el("span", "pc-st s-" + (st === "?" ? "q" : st), st);
     s.title = (STATUS[st] || "") + (f.staged ? ", staged" : "");
@@ -169,6 +176,12 @@
     if (f.staged) { const dot = el("span", "pc-staged"); dot.title = "Staged"; r.append(dot); }
     const li = el("li", "sp-item pc-file");
     li.append(r);
+    if (drawer && canJump) {     // the drawer is the main action; the transcript's own diff of this file stays one tap away
+      const j = el("button", "icon-btn pc-jump"); j.type = "button"; j.innerHTML = JUMP;
+      j.setAttribute("aria-label", `Show ${path} in the session`); j.dataset.tooltip = "Show in session";
+      j.onclick = () => { closeCard(); window.CodeView.revealFile(path); };
+      li.append(j);
+    }
     return li;
   }
   function changes(d) {
@@ -193,7 +206,100 @@
       kids.push(more);
     }
     if (c.truncated || total > files.length) kids.push(el("p", "pc-note", `Only the first ${files.length} files are listed.`));
+    if (canDiff()) {
+      const all = el("button", "btn-quiet small pc-review", "Review all changes");
+      all.type = "button"; all.onclick = () => openDiff(null);
+      kids.push(all);
+    } else if (S.code.sid && window.CodeRoute?.isLocal?.()) {
+      kids.push(el("p", "pc-note", "The full diff isn't available for a session that runs on this desktop. Use the diffs in the session."));
+    }
     return collapsible("files", TITLE, null, kids, { summary });
+  }
+
+  // ---------------------------------------------------------------- finish a worktree: commit, merge back
+  async function finishAct(fn, done) {
+    const sid = S.code.sid;
+    S.fin.busy = true; S.fin.msg = null; paint();
+    try {
+      const r = await fn();
+      if (S.code.sid !== sid) return;
+      S.fin.msg = done(r); S.fin.error = false;
+      if (r?.removed) window.DiffView?.close();
+      else if (window.DiffView?.sid === sid) window.DiffView.open({ sid, project: S.code.project });
+      window.appShell?.toast?.(S.fin.msg);
+    } catch (e) {
+      if (S.code.sid !== sid) return;
+      S.fin.msg = e.message || "That didn't work."; S.fin.error = true;
+    }
+    S.fin.busy = false;
+    paint();
+    load();
+  }
+  const finUrl = (a) => `/api/code/sessions/${encodeURIComponent(S.code.sid)}/${a}`;
+  async function commitAll(e, count) {
+    const msg = await window.Dialog.prompt({ title: "Commit changes", label: "Commit message", placeholder: "What changed and why",
+      hint: `Commits ${plural(count, "file")} on ${e.branch || "this branch"}. Nothing is pushed.`, multiline: true, ok: "Commit",
+      validate: (v) => (v ? "" : "Write a commit message.") });
+    if (!msg) return;
+    finishAct(() => window.Api.req("POST", finUrl("commit"), { message: msg, project: S.code.project }), (r) => `Committed ${r.commit}.`);
+  }
+  async function mergeBack(e) {
+    const cleanup = S.fin.cleanup;
+    const ok = await window.Dialog.confirm(
+      `This merges ${e.branch} into ${e.base_branch} in your project folder${cleanup ? ", then removes the worktree and its branch" : ""}. `
+      + `If it doesn't merge cleanly, nothing changes. Nothing is pushed.`,
+      { title: `Merge into ${e.base_branch}`, ok: "Merge" });
+    if (!ok) return;
+    finishAct(() => window.Api.req("POST", finUrl("worktree/merge"), { cleanup, project: S.code.project }),
+      (r) => `Merged ${r.branch} into ${r.base}.` + (r.removed ? " The worktree was removed. Start a new session to keep working." : "") + (r.note ? ` ${r.note}` : ""));
+  }
+  function finishWorktree(d) {
+    if (!canDiff()) return null;
+    const e = d.environment, c = d.changes;
+    const count = c?.count || 0, ahead = e?.base_ahead || 0;
+    const live = e && e.kind === "worktree" && e.is_git && (count || ahead);
+    if (!live && !S.fin.msg) return null;
+    const sec = el("section", "sp-section pc-finish");
+    const hd = el("div", "sp-h", "Finish worktree");
+    hd.setAttribute("role", "heading"); hd.setAttribute("aria-level", "3");
+    sec.append(hd);
+    if (live) {
+      const parts = [];
+      if (count) parts.push(`${plural(count, "file")} not committed`);
+      if (ahead) parts.push(`${plural(ahead, "commit")} ahead of ${e.base_branch || "its base"}`);
+      sec.append(el("p", "pc-fin-sum", parts.join(", ")));
+      const working = !!S.code.busy;
+      const acts = el("div", "btn-row pc-fin-acts");
+      if (count) {
+        const b = el("button", "btn-quiet small", "Commit changes"); b.type = "button";
+        b.disabled = S.fin.busy || working; b.onclick = () => commitAll(e, count);
+        acts.append(b);
+      }
+      let why = "";
+      if (!e.base_branch) why = "This worktree doesn't record its base branch. Merge it in a terminal.";
+      else if (count) why = "Commit the changes first. A merge only brings the commits.";
+      else if (working) why = "The agent is working. Merge when it finishes.";
+      if (e.base_branch) {
+        const m = el("button", "btn-primary small", `Merge into ${e.base_branch}`); m.type = "button";
+        m.disabled = S.fin.busy || working || !!count; m.onclick = () => mergeBack(e);
+        acts.append(m);
+      }
+      sec.append(acts);
+      if (e.base_branch) {
+        const lab = el("label", "switch-row pc-fin-opt");
+        const cb = el("input", "switch"); cb.type = "checkbox"; cb.checked = S.fin.cleanup;
+        cb.onchange = () => { S.fin.cleanup = cb.checked; };
+        lab.append(el("span", "switch-text", "Remove worktree after merge"), cb);
+        sec.append(lab);
+      }
+      if (why) sec.append(el("p", "pc-note", why));
+    }
+    if (S.fin.msg) {
+      const p = el("p", "pc-fin-msg" + (S.fin.error ? " error" : ""), S.fin.msg);
+      p.setAttribute("role", S.fin.error ? "alert" : "status");
+      sec.append(p);
+    }
+    return sec;
   }
 
   // the plain meter, used until the server sends a breakdown
@@ -289,7 +395,7 @@
     if (!S.data) {
       if (!S.error) out.push(empty(S.loaded ? "Nothing to show yet." : "Loading environment…"));
     } else {
-      for (const f of [environment, contextUsage, tokens, running, scheduled, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, agent]) {
+      for (const f of [environment, contextUsage, tokens, running, scheduled, (x) => C.toolsSection(x.tools), (x) => C.connectorsSection(x.connectors), changes, finishWorktree, agent]) {
         try { const n = f(S.data); if (n) out.push(n); } catch (e) { console.error("panel-code", e); }
       }
     }
@@ -336,10 +442,12 @@
     const was = S.code;
     S.code = codeOf(d);
     paintFlags();   // also puts a dot on the panel's button while it is closed
-    if (key(was) !== key(S.code)) { S.data = null; S.error = null; S.loaded = false; S.allFiles = false; S.ctrl?.abort(); S.seq++; if (S.active) paint(); }
+    if (key(was) !== key(S.code)) { S.data = null; S.error = null; S.loaded = false; S.allFiles = false; S.fin = { busy: false, msg: null, error: false, cleanup: false }; S.ctrl?.abort(); S.seq++; if (S.active) paint(); }
     // a turn that just ended is worth showing right away
     schedule(was.busy && !S.code.busy ? 300 : 600);
   });
+
+  addEventListener("shiel:diffchanged", () => schedule(0));
 
   // ---------------------------------------------------------------- register
   const provider = {

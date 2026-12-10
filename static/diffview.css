@@ -1,0 +1,99 @@
+/* The Diff drawer of Code mode (static/diffview.js): a slide-over tile in #view-code, a full-screen sheet on phones.
+   The diffs themselves are the transcript's (.code-diff, code.css). Enter and exit are Anim ("slideX", "sheet"). */
+
+#view-code > .dview {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 30;
+  display: flex; flex-direction: column; width: min(64rem, 100%); min-width: 0; min-height: 0;
+  background: var(--tile); color: var(--ink); border-radius: var(--r-tile);
+  box-shadow: var(--shadow-pop); overflow: hidden;
+}
+#view-code > .dview[hidden] { display: none; }
+.dview:focus { outline: none; }
+@media (max-width: 860px) {
+  #view-code > .dview {
+    position: fixed; inset: 0; z-index: 70; width: auto; border-radius: 0; box-shadow: none;
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+  }
+  #view-code > .dview .dview-close svg:first-child { display: none; }
+  #view-code > .dview .dview-close { margin-left: -.5rem; }
+}
+@media (min-width: 861px) { #view-code > .dview .dview-close svg:last-child { display: none; } }
+
+/* ------------------------------------------------------------------ header */
+.dview-head { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s4) var(--s4) 0 var(--s4); }
+.dview-close, .dview-refresh { flex: none; color: var(--ink-2); }
+.dview-close:hover, .dview-refresh:hover { color: var(--ink); }
+.dview-titles { flex: 1 1 auto; min-width: 0; padding-top: .3rem; }
+.dview-title {
+  margin: 0; font: 600 var(--t-lg)/1.3 var(--font-display); letter-spacing: var(--track-lg); overflow-wrap: anywhere;
+}
+.dview-title.mono { font: 500 var(--t-base)/1.4 var(--mono); letter-spacing: 0; font-variant-ligatures: none; }
+.dview-where { display: flex; flex-wrap: wrap; gap: .1rem var(--s3); margin: .2rem 0 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.dview-add { color: var(--ok); }
+.dview-del { color: var(--danger); }
+
+.dview-bar {
+  display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap;
+  padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line);
+}
+.dview-bar [hidden] { display: none; }
+.dview-modes button { min-width: 4.5rem; }
+.dview-revert { margin-left: auto; }
+.dview-revert:disabled { opacity: .5; cursor: default; }
+.dview-status { margin: 0; padding: var(--s2) var(--s4) 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; }
+.dview-status[hidden] { display: none; }
+.dview-status.error { color: var(--danger); font-weight: 500; }
+
+/* ------------------------------------------------------------------ body */
+.dview-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4);
+}
+.dview-scroll > * { flex: none; }      /* a dark diff block must not shrink to fit: the area scrolls */
+.dview-all-files, .dview-file { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+.dview-all-files { gap: var(--s5); }
+.dview-fh { margin: 0; font: 500 var(--t-sm)/1.3 var(--mono); letter-spacing: 0; font-variant-ligatures: none; overflow-wrap: anywhere; }
+.dview-empty, .dview-note { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.45; }
+.dview-more { align-self: flex-start; }
+
+/* the file index: hairline rows, no boxes */
+.dview-index { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.dview-index li { border-bottom: 1px solid var(--line); }
+.dview-row {
+  display: flex; align-items: baseline; gap: var(--s2); width: 100%; min-width: 0; min-height: 2.25rem; padding: var(--s1) var(--s2);
+  border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.dview-row:hover { background-color: var(--fill-1); }
+.dview-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dview-st { flex: none; width: 1.1em; text-align: center; font: 600 var(--t-xs)/1.4 var(--font); color: var(--muted); }
+.dview-st.s-A { color: var(--ok); }
+.dview-st.s-D { color: var(--danger); }
+.dview-st.s-U { color: var(--signal-text); }
+.dview-fpath { display: flex; align-items: baseline; flex: 1 1 auto; min-width: 0; font: 400 var(--t-sm)/1.4 var(--font); }
+.dview-fname { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dview-fdir { min-width: 0; margin-left: var(--s2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--t-xs); }
+.dview-count { flex: none; display: inline-flex; gap: var(--s2); font: 400 var(--t-xs)/1.4 var(--font); font-variant-numeric: tabular-nums; }
+
+@media (pointer: coarse) {
+  .dview-row { min-height: 2.75rem; }
+  .dview-bar .btn-quiet, .dview-bar .btn-danger { min-height: 2.5rem; }
+}
+/* the split switch needs room: wide screens only (diffview.js also falls back to unified below 900px) */
+@media (max-width: 899px) { .dview-modes { display: none; } }
+
+/* ------------------------------------------------------------------ the Overview panel's side of the drawer */
+/* a changed file opens the drawer; a quiet icon beside it still jumps to the file in the transcript */
+.sp-item.pc-file:has(> .pc-jump) { display: flex; align-items: center; gap: var(--s1); }
+.sp-item.pc-file > .pc-file-row { flex: 1 1 auto; width: auto; }
+.pc-jump { flex: none; width: 1.75rem; height: 1.75rem; color: var(--muted); }
+.pc-jump:hover { color: var(--ink); }
+@media (pointer: coarse) { .pc-jump { width: 2.5rem; height: 2.5rem; } }
+.pc-review { margin-top: var(--s2); }
+
+/* Finish worktree: a section like the others, hairline above, no box */
+.pc-fin-sum { margin: 0 0 var(--s3); color: var(--ink-2); font: 400 var(--t-sm)/1.4 var(--font); }
+.pc-fin-acts { margin-bottom: var(--s3); }
+.pc-fin-opt { gap: var(--s3); min-height: 2.5rem; font: 400 var(--t-sm)/1.4 var(--font); }
+.pc-fin-msg { margin: var(--s3) 0 0; color: var(--ink-2); font: 400 var(--t-sm)/1.45 var(--font); overflow-wrap: anywhere; }
+.pc-fin-msg.error { color: var(--danger); font-weight: 500; }

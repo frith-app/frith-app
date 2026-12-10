@@ -182,8 +182,8 @@
 .code-out-more:focus-visible { outline-offset: -2px; border-radius: 0 0 var(--r-card) var(--r-card); }
 
 /* scrollbars on the stage */
-:is(.code-out, .code-unified) { scrollbar-color: color-mix(in srgb, var(--on-stage) 24%, transparent) transparent; }
-:is(.code-out, .code-unified)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--on-stage) 24%, transparent); border: 3px solid transparent; background-clip: padding-box; }
+:is(.code-out, .code-unified, .code-side) { scrollbar-color: color-mix(in srgb, var(--on-stage) 24%, transparent) transparent; }
+:is(.code-out, .code-unified, .code-side)::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--on-stage) 24%, transparent); border: 3px solid transparent; background-clip: padding-box; }
 :is(.code-run, .code-diff) ::selection { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 
 /* ======================================================================== diffs */
@@ -231,7 +231,7 @@
 .code-path.split { display: flex; }
 .code-path-dir { flex: 0 1 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-path-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.code-unified {
+:is(.code-unified, .code-side) {
   overflow: auto; overscroll-behavior-x: contain; padding: .375rem 0;
   font: 400 var(--t-sm)/1.6 var(--mono);
   font-variant-ligatures: none;              /* rows are divs, not <pre>: "===" stays three characters here too */
@@ -241,7 +241,7 @@
 .code-lines { display: flex; flex-direction: column; width: max-content; min-width: 100%; }
 .code-ln {
   --row: var(--stage);
-  display: flex; padding-right: 1rem;
+  display: flex; padding-right: 1rem; min-height: 1.6em;
   background: var(--row); white-space: pre;
 }
 .code-ln.add { --row: color-mix(in srgb, var(--syn-add) 17%, var(--stage)); }
@@ -262,11 +262,36 @@
 .code-ln:is(.add, .del) .code-ln-s { color: var(--on-stage); }
 .code-ln.add .code-ln-g { color: var(--syn-add); }
 .code-ln.del .code-ln-g { color: var(--syn-del); }
+/* the other side of a split row that has no line */
+.code-ln.ghost > * { visibility: hidden; }
+.code-ln.blank { --row: color-mix(in srgb, var(--on-stage) 5%, var(--stage)); }
 /* a hunk boundary or folded unchanged lines */
 .code-ln.hunk { padding-top: .125rem; padding-bottom: .125rem; }
 .code-ln.hunk:not(:first-child) { margin-top: .25rem; }
 .code-ln.hunk:not(:last-child) { margin-bottom: .25rem; }
 .code-ln.hunk .code-ln-s { color: var(--on-stage-muted); font: 400 var(--t-xs)/1.6 var(--font); letter-spacing: 0; }
+
+/* split view (the Diff drawer): old on the left, new on the right, each side scrolls sideways on its own */
+.code-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.code-side + .code-side { border-left: 1px solid var(--stage-line); }
+.code-side:focus-visible, .code-unified:focus-visible { outline: 2px solid var(--accent-on-ground); outline-offset: -2px; }
+
+/* a long diff shows its first rows; these reveal the rest */
+.code-more {
+  display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap;
+  padding: var(--s1) var(--s3); border-top: 1px solid var(--stage-line);
+  font: 400 var(--t-xs)/1.4 var(--font); letter-spacing: 0;
+}
+.code-more[hidden] { display: none; }
+.code-more-btn {
+  min-height: 2rem; padding: 0 var(--s3); border: 0; border-radius: var(--r-ctl);
+  background: var(--stage-fill); color: var(--on-stage); font: 500 var(--t-xs)/1 var(--font); letter-spacing: 0; cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease);
+}
+.code-more-btn:hover { background: color-mix(in srgb, var(--on-stage) 18%, transparent); }
+.code-more-btn:focus-visible { outline: 2px solid var(--accent-on-ground); outline-offset: 2px; }
+.code-more-n { color: var(--on-stage-muted); margin-left: auto; }
+@media (pointer: coarse) { .code-more-btn { min-height: 2.5rem; } }
 
 /* ======================================================================== approval card */
 /* Needs your OK: the one moment Shiel waits for you. A raised block pinned above the message box,

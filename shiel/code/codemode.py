@@ -31,6 +31,9 @@ credentials' "web_origin" / "web_key"), the shared Qwen Code daemon through its 
 Projects belong to the account that added them and are private until shared (store.code_projects;
 projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
+The Diff drawer's routes (sessions/<sid>/diff, revert, commit, worktree/merge) are in the "diff drawer" block
+below; code_diff.py documents them and the rules that keep revert and merge safe.
+
 Routes live under /api/code/ (GET files?project=&q=&limit=50 lists project-relative file paths for the composer's
 @ mentions: {"files": [{"path", "dir", "name"}]}, best match first, see code_files.py; it takes the same project
 check as sessions and branches) and are open only to the emails in `code_users` (webui.json),
@@ -65,6 +68,7 @@ from shiel.code import code_acp
 from shiel.code import code_agents
 from shiel.code import code_bridge
 from shiel.code import code_claude
+from shiel.code import code_diff
 from shiel.code import code_env
 from shiel.code import code_files
 from shiel.code import code_native
@@ -1420,6 +1424,57 @@ def _attach(h, sid, admin=True, owner=None):
 
 
 # ---------------------------------------------------------------- routes
+# ---------------------------------------------------------------- the diff drawer: diff, revert, commit, merge
+# GET sessions/<sid>/diff and POST sessions/<sid>/revert | commit | worktree/merge (code_diff.py has the git work and
+# the safety rules). Same access checks as the other session routes. The folder acted on is the session's own (its
+# project, or its re-verified worktree), never a client-chosen path. The changing routes refuse while the session's
+# agent is working.
+def _diff_route(h, method, sid, action, project_arg, file_arg, admin, owner, body_obj):
+    if (method == "GET") != (action == "diff"):
+        return h._json(405, {"error": "Method not allowed."})
+    if not admin:
+        open_s = hub().get(sid)
+        if open_s and is_self(open_s.project):
+            return h._json(404, {"error": "No such Code session."})
+    why = _access(sid, owner, admin, write=method != "GET") or _project_gone(sid, owner, admin)
+    if why:
+        return h._json(403, {"error": why})
+    body = {}
+    if method == "POST":
+        body = body_obj()
+        if body is None:
+            return None
+        project_arg = project_arg or body.get("project")
+    project = _session_project(sid) or _project_arg(project_arg, admin, owner)
+    if not project or not _project_arg(project, admin, owner):
+        return h._json(404, {"error": "No such Code session."})
+    raw = envs().get(sid)
+    rec = _env_rec(sid)
+    if raw and raw.get("kind") == "worktree" and (rec is None or not code_env.links_to(project, rec["path"])):
+        return h._json(409, {"error": "This session's worktree is missing or has moved, so there is nothing to show "
+                                      "or change. Its branch may still hold the work."})
+    path = rec["path"] if rec else project
+    if method == "POST":
+        s = hub().get(sid)
+        if s and s.busy:
+            return h._json(409, {"error": "The agent is working in this session. Wait for it to finish, or stop it, then try again."})
+    try:
+        if action == "diff":
+            out = code_diff.diff(path, rec.get("base_branch") if rec else None, file_arg or None)
+            out["environment"] = "worktree" if rec else "local"
+            return h._json(200, out)
+        if action == "revert":
+            return h._json(200, code_diff.revert(path, body.get("path")))
+        if action == "commit":
+            return h._json(200, code_diff.commit(path, body.get("message"), body.get("files")))
+        if not rec:
+            return h._json(400, {"error": "Only worktree sessions can be merged. This session works in the project folder itself."})
+        return h._json(200, code_diff.merge(project, rec, worktrees_root(), envs().count_path(rec["path"]) - 1,
+                                            body.get("cleanup") is True))
+    except code_env.EnvError as e:
+        return h._json(409 if action == "worktree/merge" else 400, {"error": str(e)})
+
+
 def handle(h, method, path, query, email, owner, read_json):
     """Routes /api/code/*. Returns True if it handled the request."""
     if not path.startswith("/api/code/"):
@@ -1545,6 +1600,9 @@ def handle(h, method, path, query, email, owner, read_json):
             at = body.get("archived")
             return h._json(200, _store.set_code_meta(m.group(1), pinned=body.get("pinned"), title=body.get("title"),
                                                      archived=None if at is None else (at or 0))) or True
+        m = re.fullmatch(r"sessions/([\w-]{8,80})/(diff|revert|commit|worktree/merge)", sub)
+        if m:
+            return _diff_route(h, method, m.group(1), m.group(2), q1("project"), q1("file"), admin, owner, body_obj) or True
         m = re.fullmatch(r"sessions/([\w-]{8,80})/(events|history|prompt|cancel|answer|state|settings|prefs|attachments|owner|environment|rewind|fork)", sub)
         if m:
             sid, action = m.groups()

@@ -29,8 +29,26 @@ loops(conv, ctx)
     calls fall between two of them. A successful edit starts a new streak, so a test that is red again after
     each edit never triggers. Edit and write results count as failed only on the harness's error flag or a
     leading "Error" (they echo file content).
-  Notes go at the end of the result text. conv.note("loops", n) counts repeat and cycle notes and
-  conv.note("error_streaks", n) streak notes.
+  - Re-run: a shell call (Bash, run_shell_command, shell, exec_command, ...) whose core command (see
+    core_command()) has already run twice since the last edit call (Edit, Write, ...), whether or not the runs
+    are consecutive, gets "[Shiel: this is the 3rd run of `venv/bin/python -m unittest discover tests` since
+    your last edit, so its output can't have changed. Read the output you already have (save one run to a file
+    next time), or report what you found.]" (4th, 5th, ... likewise). This catches the same expensive command
+    run again with other output filters (`| tail -15`, `| grep FAIL | head`, `2>&1`, `export X=...;` or
+    `cd dir &&` in front) where every command and every result differs. A call that already gets a repeat or
+    cycle note gets only that one. Only when the command lines differ: the very same command again and again
+    (polling, `tail log`) is left to the repeat rule above.
+  Notes go at the end of the result text. conv.note("loops", n) counts repeat and cycle notes,
+  conv.note("error_streaks", n) streak notes and conv.note("reruns", n) re-run notes.
+
+  core_command(name, input): the key behind the re-run note. For a shell tool call it keeps what is being run:
+  leading VAR=value words and setup commands (export, unset, set, cd, source, ...) are dropped, redirections
+  (2>&1, >file, 2>/dev/null) are dropped, and trailing pipeline stages made only of filters (grep, egrep, fgrep,
+  tail, head, sed without -i, sort, uniq, wc, cut, awk, tr, cat, less, more) are dropped, so
+  `export A=$(mktemp -d); python -m unittest discover tests 2>&1 | grep FAIL | sort | head -5` and
+  `python -m unittest discover tests | tail -4` are both `python -m unittest discover tests`. Whitespace is
+  normalized; description, timeout and sandbox flags are not part of it. A different command (one test, other
+  arguments) is a different key. Anything that is not a shell call gives None.
 
   An error is Part.is_error, "<tool_use_error>", or (for tools that don't return file contents) a clear
   marker in the first or last 400 characters: "Traceback (most recent call last)", a line starting
@@ -163,6 +181,165 @@ def _cycle_note(calls, k, p):
             "Repeating them won't change anything: change the input or try another approach.]")
 
 
+# -- core command of a shell call (the key behind the re-run note)
+
+SHELL_TOOLS = {"bash", "bash_tool", "execute_bash", "run_shell_command", "shell", "shell_command", "exec_command",
+               "execute_command", "run_command", "run_terminal_cmd", "local_shell", "powershell", "terminal"}
+_FILTERS = {"grep", "egrep", "fgrep", "tail", "head", "sed", "sort", "uniq", "wc", "cut", "awk", "tr", "cat",
+            "less", "more"}
+_SETUP = {"export", "unset", "set", "cd", "pushd", "popd", "source", ".", "declare", "typeset"}
+_ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
+_REDIR = re.compile(r"(?:\d*|&)>>?&?\S+")
+_REDIR_BARE = re.compile(r"(?:\d*|&)>>?")
+COMMAND_MAX = 4000
+RERUN_AT = 3
+RERUN_CLIP = 90
+
+
+def _lex(s):
+    """Words and operators of a shell line: [("w", text) | ("op", "&&" | "||" | ";" | "|")]. Quotes, backticks and
+    parentheses (so $(...)) keep their content inside one word. Linear time."""
+    items, buf = [], []
+    q = None
+    depth = 0
+    i, n = 0, len(s)
+
+    def flush():
+        if buf:
+            items.append(("w", "".join(buf)))
+            buf.clear()
+
+    while i < n:
+        ch = s[i]
+        if q:
+            buf.append(ch)
+            if ch == "\\" and q == '"' and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch == "\\" and i + 1 < n:
+            buf.append(s[i:i + 2])
+            i += 1
+        elif ch in "'\"`":
+            q = ch
+            buf.append(ch)
+        elif ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif depth:
+            buf.append(ch)
+        elif ch in " \t\r":
+            flush()
+        elif ch in "\n;":
+            flush()
+            items.append(("op", ";"))
+        elif ch == "|":
+            flush()
+            if s[i + 1:i + 2] == "|":
+                items.append(("op", "||"))
+                i += 1
+            else:
+                items.append(("op", "|"))
+        elif ch == "&":
+            if s[i + 1:i + 2] == "&":
+                flush()
+                items.append(("op", "&&"))
+                i += 1
+            elif s[i + 1:i + 2] == ">" or (buf and buf[-1] == ">"):
+                buf.append(ch)          # &> and >&: part of a redirection
+            else:
+                flush()
+                items.append(("op", ";"))
+        else:
+            buf.append(ch)
+        i += 1
+    flush()
+    return items
+
+
+def _clean_stage(words):
+    """One pipeline stage without redirections and leading VAR=value words."""
+    out = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif _REDIR_BARE.fullmatch(w):
+            skip = True
+        elif _REDIR.fullmatch(w):
+            pass
+        else:
+            out.append(w)
+    while out and _ASSIGN.match(out[0]):
+        out.pop(0)
+    return out
+
+
+def _is_filter(words):
+    if not words:
+        return True
+    name = words[0].rsplit("/", 1)[-1]
+    if name not in _FILTERS:
+        return False
+    if name == "sed" and any(w == "--in-place" or (w.startswith("-i") and not w.startswith("--")) for w in words[1:]):
+        return False
+    return True
+
+
+def shell_command(name, inp):
+    """The command line of a shell tool call (a string), or None for any other tool."""
+    if str(name).lower() not in SHELL_TOOLS or not isinstance(inp, dict):
+        return None
+    v = inp.get("command", inp.get("cmd"))
+    if isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+        v = v[-1] if len(v) >= 3 and v[-2] in ("-c", "-lc", "-ic", "-Command", "/c") else " ".join(v)
+    return v if isinstance(v, str) and v.strip() else None
+
+
+def core_command(name, inp):
+    """What a shell call runs, without how its output is cut down (see the module docstring). None when the
+    call is not a shell call or has no command."""
+    cmd = shell_command(name, inp)
+    if cmd is None:
+        return None
+    items = _lex(cmd[:COMMAND_MAX])
+    elements = []                    # [op before, [stage words, ...]]
+    op, stages, stage = "", [], []
+    for kind, v in items + [("op", ";")]:
+        if kind == "w":
+            stage.append(v)
+            continue
+        stage = _clean_stage(stage)
+        if stage:
+            stages.append(stage)
+        stage = []
+        if v == "|":
+            continue
+        if stages:
+            elements.append([op, stages])
+        op, stages = v, []
+    kept = [e for e in elements
+            if not (e[1][0][0].rsplit("/", 1)[-1] in _SETUP and len(e[1]) == 1)] or elements
+    out = []
+    for op, stages in kept:
+        while len(stages) > 1 and _is_filter(stages[-1]):
+            stages.pop()
+        text = " | ".join(" ".join(s) for s in stages)
+        out.append((op + " " if out and op else "") + text)
+    return " ".join(out) if out else None
+
+
+def _rerun_note(n, core):
+    shown = one_line(core, RERUN_CLIP).replace("`", "'").replace("[", "(").replace("]", ")")
+    return (f"[Shiel: this is the {_ordinal(n)} run of `{shown}` since your last edit, so its output can't have "
+            "changed. Read the output you already have (save one run to a file next time), or report what "
+            "you found.]")
+
+
 def loops(conv, ctx):
     calls = [c for c in conv.calls()]
     n = len(calls)
@@ -187,7 +364,20 @@ def loops(conv, ctx):
             if sigs[k] == sigs[k - p] and same_result(k, k - p):
                 run[p][k] = run[p][k - 1] + 1 if k > p else 1
 
-    repeats = streaks = stubs = 0
+    # shell calls that run the same core command again since the last edit call
+    cores = [core_command(c.name, c.input) for c in calls]
+    nth = [0] * n
+    seen = {}                        # core command -> [runs, the different command lines among them]
+    for k, c in enumerate(calls):
+        if c.name.lower() in _EDIT_CALLS:
+            seen.clear()
+        elif cores[k]:
+            e = seen.setdefault(cores[k], [0, set()])
+            e[0] += 1
+            e[1].add(sigs[k])
+            nth[k] = e[0] if len(e[1]) > 1 else 0     # the very same command again is polling or an exact repeat
+
+    repeats = streaks = stubs = reruns = 0
     fails = gap = 0
     for k, c in enumerate(calls):
         res = c.result
@@ -229,6 +419,8 @@ def loops(conv, ctx):
                          "another approach.]")
         if notes:
             repeats += _append(res, notes[0])
+        elif nth[k] >= RERUN_AT:
+            reruns += _append(res, _rerun_note(nth[k], cores[k]))
         if errs[k] and fails >= 3 and fails % 3 == 0:
             streaks += _append(res, "[Shiel: 3 tool calls in a row have failed with no successful edit in "
                                     "between. Stop and re-read the last error before trying again: check the "
@@ -236,6 +428,7 @@ def loops(conv, ctx):
     conv.note("loops", repeats)
     conv.note("error_streaks", streaks)
     conv.note("result_stubs", stubs)
+    conv.note("reruns", reruns)
 
 
 # -- anchors

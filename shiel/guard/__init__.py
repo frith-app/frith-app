@@ -14,7 +14,8 @@ Stages, in order (each module documents its own):
   budget    cap one huge tool output (head + tail)
   compact   substitute stored summaries / masked observations for old turns (see "Window" below)
   inject    tool output that tries to give the model instructions gets a warning header
-  steer     notes on repeated calls and error streaks, and periodic task anchors (goal, todos, files)
+  steer     notes on repeated calls, shell commands re-run with other output filters, and error streaks, and
+            periodic task anchors (goal, todos, files)
   notes     a short addendum to the system prompt that explains the above
   budget    max_tokens fits the window; if the prompt is over budget, a compaction Job is returned
 

@@ -118,6 +118,7 @@ from shiel.code import codemode  # noqa: E402  (Code mode: coding agents (Qwen C
 from shiel.ops import telemetry  # noqa: E402  (admin dashboard: sessions, activity, token usage)
 from shiel.accounts import admin  # noqa: E402  (admin dashboard routes)
 from shiel.ops import sysstats  # noqa: E402  (computer telemetry for the admin System tab)
+from shiel.accounts import access  # noqa: E402  (loopback or remote? and the remote Code gate)
 from shiel.accounts import api_keys  # noqa: E402  (per-account model API keys)
 from shiel.chat import compaction  # noqa: E402  (long chats: older turns folded into a summary)
 from shiel.chat import modes  # noqa: E402  (Fast / Balanced / Quality: a mode -> model, thinking, sampling)
@@ -582,6 +583,7 @@ elif AUTH_MODE == "builtin":
     telemetry.set_admin_check(AUTH.store.role_is_admin)
     codemode.set_allowed_check(AUTH.store.role_can_code)
     api_keys.set_allowed_check(AUTH.store.role_can_api)
+    codemode.set_strong_check(AUTH.strong_check)
 
 
 # ---------------------------------------------------------------- upstream
@@ -3101,8 +3103,14 @@ def _is_public_static(path):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "shiel"
-    SECURITY = SECURITY_HEADERS
     sys_version = ""
+
+    @property
+    def SECURITY(self):
+        """Security headers; Strict-Transport-Security only when this request came in over https."""
+        if auth.is_https(self, CFG):
+            return {**SECURITY_HEADERS, "Strict-Transport-Security": "max-age=15552000"}
+        return SECURITY_HEADERS
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
@@ -3157,7 +3165,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        for k, v in {**SECURITY_HEADERS, **(extra or {})}.items():
+        for k, v in {**self.SECURITY, **(extra or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -3197,6 +3205,8 @@ class Handler(BaseHTTPRequestHandler):
             self._tele = (owner, sid)
             if path.startswith("/api/") or path in ("/", "/index.html", "/admin"):
                 TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
+            if self._gate_blocked(user, path, q, claims=None):
+                return False, None
             return True, email
         claims = None
         if VERIFIER is None and not local_request_ok(self.headers, CFG):
@@ -3225,7 +3235,38 @@ class Handler(BaseHTTPRequestHandler):
         self._tele = (owner, sid)
         if path.startswith("/api/") or path in ("/", "/index.html", "/admin"):
             TELE.touch(sid, owner, ip, country, ua, admin.area_of(path) or ("Admin" if path == "/admin" else None))
+        if claims is not None and self._gate_blocked({"email": email}, path, q, claims=claims):
+            return False, None
         return True, email
+
+    def _gate_blocked(self, user, path, q, claims=None):
+        """The remote Code gate (shiel/accounts/access.py): True after answering 403 {"error": "reauth_required"
+        | "enroll_required"} for a Code or Admin route that needs a fresh second factor. Accounts without the
+        role are left alone so they get the usual refusal."""
+        method = "GET" if self.command == "HEAD" else self.command
+        email = user["email"]
+        klass = access.route_class(method, path, q)
+        if klass is None and access.is_connector_change(method, path) and CONN.can_stdio(email):
+            klass = "admin"          # a stdio connector runs a command on this computer
+        if klass is None:
+            return False
+        has_role = codemode.allowed(email, CFG) if klass == "code" else telemetry.is_admin(email, CFG)
+        if klass == "admin" and not has_role:
+            has_role = CONN.can_stdio(email) and access.is_connector_change(method, path)
+        if not has_role:
+            return False
+        if AUTH is not None:
+            res = AUTH.gate(self, user, self._auth_session, klass)
+        elif claims is not None:
+            pol = access.policy(CFG)
+            code = access.check_cloudflare(pol, claims) if access.gate_applies(pol, access.request_is_local(self)) else None
+            res = (403, access.payload(code, ["access"], "Sign in again through Cloudflare Access to use this from here.")) if code else None
+        else:
+            res = None
+        if not res:
+            return False
+        self._json(*res)
+        return True
 
     def _same_origin(self):
         """Blocks cross-site writes: a browser always sends Sec-Fetch-Site, and a cross-site page
@@ -4331,7 +4372,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("X-Accel-Buffering", "no")
-        for k, v in SECURITY_HEADERS.items():
+        for k, v in self.SECURITY.items():
             self.send_header(k, v)
         self.end_headers()
         i = start

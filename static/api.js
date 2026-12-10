@@ -88,6 +88,8 @@
     }
     let data = null;
     try { data = await r.json(); } catch {}
+    // 403 reauth_required / enroll_required (two-step sign-in gate): confirm, then retry once (stepup.js)
+    if (r.status === 403 && window.Stepup && await Stepup.gate(data, { retried: !!opts.retried })) return req(method, path, body, { ...opts, retried: true });
     if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status, data });
     return data;
   }

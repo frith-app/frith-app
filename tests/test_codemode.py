@@ -763,7 +763,8 @@ class ProjectSharing(Ownership):
         _, h = run("GET", "/api/code/status", email=BOSS)
         self.assertIn("mode", h.body["sandbox"])
         _, h = run("GET", "/api/code/status", email=A)
-        self.assertIsNone(h.body["sandbox"])
+        # non-admins see whether Code is sandboxed (L0.7), but not the admin details
+        self.assertEqual(set(h.body["sandbox"]), {"on", "label", "detail"})
 
     def test_session_history_snapshot(self):
         sid = self.new(A)["id"]

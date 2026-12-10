@@ -226,6 +226,10 @@ body {
 .auth-foot button:hover {
   text-decoration: underline;
 }
+.auth-foot button + button { margin-left: var(--s5); }
+@media (pointer: coarse) {
+  .auth-foot button { min-height: 2.5rem; padding: 0 var(--s2); }
+}
 
 @media (max-width: 520px) {
   .auth-tile {

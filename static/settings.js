@@ -516,7 +516,10 @@
     });
     pwBlock.append(pwHead, pwForm);
 
-    const children = [signoutRow, pwBlock];
+    const tfBlock = el("div", "auth-sub");
+    window.TwoFactor?.mount(tfBlock, me);   // two-step sign-in row (account-2fa.js)
+
+    const children = [signoutRow, pwBlock, tfBlock];
 
     // Connected SSO accounts
     const linked = new Map((me.identities || []).map((i) => [i.provider, i]));

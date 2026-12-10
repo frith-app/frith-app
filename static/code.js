@@ -40,7 +40,7 @@
     if (!response.ok) throw new Error(info.error || "Could not start local Code.");
   }
   window.CodeRoute = { path: codePath, isLocal: localCode, ensure: ensureLocal };
-  async function api(method, path, body) {
+  async function api(method, path, body, retried) {
     const init = { method, cache: "no-store", headers: {} };
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
     let r;
@@ -51,6 +51,7 @@
     }
     let data = null;
     try { data = await r.json(); } catch {}
+    if (r.status === 403 && window.Stepup && await Stepup.gate(data, { retried: !!retried })) return api(method, path, body, true);   // two-step gate (stepup.js)
     if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status });
     return data;
   }
@@ -1388,7 +1389,12 @@
       if (es.readyState === EventSource.CLOSED) {
         es.close(); st.es = null;
         // a 401/404/503 closes the stream: find out which and say so
-        try { await api("GET", "/api/code/status"); } catch (e) { if (e.signedOut) return; }
+        try { await api("GET", "/api/code/status"); }
+        catch (e) {
+          if (e.signedOut) return;
+          // the two-step gate (403): don't reconnect in a loop; offer to confirm and resume (stepup.js)
+          if (e.cancelled || e.status === 403) { toast(e.message, { action: { label: "Confirm", run: () => { if (st.sid === sid && !st.es) connect(); } } }); return; }
+        }
         setTimeout(() => { if (st.sid === sid && !st.es) connect(); }, 3000);
       }
     };

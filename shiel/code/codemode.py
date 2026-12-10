@@ -221,6 +221,28 @@ def set_allowed_check(fn):
     _allowed_check = fn
 
 
+_strong_check = None
+
+
+def set_strong_check(fn):
+    """Optional fn(handler) -> None | (status, body): set by server.py in built-in auth mode. It says whether a
+    request from outside this computer may turn the sandbox off (it needs a recent second factor)."""
+    global _strong_check
+    _strong_check = fn
+
+
+def _sandbox_off_refused(h, patch):
+    """True after answering 403 reauth_required when `patch` turns the sandbox off without a fresh step-up."""
+    if not (isinstance(patch, dict) and patch.get("sandbox") is False) or _strong_check is None:
+        return False
+    res = _strong_check(h)
+    if not res:
+        return False
+    status, body = res
+    h._json(status, dict(body, message="Confirm it's you to turn the sandbox off."))
+    return True
+
+
 def _restricted(cfg):
     mode = (cfg.get("auth_mode") or "").strip().lower()
     if mode:
@@ -1572,6 +1594,8 @@ def handle(h, method, path, query, email, owner, read_json):
             session_prefs, prefs_err = _validate_prefs_patch(body.get("prefs"))
             if prefs_err:
                 return h._json(400, {"error": prefs_err}) or True
+            if _sandbox_off_refused(h, session_prefs):
+                return True
             try:
                 s = hub().open_new(p, session_prefs, ceiling_for(email), agent, owner=owner,
                                    cwd=wt["path"] if wt else None)
@@ -1688,6 +1712,8 @@ def handle(h, method, path, query, email, owner, read_json):
                         p_patch, p_err = _validate_prefs_patch(body["prefs"])
                         if p_err:
                             return h._json(400, {"error": p_err}) or True
+                        if _sandbox_off_refused(h, p_patch):
+                            return True
                         hub().set_prefs(sid, p_patch)
                     focus = compaction.code_command(text) if text else None
                     if focus is not None:
@@ -1706,6 +1732,8 @@ def handle(h, method, path, query, email, owner, read_json):
                     patch, err = _validate_prefs_patch(body)
                     if err:
                         return h._json(400, {"error": err}) or True
+                    if _sandbox_off_refused(h, patch):
+                        return True
                     if patch.get("project"):
                         _session(sid, patch["project"], admin, owner)
                     prefs = hub().set_prefs(sid, patch)
@@ -1882,8 +1910,18 @@ def _status(h, admin=True, max_mode="full", mine=None, owner=None):
                   "host": socket.gethostname(),
                   "cloning": [{k: v for k, v in j.items() if k != "owner"} for j in _clones.values()
                               if admin or j.get("owner") in (None, owner)],
-                  "sandbox": dict(box.describe(), agents=acp, daemon_covered=False) if admin else None,
+                  "sandbox": (dict(box.describe(), agents=acp, daemon_covered=False) if admin
+                              else _public_sandbox(box)),
                   "admin": admin, "self_dir": self_dir() if admin else None, "max_mode": max_mode})
+
+
+def _public_sandbox(box):
+    """What every Code user sees of the sandbox: on or off and why, without paths or settings."""
+    d = box.describe()
+    out = {"on": bool(d["on"]), "label": d["label"], "detail": d["detail"]}
+    if not d["on"] and d["mode"] == "on" and not d.get("backend"):
+        out["label"] = "No sandbox on this computer"
+    return out
 
 
 def _put_access(h, body, owner, admin):

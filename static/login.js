@@ -50,9 +50,12 @@
     }
     let data = null;
     try { data = await r.json(); } catch {}
-    if (!r.ok) throw new Error(data?.error || `The server returned ${r.status}.`);
+    if (!r.ok) throw Object.assign(new Error(data?.error || `The server returned ${r.status}.`), { status: r.status, data });
     return data;
   }
+
+  let lastStatus = null;   // /api/auth/status, kept so the code step can go back to the first step
+  let flash = "";          // a message the next first-step screen shows once (e.g. the code step timed out)
 
   function field(label, input, hint) {
     const f = el("label", "field");
@@ -192,7 +195,7 @@
   function renderLogin(status, initialMode = "signin") {
     let mode = initialMode;
     const draw = () => {
-      showError(params.get("error") || "");
+      showError(flash || params.get("error") || ""); flash = "";
       const stack = el("div", "auth-body-stack");
       const isSignup = mode === "register";
       document.title = (isSignup ? "Create account" : "Sign in") + " · Shiel";
@@ -246,6 +249,7 @@
               ? { email: emailIn.value.trim(), name: nameIn.value.trim(), password: pwIn.value, next: nextPath }
               : { email: emailIn.value.trim(), password: pwIn.value, next: nextPath };
             const res = await postJson(isSignup ? "/api/auth/register" : "/api/auth/login", payload);
+            if (res?.needs_2fa) { renderTwoStep(res.pending, res.next || nextPath); return; }
             location.href = res.next || nextPath || "/";
           } catch (err) {
             showError(err.message);
@@ -269,6 +273,83 @@
       bodyEl.replaceChildren(stack);
       const firstInput = stack.querySelector("input");
       if (firstInput) firstInput.focus();
+    };
+    draw();
+  }
+
+  // ---------------------------------------------------------------- second step (authenticator code)
+  // `pending` is the token from the first step, held in memory only; after SSO it is null and the server
+  // reads it from its own cookie. The first step is gone once this one times out or runs out of tries.
+  function renderTwoStep(pending, next) {
+    let recovery = false;
+    const draw = () => {
+      showError("");
+      document.title = "Enter your code · Shiel";
+      titleEl.textContent = "Enter your code";
+      subEl.textContent = recovery
+        ? "Enter one of the recovery codes you saved. Each one works once."
+        : "Open your authenticator app and enter the 6-digit code for Shiel.";
+      const form = el("form", "auth-form");
+      const input = textInput("text", "code", recovery ? "XXXXXXXXXX" : "123456", recovery ? "off" : "one-time-code", { required: true });
+      input.inputMode = recovery ? "text" : "numeric";
+      input.maxLength = recovery ? 24 : 7;
+      input.autocapitalize = "off"; input.spellcheck = false;
+      if (!recovery) input.pattern = "[0-9 ]*";
+      form.append(field(recovery ? "Recovery code" : "6-digit code", input));
+      const btn = el("button", "btn btn-primary auth-submit", "Continue");
+      btn.type = "submit";
+      form.append(btn);
+
+      const foot = el("p", "auth-foot");
+      const swap = el("button", null, recovery ? "Use the code from my app" : "Use a recovery code");
+      swap.type = "button";
+      swap.addEventListener("click", () => { recovery = !recovery; draw(); });
+      const back = el("button", null, "Back");
+      back.type = "button";
+      back.addEventListener("click", () => {
+        if (lastStatus) renderLogin(lastStatus); else location.href = "/login";
+      });
+      foot.append(swap, back);
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        showError("");
+        const raw = input.value;
+        const body = {};
+        if (pending) body.pending = pending;
+        if (recovery) {
+          const r = raw.replace(/[\s-]/g, "").toUpperCase();
+          if (r.length < 8) { showError("Enter one of your recovery codes."); input.focus(); return; }
+          body.recovery = r;
+        } else {
+          const c = raw.replace(/\D/g, "");
+          if (c.length !== 6) { showError("Enter the 6-digit code from your app."); input.focus(); return; }
+          body.code = c;
+        }
+        btn.disabled = true;
+        try {
+          const res = await postJson("/api/auth/2fa/verify", body);
+          location.href = res?.next || next || "/";
+        } catch (err) {
+          btn.disabled = false;
+          const msg = String(err.message || "");
+          if (err.offline || /reach the server/i.test(msg)) { showError(msg); return; }
+          if (err.status === 410 || err.data?.restart || err.data?.expired || /expired|start over|sign in again|too many wrong/i.test(msg)) {
+            flash = "That sign-in timed out. Enter your email and password again.";
+            if (lastStatus) renderLogin(lastStatus); else location.href = "/login";
+            return;
+          }
+          showError(err.status === 429
+            ? "Too many tries. Wait a few minutes and try again."
+            : recovery ? "That recovery code didn't work. Each one works once."
+            : "That code didn't work. Try the newest code in your app.");
+          input.select();
+          input.focus();
+        }
+      });
+
+      bodyEl.replaceChildren(form, foot);
+      input.focus();
     };
     draw();
   }
@@ -334,6 +415,7 @@
             name: nameIn ? nameIn.value.trim() : "",
             password: pwIn.value,
           });
+          if (res?.needs_2fa) { renderTwoStep(res.pending, res.next || "/"); return; }
           location.href = res.next || "/";
         } catch (err) {
           showError(err.message);
@@ -359,7 +441,10 @@
       const r = await fetch("/api/auth/status", { cache: "no-store" });
       if (!r.ok) throw new Error(`Status ${r.status}`);
       const status = await r.json();
-      if (status.needs_setup) {
+      lastStatus = status;
+      if (params.get("2fa") === "1" && !status.needs_setup) {
+        renderTwoStep(null, nextPath);
+      } else if (status.needs_setup) {
         renderSetup(status);
       } else {
         renderLogin(status);

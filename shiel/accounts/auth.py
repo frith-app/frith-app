@@ -14,7 +14,23 @@ CLI:
   venv/bin/python -m shiel.accounts.auth create-admin EMAIL [--name NAME] [--password PASS]
   venv/bin/python -m shiel.accounts.auth invite [--email EMAIL] [--admin] [--code] [--api] [--days 7]
   venv/bin/python -m shiel.accounts.auth reset-password EMAIL
+  venv/bin/python -m shiel.accounts.auth reset-2fa EMAIL      remove an account's two-step sign-in (it can enroll again)
   venv/bin/python -m shiel.accounts.auth list-users
+
+Two-step sign-in (TOTP, shiel/accounts/totp.py) and the remote Code gate (shiel/accounts/access.py):
+  Sign-in from outside this computer by an account with two-step sign-in on answers
+  {"needs_2fa": true, "pending": TOKEN, "next": PATH} and sets no session; SSO instead redirects to
+  /login?2fa=1 with the token in the shiel_pending cookie (HttpOnly, 5 min).
+  POST /api/auth/2fa/verify   {pending?, code | recovery}  -> {"ok", "user", "next"} + session cookie
+                              (400 missing/bad input, 401 wrong code, 410 pending expired, 429 too many)
+  POST /api/auth/2fa/begin    {password?}  -> {"secret", "otpauth_uri"}   (409 already on; a recent step-up or password)
+  POST /api/auth/2fa/confirm  {code}       -> {"ok", "recovery_codes": [10]}   (shown once)
+  POST /api/auth/2fa/disable  {code | recovery} -> {"ok"}   (400 wrong code; 409 while policy requires it for this account)
+  POST /api/auth/2fa/recovery/regenerate {code} -> {"recovery_codes": [10]}   (400 wrong code)
+  GET  /api/auth/stepup       -> {"required", "fresh", "idle_left_s", "max_left_s", "methods", "enroll_required"}
+  POST /api/auth/stepup       {code | recovery | password} -> {"ok", "expires_in"}   (400 wrong, 429 too many)
+  GET  /api/auth/me           also {"two_factor": {"enabled", "recovery_left", "required"}}
+  Gated routes answer 403 {"error": "reauth_required" | "enroll_required", "message", "methods", "enroll"}.
 """
 import argparse
 import base64
@@ -37,6 +53,7 @@ import urllib.request
 
 import hostos
 from shiel import ROOT
+from shiel.accounts import access, totp
 from shiel.chat import tools
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -120,7 +137,38 @@ CREATE TABLE IF NOT EXISTS whitelist (
     added_by TEXT,
     created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS totp (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret TEXT NOT NULL,
+    confirmed_at REAL,
+    last_step INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at REAL,
+    PRIMARY KEY (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS pending_2fa (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    next TEXT,
+    created REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    ip TEXT
+);
 """
+# Columns added after the first release: (table, column, definition). Applied once, if missing.
+MIGRATIONS = (
+    ("sessions", "stepup_at", "REAL"),
+    ("sessions", "stepup_seen", "REAL"),
+)
+PENDING_TTL_S = 300
+PENDING_COOKIE = "shiel_pending"
+PENDING_MAX_ATTEMPTS = 5
 
 
 # ---------------------------------------------------------------- helpers
@@ -247,14 +295,9 @@ def origin_of(h, cfg):
 
 
 def is_local_direct(h):
-    """True only when connected directly from loopback without proxy forwarding headers."""
-    addr = (getattr(h, "client_address", None) or ("",))[0]
-    if addr not in ("127.0.0.1", "::1"):
-        return False
-    for hdr in ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "Forwarded"):
-        if h.headers.get(hdr):
-            return False
-    return True
+    """True only for a direct request from this computer: loopback peer, no proxy or tunnel header,
+    loopback Host (shiel/accounts/access.py)."""
+    return access.request_is_local(h)
 
 
 def session_cookie_name(secure):
@@ -455,12 +498,24 @@ class AuthStore:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
         if not existed:
             try:
                 os.chmod(self.path, 0o600)
             except OSError:
                 pass
+        for suffix in ("-wal", "-shm"):
+            try:
+                os.chmod(self.path + suffix, 0o600)
+            except OSError:
+                pass
         self._init_defaults()
+
+    def _migrate(self):
+        for table, col, ddl in MIGRATIONS:
+            cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def _init_defaults(self):
         auth_cfg = self.cfg.get("auth") if isinstance(self.cfg.get("auth"), dict) else {}
@@ -788,17 +843,144 @@ class AuthStore:
             self.db.execute("DELETE FROM identities WHERE user_id=? AND provider=?", (uid, provider))
 
     # -- sessions
-    def create_session(self, uid, method, ip="", country="", ua=""):
+    def create_session(self, uid, method, ip="", country="", ua="", strong=False):
         raw = secrets.token_urlsafe(32)
         sid = secrets.token_hex(8)
         now = time.time()
         ttl = self.get_config()["session_days"] * 86400
         with self.lock:
             self.db.execute(
-                "INSERT INTO sessions(token_hash, id, user_id, method, created, last_seen, expires_at, ip, country, ua, revoked) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,0)",
-                (_token_hash(raw), sid, uid, method, now, now, now + ttl, ip, country, (ua or "")[:400]))
-        return raw, {"id": sid, "user_id": uid, "method": method, "created": now, "last_seen": now, "expires_at": now + ttl}
+                "INSERT INTO sessions(token_hash, id, user_id, method, created, last_seen, expires_at, ip, country, ua, revoked, "
+                "stepup_at, stepup_seen) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?)",
+                (_token_hash(raw), sid, uid, method, now, now, now + ttl, ip, country, (ua or "")[:400],
+                 now if strong else None, now if strong else None))
+        return raw, {"id": sid, "user_id": uid, "method": method, "created": now, "last_seen": now,
+                     "expires_at": now + ttl, "stepup_at": now if strong else None, "stepup_seen": now if strong else None}
+
+    # -- two-step sign-in (TOTP), recovery codes, pending sign-ins, step-up
+    def get_totp(self, uid):
+        """{"secret", "confirmed", "last_step"} or None."""
+        with self.lock:
+            r = self.db.execute("SELECT * FROM totp WHERE user_id=?", (uid,)).fetchone()
+        if not r:
+            return None
+        return {"secret": r["secret"], "confirmed": r["confirmed_at"] is not None, "last_step": r["last_step"]}
+
+    def has_totp(self, uid):
+        t = self.get_totp(uid)
+        return bool(t and t["confirmed"])
+
+    def begin_totp(self, uid):
+        """A new unconfirmed secret (replaces an unconfirmed one). ValueError when already on."""
+        with self.lock:
+            if self.has_totp(uid):
+                raise ValueError("Two-step sign-in is already on.")
+            sec = totp.generate_secret()
+            self.db.execute("INSERT OR REPLACE INTO totp(user_id, secret, confirmed_at, last_step, created) VALUES(?,?,NULL,0,?)",
+                            (uid, sec, time.time()))
+        return sec
+
+    def consume_step(self, uid, step):
+        """Atomically record a used step; False when it (or a newer one) was already used."""
+        with self.lock:
+            cur = self.db.execute("UPDATE totp SET last_step=? WHERE user_id=? AND last_step<?", (step, uid, step))
+            return cur.rowcount == 1
+
+    def confirm_totp(self, uid, code):
+        """Verifies the first code of an unconfirmed secret; returns the 10 recovery codes (shown once) or None."""
+        t = self.get_totp(uid)
+        if not t or t["confirmed"]:
+            return None
+        step = totp.verify(t["secret"], code, 0)
+        if step is None:
+            return None
+        with self.lock:
+            self.db.execute("UPDATE totp SET confirmed_at=?, last_step=? WHERE user_id=? AND confirmed_at IS NULL",
+                            (time.time(), step, uid))
+        return self.new_recovery_codes(uid)
+
+    def new_recovery_codes(self, uid):
+        codes = totp.new_recovery_codes()
+        with self.lock:
+            self.db.execute("DELETE FROM recovery_codes WHERE user_id=?", (uid,))
+            for c in codes:
+                self.db.execute("INSERT INTO recovery_codes(user_id, code_hash) VALUES(?,?)", (uid, totp.hash_recovery(c)))
+        return codes
+
+    def recovery_left(self, uid):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM recovery_codes WHERE user_id=? AND used_at IS NULL", (uid,)).fetchone()[0]
+
+    def use_recovery(self, uid, raw):
+        h = totp.hash_recovery(raw)
+        if not h:
+            return False
+        with self.lock:
+            cur = self.db.execute("UPDATE recovery_codes SET used_at=? WHERE user_id=? AND code_hash=? AND used_at IS NULL",
+                                  (time.time(), uid, h))
+            return cur.rowcount == 1
+
+    def check_second_factor(self, uid, code=None, recovery=None):
+        """True (and the code is spent) when a TOTP code or an unused recovery code is right: "totp" | "recovery" | None."""
+        t = self.get_totp(uid)
+        if not t or not t["confirmed"]:
+            return None
+        if code:
+            step = totp.verify(t["secret"], code, t["last_step"])
+            if step is not None and self.consume_step(uid, step):
+                return "totp"
+            return None
+        if recovery and self.use_recovery(uid, recovery):
+            return "recovery"
+        return None
+
+    def disable_totp(self, uid):
+        with self.lock:
+            self.db.execute("DELETE FROM totp WHERE user_id=?", (uid,))
+            self.db.execute("DELETE FROM recovery_codes WHERE user_id=?", (uid,))
+            self.db.execute("DELETE FROM pending_2fa WHERE user_id=?", (uid,))
+
+    def create_pending(self, uid, method, next_path, ip=""):
+        raw = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.lock:
+            self.db.execute("DELETE FROM pending_2fa WHERE expires_at<?", (now,))
+            self.db.execute("INSERT INTO pending_2fa(token_hash, user_id, method, next, created, expires_at, attempts, ip) "
+                            "VALUES(?,?,?,?,?,?,0,?)", (_token_hash(raw), uid, method, next_path, now, now + PENDING_TTL_S, ip))
+        return raw
+
+    def get_pending(self, raw):
+        if not raw:
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT * FROM pending_2fa WHERE token_hash=?", (_token_hash(raw),)).fetchone()
+        if not r or r["expires_at"] <= time.time():
+            return None
+        return dict(r)
+
+    def pending_failed(self, raw):
+        """Counts a wrong code; drops the pending sign-in at the limit. Returns True when it is gone."""
+        th = _token_hash(raw)
+        with self.lock:
+            self.db.execute("UPDATE pending_2fa SET attempts=attempts+1 WHERE token_hash=?", (th,))
+            r = self.db.execute("SELECT attempts FROM pending_2fa WHERE token_hash=?", (th,)).fetchone()
+            if r and r["attempts"] >= PENDING_MAX_ATTEMPTS:
+                self.db.execute("DELETE FROM pending_2fa WHERE token_hash=?", (th,))
+                return True
+        return False
+
+    def drop_pending(self, raw):
+        with self.lock:
+            self.db.execute("DELETE FROM pending_2fa WHERE token_hash=?", (_token_hash(raw),))
+
+    def set_stepup(self, sid, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            self.db.execute("UPDATE sessions SET stepup_at=?, stepup_seen=? WHERE id=?", (now, now, sid))
+
+    def touch_stepup_seen(self, sid, now):
+        with self.lock:
+            self.db.execute("UPDATE sessions SET stepup_seen=? WHERE id=?", (now, sid))
 
     def authenticate_session(self, raw_token, ip="", country="", ua=""):
         if not raw_token:
@@ -808,12 +990,13 @@ class AuthStore:
         with self.lock:
             row = self.db.execute(
                 "SELECT s.id AS sid, s.method, s.created AS s_created, s.last_seen, s.expires_at, s.revoked, "
-                "u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (th,)).fetchone()
+                "s.stepup_at, s.stepup_seen, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?", (th,)).fetchone()
             if not row or row["revoked"] or row["expires_at"] <= now or row["disabled"]:
                 return None, None
             user = self._user_dict(row)
             sess = {"id": row["sid"], "method": row["method"], "created": row["s_created"],
-                    "last_seen": row["last_seen"], "expires_at": row["expires_at"]}
+                    "last_seen": row["last_seen"], "expires_at": row["expires_at"],
+                    "stepup_at": row["stepup_at"], "stepup_seen": row["stepup_seen"]}
             if now - row["last_seen"] >= TOUCH_INTERVAL_S:
                 ttl = self.get_config()["session_days"] * 86400
                 new_exp = now + ttl if (now + ttl - row["expires_at"]) >= SLIDE_INTERVAL_S else row["expires_at"]
@@ -1075,17 +1258,89 @@ class AuthController:
             h.send_header("Set-Cookie", c)
         h.end_headers()
 
-    def _login_user(self, h, user, method, *, extra_json=None, redirect_to=None, extra_cookies=None):
+    def _needs_second_step(self, h, user):
+        """True when this sign-in must also present a TOTP or recovery code: the account has two-step
+        sign-in on and the request is not from this computer (code_reauth "always": even then)."""
+        if not self.store.has_totp(user["id"]):
+            return False
+        pol = access.policy(self.cfg)
+        return pol["reauth"] == "always" or not access.request_is_local(h)
+
+    def _login_user(self, h, user, method, *, extra_json=None, redirect_to=None, extra_cookies=None, mfa=None):
+        """Signs in, or (two-step on, request from outside) starts the pending second step with no session.
+        mfa: "totp" | "recovery" when the second factor was already checked."""
+        if not mfa and self._needs_second_step(h, user):
+            ip, _, _ = h._client()
+            nxt = redirect_to if redirect_to is not None else safe_next((extra_json or {}).get("next"))
+            raw = self.store.create_pending(user["id"], method, nxt, ip)
+            cookie = make_cookie(PENDING_COOKIE, raw, max_age=PENDING_TTL_S, secure=is_https(h, self.cfg), samesite="Lax")
+            cookies = [cookie, *(extra_cookies or [])]
+            if redirect_to is not None:
+                return self._redirect(h, "/login?2fa=1", cookies=cookies)
+            return self._send_json_cookies(h, 200, {"needs_2fa": True, "pending": raw, "next": nxt}, cookies=cookies)
+        return self._finish_login(h, user, method, extra_json=extra_json, redirect_to=redirect_to,
+                                  extra_cookies=extra_cookies, mfa=mfa)
+
+    def _finish_login(self, h, user, method, *, extra_json=None, redirect_to=None, extra_cookies=None, mfa=None):
         ip, country, ua = h._client()
-        raw, sess = self.store.create_session(user["id"], method, ip, country, ua)
+        raw, sess = self.store.create_session(user["id"], method, ip, country, ua, strong=bool(mfa))
         if self.tele:
             self.tele.touch(sess["id"], user["email"], ip, country, ua, None)
-            self.tele.activity(user["email"], "auth.login", {"method": method, "ip": ip}, sess["id"])
+            self.tele.activity(user["email"], "auth.login", {"method": method, "ip": ip, **({"mfa": mfa} if mfa else {})}, sess["id"])
         cookies = [self._set_session_cookie(h, raw), *(extra_cookies or [])]
         if redirect_to is not None:
             return self._redirect(h, redirect_to, cookies=cookies)
         payload = {"ok": True, "user": user, **(extra_json or {})}
         return self._send_json_cookies(h, 200, payload, cookies=cookies)
+
+    # -- the remote gate (shiel/accounts/access.py)
+    def gate(self, h, user, sess, klass):
+        """None when the request may use a Code or Admin route, else (403, body) to send."""
+        pol = access.policy(self.cfg)
+        if not access.gate_applies(pol, access.request_is_local(h)):
+            return None
+        uid = user["id"]
+        has = self.store.has_totp(uid)
+        required = access.required_for(pol, self._roles(user))
+        sess = sess or {}
+        now = time.time()
+        code = access.check(klass, pol, has_totp=has, required=required or not (has or user.get("has_password")),
+                            stepup_at=sess.get("stepup_at"), stepup_seen=sess.get("stepup_seen"), now=now)
+        if code is None:
+            if klass == "code" and sess.get("id") and now - (sess.get("stepup_seen") or 0) >= access.SEEN_WRITE_S:
+                self.store.touch_stepup_seen(sess["id"], now)
+            return None
+        return 403, access.payload(code, access.methods_for(has, user.get("has_password")))
+
+    def strong_check(self, h):
+        """For actions that need a recent strong sign-in (turning the sandbox off): None or (403, body)."""
+        user, sess = getattr(h, "_auth_user", None), getattr(h, "_auth_session", None)
+        if not user:
+            return None
+        pol = access.policy(self.cfg)
+        if not access.gate_applies(pol, access.request_is_local(h)):
+            return None
+        if self._recent_strong(sess):
+            return None
+        has = self.store.has_totp(user["id"])
+        code = "enroll_required" if (access.required_for(pol, self._roles(user)) and not has) else "reauth_required"
+        return 403, access.payload(code, access.methods_for(has, user.get("has_password")))
+
+    def _roles(self, user):
+        """The account with its effective roles (database flags, webui.json lists and "*" policies)."""
+        e = user["email"]
+        return {**user, "is_admin": self.store.role_is_admin(e), "can_code": self.store.role_can_code(e)}
+
+    @staticmethod
+    def _recent_strong(sess, window=access.FRESH_S):
+        at = (sess or {}).get("stepup_at")
+        return bool(at) and time.time() - at <= window
+
+    def _two_factor_info(self, user):
+        pol = access.policy(self.cfg)
+        on = self.store.has_totp(user["id"])
+        return {"enabled": on, "recovery_left": self.store.recovery_left(user["id"]) if on else 0,
+                "required": access.required_for(pol, self._roles(user))}
 
     # -- public routes (callable before session auth)
     def handle_public(self, h, method, path, q, user, sess):
@@ -1136,7 +1391,7 @@ class AuthController:
                     return True
                 self._api_invite_accept(h, m.group(1))
                 return True
-        if method == "POST" and path in ("/api/auth/setup", "/api/auth/login", "/api/auth/register"):
+        if method == "POST" and path in ("/api/auth/setup", "/api/auth/login", "/api/auth/register", "/api/auth/2fa/verify"):
             if not h._same_origin():
                 h._json(403, {"error": "Cross-site request refused."})
                 return True
@@ -1144,6 +1399,8 @@ class AuthController:
                 self._api_setup(h)
             elif path == "/api/auth/login":
                 self._api_login(h)
+            elif path == "/api/auth/2fa/verify":
+                self._api_2fa_verify(h)
             else:
                 self._api_register(h)
             return True
@@ -1176,6 +1433,7 @@ class AuthController:
                 "providers": self.store.enabled_providers(),
                 "password_enabled": cfg["password_enabled"],
                 "sessions": sessions,
+                "two_factor": self._two_factor_info(user),
             })
             return True
         if method == "POST" and path == "/api/auth/password":
@@ -1184,9 +1442,20 @@ class AuthController:
                 return True
             cur_pw = str(body.get("current_password") or "")
             new_pw = str(body.get("new_password") or "")
+            pol = access.policy(self.cfg)
+            if (self.store.has_totp(user["id"]) and access.gate_applies(pol, access.request_is_local(h))
+                    and not self._recent_strong(sess)):
+                h._json(403, access.payload("reauth_required", access.methods_for(True, True),
+                                            "Confirm it's you to change your password."))
+                return True
+            ok_pw, retry_pw = self.limiter.check(f"pwchange:{user['id']}", 8, 300)
+            if not ok_pw:
+                h._json(429, {"error": f"Too many attempts. Try again in {retry_pw} s."})
+                return True
             raw_u = self.store._raw_user_by_id(user["id"])
             if raw_u and raw_u["password_hash"]:
                 if not verify_password(cur_pw, raw_u["password_hash"]):
+                    self.limiter.record(f"pwchange:{user['id']}", 300)
                     h._json(400, {"error": "Current password is incorrect."})
                     return True
             try:
@@ -1197,6 +1466,12 @@ class AuthController:
             if self.tele:
                 self.tele.activity(user["email"], "auth.password_change", None, sess["id"] if sess else None)
             h._json(200, {"ok": True, "has_password": True})
+            return True
+        if path == "/api/auth/stepup" and method in ("GET", "POST"):
+            self._api_stepup(h, method, user, sess)
+            return True
+        if path.startswith("/api/auth/2fa/") and method == "POST":
+            self._api_2fa(h, path[len("/api/auth/2fa/"):], user, sess)
             return True
         m = re.match(r"^/api/auth/identities/([a-z0-9_-]+)$", path)
         if method == "DELETE" and m:
@@ -1319,6 +1594,186 @@ class AuthController:
             return
         self.limiter.reset(f"login-acct:{email}")
         self._login_user(h, user, "password", extra_json={"next": safe_next(body.get("next"))})
+
+    # -- two-step sign-in
+    def _second_factor_limits(self, h, uid):
+        """(ok, retry) for the shared second-factor attempt limits (per account and per address)."""
+        ip, _, _ = h._client()
+        for key, limit in ((f"2fa-acct:{uid}", 10), (f"2fa-ip:{ip}", 20)):
+            ok, retry = self.limiter.check(key, limit, 900)
+            if not ok:
+                return False, retry
+        return True, 0
+
+    def _second_factor_failed(self, h, uid):
+        ip, _, _ = h._client()
+        self.limiter.record(f"2fa-acct:{uid}", 900)
+        self.limiter.record(f"2fa-ip:{ip}", 900)
+
+    def _api_2fa_verify(self, h):
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        cookies = parse_cookies(h.headers.get("Cookie") or "")
+        tok = str(body.get("pending") or cookies.get(PENDING_COOKIE) or "")
+        pend = self.store.get_pending(tok)
+        if not pend:
+            h._json(410, {"error": "This sign-in expired. Sign in again.", "expired": True})
+            return
+        uid = pend["user_id"]
+        ok, retry = self._second_factor_limits(h, uid)
+        if not ok:
+            h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+            return
+        code, rec = str(body.get("code") or ""), str(body.get("recovery") or "")
+        if not code and not rec:
+            h._json(400, {"error": "Enter the 6-digit code from your authenticator app."})
+            return
+        kind = self.store.check_second_factor(uid, code or None, None if code else rec)
+        if not kind:
+            self._second_factor_failed(h, uid)
+            if self.store.pending_failed(tok):
+                h._json(410, {"error": "Too many wrong codes. Sign in again.", "expired": True})
+            else:
+                h._json(401, {"error": "That code didn't work. Check the time on your phone and try again."})
+            return
+        user = self.store.get_user(uid)
+        self.store.drop_pending(tok)
+        if not user or user["disabled"]:
+            h._json(403, {"error": "This account has been disabled by an admin."})
+            return
+        if kind == "recovery" and self.tele:
+            self.tele.activity(user["email"], "auth.recovery_used", None, None)
+        clear = make_cookie(PENDING_COOKIE, "", max_age=0, secure=is_https(h, self.cfg), samesite="Lax")
+        self._finish_login(h, user, pend["method"], extra_json={"next": safe_next(pend["next"])},
+                           extra_cookies=[clear], mfa=kind)
+
+    def _api_2fa(self, h, sub, user, sess):
+        uid = user["id"]
+        sid = sess["id"] if sess else None
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        if sub == "begin":
+            if self.store.has_totp(uid):
+                h._json(409, {"error": "Two-step sign-in is already on."})
+                return
+            ok_pw = False
+            pw = str(body.get("password") or "")
+            raw_u = self.store._raw_user_by_id(uid)
+            if pw and raw_u and raw_u["password_hash"]:
+                lim, retry = self.limiter.check(f"pwchange:{uid}", 8, 300)
+                if not lim:
+                    h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+                    return
+                ok_pw = verify_password(pw, raw_u["password_hash"])
+                if not ok_pw:
+                    self.limiter.record(f"pwchange:{uid}", 300)
+                    h._json(400, {"error": "Password is incorrect."})
+                    return
+            fresh = ok_pw or self._recent_strong(sess) or access.request_is_local(h) \
+                or (sess and time.time() - sess["created"] <= 600)
+            if not fresh:
+                h._json(403, access.payload("reauth_required", ["password"], "Enter your password to set up two-step sign-in."))
+                return
+            secret = self.store.begin_totp(uid)
+            h._json(200, {"secret": secret, "otpauth_uri": totp.otpauth_uri(secret, user["email"])})
+            return
+        if sub == "confirm":
+            ok, retry = self._second_factor_limits(h, uid)
+            if not ok:
+                h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+                return
+            codes = self.store.confirm_totp(uid, body.get("code"))
+            if codes is None:
+                self._second_factor_failed(h, uid)
+                h._json(400, {"error": "That code didn't match. Check the time on your phone and try again."})
+                return
+            if sid:
+                self.store.set_stepup(sid)
+                self.store.revoke_other_sessions(uid, sid)
+            if self.tele:
+                self.tele.activity(user["email"], "auth.2fa_enabled", None, sid)
+            h._json(200, {"ok": True, "recovery_codes": codes})
+            return
+        if sub in ("disable", "recovery/regenerate"):
+            if not self.store.has_totp(uid):
+                h._json(409, {"error": "Two-step sign-in is off."})
+                return
+            if sub == "disable" and access.required_for(access.policy(self.cfg), self._roles(user)):
+                h._json(409, {"error": "Your account needs two-step sign-in, so it can't be turned off."})
+                return
+            ok, retry = self._second_factor_limits(h, uid)
+            if not ok:
+                h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+                return
+            code, rec = str(body.get("code") or ""), str(body.get("recovery") or "")
+            if not self.store.check_second_factor(uid, code or None, None if code else rec):
+                self._second_factor_failed(h, uid)
+                # 400, not 401: the page treats any 401 as "signed out" (static/api.js)
+                h._json(400, {"error": "That code didn't work."})
+                return
+            if sub == "disable":
+                self.store.disable_totp(uid)
+                if self.tele:
+                    self.tele.activity(user["email"], "auth.2fa_disabled", None, sid)
+                h._json(200, {"ok": True})
+            else:
+                h._json(200, {"recovery_codes": self.store.new_recovery_codes(uid)})
+            return
+        h._json(404, {"error": "Not found."})
+
+    def _api_stepup(self, h, method, user, sess):
+        uid = user["id"]
+        pol = access.policy(self.cfg)
+        has = self.store.has_totp(uid)
+        applies = access.gate_applies(pol, access.request_is_local(h))
+        methods = access.methods_for(has, user.get("has_password"))
+        now = time.time()
+        if method == "GET":
+            sess = sess or {}
+            required = access.required_for(pol, self._roles(user))
+            code = None
+            if applies:
+                code = access.check("code", pol, has_totp=has, required=required or not (has or user.get("has_password")),
+                                    stepup_at=sess.get("stepup_at"), stepup_seen=sess.get("stepup_seen"), now=now)
+            at, seen = sess.get("stepup_at"), sess.get("stepup_seen") or sess.get("stepup_at")
+            h._json(200, {
+                "required": applies, "fresh": code is None, "methods": methods,
+                "enroll_required": code == "enroll_required",
+                "idle_left_s": max(0, int(pol["idle_s"] - (now - seen))) if (applies and seen) else 0,
+                "max_left_s": max(0, int(pol["max_s"] - (now - at))) if (applies and at) else 0,
+            })
+            return
+        body = h._json_body(4096)
+        if body is None or not isinstance(body, dict):
+            return
+        sid = sess["id"] if sess else None
+        ok, retry = self.limiter.check(f"stepup:{sid}", 5, 60)
+        if ok:
+            ok, retry = self._second_factor_limits(h, uid)
+        if not ok:
+            h._json(429, {"error": f"Too many attempts. Try again in {retry} s."})
+            return
+        code, rec, pw = str(body.get("code") or ""), str(body.get("recovery") or ""), str(body.get("password") or "")
+        good = False
+        if has:
+            good = bool(self.store.check_second_factor(uid, code or None, None if code else rec))
+        elif pw:
+            raw_u = self.store._raw_user_by_id(uid)
+            good = bool(raw_u and raw_u["password_hash"] and verify_password(pw, raw_u["password_hash"]))
+        if not good:
+            self.limiter.record(f"stepup:{sid}", 60)
+            self._second_factor_failed(h, uid)
+            if self.tele:
+                self.tele.activity(user["email"], "auth.stepup_failed", None, sid)
+            h._json(400, {"error": "That didn't work. Try again."})   # not 401: clients read 401 as signed out
+            return
+        if sid:
+            self.store.set_stepup(sid, now)
+        if self.tele:
+            self.tele.activity(user["email"], "auth.stepup", None, sid)
+        h._json(200, {"ok": True, "expires_in": int(pol["max_s"])})
 
     def _api_register(self, h):
         if self.needs_setup():
@@ -1784,6 +2239,9 @@ def main(argv=None):
     rp = sub.add_parser("reset-password", help="Create a password reset link for an account")
     rp.add_argument("email")
 
+    r2 = sub.add_parser("reset-2fa", help="Turn off an account's two-step sign-in (it can set it up again)")
+    r2.add_argument("email")
+
     sub.add_parser("list-users", help="List accounts")
 
     args = p.parse_args(argv)
@@ -1811,12 +2269,21 @@ def main(argv=None):
         base = str(cfg.get("public_url") or f"http://{cfg.get('listen', '127.0.0.1')}:{cfg.get('port', 8090)}").rstrip("/")
         print(f"{base}/auth/invite/{raw}")
         return 0
+    if args.cmd == "reset-2fa":
+        u = st.get_user_by_email(args.email)
+        if not u:
+            sys.exit(f"No account for {args.email}")
+        st.disable_totp(u["id"])
+        st.revoke_all_sessions(u["id"])
+        print(f"Two-step sign-in is off for {u['email']}. Its sessions were signed out; it can set it up again after signing in.")
+        return 0
     if args.cmd == "list-users":
         for u in st.list_users():
             roles = [r for r, on in (("admin", u["is_admin"]), ("code", u["can_code"]), ("api", u["can_api"])) if on]
             auths = (["password"] if u["has_password"] else []) + [i["provider"] for i in u["identities"]]
             status = "disabled" if u["disabled"] else "active"
-            print(f"{u['email']}\t{status}\troles={','.join(roles) or '-'}\tauth={','.join(auths) or '-'}")
+            print(f"{u['email']}\t{status}\troles={','.join(roles) or '-'}\tauth={','.join(auths) or '-'}"
+                  f"\t2fa={'on' if st.has_totp(u['id']) else 'off'}")
         return 0
     return 0
 

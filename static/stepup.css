@@ -1,0 +1,27 @@
+/* Two-step sign-in pieces (stepup.js, account-2fa.js): the enroll banner, the key and recovery-code blocks. */
+.stepup-banner {
+  position: fixed; z-index: 60; left: 0; right: 0; margin-inline: auto;
+  top: calc(env(safe-area-inset-top, 0px) + 3.5rem);
+  width: min(38rem, calc(100vw - 2 * var(--s4)));
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+  padding: var(--s3) var(--s4); border-radius: var(--r-tile);
+  background: var(--raised); color: var(--ink); box-shadow: var(--shadow-pop);
+}
+.stepup-banner-text { margin: 0; flex: 1 1 14rem; min-width: 0; font-size: var(--t-sm); line-height: 1.45; overflow-wrap: anywhere; }
+.stepup-banner-acts { margin-left: auto; }
+.stepup-switch { align-self: flex-start; }
+.stepup-key {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s3);
+  padding: var(--s3) var(--s4); border-radius: var(--r-ctl); background: var(--sunk);
+}
+.stepup-key-text { font: 600 var(--t-base)/1.5 var(--mono); letter-spacing: .06em; overflow-wrap: anywhere; user-select: all; }
+.stepup-codes {
+  list-style: none; margin: 0; padding: var(--s3) var(--s4); border-radius: var(--r-ctl); background: var(--sunk);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s4);
+  font: 600 var(--t-sm)/1.5 var(--mono); letter-spacing: .06em; user-select: all;
+}
+.stepup-links { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.stepup-dlg .btn-row { flex-wrap: wrap; }
+@media (pointer: coarse), (max-width: 600px) {
+  .stepup-banner .btn-primary, .stepup-banner .btn-quiet, .stepup-dlg .small { min-height: 2.5rem; }
+}

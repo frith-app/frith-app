@@ -141,6 +141,11 @@
     });
     els.banner = h("div", { class: "code-banner", role: "status", hidden: true });
     els.msgs = h("div", { class: "column" });
+    els.msgs.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-copy]");
+      const code = b?.closest(".code")?.querySelector("pre code");
+      if (code) copyText(code.textContent, b);
+    });
     // where this session works: repo, branch, folder; its mode; whether it's working right now
     els.headRepo = h("span", { class: "code-session-repo" });
     els.headBranch = h("span", { class: "code-session-branch", html: ICON.branch });
@@ -685,7 +690,9 @@
       const connect = h("button", { type: "button", class: "btn", text: "Connect GitHub", hidden: true });
       d.append(h("form", { class: "dlg-card", method: "dialog" },
         h("h2", { class: "dlg-title", text: "Add GitHub repo" }),
-        h("p", { class: "dlg-msg", text: "Cloned into a cache folder on the Shiel server. The folder is not an isolated computer." }),
+        h("p", { class: "dlg-msg", text: localCode()
+          ? "Cloned on this computer. Private repositories require GitHub credentials configured on this computer."
+          : "Cloned into a cache folder on the Shiel server. The folder is not an isolated computer." }),
         h("label", { class: "field" }, search), note, list,
         h("div", { class: "btn-row dlg-acts" }, connect, cancel)));
       let repos = [], done = false;
@@ -1918,9 +1925,12 @@
   async function copyText(text, b) {
     try { await navigator.clipboard.writeText(text); }
     catch {
-      const ta = h("textarea"); ta.value = text; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+      const ta = h("textarea"); ta.value = text; document.body.append(ta); ta.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch {} finally { ta.remove(); }
+      if (!copied) { toast("Couldn't copy. Select the text and copy it.", { error: true }); return; }
     }
-    if (b) { const old = b.innerHTML; b.innerHTML = ICON.check; setTimeout(() => { b.innerHTML = old; }, 1400); }
+    if (b) { const old = b.innerHTML; b.innerHTML = ICON.check + (b.hasAttribute("data-copy") ? "Copied" : ""); setTimeout(() => { b.innerHTML = old; }, 1400); }
   }
   const sessUrl = (sid, tail) => `/api/code/sessions/${encodeURIComponent(sid)}/${tail}`;
   // the messages that follow this one are on their way out: how many files would Rewind put back?

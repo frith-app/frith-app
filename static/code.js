@@ -74,7 +74,6 @@
     read: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
     people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4c1.7.7 2.7 2.3 3 4.6"/></svg>',
-    lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     // the same copy / edit / check glyphs as Chat's message actions, and Rewind (an arrow turning back)
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
@@ -119,20 +118,8 @@
     els.newBtn.append("New session");
     els.search = h("input", { type: "search", placeholder: "Search sessions", "aria-label": "Search sessions", autocomplete: "off" });
     els.list = h("nav", { class: "chat-list", "aria-label": "Code sessions" });
-    let locationPicker = null;
-    if (document.body.classList.contains("shiel-desktop")) {
-      const choice = h("select", { class: "input", "aria-label": "Code execution location" },
-        h("option", { value: "server", text: "Shiel server" }), h("option", { value: "desktop", text: "This computer" }));
-      choice.value = localCode() ? "desktop" : "server";
-      choice.onchange = () => {
-        localStorage.setItem("shiel.code.location", choice.value);
-        location.hash = "#code";
-        location.reload();
-      };
-      locationPicker = h("label", { class: "field" }, h("span", { class: "field-label", text: "Run Code on" }), choice);
-    }
-    side.replaceChildren(...[els.newBtn, locationPicker,
-      h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list].filter(Boolean));
+    side.replaceChildren(els.newBtn,
+      h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list);
     els.search.addEventListener("input", paintSessions);
     sel = window.RowSelect.create({ container: els.list, row: ".chat-item", onMenu: (ids, at) => sessionMenu(ids, at) });
     els.group.addEventListener("keydown", (e) => {
@@ -208,7 +195,7 @@
       svg(ICON.repo), h("span", { class: "menu-val", text: "No repository" }), svg(ICON.chev));
     els.whereMenu = window.appShell.pillMenu(els.wherePill, {
       heading: "Repository",
-      top: envPicker,
+      top: whereTop,
       options: [],
       value: "",
       onSelect: (v) => {
@@ -361,6 +348,26 @@
   let envChoice = localStorage.getItem("code.env") === "worktree" ? "worktree" : "local";
   const canEnv = () => !st.sid && projectOf(st.project)?.git === true;
   function setEnv(v) { envChoice = v === "worktree" ? "worktree" : "local"; localStorage.setItem("code.env", envChoice); paintBranch(); }
+  // Shiel server | This computer, offered at the top of the repository menu in the desktop app. Not a project choice:
+  // it only changes where Code runs, then reloads into Code on the other side.
+  const LOCATIONS = [["desktop", "This computer", "Runs agents on folders on this computer."],
+                     ["server", "Shiel server", "Runs agents on the Shiel server."]];
+  function locationPicker(close) {
+    if (!document.body.classList.contains("shiel-desktop")) return null;
+    return topSegmented("Run on", LOCATIONS, () => (localCode() ? "desktop" : "server"), (v) => {
+      if ((v === "desktop") === localCode()) { close?.(); return; }
+      localStorage.setItem("shiel.code.location", v);
+      location.hash = "#code";
+      location.reload();
+    });
+  }
+  function whereTop({ close } = {}) {
+    const nodes = [locationPicker(close), envPicker()].filter(Boolean);
+    if (!nodes.length) return null;
+    const frag = document.createDocumentFragment();
+    frag.append(...nodes);
+    return frag;
+  }
   function envPicker() {
     if (!canEnv()) return null;
     return topSegmented("Work in", ENVS, () => envChoice, setEnv);
@@ -582,7 +589,7 @@
     const p = st.sid ? projectOf(st.project) : null;
     els.head.hidden = !p;
     if (!p) return;
-    els.headRepo.textContent = repoLabel(p);
+    els.headRepo.textContent = st.list.find((x) => x.id === st.sid)?.title || "New session";   // the session's name; the repo is in the sidebar and the path chip
     const wt = st.sessEnv?.kind === "worktree", branch = (wt && st.sessEnv.branch) || p.branch;
     els.headEnv.hidden = !wt;
     els.headBranch.hidden = !branch;
@@ -787,6 +794,7 @@
     const cur = st.projects.filter((p) => !p.container && !p.self).map((p) => p.path);
     if (cur.includes(pick.path)) { st.project = pick.path; localStorage.setItem("code.project", pick.path); paintWhere(); toast("That folder is already added."); return; }
     try {
+      await ensureLocal();   // the desktop's local Code service may have stopped since the page loaded
       const r = await api("PUT", "/api/code/projects", { projects: [...cur, pick.path] });
       const s = await api("GET", "/api/code/status");
       st.projects = s.projects; st.cloning = s.cloning || [];
@@ -880,6 +888,7 @@
       st.list = r.sessions || [];
     } catch (e) { banner(e.message); }
     paintSessions();
+    paintHead();   // a rename or an automatic title changes the header
   }
 
   const OFFLINE_NONE = "Sessions will show when Code mode is running.";
@@ -912,10 +921,9 @@
       const closed = st.collapsed.has(p.path) && !q;
       const toggle = h("button", { type: "button", class: "code-repo-toggle", "aria-expanded": String(!closed) });
       toggle.append(h("span", { class: "code-repo-name", text: repoLabel(p) }));
-      if (p.branch) toggle.append(h("span", { class: "code-repo-branch", text: p.branch }));
-      // who can use it: a lock when it's only yours, people when others can too
+      // who can use it: people when others can too; a private project shows nothing
       const shared = p.self || (p.shared || []).length > 0;
-      toggle.append(h("span", { class: "code-repo-who", html: shared ? ICON.people : ICON.lock, title: `Who can use it: ${p.who || ""}` },
+      if (shared) toggle.append(h("span", { class: "code-repo-who", html: ICON.people, title: `Who can use it: ${p.who || ""}` },
         h("span", { class: "sr-only", text: `, ${p.who || ""}` })));
       toggle.append(svg(ICON.chevron));
       toggle.onclick = () => {

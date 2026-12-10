@@ -781,15 +781,22 @@ def projects():
     try:
         with open(os.path.join(code_home(), "projects.json")) as f:
             got = json.load(f)
-        if isinstance(got, list) and all(isinstance(p, str) for p in got) and got:
+        if isinstance(got, list) and all(isinstance(p, str) for p in got):
             return [os.path.expanduser(p) for p in got]
     except (OSError, ValueError):
         pass
-    return [os.path.join(_home, "Qwen Code")]
+    return []      # no default folder: people add their own (a local folder or a GitHub repo)
+
+
+def _home_file(name):
+    """A file in code_home(), creating that folder (private) first: a fresh install or the desktop's
+    local Code service may not have one until the first project is saved."""
+    os.makedirs(code_home(), mode=0o700, exist_ok=True)
+    return os.path.join(code_home(), name)
 
 
 def _save_projects(paths):
-    p = os.path.join(code_home(), "projects.json")
+    p = _home_file("projects.json")
     tmp = p + ".tmp"
     with open(tmp, "w") as f:
         json.dump(paths, f, indent=1)
@@ -823,7 +830,7 @@ def _set_name(path, name):
             names[path] = name
         else:
             del names[path]
-        p = os.path.join(code_home(), "project_names.json")
+        p = _home_file("project_names.json")
         tmp = p + ".tmp"
         with open(tmp, "w") as f:
             json.dump(names, f, indent=1)
@@ -950,7 +957,7 @@ def set_self(on):
         if on:
             _save_projects(cur + [me])
         else:
-            _save_projects([p for p in cur if not is_self(p)] or [os.path.join(_home, "Qwen Code")])
+            _save_projects([p for p in cur if not is_self(p)])
     if on:
         _register(me)
         return True
@@ -1104,7 +1111,7 @@ def remove_repo(path):
         cur = [p for p in projects() if os.path.realpath(p) != real]
         if len(cur) == len(projects()):
             return False
-        _save_projects(cur or [os.path.join(_home, "Qwen Code")])
+        _save_projects(cur)
         _forget_access(real)
     h = hub()
     with h.lock:
@@ -1814,7 +1821,7 @@ def _put_projects(h, paths, owner=None, admin=True):
     """Saves the folder projects an account sees: new ones become its own (private), removed ones must
     be its own (or it's an admin); projects it can't see, GitHub repos and Shiel's folder stay."""
     if not isinstance(paths, list) or len(paths) > 20:
-        return h._json(400, {"error": "Keep between 1 and 20 projects."})
+        return h._json(400, {"error": "Add at most 20 projects."})
     special = lambda p: is_container(p) or is_self(p)  # noqa: E731
     clean = []
     for p in paths:
@@ -1839,8 +1846,6 @@ def _put_projects(h, paths, owner=None, admin=True):
             if a != b and os.path.commonpath([a, b]) == a:
                 return h._json(400, {"error": f"{b} is inside {a}. Projects can't be inside each other."})
     final += [r for r, p in zip(real_cur, cur) if special(p) and os.path.isdir(p)]
-    if not final:
-        return h._json(400, {"error": "Keep between 1 and 20 projects."})
     for p in removed:
         if not can_manage(p, owner, admin, recs):
             return h._json(403, {"error": f"{os.path.basename(p)} is shared with you; only its owner or an admin "

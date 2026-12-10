@@ -2081,11 +2081,7 @@ class InstallJob:
         tok = os.path.join(qhome, "server-token")
         if not os.path.isfile(tok):
             _write_secret_file(tok, secrets.token_hex(32) + "\n")
-        proj_dir = os.path.join(self.paths["home"], "Qwen Code")
-        os.makedirs(proj_dir, exist_ok=True)
-        pfile = os.path.join(qhome, "projects.json")
-        if not os.path.isfile(pfile):
-            _write_json(pfile, [proj_dir])
+        # No default project folder: people add their own work folders (or GitHub repos) in Code mode.
         model_id = p.get("model_id") or "qwen4-35b-a3b"
         merge_qwen_settings(os.path.join(qhome, "settings.json"), model_id, p.get("upstream") or "http://127.0.0.1:8080")
         self._log(f"  Qwen Code points at {model_id}")
@@ -2105,11 +2101,6 @@ class InstallJob:
     def _do_claude_setup(self, idx, p):
         qhome = self.paths["qwen_home"]
         os.makedirs(qhome, exist_ok=True)
-        proj_dir = os.path.join(self.paths["home"], "Qwen Code")
-        os.makedirs(proj_dir, exist_ok=True)
-        pfile = os.path.join(qhome, "projects.json")
-        if not os.path.isfile(pfile):
-            _write_json(pfile, [proj_dir])
         prov = p.get("provider", "proxy")
         self._log(f"  Claude Code configured ({'Anthropic API' if prov == 'anthropic' else p.get('model_id') or 'local model'})")
 

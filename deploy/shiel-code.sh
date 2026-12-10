@@ -44,7 +44,6 @@ fi
 bin=${QWEN_BIN:-$HOME/.local/share/qwen-code/node_modules/.bin/qwen}
 [[ -x $bin ]] || bin=$(command -v qwen) || { echo "qwen not found: install Qwen Code or set QWEN_BIN" >&2; exit 1; }
 
-mkdir -p "$HOME/Qwen Code"
 projects=()   # (a read loop, not mapfile: macOS ships bash 3.2)
 while IFS= read -r line; do [[ -n $line ]] && projects+=("$line"); done < <(python3 -I -c '
 import json, os
@@ -54,8 +53,14 @@ try:
 except Exception:
     ps = []
 ps = [os.path.expanduser(p) for p in ps if isinstance(p, str) and os.path.isdir(os.path.expanduser(p))]
-print("\n".join(ps or [os.path.expanduser("~/Qwen Code")]))
+print("\n".join(ps))
 ')
+# No projects yet (people add their own folders): the daemon still starts, in an empty private folder
+# that is never a project, and Code mode restarts it once a project is added.
+if (( ${#projects[@]} == 0 )); then
+  mkdir -p "$QWEN_HOME/no-project"
+  projects=("$QWEN_HOME/no-project")
+fi
 args=()
 for p in "${projects[@]}"; do args+=(--workspace "$p"); done
 sandbox=()

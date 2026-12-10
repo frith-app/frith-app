@@ -1,4 +1,4 @@
-// Side panel, Chat mode: "Context". What the open chat is carrying into its next reply: how full the
+// Side panel, Chat mode: "Overview". What the open chat is carrying into its next reply: how full the
 // model's window is, token usage, the settings, memories, documents and skills it loaded.
 // Read-only. Data: GET /api/chat-context (see the contract in the worker brief); it is refetched
 // when the open chat, its profile or its running state changes (app.js's "shiel:chatstate" event
@@ -350,7 +350,7 @@
 
   // ---------------------------------------------------------------- register
   const provider = {
-    title: "Context",
+    title: "Overview",
     mount(body) { S.body = body; body.classList.add("pc-chat"); paint(); },
     show() {
       S.active = true;

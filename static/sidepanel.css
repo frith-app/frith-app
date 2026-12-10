@@ -180,7 +180,10 @@ body[data-mode="image"][data-page="settings"] #sidebarToggle { visibility: hidde
 html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { display: flex; }
 @media (min-width: 861px) {
   .sp-flags { grid-area: panel; align-self: end; justify-self: start; z-index: 1; width: var(--panel); margin-left: var(--gap); }
-  html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel { margin-bottom: calc(2.75rem + var(--gap)); }
+  /* room under the card for the flags pill and the Overview | Terminal pill (terminal.css) */
+  body[data-mode="code"][data-code-warn] { --sp-flags-h: calc(2.75rem + var(--gap)); }
+  body[data-mode="code"][data-sp-views] { --sp-views-h: calc(2.75rem + var(--gap)); }
+  html[data-panel="open"] body[data-mode="code"] .sidepanel { margin-bottom: calc(var(--sp-flags-h, 0px) + var(--sp-views-h, 0px)); }
 }
 
 /* ------------------------------------------------------------ phone: the panel as a card */
@@ -216,8 +219,11 @@ html[data-panel="open"] body[data-mode="code"][data-code-warn] .sp-flags { displ
     max-width: 34rem; margin-inline: auto;
     box-shadow: var(--shadow-pop);
   }
-  html[data-panel="open"] body[data-mode="code"][data-code-warn] .sidepanel {
-    bottom: calc(var(--s3) + env(safe-area-inset-bottom) + 2.75rem + var(--s2)); max-height: calc(78dvh - 2.75rem - var(--s2));
+  body[data-mode="code"][data-code-warn] { --sp-flags-h: calc(2.75rem + var(--s2)); }
+  body[data-mode="code"][data-sp-views] { --sp-views-h: calc(2.75rem + var(--s2)); }
+  html[data-panel="open"] body[data-mode="code"] .sidepanel {
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom) + var(--sp-flags-h, 0px) + var(--sp-views-h, 0px));
+    max-height: calc(78dvh - var(--sp-flags-h, 0px) - var(--sp-views-h, 0px));
   }
   .sp-head-btn { width: 2.5rem; height: 2.5rem; }
   .sp-body { flex: 0 1 auto; padding-bottom: var(--s6); }

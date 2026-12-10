@@ -1,4 +1,4 @@
-/* Session panel content (panel-chat.js "Context", panel-code.js "Environment"). The shell and the
+/* Session panel content (panel-chat.js "Overview", panel-code.js "Overview"). The shell and the
    shared .sp-* pieces live in sidepanel.css; this file adds only .pc-* extras and the small
    hook the Code view uses (the diff highlight).
    Tokens only: both themes come from shiel.css. */

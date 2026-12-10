@@ -1758,7 +1758,7 @@ class AuthController:
 
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
-    data_dir = os.path.join(ROOT, "data")
+    data_dir = os.path.abspath(os.path.expanduser(hostos.env("DATA_DIR") or os.path.join(ROOT, "data")))
     cfg_path = hostos.env("WEBUI_CONFIG") or hostos.config_path("webui.json")
     cfg = {}
     if os.path.exists(cfg_path):

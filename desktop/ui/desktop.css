@@ -26,7 +26,10 @@ html.desk-round body {
 body.shiel-desktop.platform-macos {
   /* Clearance for the native traffic lights, measured from the shell's content edge (which is --gap in
      from the window edge). The lights span 18px..70px (trafficLightPosition.x = 18 in tauri.conf.json), so
-     the first control lands ~16px clear of them. Their y is tuned to centre on the --bar-h strip. */
+     the first control lands ~16px clear of them. The strip (the shell has no top padding on the desktop) is
+     --bar-h = 48px tall, so its centre is 24px below the window top. tao puts the buttons' vertical
+     centre at about trafficLightPosition.y + 2.5px on current macOS (measured: y = 23 left them 2.5px
+     above the strip's centre), hence y = 25.5 in tauri.conf.json. Re-measure if --bar-h changes. */
   --traffic-clear: 5rem;
 }
 body.shiel-desktop .topbar {

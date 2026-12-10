@@ -1,12 +1,53 @@
-/* Desktop terminal, hosted alongside the Code environment panel. */
+/* Desktop terminal, hosted alongside the Code overview panel. The Overview | Terminal switch is its own pill under the panel card (.sp-views). */
 .local-term-wrap { display: flex; flex-direction: column; min-height: 100%; gap: var(--s3); }
-.local-term-tabs { align-self: flex-start; }
+.local-term-panel[hidden], .local-term-environment[hidden], .local-term-tabrow[hidden], .local-term-screens[hidden], .local-term-empty[hidden] { display: none; }
 .local-term-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: var(--s2); }
-.local-term-panel[hidden], .local-term-environment[hidden] { display: none; }
-.local-term-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.local-term-status { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; margin: 0; }
-.local-term-screen { flex: 1; min-height: 16rem; padding: var(--s2); background: var(--stage); color: var(--on-stage); border-radius: var(--r-sm); overflow: hidden; }
+
+/* Terminal view: the pane fills the whole panel body, edge to edge */
+.sp-body:has(.local-term-wrap.term-on) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.sp-body:has(.local-term-wrap.term-on) > .sp-pane:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.local-term-wrap.term-on { flex: 1; min-height: 0; gap: var(--s2); }
+
+.local-term-tabrow { display: flex; align-items: center; gap: var(--s1); padding-inline: var(--s5); overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.local-term-tab { display: inline-flex; align-items: center; flex: none; border-radius: var(--r-pill); color: var(--muted); }
+.local-term-tab:hover { color: var(--ink); }
+.local-term-tab[aria-selected="true"] { background: var(--fill-2); color: var(--ink); }
+.local-term-tab-name { font: inherit; font-size: var(--t-sm); color: inherit; background: none; border: 0; padding: var(--s1) 0 var(--s1) var(--s3); cursor: pointer; white-space: nowrap; }
+.local-term-tab-x { width: 1.5rem; height: 1.5rem; margin-right: var(--s1); }
+.local-term-tab-x svg, .local-term-add svg { width: 1rem; height: 1rem; }
+.local-term-add { flex: none; }
+
+.local-term-screens { flex: 1; min-height: 12rem; display: flex; flex-direction: column; }
+.local-term-screen { flex: 1; min-height: 0; padding: var(--s2); background: var(--stage); color: var(--on-stage); font: 400 var(--reply-size)/1.4 var(--mono); overflow: hidden; }
+.local-term-screen[hidden] { display: none; }
 .local-term-screen .xterm { height: 100%; }
 .local-term-screen .xterm-screen { user-select: text; -webkit-user-select: text; }
-.local-term-draft { min-height: 5rem; resize: vertical; font-family: var(--mono); }
-.local-term-panel > .btn { align-self: flex-start; }
+
+.local-term-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s3); color: var(--muted); text-align: center; padding: var(--s5); }
+.local-term-empty-icon svg { width: 2rem; height: 2rem; }
+.local-term-empty-text { margin: 0; font-size: var(--t-sm); }
+
+/* The Overview | Terminal switch: a pill under the panel card, the panel's width (var(--panel), so it follows a resize and
+   the wider Terminal width), same gap and slot as the flags pill; terminal.js shows it with the Code panel. On a phone it
+   sits under the card. Hidden while the keyboard is up (the card hangs from the top then). */
+.sp-views { display: none; --views-h: 2.75rem; height: var(--views-h); padding: var(--s1); border-radius: var(--r-pill); background: var(--tile); }
+.sp-views .segmented { display: flex; flex-wrap: nowrap; flex: 1; align-self: stretch; padding: 0; background: var(--fill-1); }
+.sp-views .segmented button { flex: 1; min-height: 0; text-align: center; }
+html[data-panel="open"] body[data-mode="code"][data-sp-views] .sp-views:not([hidden]) { display: flex; }
+@media (min-width: 861px) {
+  .sp-views { grid-area: panel; align-self: end; justify-self: start; z-index: 1; width: var(--panel); margin-left: var(--gap); margin-bottom: var(--sp-flags-h, 0px); }
+}
+@media (max-width: 860px) {
+  .sp-views {
+    position: fixed; z-index: 42; box-shadow: var(--shadow-pop); max-width: 34rem; margin-inline: auto;
+    left: calc(var(--s3) + env(safe-area-inset-left)); right: calc(var(--s3) + env(safe-area-inset-right));
+    bottom: calc(var(--s3) + env(safe-area-inset-bottom) + var(--sp-flags-h, 0px));
+  }
+  .kb-open .sp-views { display: none !important; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .sp-views .segmented button, .local-term-tab-name, .local-term-empty .btn { min-height: 2.5rem; }
+  .local-term-tab-x, .local-term-add { width: 2.5rem; height: 2.5rem; }
+  .local-term-tab-x { margin-right: 0; }
+}

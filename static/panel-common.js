@@ -1,5 +1,5 @@
-// Shared pieces of the session panel's two providers (panel-chat.js "Context", panel-code.js
-// "Environment"): number formatters, small DOM builders, collapsible sections, the context-window
+// Shared pieces of the session panel's two providers (panel-chat.js "Overview", panel-code.js
+// "Overview"): number formatters, small DOM builders, collapsible sections, the context-window
 // diagram, the token bar, and the "Tools used" / "Connectors used" sections.
 // Exposes window.PanelCommon. Pure DOM building, no fetching, no state beyond two tiny maps.
 // Load this before panel-chat.js.

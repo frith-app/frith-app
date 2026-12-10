@@ -723,9 +723,21 @@ def _repo_root():
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _data_dirs():
+    """Shiel's data folders no agent may see: the checkout's data/ and the SHIEL_DATA_DIR override
+    (Shiel Desktop gives each account's local Code service its own). Reads the environment directly:
+    this file imports nothing from shiel."""
+    dirs = [os.path.join(_repo_root(), "data")]
+    extra = os.environ.get("SHIEL_DATA_DIR") or os.environ.get("QWEN4_DATA_DIR")
+    if extra:
+        dirs.append(os.path.abspath(os.path.expanduser(extra)))
+    return dirs
+
+
 def daemon_argv(projects, qwen_home, port, home=None):
     """Prefix for `qwen serve` when code_sandbox.daemon is on (macOS): writes only to the projects,
-    QWEN_HOME and a temp folder; the home folder hidden except those, toolchains and SENSITIVE denied.
+    QWEN_HOME and a temp folder; the home folder hidden except those, toolchains and SENSITIVE denied
+    (Shiel's data/ and any SHIEL_DATA_DIR folder included).
     Network stays open (the daemon serves its port and its plugins may need the internet)."""
     if backend() != "seatbelt":
         return []
@@ -734,7 +746,7 @@ def daemon_argv(projects, qwen_home, port, home=None):
     s = dict(DEFAULTS, network="all")
     p = plan(projects[0], tmp, qwen_home, s, home=home, exe=None,
              path_dirs=[d for d in os.environ.get("PATH", "").split(":") if d],
-             protect=[os.path.join(_repo_root(), "data")])
+             protect=_data_dirs())
     p.write = [x for x in _clean(projects) if x not in p.write]
     p.stat_all = True    # node stats its stdout/stderr at start: launchd's log files live in hidden folders
     p.deny = [d for d in p.deny if not any(_inside(x, d) for x in [_real(qwen_home)] + p.write)]

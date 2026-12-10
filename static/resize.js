@@ -23,6 +23,7 @@
   const limit = { drawer: 0, panel: 0 };        // effective max (range max and the main-width floor)
   const handles = {};
   let drag = null;
+  const over = { panel: null };   // temporary panel width, never stored
 
   const el = (side) => document.getElementById(SIDES[side].id) || (side === "drawer" ? document.querySelector(".drawer") : null);
   const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
@@ -83,6 +84,7 @@
   // Write the solved widths to the shell: an inline value only when it differs from the stylesheet default
   // (or the stored preference), so a default setup carries no inline style at all.
   function apply(want) {
+    if (!want && over.panel != null) want = { ...pref, panel: over.panel };   // a temporary width (ShielPanelWidth)
     const d0 = defaults();
     if (!mq.matches) {
       for (const s of Object.values(SIDES)) shell.style.removeProperty(s.prop);
@@ -217,6 +219,7 @@
     set(side, w);
   }
   function set(side, w) {
+    over.panel = null;
     const want = { drawer: pref.drawer, panel: pref.panel };
     want[side] = w;
     apply(want);
@@ -274,6 +277,9 @@
   }
 
   // ------------------------------------------------------------------ boot
+  // The Terminal view asks for the widest panel while it shows: use(px) applies (clamped to the range and the
+  // room), clear() returns to the stored width. Neither touches the preference.
+  window.ShielPanelWidth = { max: SIDES.panel.max, use(px) { over.panel = px; apply(); }, clear() { over.panel = null; apply(); } };
   load();
   apply();        // before the handles exist: sets the inline widths right away
   make("drawer");

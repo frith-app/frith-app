@@ -162,7 +162,7 @@ async fn handle_local_code(State(state): State<Arc<AppState>>, req: Request) -> 
     if !body.is_empty() { request = request.body(body); }
     let response = match request.send().await {
         Ok(r) => r,
-        Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Local Code is unavailable. No request was sent to the Shiel server."}))).into_response(),
+        Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Local Code stopped responding. Nothing was sent to the Shiel server."}))).into_response(),
     };
     let mut result = Response::builder().status(response.status());
     for name in [header::CONTENT_TYPE, header::CACHE_CONTROL] {

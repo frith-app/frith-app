@@ -1,4 +1,4 @@
-// Side panel, Code mode: "Environment". Where the open session works (folder or worktree, branch,
+// Side panel, Code mode: "Overview". Where the open session works (folder or worktree, branch,
 // permissions), how full its context is, the session's token usage, what is still running in the
 // background, and which files it changed.
 // Data: GET /api/code/sessions/<sid>/environment?project=<path>. code.js sends "shiel:codestate"
@@ -41,7 +41,7 @@
 
   // ---------------------------------------------------------------- sections
   const COPY = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1"/></svg>';
-  // The top of the panel. No heading: the panel's title already says "Environment".
+  // The top of the panel. No heading: the panel's title already says "Overview".
   function environment(d) {
     const sec = el("section", "sp-section pc-env");
     sec.setAttribute("aria-label", "Where this session works");
@@ -343,10 +343,12 @@
 
   // ---------------------------------------------------------------- register
   const provider = {
-    title: "Environment",
+    title: "Overview",
     mount(body) {
       if (document.body.classList.contains("shiel-desktop") && window.LocalTerminal) {
         S.body = window.LocalTerminal.mount(body);
+        // terminals start in the session's folder: its worktree or project, when that is a local path
+        window.LocalTerminal.setCwd(() => (window.CodeRoute?.isLocal?.() && (S.data?.environment?.path || S.code.project)) || "");
       } else S.body = body;
       S.body.classList.add("pc-code"); paint();
     },

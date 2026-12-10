@@ -4,7 +4,7 @@
 Admins (api_key_viewers in webui.json) see llama-server's own key. Every other account
 allowed by api_users gets a key of its own from Settings. api_proxy.py swaps that key for
 llama-server's before passing the request on, lets it reach only the model endpoints
-(ACCOUNT_ROUTES), and records its token usage under the account. A new key replaces the
+(ACCOUNT_ROUTES; the proxy's own web search at /mcp is checked before them), and records its token usage under the account. A new key replaces the
 old one at once, and revoking an account's key cuts it off.
 
 Keys live in ~/.config/shiel/api-keys.json (SHIEL_API_KEYS overrides), readable only by

@@ -2,7 +2,9 @@
 
 web_search: tries, in order: SearXNG (webui.json "searxng_url", else 127.0.0.1:8888), the
             Brave Search API if ~/.config/shiel/brave-api-key exists, then
-            keyless metasearch through the `ddgs` library. SafeSearch is set by
+            keyless metasearch through the `ddgs` library. SearXNG gets a short
+            first deadline and a normal-deadline retry if it returns no results.
+            SafeSearch is set by
             the server per reply (0 = off, 1 = moderate), never by the model.
 fetch_url:  reads a web page (main text as Markdown via trafilatura), a PDF
             (via pypdf) or plain text/JSON.
@@ -33,6 +35,7 @@ import hostos
 BRAVE_KEY_PATH = hostos.config_path("brave-api-key")
 DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888/search"
 SEARXNG_URL = DEFAULT_SEARXNG_URL   # webui.json "searxng_url" overrides it (configure, at server start)
+SEARXNG_FAST_TIMEOUT_S = 2.5
 ENGINES = ["bing", "yahoo", "duckduckgo", "brave", "yandex", "mojeek", "google"]
 NEWS_ENGINES = ["bing", "duckduckgo", "yahoo"]
 TIMELIMIT = {"day": "d", "week": "w", "month": "m", "year": "y"}
@@ -82,7 +85,13 @@ class ToolError(Exception):
 
 # ---------------------------------------------------------------- media helpers
 def _web_url(u):
-    return isinstance(u, str) and urllib.parse.urlsplit(u).scheme in ("http", "https")
+    if not isinstance(u, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(u)
+        return parts.scheme in ("http", "https") and bool(parts.netloc)
+    except ValueError:
+        return False
 
 
 _YT = re.compile(r"^(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/|live/)|youtu\.be/)([\w-]{11})")
@@ -134,23 +143,34 @@ def configure(cfg):
     return SEARXNG_URL
 
 
-def _searxng(query, kind, max_results, time_range, safesearch):
+def _searxng(query, kind, max_results, time_range, safesearch, timeout_limit=SEARXNG_FAST_TIMEOUT_S):
     params = {"q": query, "format": "json", "safesearch": safesearch,
               "categories": {"news": "news", "images": "images", "videos": "videos"}.get(kind, "general")}
     if time_range:
         params["time_range"] = time_range
-    req = urllib.request.Request(f"{SEARXNG_URL}?{urllib.parse.urlencode(params)}",
-                                 headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=12) as r:
-        data = json.load(r)
+    if timeout_limit is not None:
+        params["timeout_limit"] = timeout_limit
+    def request():
+        req = urllib.request.Request(f"{SEARXNG_URL}?{urllib.parse.urlencode(params)}",
+                                     headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return json.load(r)
+    try:
+        data = request()
+    except urllib.error.HTTPError as e:
+        if timeout_limit is None or e.code not in (400, 422):
+            raise
+        # Some instances reject the optional parameter; retain their normal behavior.
+        del params["timeout_limit"]
+        data = request()
     seen, out = set(), []
     for i in data.get("results", []):
+        if not isinstance(i, dict):
+            continue
         url = i.get("url")
-        if not url or url in seen:
+        if not _web_url(url) or url in seen:
             continue
         seen.add(url)
-        if not _web_url(url):
-            continue
         if kind == "images":
             src = i.get("img_src")
             if not _web_url(src):
@@ -230,6 +250,9 @@ def web_search(query, type="web", time_range=None, max_results=8, safesearch=1, 
     errors = []
     try:
         res = _searxng(query, kind, n, time_range, safesearch)
+        if not res:
+            # Slow but working engines deserve their full deadline before fallback.
+            res = _searxng(query, kind, n, time_range, safesearch, timeout_limit=None)
         if res:
             return {"engine": "searxng", "results": res}
     except Exception as e:

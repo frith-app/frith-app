@@ -8,28 +8,278 @@ pre-releases.
 
 ## [Unreleased]
 
+### Character interactions in images
+- Keep the shared scene separate from character details when placing SDXL characters, and use Attention Couple when its ComfyUI node is available.
+
+### Image queue
+- Image jobs show when they are waiting for the engine, and canceling one waiting in ComfyUI no longer blocks the queue.
+
+### Character prompts in chat images
+- Chat image generation can now give each character a separate prompt and position, using regional conditioning when the model supports it.
+
+### Faster web search
+- SearXNG searches stop waiting sooner for slow engines when results are already available, and retry with the normal deadline when the first search finds nothing.
+
+### Code workspace accounts
+- Keep desktop Code sessions and GitHub clone jobs separate for each signed-in account.
+
+### Copy code in Code mode
+- The Copy button on code and command blocks in Code replies now copies their contents.
+
+### Coding agents on a local model get stuck less
+- Claude Code no longer stops with a server error after it looks up one of its deferred tools: the model proxy turns the tool references it sends into text the local model accepts.
+- A sandboxed coding agent is told what the sandbox blocks (sockets, local servers, hidden folders) and that its own bypass options don't lift it, so it skips what can't run instead of debugging the sandbox. Temporary files work inside the sandbox: `mktemp` and shell here-documents use the session's own temp folder.
+- When an agent reruns the same command (for example the whole test suite) with only a different filter on its output and no edit in between, the context guard reminds it on the third run to read the output it already has.
+
+### Web search in Code mode
+- Coding agents can now search the web and read pages, with nothing to set up. Claude Code and Qwen Code get Shiel's own **Search the web** and **Read a web page** tools, the same ones Chat uses, and they work inside the sandbox. Searches and page reads show and ask for your OK like the agents' other web tools; pages on private or local addresses can't be read.
+
+### Mark everything as read
+- Settings → Notifications now has a **Mark everything as read** button. One press clears the unread dots and marks on finished chats, Code sessions and images, on every device. Work that is still running or waiting for your OK keeps its mark until it is answered.
+
+### Context guard for coding agents
+- Claude Code, Qwen Code and other agents running on a local model now go through a context guard in the model proxy. Text that imitates the model's control tokens (for example `<|im_end|>` in a file the agent reads) can no longer end a turn and fake a new instruction: on Qwen4 such an attack worked 8 times out of 8 before and 0 out of 8 after, and edits to files that contain those strings still work.
+- Tool output that tries to give the model instructions gets a warning and a reminder of your request. Claude Code's billing header line and reminders that pull small models off task are removed, and the harness's notes come before your own words.
+- Long agent runs get a short task reminder every so often (the task, your latest request, the plan, files changed and read, the last error), notes when the agent repeats the same failing call, and a stop when a reply starts repeating itself.
+- One huge tool output keeps its beginning and end. When a session grows past what the model handles well, old tool output is cleared in one batch, and later the middle of the session is summarized while the reply waits; if it still can't fit, the agent is told to compact. Each change happens once, so replies stay fast afterwards.
+- A short status line after each tool round shows the agent its turn, how much context it is using and how long it has been working.
+- A **freehand** profile, after Microsoft's FreeHand study, leaves planning and memory to the model: no task reminders or loop notes, and in Code mode the agent can trim its own context by editing a `context.json` file. The default **guided** profile keeps the reminders, which the study found help smaller models; pick a profile per model in `api-proxy.json`.
+- Admins can tune or turn it off with `"context_guard"` in `api-proxy.json`; see docs/reference.md.
+
+### Drafts stay with their chat
+- A half-written message, attachments included, now stays with the chat you typed it in and comes back when you open that chat again, after a reload or closing the app too. Switching chats no longer carries the text into the next one. Chats with a draft show a **Draft** label in the sidebar. Drafts are kept on this device for 30 days after you last edit them, and signing out clears them.
+
+### Archive
+- Replying in an archived chat now moves it back to the sidebar with your other chats, instead of leaving it in the Archive.
+
+### Keyboard on phones
+- The on-screen keyboard now closes when you tap anywhere outside the message box and its menus, when you toggle the sidebar, and when you send. Tapping the box's own buttons and menus leaves it open. This replaces reaching for the keyboard's Done bar, which iOS draws itself and a web page can't hide.
+
+### Button groups slide
+- Every button group in the app now slides its selection pill to the chosen option, the way the Chat / Image / Code switch in the top bar does: the Image section tabs, Prompt / Negative, the shape picker, Gallery and Connectors tabs, Settings and Admin options, and the rest. One shared script draws them all.
+
+### Image mode motion
+- The Settings, Characters, Model and LoRAs groups in Image mode now expand and collapse with the same short height animation as the rest of the app, and the arrow turns back at once.
+- On phones, the Image settings card now keeps rounded bottom corners above the Generate row while you scroll, not only at the end of the settings.
+
+### Notices on phones
+- On a phone, the floating notice card ("Chat archived · Undo") now sits at the top of the chat window, right under the top bar, with the window's own width and rounded corners, instead of overlapping its top edge. The card is dark gray rather than black, so it stands out from the background in both themes.
+
+### Smoother animations on phones
+- Menus, dialogs, panels and expanding sections animate more smoothly on iPhone and in the Home Screen app, including while a reply is streaming. Springs now run on the graphics layer in Safari instead of the busy main thread.
+- Expanding sections use a short height animation, and a section taller than the screen just fades. Pages load about 200 KB less script.
+- The sidebar and side panel open and close in 280 ms instead of a 700 ms spring, which roughly halves the layout work of each toggle. The fade at the end of a video result row no longer repaints on every scroll frame.
+
+### Deleting and archiving stop the reply
+- Deleting or archiving a chat while it is answering now stops the reply and its tool calls. Before, the model kept running in the background.
+- Deleting or archiving a chat now also clears its unread dot. Before, a chat that had finished a reply you hadn't opened left the dot on the Chat tab and the menu button for up to three days after the chat was gone.
+
+### Model loading
+- While the model starts, a small **Loading model…** indicator shows under the greeting on a new chat, or under the last reply in an open one. The "Shiel is getting ready" line above the message box is gone.
+
+### One kind of notice
+- Short messages such as "Link copied", "Chat archived · Undo" and errors now use the same card as finished-work and approval notices, instead of a separate pill above the message box. On a wide screen they sit at the bottom of the sidebar; on a phone and in Image mode, under the top bar, where a swipe up hides them. A new message replaces the last one, errors get a red mark and show in full, and a message stays while the pointer is over it.
+
+### Everything moves with springs
+- Menus, popovers, dialogs, lightboxes, toasts, notices, tooltips and panels open and close with a soft spring instead of appearing and vanishing. You can reverse any of them part-way: reopening something that is still closing carries on from where it is, with no jump.
+- Menus grow from the button that opened them, and the right-click menu grows from the pointer. A dismissed notice slides off and the ones below close the gap.
+- Sections expand and collapse smoothly (thinking, steps, plans, subagents, the importer, setup help), and their arrows turn at once.
+- Side panels, settings pages and setup steps slide in from the side. Phone sheets rise from the bottom edge and drop all the way off it.
+- New messages and Code updates rise into place.
+- Animations stay smooth while a reply streams.
+- Closing never waits for the animation: a picked item runs, and a dialog's answer is used, at once.
+- Sheets open and close faster and start moving at once. On phones they always slide up from the bottom of the screen, and you can swipe one down to close it: it follows your finger, the dimming fades with it, and a flick keeps its speed.
+- With **Reduce motion** turned on in the system settings, things fade in and out briefly instead of moving.
+
+### Touch and the installed app
+- Tapping the message box on iPhone no longer makes the top bar (or the page) jump up and slide back: the app is cut to the space above the keyboard first, in the same tap that focuses the box, so iOS has nothing to scroll, while the box and the thread's tail still glide up with the keyboard.
+- Scrolling the **/** menu with a finger scrolls the list instead of picking the skill under the finger. A tap still picks, and the keyboard stays up.
+- A drag on anything that can't scroll (the top bar, an empty thread, a menu at its end) no longer moves the whole app, so it can't rubber-band or slide away under the keyboard on iPhone.
+- Tapping the dimmed area behind a dialog or a phone menu card closes it without also pressing whatever was under it. The backdrop now closes on release, and dragging out of the card onto the backdrop no longer closes it.
+- Composer, model and snippet menus stay open while a reply streams or the keyboard opens, follow their button, never get taller than the space above or below it, and close when the phone turns. Chat and session menus stay open during a reply too, and long ones scroll.
+- Tapping a composer button or menu item (Search, Answers, Thinking, Profile, Model, Attach, Send) while typing no longer drops the keyboard: the message box keeps focus, so the page stays in keyboard mode and an open menu stays attached to its button.
+- On iPhone and iPad, a long press on a chat, session or archived item opens its menu instead of the link preview.
+- Text in a reply can be selected on a phone again: pressing and holding on text, then dragging to extend the selection, no longer opens the sidebar or cancels the drag.
+- Scrolling up a little during a reply (Chat or Code) now stays where you put it; scroll back to the end to follow again.
+- Dialogs, the phone side panel and toasts move above the iPhone keyboard instead of sitting behind it, and every text field is at least 16px on touch screens, so iOS no longer zooms in when one gets focus.
+- Code on phones: a waiting card leaves room for the session (also with the keyboard up), the checklist no longer squeezes the Mode/Thinking/Model row, the **/** menu stays on screen above a card, an approval card no longer jumps back to its top every second, diffs scroll with the session, **Compact now** and changed files close the panel first, and long paths keep the file name.
+- Settings on phones: Back (Android, or a browser's) goes up from a section to the menu, a link to a section opens that section on a fresh start, and the × on a memory asks before forgetting it.
+- The sidebar scrolls as a whole on a phone held sideways, and opens with the current chat in view. A chat photo only changes on a clear sideways swipe, not on a vertical drag or a pinch. A picture opened from a chat closes back to that chat. The Image queue hands the scroll to the page at its end. Small controls (Undo in toasts, switches, segmented buttons, archive actions, subagent Stop, panel sections) take a 40px tap.
+- Image on phones: the queue sits below the settings, so **Generate** is right after the prompt. In the picture viewer, pinch zooms around your fingers, a double-tap switches between fit and 2.5×, and a **Share** button (where the browser can share files) opens the share sheet, so **Save Image** puts a picture in Photos from the Home Screen app. Gallery pictures show a one-line prompt on touch screens, closing the viewer no longer leaves the iPhone status bar black, and Image's small controls take a 40px tap.
+- On phones a notice card sits below the chat or Code session title bar instead of over it, so renaming and Session details stay tappable. The welcome card's controls are 40px tall. A failed repository clone in Code shows its reason under the repository's name instead of only in a tooltip.
+- Admin on phones: sort headers, range buttons, **Show as table**, **Download as CSV**, **All sessions** and the back arrow take a 40px tap. In the installed app, Settings → **Admin dashboard** opens in the same window instead of a separate Safari sheet.
+- When the computer running Shiel can't be reached, the installed app shows **Can't reach Shiel** with **Try again** instead of a browser error, and opens by itself once the server answers. The app's icon menu offers **New chat**, **Image** and **Code**.
+
+### Code on phones
+- Every composer menu (repository, branch, permissions, thinking, model and the rest) opens as a bottom sheet that slides up over a dimmed background, like the details card; tap outside to close. Chat and Image get it too.
+- Opening the branch menu no longer focuses its search box, so the keyboard stays down until you tap Search.
+- Thinking is the first control in the composer row, as in Chat.
+
+### Phone greeting
+- On phones, the greeting for a new chat or Code session sits low in the tile, just above the message box, where a thumb reaches it. Short screens get a smaller doorway and headline, and the greeting scrolls rather than clipping.
+- Starters sit in one row that scrolls sideways, edge to edge. The first one follows the time of day: **Plan my day** in the morning, **Summarize something** in the afternoon, **Plan tomorrow** in the evening and **Sort out my thoughts** late at night.
+- A **Recent** list under the starters shows the three chats or sessions used last, with how long ago and the same running, waiting and unread marks as the sidebar. **All chats** or **All sessions** opens the full list.
+- Code's phone greeting shows the repository and branch a new session starts in; tap it to pick another. It has its own starters too: **Explain this project**, **Fix a bug**, **Review my changes** (git projects only), **Write tests** and **Plan a feature**. With no project yet, it offers **Add GitHub repo** and **Add local folder** instead.
+- Code's greeting no longer has a line naming the coding agent and describing it; the agent pill in the message box still shows which one is picked.
+- The doorway's light now falls to the right of the door, on every screen size, and fades out at the greeting's padding instead of running into the tile's edge.
+- In the light theme the doorway stands on a glossy floor: its reflection fades out beneath it with a slight ripple, and a soft glass sheen crosses the opening now and then. The door keeps its place and size, the dark theme is unchanged, and switching themes fades from one to the other.
+- On phones the greeting now fades out with a small upward drift when you tap the message box and fades back in when you leave it empty, in Chat and Code, and follows reduced motion. Stopping and starting mid-fade carries on from where it is.
+- Wider screens keep the same greeting as before, apart from the time-of-day starter and the doorway's light.
+
+### Slash menu
+- A `/skill`, command or app at the start of a message becomes one chip in the message box (and in the sent message) instead of plain text. Pick it from the menu or type its name and a space; Backspace at the start removes it. The chip's ends are concentric with the box's corners.
+- Built-in skills such as `/create-image` now sit in the slash menu's **Built-in** group with `/new` and `/compact`, instead of a lone **Skills** group.
+- Built-in skills show **Built in** in Connectors, with no on/off switch or Remove button: they ship with Shiel and are always on.
+- On phones the slash menu now stops below the chat's title bar (Chat's thread title, Code's session header) instead of running under it, so with the keyboard up the first rows can be scrolled into view and tapped.
+
+### Image characters and snippets
+- Image settings have a **Characters** section above Model: add up to 4 characters with **Add character** (pick Girl, Boy or Other), give each its own prompt and negative, and switch each on or off. Works with WAI-Illustrious, FLUX.2 klein and Krea 2: tag models get count tags (`1girl, 1boy`) and each character's tags, plain-language models get a numbered description of each character.
+- A **Position** switch under the characters: Auto, or **Custom** to put C1–C4 on a 3×3 grid. Where the model's ComfyUI files are installed, each character is drawn in its own region of the picture, with no nodes to wire; elsewhere the positions go into the prompt ("on the left"). Image settings say which one the current model does. Regional images take longer: one extra pass per character.
+- Characters are compact flat rows, like LoRAs: the character's name, icon buttons to add a negative or remove it, an on/off switch and a prompt that grows as you type. Gender is picked once, in **Add character**. The negative field only shows once it has text. On phones each character is a one-line strip with the start of its prompt; tap it to edit.
+- Image mode's button groups (the section switch on phones, Prompt / Negative, Position, Shape) share one look: a slim track with the selected option as a solid pill. On phones they are all the same 40px tall.
+- A new **Snippets** tab keeps reusable prompt pieces (quality tags, artist styles, character tags, negatives) by category, with search. The snippet button on every prompt field inserts one, or saves the field's text as a new snippet. With a mouse, it shows while you hover over or type in the field.
+
+### Setup anyone can finish
+- Setup opens on one card, **Set up Shiel for me**, with the download size and a time estimate in plain words. Hardware details, other ways to set up and the step list stay out of the way until you choose **Choose options myself**.
+- Pick **Faster**, **Balanced** or **Smarter** instead of a model, quantization and context. Balanced is the old Express pick.
+- A **Simple | Technical** switch in setup, the desktop Welcome and the chat Welcome card shows model names, sizes, paths and raw errors when you want them. It is remembered and can be flipped any time.
+- 8 GB Macs and PCs get a working one-click setup (Qwen3 4B with a shorter context) instead of "not enough memory". Express no longer downloads more than it needs: at most Q4_K_M (Q5_K_M under 5 GB), 16K context on 16 GB machines, and small models on computers without a graphics card. A small graphics card falls back to running on the processor.
+- If Shiel can't read how much memory a computer has, setup assumes 8 GB and says so, instead of assuming 16 GB. Windows reads memory without PowerShell.
+- Installing shows a percentage, time left and a tip while you wait, and says it's safe to close the window. When it finishes, Shiel opens on its own after a short finish screen.
+- Downloads retry by themselves up to six times when the connection drops, keep what was already downloaded, and check free space first. A download cut short is resumed instead of being kept or thrown away.
+- Failed steps explain what happened in plain words (internet, disk full, another app in the way, the AI engine didn't start) with one **Try again** button; the technical text is under **Show details**, and **Copy details** appears after two tries.
+- Setup checks that the model server answers, not only the web app, and that the ports it needs are free. If Shiel can't be set to start with the computer, setup says so and starts it anyway.
+- The pinned llama.cpp release downloads without GitHub's API, so shared networks don't hit its rate limit.
+
+### Desktop first launch
+- The Welcome dialog leads with **Get started**, says it needs an internet connection, and can't be dismissed with Esc before Shiel is set up.
+- Preparing Shiel shows "Getting Shiel ready (step 1 of 3)" instead of script output. A failure says what to do, the button becomes **Try again**, and the log is under **Details**.
+- Clicking the Dock icon brings the window back after it was closed (macOS). If Shiel can't start, the window says so instead of staying hidden. The startup screen shows progress and "Still starting…" after 20 seconds.
+- After setup the app waits up to 30 seconds for Shiel to answer and says "Shiel is still starting" instead of showing a connection error. A local Shiel that can't be reached reads "Can't reach Shiel" instead of "Offline mode".
+- The bootstrap scripts retry downloads, and on macOS no longer run the system Python unless the Command Line Tools are installed, which avoided a surprise install prompt.
+
+### First chat
+- Until the model answers, the top bar says **Starting…**, a note above the message box says Shiel is getting ready, and status checks every 3 seconds instead of every minute.
+- Chat errors are plain sentences with **Try again**: the assistant isn't running yet, is still getting ready, ran out of memory, or stopped mid-answer. The model server's own text is under **Details**. Memory errors that mention "exceeds" are no longer reported as "conversation too long".
+- A first chat suggests three things to try (plan dinners, explain something simply, write a birthday card), and the Welcome card keeps feature tours behind **What else can Shiel do?**.
+
+### Routines, reminders and to-dos
+- Ask "remind me at 5 to call Mum" or "every weekday at 7:30, tell me what's on today" and Shiel shows a card to confirm. Nothing is set until you tap **Set reminder** or **Start routine**, and you can change the words, the time and Fast or Balanced on the card first.
+- A **reminder** sends its text to your phone at the time, even while you're using Shiel, and never needs the model. A **routine** writes a new reply in its own chat each time and sends it as a notification. A routine with nothing to report says "Nothing needs you today" and sends nothing.
+- Routines run on the computer running Shiel, while it's on. If it was asleep or off, a routine runs once when it's back and says it was late, or is skipped if it's too late to matter. Reminders always arrive, late if need be.
+- Routines wait for anyone's reply in progress (up to 15 minutes), run one at a time, retry once after an error and pause themselves after 3 failed runs.
+- Times follow your time zone, like phone alarms: travel and a 7:30 routine runs at 7:30 where you are.
+- A **to-do list**: ask Shiel to add, check off or read items. The chat panel's **Up next** shows today's reminders and open to-dos. Shiel can't delete items; checked ones go after 30 days.
+- **Settings → Routines** lists routines, reminders and to-dos, with on/off, **Run now**, edit and delete. A new **Reminders** switch in Notifications.
+- Hermes scheduled jobs now come in as routine suggestions waiting for your OK, switched off. Scheduled scripts and commands are still never imported.
+
+### Fast, Balanced and Quality answers
+- Chat's message box offers **Answers**: Fast (no thinking), Balanced (thinks briefly) and Quality (thinks it through). Shiel picks the model and thinking level for each.
+- New accounts, and accounts that never changed Thinking, now start on **Balanced** instead of High thinking, so replies start sooner. Choose Quality for hard questions.
+- The Thinking and Model pills move behind **Show model and thinking controls** in Settings → Replies. Accounts that chose Off, Low or Max thinking keep them.
+- Admins can name a model for Quality with the `shiel:quality` alias in `models.json`. Fast uses the `shiel:fast` model only while it is already loaded.
+- Models that can't think (Gemma 3 27B) show no Answers choice.
+- The Thinking menu (advanced controls) lists only the levels the chosen model honors: Off, Low, High and Max on Qwen4, and Off and On on Qwen3, where Low, High and Max were the same.
+- Fixed: a Quality reply could fail with `reasoning_effort "medium" is not supported` when another model was loaded at the time. Shiel now reads thinking levels only from the model that will answer, and if a model still refuses a level, retries once with the nearest one it supports.
+
+### Checked Quality answers
+- Every chat now tells the model to quote people only from sources it has opened, give figures with their units and assumptions, keep its numbers the same as in its thinking, and answer its own strongest objection. With web search on, it checks quotes, figures and dates it depends on.
+- In Quality, Shiel reviews each answer before showing it. It compares the draft with its own thinking and looks for made-up quotes, wrong or unexplained figures, numbers that changed, and conclusions that contradict themselves. If it finds problems, it rewrites the answer with them fixed. A **Checked the answer** step lists what it found.
+- The check adds about 20–40 seconds to a Quality answer on Qwen4 35B. Turn it off with **Check Quality answers** in Settings → Replies.
+
+### Everyday starts
+- A new chat shows ways to start under the greeting, such as Draft an email and Explain a bill or letter. A tap fills the message box; nothing is sent.
+- After you paste text, or write a long draft, Fix spelling, Shorter, Friendlier and More formal rewrite it in one tap.
+- The last reply has a **Rewrite** menu: Shorter, Friendlier or More formal.
+
+### Model switching
+- Size the macOS GPU budget from the Metal device's real working-set limit instead of a 72% guess, so models up to that limit can load.
+- Image jobs follow the `yield_policy` in `models.json` instead of always asking for `auto`, so `"never"` keeps the chat model loaded while images render. `yield_policy` in `imagegen.json` still overrides it when set.
+- Model paths in `models.json` may start with `~`.
+- New `models.json` policy keys `llama_bin`, `api_key_file` and `engine_log_dir` set the llama-server binary, its API key file and a log folder for the model servers the broker starts.
+- Chat titles and other helper calls use the model that is already loaded instead of swapping the default model back in.
+- `models.json` policy `metal_headroom_fraction` sets how much of the macOS GPU budget models may use (default 0.85), and `evict_settle_s` how long a load waits for an unloaded model's memory to come back (default 15 s). Loading a model from Admin no longer fails because the previous model's memory was still being released.
+- Admin shows the loaded model in the title bar on every tab, with a green, yellow, red or gray dot for loaded, loading or sleeping, failed and none; select it to open the model list.
+- Admin's Memory card splits memory into LLM, image models, backend and other processes, and charts the first three over time. The model list shows each model's name and engine.
+- Two chats on models that can't be loaded together no longer swap models on every web search or tool step. A reply keeps its model until it finishes, then the other chat's model loads, so each reply swaps at most once. A reply can hold its model for up to 3 minutes while another chat waits (`models.json` policy `job_hold_max_s`, default 180), and up to `job_gap_s` (default 20 s) between its steps.
+- A chat waiting for a model says why, by model name: for example "Waiting for another reply on Qwen4 35B to finish, then switching to Qwen3.8 27B", then "Loading Qwen3.8 27B". The line also shows between a reply's steps, not only before its first word.
+- A model can load several LoRA adapters (`lora.adapters` in `models.json`, each with a `strength`), and Admin's model list switches which one the *Unfiltered* profile uses. The switch applies from the next message without reloading the model; an adapter added later needs the model unloaded and loaded again.
+
+### Code projects
+- Clarify that GitHub repositories cloned by the server are stored in cache folders, not isolated computers.
+- **Fix:** the line under Code mode's greeting always comes from the Normal profile and its memories, even when Chat is set to Unfiltered.
+
+### Desktop-local Code
+- Run Code agents on folders on the desktop computer: choose **This computer** under **Run Code on** in the Code sidebar. Local sessions, projects and archive stay on that computer and never fall back to the server; model replies still come from the signed-in Shiel server.
+
+### Desktop terminal
+- Open a local terminal in the Code side panel and review shell code blocks before running them on this computer.
+
+### Chat files
+- Create downloadable text files in Chat, with an inline card and text preview.
+
+### Desktop downloads
+- Include an app description and MIT license information in the Linux package.
+- Sign and notarize macOS release builds when the Apple release credentials are configured.
+
+### Archive
+- The Archive opens in grid view. Your choice of grid or list is still remembered.
+- Chat and Code tags on archived items are colored (Chat violet, Code blue) so you can tell them apart at a glance.
+- With more than one profile, buttons next to the grid/list switch show the archived chats of one profile.
+
+### Mobile image gallery
+- Show images in chronological order across each row of the two-column gallery.
+- Keep image details collapsed on phones, swipe between images, and pinch to zoom in the viewer. Trackpad pinch also zooms the image.
+
+### Compact LoRAs in Image mode
+- The LoRA picker sits at the top of the LoRAs section, and each LoRA in use is shorter: name, weight and remove on one line with the slider under it.
+- On phones each LoRA in use is a single bar that works as its own slider: drag it sideways to set the weight (it catches at 0 and at the LoRA's default), scroll past it as usual, and tap it for fine steps, **Reset** and trigger words. A **×** beside each bar removes that LoRA.
+
+### Step previews are back in Image mode
+- Images rendered by Draw Things show the picture taking shape again instead of only a progress bar. The previews need the tiny decoders that come with the Draw Things app; without them images render as before, with no preview.
+
+### Queue the next message while Shiel is working
+- In Code mode the send button now turns into **queue** while a reply is running, with Stop beside it, so your next message is no longer blocked. It is held in a strip above the message box and goes on its own when the turn ends; each queued message can be edited or removed.
+
+### Profiles live in Obsidian
+- Each profile's About, Instructions, knowledge notes and memories are now Markdown files in an Obsidian vault, under `Shiel/Profiles/<profile>/`. Every account gets a private vault on first use; text already in Settings moves into it once.
+- Shiel reads those files on every reply, so a change made in Obsidian or in Settings applies to the next answer.
+- **Settings → Profiles** lists the notes. Selecting one opens it in a panel on the right: read it rendered, switch to **Edit** to change the Markdown, and save with **Save** or Cmd/Ctrl+S. If the note changed in Obsidian meanwhile, Shiel asks before replacing it.
+- **New note** adds a knowledge note; **Move to trash** puts one in the vault's `.trash` folder, where Obsidian can restore it. `[[Wikilinks]]` to the profile's notes open in the panel.
+- **Settings → Obsidian Vault** can swap the private vault for one you already keep; the profile notes are copied across.
+
 ### Memory graph
-- Memory graph (the `shiel-graph` views, vendored into `static/graph/`): Settings → Memory graph draws
-  everything the profiles remember as a force graph, coloured by profile, with search, legend filtering,
-  an accessible list view and zoom/physics controls. The chat's session panel shows a live inline graph
-  of the open chat's profile under Memories, updating as memories are written, approved or forgotten.
-  Memories don't store links, so edges are computed from text similarity; profile colours persist across
-  sessions.
+- **Memory graph** in the sidebar shows what your profiles remember as a slowly turning cloud of connected dots,
+  colored by profile, with titles on the closest ones. Drag to turn it and scroll or pinch to zoom; point at or
+  tap a dot to read the whole memory.
+
+### Lit doorway greeting
+- A new chat or Code session opens on the lit doorway from the Shiel website: its dawn light slowly flows, throws light on the floor and leans toward the pointer. It holds still with reduced motion, pauses when it is off screen, and falls back to a plain doorway without WebGL.
 
 ### Mobile session details
 - Keep the info button in the chat or Code title bar when a warning appears.
 
 ### Code session loading
 - Show a loading placeholder immediately when opening a session, then display its history once it is ready.
+- Close the sidebar and switch sessions immediately when a session is selected.
 
 ### Mobile navigation
+- Swipe across the main view to open the sidebar, with a gentle settling motion.
 - Push the page aside and dim it as the mobile sidebar opens, including during edge swipes.
+- Keep edge swipes in the installed app from navigating back, and keep the sidebar above the Settings header.
+
+### Claude Code permissions
+- Turn the sandbox and restricted tool scope on or off with switches in the permissions menu.
 
 ### Add a local Code folder from the browser
 - **Add local folder…** in the Code mode where-menu no longer needs Shiel Desktop: on a browser on the Shiel computer it opens the same OS folder chooser as the Browse… buttons.
 
 ### Animation and interaction feedback
 - Eased selection, status, progress, drawer and lightbox changes across Chat, Code, Image, Settings, Admin and desktop UI. Reduced-motion preferences remain respected.
+
+### Calmer approval prompts
+- Approval cards, memory and routine suggestions, and anything else waiting for your answer now use a calm blue from the logo instead of warning orange. Orange is kept for real warnings.
+- The note on a suggestion card that says where it came from is plain text on a light fill, not a warning.
 
 ### Interactive questions for Qwen Code and OpenCode
 - Qwen Code's `ask_user_question` tool now opens the same question card as Claude Code, and its answers are returned to the tool by question index.

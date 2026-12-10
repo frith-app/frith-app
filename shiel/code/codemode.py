@@ -31,7 +31,9 @@ credentials' "web_origin" / "web_key"), the shared Qwen Code daemon through its 
 Projects belong to the account that added them and are private until shared (store.code_projects;
 projects from before owners are everyone's until an admin assigns them): see "who may use a project".
 
-Routes live under /api/code/ and are open only to the emails in `code_users` (webui.json),
+Routes live under /api/code/ (GET files?project=&q=&limit=50 lists project-relative file paths for the composer's
+@ mentions: {"files": [{"path", "dir", "name"}]}, best match first, see code_files.py; it takes the same project
+check as sessions and branches) and are open only to the emails in `code_users` (webui.json),
 ("*" means every signed-in account), or to the local account when Cloudflare Access is off. A session belongs to the account that
 created it (store.code_sessions): only its owner sees and works in it; admins see every session,
 may watch one, and may adopt or assign one with no owner on record. code_max_mode caps the
@@ -61,6 +63,7 @@ from shiel.code import code_agents
 from shiel.code import code_bridge
 from shiel.code import code_claude
 from shiel.code import code_env
+from shiel.code import code_files
 from shiel.code import code_native
 from shiel.code import code_policy
 from shiel.code import code_sandbox
@@ -1422,6 +1425,15 @@ def handle(h, method, path, query, email, owner, read_json):
             if not p or not code_env.is_git_root(p):
                 return h._json(400, {"error": "That folder isn't a Git project."}) or True
             return h._json(200, code_env.list_branches(p)) or True
+        if method == "GET" and sub == "files":
+            p = _project_arg(q1("project"), admin, owner)
+            if not p:
+                return h._json(400, {"error": "That folder isn't a Code project."}) or True
+            try:
+                limit = int(q1("limit") or 50)
+            except ValueError:
+                limit = 50
+            return h._json(200, {"files": code_files.search(p, q1("q") or "", limit)}) or True
         if method == "GET" and sub == "sessions" and q1("project") == "all":
             hub().adapter().ping()   # raises AgentDown -> 503 when it's down
             items = list_all(visible_projects(admin, owner), _list_sessions)

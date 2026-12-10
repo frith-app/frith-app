@@ -61,6 +61,7 @@
     fetch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
     move: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M14 7l5 5-5 5"/></svg>',
     plug: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 01-11 0zM12 17v4"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
     tool: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5a4 4 0 00-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 005.3-5.3l-2.5 2.5-2.5-2.5z"/></svg>',
     warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
     trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
@@ -182,7 +183,7 @@
     }, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
     els.todos = h("div", { class: "code-todos", hidden: true });
-    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, or type / for skills and apps", enterkeyhint: "send", "aria-label": "Message" });
+    els.input = h("textarea", { rows: "1", placeholder: "Ask Shiel, type / for skills or @ for files", enterkeyhint: "send", "aria-label": "Message" });
     els.send = h("button", { type: "submit", class: "send", "aria-label": "Send", "data-tooltip": "Send", disabled: true,
       html: '<svg class="i-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>' });
     // a reply is running and there is a draft: stop moves out beside send, which becomes "queue"
@@ -205,7 +206,7 @@
       },
     });
     // which coding agent a new session runs on, when an admin turned on more than one; fixed once it exists
-    els.agentPill = h("button", { type: "button", class: "pill menu-pill code-where-pill code-agent-pill", "aria-label": "Coding agent for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+    els.agentPill = h("button", { type: "button", class: "pill menu-pill code-where-pill code-agent-pill code-fold", "aria-label": "Coding agent for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
       svg(ICON.tool), h("span", { class: "menu-val", text: "Agent" }), svg(ICON.chev));
     els.agentMenu = window.appShell.pillMenu(els.agentPill, {
       heading: "Coding agent",
@@ -214,7 +215,7 @@
       onSelect: (v) => { st.agent = v; localStorage.setItem("code.agent", st.agent); paintAgent(); paintPrefs(); },
     });
     // which branch a new session starts from (Local: checked out first; Worktree: its own branch is cut from it)
-    els.branchPill = h("button", { type: "button", class: "pill menu-pill code-branch-pill", "aria-label": "Branch for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+    els.branchPill = h("button", { type: "button", class: "pill menu-pill code-branch-pill code-fold", "aria-label": "Branch for this session", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
       svg(ICON.branch), h("span", { class: "menu-val", text: "" }), svg(ICON.chev));
     els.branchMenu = window.appShell.pillMenu(els.branchPill, {
       heading: "Branch",
@@ -238,7 +239,7 @@
       value: DEFAULT_PREFS.mode,
       onSelect: (v) => setPrefs({ mode: v }),
     });
-    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false" },
+    els.effortPill = h("button", { type: "button", class: "pill menu-pill code-effort-pill code-fold", "aria-label": "Thinking level", "aria-haspopup": "listbox", "aria-expanded": "false" },
       svg(ICON.bulb), h("span", { class: "lbl", text: "Thinking" }), h("span", { class: "menu-val", text: "Max" }), svg(ICON.chev));
     els.effortMenu = window.appShell.pillMenu(els.effortPill, {
       heading: "Thinking",
@@ -246,9 +247,9 @@
       value: DEFAULT_PREFS.effort,
       onSelect: (v) => setPrefs({ effort: v }),
     });
-    els.unf = h("button", { type: "button", class: "pill toggle code-unf", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
+    els.unf = h("button", { type: "button", class: "pill toggle code-unf code-fold", "aria-pressed": "false", hidden: true }, h("span", { class: "knob", "aria-hidden": "true" }), "Unfiltered");
     els.unf.onclick = () => setPrefs({ unfiltered: els.unf.getAttribute("aria-pressed") !== "true" });
-    els.modelPill = h("button", { type: "button", class: "pill menu-pill code-model-pill", "aria-label": "Model", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+    els.modelPill = h("button", { type: "button", class: "pill menu-pill code-model-pill code-fold", "aria-label": "Model", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
       h("span", { class: "menu-val", text: "Model" }), svg(ICON.chev));
     els.modelMenu = window.appShell.pillMenu(els.modelPill, {
       heading: "Model",
@@ -256,13 +257,18 @@
       value: "",
       onSelect: (v) => setPrefs({ model: v }),
     });
+    // phones: Branch, Agent, Thinking, Model and Unfiltered fold into this one pill, which opens a sheet listing them
+    // (code.css hides the folded pills at <= 860px; they stay in the DOM, so their menus and state work as ever)
+    els.optsPill = h("button", { type: "button", class: "pill menu-pill code-opts-pill", "aria-label": "More options", "aria-haspopup": "listbox", "aria-expanded": "false", hidden: true },
+      svg(ICON.sliders), h("span", { text: "Options" }), svg(ICON.chev));
+    els.optsMenu = window.appShell.pillMenu(els.optsPill, { heading: "Options", top: optionsSheet, options: [] });
     els.suggest = h("div", { class: "code-suggest", hidden: true });
     els.form = h("form", { class: "composer", autocomplete: "off" },
       els.todos,
       els.pending,
       els.suggest,
       h("div", { class: "composer-bar" },
-        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.effortPill, els.modelPill, els.unf)),
+        h("div", { class: "tools" }, els.wherePill, els.branchPill, els.agentPill, els.modePill, els.optsPill, els.effortPill, els.modelPill, els.unf)),
       h("div", { class: "box" }, els.files, els.attach, els.input,
         h("div", { class: "box-actions" }, els.stopSend, els.send)));
     root.replaceChildren(els.banner, els.thread, els.queued, els.form);
@@ -294,14 +300,51 @@
       disabled: () => !!(st.sid && st.final),
       extra: agentCommands,
     });
+    window.Mentions?.attach(els.input, els.form, {
+      idPrefix: "code-mention",
+      slashMenuId: "code-slashMenu",
+      project: () => st.project,
+      disabled: () => !!(st.sid && st.final),
+    });
   }
   // the pill row's fade (app.js keeps it in step while it scrolls): set it again whenever a pill changes width
   function paintRowEnd() {
+    paintOpts();
     const t = els.form?.querySelector(".tools");
     if (t) requestAnimationFrame(() => {
       t.classList.toggle("scrolled", t.scrollLeft > 2);
       t.classList.toggle("at-end", t.scrollWidth - t.clientWidth - t.scrollLeft < 2);
     });
+  }
+  // The phone's "Options" sheet: one row per folded pill that is showing. A row opens that pill's own menu (a sheet
+  // in turn); Unfiltered is a switch and flips in place.
+  const FOLDED = [["Branch", () => els.branchPill], ["Agent", () => els.agentPill], ["Thinking", () => els.effortPill],
+                  ["Model", () => els.modelPill], ["Unfiltered", () => els.unf]];
+  const foldedShown = () => FOLDED.filter(([, p]) => p() && !p().hidden);
+  function paintOpts() {
+    if (!els.optsPill) return;
+    els.optsPill.hidden = !foldedShown().length;
+    els.optsPill.classList.toggle("on", !els.unf.hidden && els.unf.getAttribute("aria-pressed") === "true");
+  }
+  function optionsSheet({ close }) {
+    const list = h("div", { class: "code-opts-list" });
+    for (const [label, get] of foldedShown()) {
+      const pill = get();
+      const row = h("button", { type: "button", class: "pill-opt", role: "menuitem" });
+      const desc = h("span", { class: "pill-opt-desc" });
+      row.append(h("span", { class: "pill-opt-body" }, h("span", { class: "pill-opt-label", text: label }), desc));
+      if (pill === els.unf) {
+        const paint = () => { const on = pill.getAttribute("aria-pressed") === "true"; desc.textContent = on ? "On" : "Off"; row.setAttribute("aria-pressed", String(on)); };
+        paint();
+        row.onclick = () => { pill.click(); paint(); };
+      } else {
+        desc.textContent = pill.querySelector(".menu-val")?.textContent || "";
+        row.onclick = () => { close(); setTimeout(() => pill.click(), 0); };   // after this click, or its menu closes again
+        row.append(svg(ICON.chevron));
+      }
+      list.append(row);
+    }
+    return list;
   }
   function paintScrolled() { els.head.classList.toggle("scrolled", els.thread.scrollTop > 2); }
   function autosize() { els.input.style.height = "auto"; els.input.style.height = Math.min(els.input.scrollHeight, 220) + "px"; }
@@ -2097,7 +2140,7 @@
       window.Tooltip?.set(els.send, "Send");
     }
     els.send.disabled = st.loading || st.sending || (busy ? draft && waiting : !draft || waiting || !st.project || (st.sid && st.final));
-    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, or type / for skills and apps";
+    els.input.placeholder = st.sid && st.final ? "This session has ended" : "Ask Shiel, type / for skills or @ for files";
   }
   // until the model names the session: the first line, cut short at a word
   function shortTitle(t) {

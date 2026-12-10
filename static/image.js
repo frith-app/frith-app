@@ -687,7 +687,7 @@
     const c = { gender: GENDERS.some(([g]) => g === gender) ? gender : "girl", prompt: "", negative: "", enabled: true, position: "auto" };
     s.characters.push(c);
     openChar = c;
-    save(); syncCharacters();
+    save(); syncCharacters(); updateGenerate();
     focusField(ctl.chars[s.characters.length - 1]?.prompt);
   }
   function removeCharacter(i) {
@@ -726,7 +726,7 @@
     ctl.charAdd.disabled = n >= MAX_CHARS;
     const on = s.characters.filter((c) => c.enabled);
     ctl.charHint.hidden = !on.length || !(on.length >= 2 || custom);
-    ctl.charHint.textContent = mdl().regional ? "Each character is drawn in its own region." : "This model places characters by prompt only.";
+    ctl.charHint.textContent = mdl().regional ? "Describe the interaction in the main prompt and each character's details here." : "This model places characters by prompt only.";
     ctl.charSum.textContent = charCountText();
     ctl.charList.classList.toggle("lay", custom);
     ctl.charPlace.hidden = !n;
@@ -1080,11 +1080,10 @@
   const jobStepS = (j) => j.step_s || stepS(j.model) * (j.cost || 1) * (j.width * j.height) / 1638400;
   function estimate(p) {
     const px = (p.width * p.height) / (1280 * 1280);
-    let regional = 1;   // regional jobs run one pass per region: SDXL / SD 1.5 crop each box, FLUX.2 / Krea 2 don't
+    let regional = 1;   // conservative estimate for the shared scene and each full-image region
     const on = effChars((p.characters || []).filter((c) => c.enabled !== false));
     if (mdl().regional && regionalActive(on)) {
-      regional = ["flux2", "krea2"].includes(mdl().kind) ? 1 + on.length
-        : 1 + regionLayout(on).reduce((a, b) => a + (b.x1 - b.x0) * (b.y1 - b.y0), 0);
+      regional = 1 + on.length;
     }
     return p.steps * stepS(s.model) * px * cost(p.sampler) * regional + overhead(s.model);
   }
@@ -1215,6 +1214,8 @@
       bar.style.width = `${(frac * 100).toFixed(1)}%`;
       const left = Math.max(0, j.steps - j.step) * jobStepS(j) + 2;
       say({
+        waiting_gpu: "Waiting for GPU access…",
+        waiting_engine: "Waiting for the image engine…",
         loading: "Loading the model…",
         sampling: `Step ${j.step} of ${j.steps} · about ${fmtSecs(left)} left`,
         decoding: "Finishing…", saving: "Saving…",

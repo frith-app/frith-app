@@ -4,7 +4,8 @@ Tools (beside imagegen's generate_image / list_loras / civitai_search / add_lora
 - danbooru_prompt: a plain description -> a Danbooru-tag prompt for the Illustrious model. A short, focused model
   call writes the tags; with internet on, each tag is checked against Danbooru (aliases followed, near misses
   matched, unknown tags flagged) and ordered the way Illustrious prompts usually are.
-- queue_images: adds one or more render tasks to the Image-mode queue and returns at once.
+- queue_images: adds one or more render tasks, including per-character prompts and positions, to the Image-mode queue
+  and returns at once.
 - image_queue: this account's queue (status), or cancel some or all of it.
 - image_settings: reads or changes the account's image model, and that model's default size, steps, CFG, sampler,
   negative prompt and LoRAs (with weights). These are the same settings Image mode shows, and generate_image uses
@@ -98,6 +99,7 @@ TOOLS = [
                 "description": {"type": "string", "description": "Plain-words description, used when prompt is empty "
                                                                  "(turned into tags for tag models)."},
                 "negative_prompt": {"type": "string", "description": "Optional extra things to avoid."},
+                "characters": imagegen.TOOL_CHARACTERS,
                 "orientation": ORIENTATION,
                 "count": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Images in this task. Default 1."},
                 "loras": {"type": "array", "items": LORA_ITEM,
@@ -508,7 +510,7 @@ def _queue(acct, args, settings, llm, unfiltered, web, emit, should_stop=None, l
             r = tagify(t["description"], llm, keep=trig, sfw=not unfiltered, check=web)
             prompt, note = r["prompt"], r
         w, h = _sized(base["width"], base["height"], t.get("orientation"), base["model"])
-        p = {"prompt": prompt, "width": w, "height": h, "loras": loras, "seed": t.get("seed", -1),
+        p = {"prompt": prompt, "characters": t.get("characters"), "width": w, "height": h, "loras": loras, "seed": t.get("seed", -1),
              "negative": ",".join(x for x in (base["negative"], str(t.get("negative_prompt") or "")) if x.strip()),
              "sfw": False if unfiltered else base["sfw"]}
         if t.get("steps") is not None:
@@ -521,7 +523,9 @@ def _queue(acct, args, settings, llm, unfiltered, web, emit, should_stop=None, l
         jobs += [{"id": j.id, "task": n, "w": params["width"], "h": params["height"], "seed": j.params["seed"]}
                  for j in js]
         lines.append(f"Task {n}: {count} image{'s' if count > 1 else ''}, {params['width']}×{params['height']}, "
-                     f"seed {params['seed']}{'+' if count > 1 else ''}, prompt: {params['prompt']}"
+                     f"seed {params['seed']}{'+' if count > 1 else ''}, prompt: {imagegen.final_prompts(params)[0]}"
+                     + (" [regional conditioning]" if params["regional"] else " [character prompts combined without regional conditioning]"
+                        if imagegen.regional_wanted(params) else "")
                      + (f" (LoRAs: {', '.join(l['name'][:-12] + ' ' + str(l['weight']) for l in params['loras'])})"
                         if params["loras"] else "")
                      + (f" [tags written from the description; not on Danbooru: {', '.join(note['unknown'])}]"

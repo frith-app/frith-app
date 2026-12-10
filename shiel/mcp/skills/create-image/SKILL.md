@@ -52,6 +52,26 @@ medium only if asked.
   detail, sketch, censor". Add whatever the user explicitly doesn't want.
 - Fix the tags danbooru_prompt flags before generating.
 
+### Multiple characters and regional prompting
+
+For distinct characters, pass a `characters` array to `generate_image` or to each `queue_images` task.
+Keep the shared scene, interactions, setting and style in the main `prompt`; put each character's identity,
+appearance, clothing and individual action in that character's `prompt`. Use Danbooru tags for tag models
+and plain sentences for natural-language models. Set `gender` to `girl`, `boy` or `other`; character
+count tags are added automatically for tag models when the main prompt has none. Up to four characters
+are supported. Character `negative` text joins the global negative prompt; it is not confined to that region.
+
+Use `position` to place a character on a 3×3 grid: `tl`, `tc`, `tr` (top), `ml`, `mc`, `mr` (middle),
+or `bl`, `bc`, `br` (bottom). `auto` lays multiple characters out from left to right in array order.
+For example, a red-haired girl on the left and a blue-haired boy on the right can use `ml` and `mr`,
+with their details in separate character prompts. Avoid repeating conflicting character details in the
+shared prompt.
+
+Two enabled characters, or one with an explicit position, trigger regional conditioning when the model's
+ComfyUI files are available. Otherwise the prompts are combined: natural-language models receive position
+words, while tag models do not get reliable positional placement. The tool result says which path was used;
+do not promise exact separation or placement. Regional renders take longer.
+
 ### Plain-language models (FLUX.2, Krea 2)
 
 Full sentences; no tags, no quality words, no weight syntax. Both models follow style, specificity and

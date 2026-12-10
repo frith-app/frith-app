@@ -11,15 +11,17 @@
   its own LoRA list; the files live once in ComfyUI's loras folder and are deleted when no account keeps them.
   A LoRA only applies to models of the family it was trained for (SDXL, SD 1.5, FLUX.2 klein 9B or Krea 2).
 - Characters: up to 4 per-character prompts (gender, prompt, negative, on/off) on top of the main prompt, sent as
-  params["characters"]. final_prompts() composes them into the one prompt every engine gets: Danbooru count tags plus
-  the character tags for "tags" models, an enumerated description for "natural" models. Character negatives join the
-  negative. Prompt snippets (saved text pieces) live in snippets.py.
+  params["characters"]. final_prompts() composes a readable prompt for fallback engines and PNG metadata: Danbooru
+  count tags plus character tags for "tags" models, an enumerated description for "natural" models. Regional SDXL
+  conditions use a shared scene and separately encoded characters. Character negatives join the global negative.
+  Prompt snippets (saved text pieces) live in snippets.py.
 - Character positions: each character has a position ("auto" or a 3x3 cell "tl".."br"). region_layout() turns them
   into one box per character. When the model has its ComfyUI files and the job has >= 2 characters (or one with an
   explicit position), the job is "regional": it renders on ComfyUI with one masked condition per box
-  (ConditioningSetMask + ConditioningCombine, see _regional_positive) and params/meta/job record "regional": true.
+  (AttentionCouplePPM when installed, otherwise ConditioningSetMask + ConditioningCombine) and params/meta/job record "regional": true.
   Otherwise (Draw Things, MLX, no ComfyUI files) the natural-language prompt carries position words instead.
-- Tools for the chat model: generate_image, list_loras, and with internet on, civitai_search and add_lora.
+- Tools for the chat model: generate_image accepts the same per-character prompts and positions; list_loras,
+  and with internet on, civitai_search and add_lora manage LoRAs.
 
 The engine is ComfyUI on 127.0.0.1:8188 (launchd: local.comfyui.engine), models in ~/ComfyUI-Shared.
 On macOS, Draw Things is the default: models with a Draw Things copy (files["drawthings"]: all three built-ins)
@@ -1220,6 +1222,24 @@ CHARACTER_GENDERS = ("girl", "boy", "other")
 
 POSITION = re.compile(r"^[tmb][lcr]$")
 
+TOOL_CHARACTERS = {"type": "array", "maxItems": MAX_CHARACTERS,
+    "description": "Separate characters with their own appearance, clothing and actions. The main prompt describes "
+                   "the shared scene. Two characters, or one with an explicit position, use regional conditioning "
+                   "when compatible ComfyUI model files are available; otherwise prompts are combined.",
+    "items": {"type": "object", "properties": {
+        "gender": {"type": "string", "enum": list(CHARACTER_GENDERS),
+                   "description": "Character type for count tags and descriptions; default other."},
+        "prompt": {"type": "string", "maxLength": 1000,
+                   "description": "This character's identity, appearance, clothing and action; tags for tag models, "
+                                  "sentences for natural-language models."},
+        "negative": {"type": "string", "maxLength": 500,
+                     "description": "Things to avoid; combined into the image's global negative prompt."},
+        "position": {"type": "string", "enum": ["auto", "tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"],
+                     "description": "auto or a grid cell: t/m/b = top/middle/bottom, l/c/r = left/center/right. "
+                                    "Auto positions multiple characters left to right in list order."},
+        "enabled": {"type": "boolean", "description": "Whether to include the character; default true."},
+    }, "required": ["prompt"]}}
+
 
 def _characters(raw):
     """The enabled characters from request params: up to 4 entries, each {gender, prompt, negative, enabled,
@@ -1411,15 +1431,11 @@ def regional_ok(m):
 
 
 def regional_cost(p):
-    """Sampling-time multiplier of a regional job: the sampler runs one pass per condition. SDXL / SD 1.5 crop each
-    character to its box ("mask bounds"), so it is 1 + the boxes' summed area fractions; FLUX.2 / Krea 2 run the
-    full image per character, 1 + n. 1 for jobs that are not regional."""
+    """Conservative full-image regional sampling estimate, including the shared condition."""
     if not p.get("regional"):
         return 1.0
     chars = p.get("characters") or []
-    if (get_model(p.get("model")) or {}).get("kind") in ("flux2", "krea2"):
-        return 1.0 + len(chars)
-    return 1.0 + sum((b["x1"] - b["x0"]) * (b["y1"] - b["y0"]) for b in region_layout(chars, p["width"], p["height"]))
+    return 1.0 + len(chars)
 
 
 def _position_phrases(chars):
@@ -1488,7 +1504,7 @@ def _compose_characters(p, chars):
 
 
 def final_prompts(p):
-    """(positive, negative) exactly as sent to the engine and written into the PNG: the main prompt with enabled
+    """(positive, negative) as a readable complete prompt for fallback engines and PNG metadata: the main prompt with enabled
     characters composed in (see _compose_characters), their negatives appended, then quality tags and the SFW
     negative. Params without characters come out unchanged."""
     pos, neg = p["prompt"], p["negative"]
@@ -1533,20 +1549,28 @@ def _decode(g, p, vae):
     return g
 
 
-def _regional_positive(g, p, m, clip_ref, encode="CLIPTextEncode"):
+def _attention_couple_available():
+    """Detect the optional PPM node on the running ComfyUI, not merely on disk."""
+    try:
+        return "AttentionCouplePPM" in comfy("GET", "/object_info/AttentionCouplePPM", timeout=3)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _regional_positive(g, p, m, clip_ref, encode="CLIPTextEncode", attention_model=None):
     """Adds the regional conditioning nodes to graph g and returns the positive cond ref.
-    Expects g["pos"] (the whole composed prompt, already encoded with `encode` from `clip_ref`). Builds, with
+    Expects g["pos"] (the shared prompt, already encoded with `encode` from `clip_ref`). Builds, with
     deterministic node ids: rg_full (SolidMask 1) + rg_base (ConditioningSetMask, strength 0.4, "default") for the
     base prompt; per character i: rg{i}_txt (the same encode node, its own text: tags "1girl, <prompt>", natural
     "A girl: <prompt>."), rg{i}_zero / rg{i}_box / rg{i}_comp (SolidMask 0 + SolidMask 1 composited "add" at the
     box), rg{i}_feather (FeatherMask on the inner edges, 8% of the shorter side), rg{i}_cond (ConditioningSetMask
-    strength 1.0; "mask bounds" for sdxl/sd1, "default" for flux2/krea2); rg_comb{i} chains ConditioningCombine.
-    The negative is not touched: it stays one global cond."""
+    strength 1.0 and full-image area); rg_comb{i} chains ConditioningCombine. With attention_model, patch the
+    model using PPM instead and return the unmasked base conditioning. The negative remains global."""
     chars = p["characters"]
     w, h = p["width"], p["height"]
     boxes = region_boxes_px(chars, w, h)
     feather = int(round(min(w, h) * REGION_FEATHER))
-    area = "mask bounds" if m["kind"] in ("sdxl", "sd1") else "default"
+    area = "default"  # Keep the full scene visible to each character's denoising pass.
     natural = m.get("prompt", "tags") == "natural"
     g["rg_full"] = {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": w, "height": h}}
     g["rg_base"] = {"class_type": "ConditioningSetMask", "inputs": {
@@ -1572,7 +1596,16 @@ def _regional_positive(g, p, m, clip_ref, encode="CLIPTextEncode"):
         g[f"rg_comb{i}"] = {"class_type": "ConditioningCombine", "inputs": {
             "conditioning_1": ref, "conditioning_2": [f"rg{i}_cond", 0]}}
         ref = [f"rg_comb{i}", 0]
-    return ref
+    if attention_model is not None:
+        inputs = {"model": attention_model, "base_cond": ["pos", 0], "base_mask": ["rg_full", 0]}
+        # The PPM node normalizes masks. Weight the full-image scene relative to each region.
+        g["rg_full"]["inputs"]["value"] = REGION_BASE_STRENGTH
+        for i in range(len(chars)):
+            inputs[f"cond_{i + 1}"] = [f"rg{i}_txt", 0]
+            inputs[f"mask_{i + 1}"] = [f"rg{i}_feather", 0]
+        g["rg_attention"] = {"class_type": "AttentionCouplePPM", "inputs": inputs}
+        return ["pos", 0], ["rg_attention", 0]
+    return ref, attention_model
 
 
 def _ckpt_workflow(p, m):
@@ -1590,9 +1623,18 @@ def _ckpt_workflow(p, m):
     if files.get("vae") and os.path.isfile(os.path.join(VAE_DIR, files["vae"])):
         g["vae"] = {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}}
         vae = ["vae", 0]
+    if p.get("regional"):
+        # The global condition carries interaction and count, never both characters' competing traits.
+        scene_chars = [dict(c, prompt="") for c in p["characters"]]
+        pos, _ = final_prompts(dict(p, characters=scene_chars))
     g["pos"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": pos}}
     g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip, "text": neg}}
-    positive = _regional_positive(g, p, m, clip) if p.get("regional") else ["pos", 0]
+    positive = ["pos", 0]
+    if p.get("regional"):
+        use_attention = _attention_couple_available()
+        positive, patched = _regional_positive(g, p, m, clip, attention_model=model if use_attention else None)
+        if use_attention:
+            model = patched
     g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"], "batch_size": 1}}
     g["sampler"] = {"class_type": "KSampler", "inputs": {
         "model": model, "positive": positive, "negative": ["neg", 0], "latent_image": ["latent", 0],
@@ -1621,7 +1663,7 @@ def _flux2_workflow(p, m):
         g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
     else:
         g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
-    positive = _regional_positive(g, p, m, ["clip", 0]) if p.get("regional") else ["pos", 0]
+    positive = _regional_positive(g, p, m, ["clip", 0])[0] if p.get("regional") else ["pos", 0]
     g["latent"] = {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": p["width"], "height": p["height"],
                                                                       "batch_size": 1}}
     g["noise"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": p["seed"]}}
@@ -1656,7 +1698,7 @@ def _krea2_workflow(p, m):
         g["neg"] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": neg}}
     else:
         g["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
-    positive = _regional_positive(g, p, m, ["clip", 0]) if p.get("regional") else ["pos", 0]
+    positive = _regional_positive(g, p, m, ["clip", 0])[0] if p.get("regional") else ["pos", 0]
     g["latent"] = {"class_type": "EmptyLatentImage", "inputs": {"width": p["width"], "height": p["height"],
                                                                 "batch_size": 1}}
     sched = "simple" if p["scheduler"] == "krea2" else p["scheduler"]
@@ -1694,7 +1736,7 @@ class RenderJob:
         self.created = time.time()
         self.started = self.finished = None
         self.step = 0
-        self.phase = None              # loading | sampling | decoding | saving
+        self.phase = None              # waiting_gpu | waiting_engine | loading | sampling | decoding | saving
         self.preview = None            # latest preview JPEG
         self.preview_n = 0
         self.image = None              # gallery item when done
@@ -2080,14 +2122,30 @@ class Service:
                 raise ImageError(_rejected(e))
             j.prompt_id = r["prompt_id"]
             if j.cancelled:
-                comfy("POST", "/interrupt", {"prompt_id": j.prompt_id}, timeout=5)
+                _drop_prompt(j.prompt_id)
+            j.phase = "waiting_engine"
+            self._changed()
             t_steps = []
-            ws.settimeout(PING_S * 8)  # a cold model load can take a while
+            ws.settimeout(1)  # check cancellation even when a queued prompt produces no events
+            last_message = time.monotonic()
             while True:
+                if j.cancelled:
+                    # ComfyUI emits no event when /queue deletes a waiting prompt. A running
+                    # prompt, however, must finish interrupting before the GPU lease is released.
+                    try:
+                        queue = comfy("GET", "/queue", timeout=5)
+                        entries = queue["queue_running"] + queue["queue_pending"]
+                        if not any(len(entry) > 1 and entry[1] == j.prompt_id for entry in entries):
+                            return
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass  # a failed queue check does not prove the engine has stopped
                 try:
                     msg = ws.recv()
                 except websocket.WebSocketTimeoutException:
-                    raise ImageError("The image engine stopped responding.")
+                    if time.monotonic() - last_message >= PING_S * 8:
+                        raise ImageError("The image engine stopped responding.")
+                    continue
+                last_message = time.monotonic()
                 if isinstance(msg, bytes):
                     img = _preview_bytes(msg)
                     if img and not j.cancelled:
@@ -2098,6 +2156,10 @@ class Service:
                 t, d = m.get("type"), m.get("data") or {}
                 if d.get("prompt_id") not in (None, j.prompt_id):
                     continue
+                if t == "execution_start" or (t == "executing" and d.get("node") is not None):
+                    if j.phase == "waiting_engine":
+                        j.phase = "loading"
+                        self._changed()
                 if t == "progress" and d.get("node") == "sampler":
                     j.step, j.phase = d.get("value", 0), "sampling"
                     t_steps.append(time.time())
@@ -2937,6 +2999,7 @@ def _build_tools(owner, settings=None):
             "prompt": {"type": "string", "description": "Plain-English description of the picture." if
                        m.get("prompt") == "natural" else "Danbooru-style tags, comma-separated."},
             "negative_prompt": {"type": "string", "description": "Optional extra things to avoid."},
+            "characters": TOOL_CHARACTERS,
             "orientation": {"type": "string", "enum": ["square", "portrait", "landscape"],
                             "description": "Default: the user's chosen size."},
             "loras": {"type": "array", "items": TOOL_LORA_ITEM,
@@ -3160,7 +3223,8 @@ def _tool_generate(acct, args, settings, unfiltered, emit, should_stop, links=No
         return "The image was cancelled.", {"ok": False, "error": "cancelled"}
     p = {"prompt": with_trigger_words(args.get("prompt"), wanted, acct), "width": w, "height": h,
          "negative": ",".join(x for x in (base["negative"], str(args.get("negative_prompt") or "")) if x.strip()),
-         "loras": wanted, "seed": args.get("seed", -1), "sfw": False if unfiltered else base["sfw"]}
+         "characters": args.get("characters"), "loras": wanted, "seed": args.get("seed", -1),
+         "sfw": False if unfiltered else base["sfw"]}
     params = normalize(p, base, acct)
     labels = lora_labels(params["loras"], acct)
     j = SERVICE.submit(acct, params, source="chat")[0]
@@ -3187,7 +3251,9 @@ def _tool_generate(acct, args, settings, unfiltered, emit, should_stop, links=No
         raise ImageError(j.error or "The image failed.")
     im = j.image
     text = (f"Image generated and shown to the user (id {im['id']}, {im['w']}×{im['h']}, seed {params['seed']}, "
-            f"{params['steps']} steps). Prompt used: {final_prompts(params)[0]}")
+            f"{params['steps']} steps). Prompt summary: {final_prompts(params)[0]}")
+    if regional_wanted(params):
+        text += " Regional conditioning used." if params["regional"] else " Character prompts were combined without regional conditioning."
     if labels:
         text += " LoRAs: " + ", ".join(f"{l['title']} {l['weight']}" for l in labels) + "."
     return text, {"ok": True, "image": im, "job": j.id, "seed": params["seed"], "loras": labels,

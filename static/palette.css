@@ -1,0 +1,45 @@
+/* Command palette and shortcut sheet (palette.js): the repo picker's dialog card (dialog.css), taller, with
+   hairline-divided groups. Tokens only. */
+.palette { width: min(36rem, calc(100vw - 2 * var(--s4))); margin-top: min(12vh, 6rem); }
+.palette .pal-card { gap: var(--s3); padding: var(--s4); }
+.pal-head { display: flex; align-items: center; gap: var(--s3); min-height: 0; }
+.pal-title { flex: 1 1 auto; min-width: 0; font-size: var(--t-md); }
+.pal-field { padding: 0; }
+
+.pal-list { margin: 0 calc(-1 * var(--s2)); max-height: min(26rem, 56dvh); overscroll-behavior: contain; padding-bottom: var(--s1); }
+.pal-section { padding: var(--s3) var(--s3) var(--s1); color: var(--muted); font-size: var(--t-xs); font-weight: 500; }
+.pal-section:not(:first-child) { margin-top: var(--s2); border-top: 1px solid var(--line); }
+.pal-item { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 2.5rem; padding: var(--s2) var(--s3); border-radius: var(--r-ctl); cursor: pointer; }
+.pal-item[aria-selected="true"] { background: var(--fill-1); }
+.pal-item-main { display: flex; align-items: baseline; gap: var(--s3); min-width: 0; flex: 1 1 auto; }
+.pal-item-main .dlg-item-name { flex: 0 1 auto; min-width: 0; }
+.pal-item-meta { flex: 0 1 auto; min-width: 0; color: var(--muted); font-size: var(--t-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-item-keys { display: inline-flex; gap: var(--s1); flex: 0 0 auto; }
+.pal-empty { padding: var(--s4) var(--s3); color: var(--muted); font-size: var(--t-sm); text-align: center; overflow-wrap: anywhere; }
+
+/* a key cap: a quiet hairline pill, in the UI font, not a decoration */
+.pal-key { display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem; height: 1.5rem; padding: 0 var(--s2);
+  border: 1px solid var(--line-2); border-radius: var(--r-sm); color: var(--ink-2); background: transparent;
+  font-family: inherit; font-size: var(--t-xs); font-weight: 500; line-height: 1; white-space: nowrap; }
+
+.pal-foot { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1) var(--s2); color: var(--muted); font-size: var(--t-xs); }
+.pal-foot[hidden] { display: none; }
+@media (hover: none), (pointer: coarse) { .pal-foot, .pal-item-keys { display: none; } }
+
+/* the shortcut sheet: two columns, a hairline between rows */
+.pal-keys-view { max-height: min(30rem, 66dvh); overflow-y: auto; overscroll-behavior: contain; outline: none; margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s3); }
+.pal-keys-group + .pal-keys-group { margin-top: var(--s4); }
+.pal-keys-head { margin: 0 0 var(--s1); font-size: var(--t-sm); font-weight: 600; letter-spacing: -.005em; }
+.pal-keys { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 0; }
+.pal-keys-what, .pal-keys-keys { margin: 0; padding: var(--s2) 0; border-top: 1px solid var(--line); display: flex; align-items: center; min-height: 2.25rem; }
+.pal-keys-what { color: var(--ink); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.pal-keys-keys { justify-content: flex-end; gap: var(--s1); padding-left: var(--s4); }
+.pal-keys-group:first-child .pal-keys > :nth-child(-n+2) { border-top: 0; }
+
+@media (max-width: 600px) {
+  .palette { margin-top: var(--s4); }
+  .pal-item { min-height: 2.75rem; }
+}
+/* the keyboard on a phone: stay inside what is left above it */
+.kb-open .palette { max-height: calc(var(--app-h, 100dvh) - 2 * var(--s4)); margin-top: var(--s4); }
+.kb-open .pal-list { max-height: calc(var(--app-h, 100dvh) - 9rem); }

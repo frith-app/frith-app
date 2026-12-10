@@ -1164,6 +1164,8 @@
         try { await navigator.clipboard.writeText(location.origin + location.pathname + "#code=" + one.id); toast("Link copied."); }
         catch { toast("Couldn't copy the link.", { error: true }); }
       } } : null,
+      n === 1 && window.Export ? { label: "Export Markdown", key: "E", icon: window.Export.icon, run: () => window.Export.codeSession(one.id, "md") } : null,
+      n === 1 && window.Export ? { label: "Export JSON", key: "J", icon: window.Export.icon, run: () => window.Export.codeSession(one.id, "json") } : null,
       { separator: true },
       { label: n > 1 ? `Archive ${n} sessions` : "Archive", key: "A", icon: ICON.archive, run: () => archiveSessions(ids, true) },
       { label: n > 1 ? `Delete ${n} sessions` : "Delete", key: "D", danger: true, icon: ICON.trash, run: () => deleteSessions(ids) },
@@ -2454,4 +2456,58 @@
       d.classList.add("pc-flash"); setTimeout(() => d.classList.remove("pc-flash"), 1600);
       return true;
     } };
+  // Read-only access for the command palette (palette.js) and Export (export.js); nothing here changes the view.
+  Object.assign(window.CodeView, {
+    // the sessions and projects as Code has them now (empty until Code has been opened once; load() fills them)
+    snapshot: () => ({ sessions: st.list.map((s) => ({ ...s })), projects: st.projects.map((p) => ({ ...p })) }),
+    // like snapshot(), fetching the two lists first when Code was never opened; never touches the view
+    async load() {
+      if (st.started || localCode()) return window.CodeView.snapshot();
+      if (!window.CodeView._loading) window.CodeView._loading = (async () => {
+        try {
+          const [s, l] = await Promise.all([api("GET", "/api/code/status"), api("GET", "/api/code/sessions?project=all")]);
+          return { sessions: l.sessions || [], projects: s.projects || [] };
+        } catch { return { sessions: [], projects: [] }; }
+        finally { setTimeout(() => { window.CodeView._loading = null; }, 30000); }
+      })();
+      return window.CodeView._loading;
+    },
+    // a session's whole replay, for export: { session, state, frames } (the frames the session view is built from)
+    async transcript(sid) {
+      const meta = st.list.find((x) => x.id === sid) || null;
+      const project = meta?.project || (st.sid === sid ? st.project : "") || "";
+      const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+      let r;
+      try { r = await fetch(codePath(`/api/code/sessions/${encodeURIComponent(sid)}/events?project=${encodeURIComponent(project)}&from=0&epoch=`), { cache: "no-store", signal: ctl.signal }); }
+      catch { clearTimeout(timer); throw new Error("Couldn't reach the server. Check your connection and try again."); }
+      if (r.status === 401) { clearTimeout(timer); dispatchEvent(new Event("shiel:signedout")); throw new Error("You've been signed out."); }
+      if (!r.ok || !r.body) { clearTimeout(timer); throw new Error(`The server returned ${r.status}.`); }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = "", state = null, until = null, last = 0;
+      const frames = [];
+      try {
+        read: for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let cut;
+          while ((cut = buf.search(/\r?\n\r?\n/)) >= 0) {
+            const block = buf.slice(0, cut); buf = buf.slice(cut).replace(/^\r?\n\r?\n/, "");
+            let ev = "message", data = "";
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith("event:")) ev = line.slice(6).trim();
+              else if (line.startsWith("data:")) data += (data ? "\n" : "") + line.slice(5).replace(/^ /, "");
+            }
+            if (!data) continue;
+            let j; try { j = JSON.parse(data); } catch { continue; }
+            if (ev === "state") { state = j; until = typeof j.replay_until === "number" ? j.replay_until : 0; }
+            else { frames.push(j); if (typeof j.n === "number") last = Math.max(last, j.n); }
+            if (until !== null && last >= until) break read;
+          }
+        }
+      } catch (e) { if (!frames.length) throw new Error("Couldn't read this session. Try again."); }
+      finally { clearTimeout(timer); ctl.abort(); }
+      return { session: meta, state, frames };
+    },
+  });
 })();

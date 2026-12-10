@@ -659,6 +659,8 @@
       { label: "Mark as read", key: "U", icon: icon.read, disabled: !unread, run: () => cs.forEach((c) => window.Activity?.markSeen("chat:" + c.id)) },
       n === 1 ? { label: "Copy link", key: "L", icon: icon.link, run: () => copyLink(one) } : null,
       canSkill ? { label: "Save as skill", key: "S", icon: icon.skill, run: () => window.Connectors.draftSkillFromChat(one.id) } : null,
+      n === 1 && window.Export ? { label: "Export Markdown", key: "E", icon: window.Export.icon, run: () => window.Export.chat(one.id, "md") } : null,
+      n === 1 && window.Export ? { label: "Export JSON", key: "J", icon: window.Export.icon, run: () => window.Export.chat(one.id, "json") } : null,
       { separator: true },
       { label: n > 1 ? `Archive ${n} chats` : "Archive", key: "A", icon: icon.archive, run: () => setArchived(ids, true) },
       { label: n > 1 ? `Delete ${n} chats` : "Delete", key: "D", danger: true, icon: icon.trash, run: () => deleteChats(ids) },
@@ -3464,6 +3466,7 @@
     },
     wipeDrafts,   // signing out (settings.js): this device keeps no one's drafts
     refresh: refreshList,
+    chats: () => list.map((c) => ({ ...c })),   // read-only copy of the sidebar list, for the command palette (palette.js)
   };
 
   async function start() {

@@ -1,0 +1,34 @@
+/* The privacy pill and its popover (privacy.js). Built on .pill, .pill-menu and the phone .pill-sheet (shiel.css). */
+.privacy-pill { gap: .4rem; }
+.privacy-pill .privacy-ico { display: inline-grid; place-items: center; }
+.privacy-pill[data-state="here"] .ico { color: var(--ok); }
+.privacy-pill[data-state="outside"] .ico { color: var(--signal-text); }
+.privacy-pill[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); }
+
+.pv-pop { overscroll-behavior: contain; outline: none; }
+@media (min-width: 861px) { .pv-pop { width: min(21rem, calc(100vw - 1rem)); max-width: none; } }
+.pv-body { display: flex; flex-direction: column; }
+.pv-row { padding: var(--s2) var(--s3); }
+.pv-row + .pv-row { border-top: 1px solid var(--line); }
+.pv-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s3); }
+.pv-text { min-width: 0; display: flex; flex-direction: column; gap: .125rem; }
+.pv-label { color: var(--muted); font: 500 var(--t-xs)/1.3 var(--font); }
+.pv-value { color: var(--ink); font: 500 var(--t-base)/1.35 var(--font); overflow-wrap: anywhere; }
+.pv-tag {
+  flex: none; padding: .125rem .5rem; border-radius: var(--r-pill);
+  font: 500 var(--t-xs)/1.4 var(--font); white-space: nowrap;
+}
+.pv-tag.here { background: var(--ok-soft); color: var(--ok); }
+.pv-tag.outside { background: var(--signal-soft); color: var(--signal-text); }
+.pv-tag.unknown { background: var(--fill-1); color: var(--muted); }
+.pv-note { margin: .25rem 0 0; color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); overflow-wrap: anywhere; }
+.pv-list { list-style: none; margin: var(--s1) 0 0; padding: 0; display: flex; flex-direction: column; gap: .125rem; }
+.pv-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); font: 400 var(--t-sm)/1.4 var(--font); }
+.pv-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.pv-item-where { flex: none; font-size: var(--t-xs); color: var(--muted); }
+.pv-item-where.outside { color: var(--signal-text); }
+.pv-item-where.here { color: var(--ok); }
+.pv-more { color: var(--muted); }
+.pv-foot { margin: 0; padding: var(--s2) var(--s3) var(--s1); border-top: 1px solid var(--line); color: var(--muted); font: 400 var(--t-xs)/1.4 var(--font); }
+/* phones and narrow windows: icon only, the same size as the Search toggle (chat.css hides .lbl there) */
+@media (max-width: 860px) { .composer-bar .privacy-pill { width: 2.5rem; padding: 0; justify-content: center; gap: 0; } }

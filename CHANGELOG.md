@@ -8,6 +8,27 @@ pre-releases.
 
 ## [Unreleased]
 
+### Two-step sign-in and remote Code
+- Two-step sign-in with an authenticator app and ten single-use recovery codes, under Settings → Data. Admins and Code users must turn it on to use Code and admin settings from another device. Without it they keep a chat-only session until they do.
+- From outside the computer running Shiel, Code, Admin, model changes and connectors that run commands ask you to confirm it's you with a fresh code: after 15 minutes idle, and at least every 12 hours. Turning the Code sandbox off from another device asks too.
+- Code shows every user whether it is sandboxed, including "No sandbox on this computer". The password form has a rate limit, and Shiel sends HSTS over https.
+- A reset link no longer signs you in by itself when two-step sign-in is on. `python -m shiel.accounts.auth reset-2fa EMAIL` turns it off for an account that lost its phone.
+- `SECURITY.md`: report vulnerabilities privately through GitHub.
+
+### Privacy at a glance
+- A privacy pill in the Chat and Code composers shows what stays on this computer and what goes outside: the model, web search, connectors, and for Code the agent and the sandbox. On a phone it shows as an icon and opens a sheet.
+
+### Updates (Shiel Desktop)
+- Shiel Desktop checks for signed updates in the background and offers Update and restart, Later or Skip this version. It never installs without a click. If an update doesn't start cleanly, it offers a download of the previous version. In-app updates begin with the first signed stable release.
+
+### Setup and Settings
+- Setup picks the next free port when 8090 (web) or 8080 (model server) is busy, and says which one it used.
+- Windows with an NVIDIA GPU: setup downloads the CUDA runtime with the llama.cpp CUDA build. If it can't, setup falls back to the build that works on any graphics card and says so.
+- Settings has a Simple | Technical switch, shared with setup and the welcome screen. Simple opens on Appearance and puts Image, Code, Coding agents and Obsidian Vault under Advanced.
+- Technical mode in setup shows each model's license and whether commercial use is allowed. A model whose terms aren't recorded says so.
+- Supported and Experimental tiers: macOS on Apple Silicon, Windows 11 x64 and Ubuntu/Debian; llama.cpp; Draw Things on Mac and ComfyUI on Linux; Shiel Code and Claude Code are supported. Everything else is labeled Experimental, in setup, in the Code agent picker and in Settings.
+- The Shiel Desktop tray hides Sync Now when Shiel runs on the same computer.
+
 ## [0.1.0-beta.3] - 2026-12-09
 
 ### Character interactions in images

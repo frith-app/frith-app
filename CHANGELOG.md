@@ -29,6 +29,56 @@ pre-releases.
 - Supported and Experimental tiers: macOS on Apple Silicon, Windows 11 x64 and Ubuntu/Debian; llama.cpp; Draw Things on Mac and ComfyUI on Linux; Shiel Code and Claude Code are supported. Everything else is labeled Experimental, in setup, in the Code agent picker and in Settings.
 - The Shiel Desktop tray hides Sync Now when Shiel runs on the same computer.
 
+### Code composer
+- Half-written Code messages are kept per session, across session switches and reloads, and sessions with one show a Draft tag. Queued Code messages survive a reload too (those with attached files say they won't), can be moved up or down, and Arrow Up in an empty composer takes the last one back to edit.
+- Type `@` in the Code composer to pick a project file by name and insert its path.
+- On phones, the Code composer keeps Repository and Permission mode in view and folds Branch, Agent, Thinking, Model and Unfiltered into one Options sheet.
+
+### Code approvals
+- Allow for session: approve a test or read-only command (such as `pytest`, `npm test` or `git diff`), a file, a fetch or a tool once and let the same request through for the rest of the session. Chained, redirected and risky commands always ask.
+- Approve with ⌘/Ctrl+Enter and reject with ⌘/Ctrl+Backspace, and step through several waiting requests with ‹ ›.
+
+### Code diffs and worktrees
+- Review all changes: every changed file in the side panel opens a diff drawer, including files changed by commands or subagents, with Unified and Split views and Revert file.
+- Worktree sessions can commit their changes and merge into their base branch from the side panel, and remove the worktree after a clean merge. A merge that would conflict or touch uncommitted work stops and leaves both folders as they were.
+- Long diffs expand past 160 lines, and diff lines are syntax highlighted.
+
+### Keyboard and navigation
+- ⌘/Ctrl+K opens a command palette for actions, recent chats, Code sessions and repositories; `?` lists the keyboard shortcuts.
+- Esc stops a running Code turn, and ⌘/Ctrl+Shift+O starts a new Code session while in Code mode.
+- A Jump to latest button appears in Chat and Code when you scroll up, with a dot when new output arrives.
+- The command palette also searches inside messages, in a Messages group (Shiel Desktop uses its offline index). Settings has a Keyboard shortcuts button.
+- Shortcuts no longer reach past an open dialog, fire with extra modifier keys, or take keys from the terminal: Esc and Ctrl chords inside it belong to the shell.
+- Shiel Desktop: ⌘/Ctrl+F finds text in the open chat or Code session.
+
+### Shiel Desktop
+- ⌘/Ctrl+K opens one search, the command palette, instead of two stacked dialogs.
+- Launching Shiel again brings the open window forward instead of starting a second copy, and the window keeps its size and position across launches.
+- macOS menu bar with Edit, View (zoom, full screen) and Window menus. Tray New Chat and Search work from any page.
+- The terminal echoes typing without delay, has a right-click menu with Copy, Paste, Select All and Clear, and asks before closing while a program is still running.
+- Right-click Copy works on selected text in Code diffs, file previews and Vault notes. The status popover closes with Esc and opens under its button, and the server dialog says Cancel when online.
+
+### Search and export
+- The sidebar search in Chat and Code also finds words inside messages and opens the chat at the matching message.
+- Export a chat or Code session as Markdown or JSON from its menu.
+
+### Side panel
+- The side panel is titled Overview in Chat and Code mode.
+- In the desktop app, an Overview | Terminal switch sits in its own rounded bar under the side panel, as wide as the panel. The Terminal view opens the panel at its widest and fills it with the terminal, with tabs for several terminals (close with the x, add with +). New terminals start in the session's folder, and the command box and terminal buttons are gone.
+
+### Code sidebar and header
+- The Code session header shows the chat's name instead of the repository name.
+- Repositories in the Code sidebar no longer show their branch or a lock icon.
+
+### Code location in the desktop app
+- Choose where Code runs from a **Run on** switch at the top of the project menu in the composer, instead of a field in the Code sidebar.
+
+### Bring your own Code folders
+- Code mode no longer creates or adds a `~/Qwen Code` folder: add your own work folders or GitHub repos, and you can now remove the last one.
+- Adding a local folder in Shiel Desktop no longer fails with "Local Code is unavailable", and no longer restarts this computer's own Code service.
+- Chatting in Code on a local folder in Shiel Desktop no longer stops with "Connection error" when the model is on a remote server: the sandboxed agent now reaches it through a relay on this computer.
+- In Shiel Desktop, the local Code service now keeps each account's chats, data and jobs in that account's own folder instead of the app's shared store.
+
 ## [0.1.0-beta.3] - 2026-12-09
 
 ### Character interactions in images
@@ -53,6 +103,7 @@ pre-releases.
 - Claude Code no longer stops with a server error after it looks up one of its deferred tools: the model proxy turns the tool references it sends into text the local model accepts.
 - A sandboxed coding agent is told what the sandbox blocks (sockets, local servers, hidden folders) and that its own bypass options don't lift it, so it skips what can't run instead of debugging the sandbox. Temporary files work inside the sandbox: `mktemp` and shell here-documents use the session's own temp folder.
 - When an agent reruns the same command (for example the whole test suite) with only a different filter on its output and no edit in between, the context guard reminds it on the third run to read the output it already has.
+- Shiel Code's built-in agent is told to check its work with a small script file instead of `python -c` or heredocs, to switch approach after a denial, and to say plainly when a check could not run. A declined command now says why (inline code and multi-line commands are not auto-approved) instead of "Denied by user".
 
 ### Web search in Code mode
 - Coding agents can now search the web and read pages, with nothing to set up. Claude Code and Qwen Code get Shiel's own **Search the web** and **Read a web page** tools, the same ones Chat uses, and they work inside the sandbox. Searches and page reads show and ask for your OK like the agents' other web tools; pages on private or local addresses can't be read.

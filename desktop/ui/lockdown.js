@@ -10,14 +10,17 @@
   window.__shielLockdown = true;
 
   const EDITABLE = 'input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, [contenteditable]:not([contenteditable="false"])';
-  const READABLE = ".msg .bubble, .msg .body, .msg .error-text, .thinking .thoughts, .code-out, .img-lightbox .lb-prompt, .img-lightbox .lb-neg";
+  const READABLE = ".msg .bubble, .msg .body, .msg .error-text, .thinking .thoughts, .code-out, .img-lightbox .lb-prompt, .img-lightbox .lb-neg, "
+    + ".code-diff, .dview-file, .generated-file-preview, .cc-output, .vdoc-md";
   const MEDIA = "img, svg, video, canvas, picture";
 
   function selectionInside(target) {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
-    const box = target.closest(READABLE);
-    return !!box && box.contains(sel.getRangeAt(0).commonAncestorContainer);
+    // the selection may span several readable blocks (diff hunks inside one file): any readable ancestor of it will do
+    const at = sel.getRangeAt(0).commonAncestorContainer;
+    for (let box = target.closest(READABLE); box; box = box.parentElement?.closest(READABLE)) if (box.contains(at)) return true;
+    return false;
   }
 
   document.addEventListener("contextmenu", (e) => {

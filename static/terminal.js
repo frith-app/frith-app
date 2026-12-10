@@ -54,7 +54,7 @@
       const tab = $el("div", "local-term-tab"); tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(t === active));
       const name = button(t.name, () => activate(t), "local-term-tab-name"); name.title = "";
       const x = $el("button", "icon-btn local-term-tab-x"); x.type = "button"; x.innerHTML = svg("M6 6l12 12M18 6L6 18");
-      x.setAttribute("aria-label", `Close ${t.name}`); x.dataset.tooltip = "Close"; x.addEventListener("click", () => close(t));
+      x.setAttribute("aria-label", `Close ${t.name}`); x.dataset.tooltip = "Close"; x.addEventListener("click", () => confirmClose(t));
       tab.append(name, x); tabRow.append(tab);
     }
     const add = $el("button", "icon-btn local-term-add"); add.type = "button"; add.innerHTML = svg("M12 5v14M5 12h14");
@@ -78,7 +78,8 @@
       if (r.truncated) { t.decoder = new TextDecoder(); t.term.write("\r\n[Earlier output was discarded]\r\n"); }
       if (r.data?.length) t.term.write(t.decoder.decode(new Uint8Array(r.data), { stream: true }));
       if (r.exited) { t.term.write(t.decoder.decode()); t.id = null; note(t, "Terminal exited"); return; }
-      t.timer = setTimeout(() => poll(t), 150);
+      // the server holds this request until there is new output, so ask again right away
+      t.timer = setTimeout(() => poll(t), 0);
     } catch (e) { if (!t.closed && t.id === session) { t.id = null; note(t, e.message); } }
   }
   function write(t, data) {
@@ -98,6 +99,7 @@
       t.term = new window.Terminal({ cursorBlink: true, fontFamily: l.family, fontSize: l.px, theme: l.theme, scrollback: 5000, convertEol: false });
       t.fit = new window.FitAddon.FitAddon(); t.term.loadAddon(t.fit); t.term.open(t.el);
       t.term.onData((d) => write(t, d));
+      t.el.addEventListener("contextmenu", (e) => menu(t, e));
       t.ro = new ResizeObserver(() => { if (t === active) resize(); }); t.ro.observe(t.el);
       try { t.fit.fit(); } catch {}
       const cwd = folder();
@@ -108,6 +110,37 @@
       if (t.term) note(t, e.message); else { close(t); window.appShell?.toast?.(e.message); }
     }
     return t;
+  }
+  // Asks first when a program other than the shell (an editor, a dev server) is running; any failure closes quietly.
+  async function confirmClose(t) {
+    if (t.closed) return;
+    if (t.id && !t.confirming) {
+      t.confirming = true;
+      try {
+        const b = await api(`busy?id=${encodeURIComponent(t.id)}`);
+        if (b?.busy && !t.closed) {
+          const what = b.name ? `${b.name} is still running in ${t.name}.` : `A program is still running in ${t.name}.`;
+          if (!await Dialog.confirm(`${what} Closing the terminal stops it.`, { title: "Close terminal?", ok: "Close", danger: true })) return;
+        }
+      } catch {} finally { t.confirming = false; }
+    }
+    close(t);
+  }
+  function menu(t, e) {
+    e.preventDefault();
+    const copy = () => { const text = t.term.getSelection(); if (text) navigator.clipboard?.writeText(text).catch(() => window.appShell?.toast?.("Couldn't copy")); };
+    const paste = async () => {
+      try { const text = await navigator.clipboard.readText(); if (text) t.term.paste(text); }
+      catch { window.appShell?.toast?.("Couldn't read the clipboard"); }
+      t.term.focus();
+    };
+    window.ContextMenu?.show({ x: e.clientX, y: e.clientY }, [
+      { label: "Copy", disabled: !t.term.hasSelection(), run: copy },
+      { label: "Paste", run: paste },
+      { separator: true },
+      { label: "Select All", run: () => { t.term.selectAll(); t.term.focus(); } },
+      { label: "Clear", run: () => { t.term.clear(); t.term.focus(); } },
+    ], { label: "Terminal" });
   }
   function close(t) {
     if (t.closed) return;

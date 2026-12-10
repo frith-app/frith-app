@@ -122,8 +122,7 @@ body.shiel-desktop .sp-scrim {
 /* Sync & Connection popover (surface: --raised on --tile / --shadow-pop) */
 .desk-pop {
   position: fixed;
-  top: calc(var(--bar-h) + var(--gap));
-  right: var(--s3);
+  /* top and left come from the status pill's position (placePop in desktop.js) */
   z-index: 65;
   width: min(22rem, calc(100vw - 1.5rem));
   padding: var(--s4);
@@ -264,7 +263,7 @@ body.shiel-desktop .sp-scrim {
   font-size: var(--t-xs);
 }
 
-/* Dialogs (Server Connect + Cmd+K Universal Offline Search) */
+/* Dialogs (Server Connect) */
 dialog.desk-dlg {
   padding: 0;
   border: 0;
@@ -378,118 +377,6 @@ dialog.desk-dlg:not([open]) {
   margin-top: var(--s3);
 }
 
-/* Cmd+K Search Palette */
-.desk-search-wrap {
-  display: flex;
-  flex-direction: column;
-  max-height: min(80vh, 40rem);
-}
-.desk-search-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  padding: var(--s3) var(--s4);
-  border-bottom: 1px solid var(--line);
-}
-.desk-search-bar svg {
-  width: 1.125rem;
-  height: 1.125rem;
-  color: var(--muted);
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.desk-search-bar input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font);
-  font-size: var(--t-base);
-  outline: none;
-}
-.desk-search-bar kbd {
-  font-family: var(--mono);
-  font-variant-ligatures: none;
-  font-size: var(--t-xs);
-  color: var(--muted);
-  padding: 2px 6px;
-  border-radius: var(--r-sm);
-  background: var(--fill-1);
-}
-.desk-search-list {
-  overflow-y: auto;
-  padding: var(--s2);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.desk-hit {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  text-align: left;
-  padding: var(--s2) var(--s3);
-  border: 0;
-  border-radius: var(--r-ctl);
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
-  transition: background-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
-}
-.desk-hit:hover,
-.desk-hit[aria-selected="true"] {
-  background-color: var(--raised);
-  box-shadow: var(--shadow-raise);
-}
-.desk-hit-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-}
-.desk-hit-title {
-  font-size: var(--t-sm);
-  font-weight: 600;
-  line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.desk-hit-sub {
-  font-size: var(--t-xs);
-  color: var(--muted);
-  flex: none;
-}
-.desk-hit-snip {
-  font-size: var(--t-xs);
-  line-height: 1.35;
-  color: var(--ink-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.desk-search-empty {
-  padding: var(--s6) var(--s4);
-  text-align: center;
-  font-size: var(--t-sm);
-  color: var(--muted);
-}
-.desk-search-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--s2) var(--s4);
-  border-top: 1px solid var(--line);
-  font-size: var(--t-xs);
-  color: var(--muted);
-}
-
 /* Plain-language error text with the raw detail tucked behind a disclosure */
 .desk-note-more {
   margin-top: var(--s2);
@@ -512,4 +399,16 @@ dialog.desk-dlg:not([open]) {
 .desk-view-row {
   display: flex;
   justify-content: flex-end;
+}
+
+/* Code diffs, file previews and Vault note bodies: read-only text people copy from. The right-click Copy menu
+   for them is allowed in lockdown.js. (The terminal is not here: xterm draws its own selection.) */
+body.shiel-desktop :is(.code-diff, .dview-file, .dview-fh, .generated-file-preview, .cc-output, .vdoc-md),
+body.shiel-desktop :is(.code-diff, .dview-file, .dview-fh, .generated-file-preview, .cc-output, .vdoc-md) * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+body.shiel-desktop :is(.code-diff, .dview-file, .generated-file-preview, .cc-output, .vdoc-md) :is(button, [role="button"], summary) {
+  -webkit-user-select: none;
+  user-select: none;
 }

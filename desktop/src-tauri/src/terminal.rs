@@ -19,9 +19,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
+use tokio::sync::Notify;
 const LIMIT: usize = 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
+/// How long an output request waits for new bytes before returning empty.
+const LONG_POLL: Duration = Duration::from_secs(25);
 #[derive(Default)]
 struct Output {
     bytes: VecDeque<u8>,
@@ -49,15 +53,69 @@ impl Output {
         (data, next, from < self.start || from > end)
     }
 }
+/// Output shared by the reader thread and any waiting `output` requests.
+#[derive(Default)]
+struct Buffer {
+    output: Mutex<Output>,
+    exited: AtomicBool,
+    closed: AtomicBool,
+    notify: Notify,
+}
+impl Buffer {
+    fn push(&self, data: &[u8]) -> bool {
+        let Ok(mut o) = self.output.lock() else {
+            return false;
+        };
+        o.push(data);
+        drop(o);
+        self.notify.notify_waiters();
+        true
+    }
+    fn finish(&self) {
+        self.exited.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+    /// Returns (data, next, truncated, exited). Waits up to `wait` when nothing is new past `from`;
+    /// returns early on data, truncation, exit or close.
+    async fn wait(&self, from: u64, wait: Duration) -> Option<(Vec<u8>, u64, bool, bool)> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register before checking so a push between the check and the await is not missed.
+            notified.as_mut().enable();
+            let done = self.exited.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire);
+            let (data, next, truncated, finished) = {
+                let o = self.output.lock().ok()?;
+                let (data, next, truncated) = o.read(from);
+                let finished = done && next == o.start + o.bytes.len() as u64;
+                (data, next, truncated, finished)
+            };
+            if !data.is_empty() || truncated || finished || Instant::now() >= deadline {
+                return Some((data, next, truncated, finished));
+            }
+            let _ = tokio::time::timeout_at(deadline.into(), notified).await;
+        }
+    }
+}
 struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
-    output: Arc<Mutex<Output>>,
-    exited: Arc<AtomicBool>,
+    shell_pid: Option<u32>,
+    buf: Arc<Buffer>,
+}
+/// True when something other than the shell owns the terminal's foreground.
+fn is_busy(foreground: Option<i64>, shell: Option<u32>) -> bool {
+    matches!((foreground, shell), (Some(f), Some(s)) if f > 0 && f != s as i64)
 }
 impl Session {
     fn stop(&self) {
+        self.buf.close();
         if let Ok(mut slot) = self.child.lock() {
             if let Some(mut child) = slot.take() {
                 std::thread::spawn(move || {
@@ -112,25 +170,22 @@ impl TerminalManager {
         let writer = pty.master.take_writer().map_err(|e| e.to_string())?;
         let child = pty.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pty.slave);
-        let output = Arc::new(Mutex::new(Output::default()));
-        let exited = Arc::new(AtomicBool::new(false));
-        let out = output.clone();
-        let done = exited.clone();
+        let shell_pid = child.process_id();
+        let buf = Arc::new(Buffer::default());
+        let out = buf.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if let Ok(mut o) = out.lock() {
-                            o.push(&buf[..n])
-                        } else {
+                        if !out.push(&buf[..n]) {
                             break;
                         }
                     }
                 }
             }
-            done.store(true, Ordering::Release);
+            out.finish();
         });
         let mut random = [0u8; 24];
         rand::thread_rng().fill_bytes(&mut random);
@@ -141,8 +196,8 @@ impl TerminalManager {
                 master: Mutex::new(pty.master),
                 writer: Mutex::new(writer),
                 child: Mutex::new(Some(child)),
-                output,
-                exited,
+                shell_pid,
+                buf,
             }),
         );
         Ok(id)
@@ -268,17 +323,48 @@ async fn output(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Po
     let Some(t) = s.terminal.get(&q.id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let done = t.exited.load(Ordering::Acquire);
-    let Ok(o) = t.output.lock() else {
+    let Some((data, next, truncated, finished)) = t.buf.wait(q.from, LONG_POLL).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let (data, next, truncated) = o.read(q.from);
-    let finished = done && next == o.start + o.bytes.len() as u64;
-    drop(o);
     if finished {
         s.terminal.close(&q.id);
     }
     Json(json!({"data":data,"next":next,"exited":finished,"truncated":truncated})).into_response()
+}
+/// Whether a program other than the shell is in the terminal's foreground, and its name if known.
+async fn busy(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Id>) -> Response {
+    if !authorized(&s, &h) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(t) = s.terminal.get(&q.id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let r = tokio::task::spawn_blocking(move || foreground(&t))
+        .await
+        .unwrap_or(None);
+    match r {
+        Some(name) => Json(json!({"busy":true,"name":name})).into_response(),
+        None => Json(json!({"busy":false})).into_response(),
+    }
+}
+#[cfg(unix)]
+fn foreground(t: &Session) -> Option<String> {
+    let fg = t.master.lock().ok()?.process_group_leader().map(i64::from);
+    if !is_busy(fg, t.shell_pid) {
+        return None;
+    }
+    let name = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &fg?.to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|n| n.trim().rsplit('/').next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    Some(name)
+}
+#[cfg(not(unix))]
+fn foreground(_t: &Session) -> Option<String> {
+    None
 }
 async fn close(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b): Json<Id>) -> Response {
     if !authorized(&s, &h) {
@@ -296,6 +382,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/_desktop/terminal/input", post(input))
         .route("/_desktop/terminal/resize", post(resize))
         .route("/_desktop/terminal/output", get(output))
+        .route("/_desktop/terminal/busy", get(busy))
         .route("/_desktop/terminal/close", post(close))
 }
 #[cfg(test)]
@@ -309,6 +396,81 @@ mod tests {
         assert_eq!(b.len(), CHUNK);
         assert_eq!(n, 7 + CHUNK as u64);
         assert!(t);
+    }
+    #[tokio::test]
+    async fn wait_wakes_on_data_before_timeout() {
+        let b = Arc::new(Buffer::default());
+        let w = b.clone();
+        let start = Instant::now();
+        let h = tokio::spawn(async move { w.wait(0, Duration::from_secs(10)).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(b.push(b"hi"));
+        let (data, next, truncated, exited) = h.await.unwrap().unwrap();
+        assert_eq!(data, b"hi");
+        assert_eq!(next, 2);
+        assert!(!truncated && !exited);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    #[tokio::test]
+    async fn wait_returns_existing_data_immediately() {
+        let b = Buffer::default();
+        b.push(b"abc");
+        let (data, next, ..) = b.wait(1, Duration::from_secs(10)).await.unwrap();
+        assert_eq!((data, next), (b"bc".to_vec(), 3));
+    }
+    #[tokio::test]
+    async fn wait_times_out_empty() {
+        let b = Buffer::default();
+        let start = Instant::now();
+        let (data, next, truncated, exited) = b.wait(0, Duration::from_millis(150)).await.unwrap();
+        assert!(data.is_empty() && !truncated && !exited);
+        assert_eq!(next, 0);
+        assert!(start.elapsed() >= Duration::from_millis(140));
+    }
+    #[tokio::test]
+    async fn wait_ends_on_exit_and_close() {
+        let b = Arc::new(Buffer::default());
+        for finish in [true, false] {
+            let w = b.clone();
+            let h = tokio::spawn(async move { w.wait(0, Duration::from_secs(10)).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if finish { b.finish() } else { b.close() }
+            let r = tokio::time::timeout(Duration::from_secs(2), h).await.unwrap().unwrap().unwrap();
+            assert!(r.3, "exit/close must end the wait");
+        }
+    }
+    #[test]
+    fn busy_means_foreground_is_not_the_shell() {
+        assert!(!is_busy(Some(100), Some(100)));
+        assert!(is_busy(Some(200), Some(100)));
+        assert!(!is_busy(None, Some(100)));
+        assert!(!is_busy(Some(200), None));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn foreground_detects_running_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = TerminalManager::default();
+        let id = m
+            .start(Some(dir.path().to_string_lossy().into_owned()), 80, 24)
+            .unwrap();
+        let t = m.get(&id).unwrap();
+        // rc files may run children briefly at startup: wait for the prompt to be idle
+        let idle = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < idle && foreground(&t).is_some() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(foreground(&t), None);
+        t.writer.lock().unwrap().write_all(b"sleep 30\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut name = None;
+        while Instant::now() < deadline && name.as_deref() != Some("sleep") {
+            std::thread::sleep(Duration::from_millis(50));
+            name = foreground(&t);
+        }
+        assert_eq!(name.as_deref(), Some("sleep"));
+        drop(t);
+        assert!(m.close(&id));
     }
     #[test]
     fn terminal_requires_cookie_header_and_same_origin() {
@@ -347,15 +509,15 @@ mod tests {
         t.writer.lock().unwrap().write_all(command).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline
-            && !String::from_utf8_lossy(&t.output.lock().unwrap().read(0).0)
+            && !String::from_utf8_lossy(&t.buf.output.lock().unwrap().read(0).0)
                 .contains("SHIEL_PTY_TEST")
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(
-            String::from_utf8_lossy(&t.output.lock().unwrap().read(0).0).contains("SHIEL_PTY_TEST")
+            String::from_utf8_lossy(&t.buf.output.lock().unwrap().read(0).0).contains("SHIEL_PTY_TEST")
         );
-        let contents = t.output.lock().unwrap().read(0).0;
+        let contents = t.buf.output.lock().unwrap().read(0).0;
         let text = String::from_utf8_lossy(&contents);
         let cwd = dir
             .path()

@@ -3,6 +3,12 @@
 //   Cmd/Ctrl+K   open the palette (again, or Esc, closes it)
 //   ?            open it on the Keyboard shortcuts view, when focus is not in a field
 //   Palette.open() / Palette.shortcuts() / Palette.close()
+//   Palette.registerProvider(fn[, { replaceDefault }])
+//                  fn(query, { signal }) -> Promise<[{ title, snippet, meta, run }]>: matches inside message text,
+//                  listed under "Messages" below the local matches. Called 120 ms after typing stops, from 2
+//                  characters; a stale call is aborted through the signal. The default provider asks /api/search
+//                  (chats, and Code sessions where Code is available); the desktop app registers its offline
+//                  index with replaceDefault. Returns a function that removes the provider again.
 //
 // One native <dialog class="dlg dlg-pick palette"> (the repo picker's card, dialog.css), opened and closed
 // through Anim.openDialog / closeDialog. Focus stays in the search field; Arrow Up/Down move the highlighted row
@@ -10,7 +16,7 @@
 // where it was. Rows act on click, never on a press.
 //
 // The palette never intercepts a key when another dialog is open, when the key was already handled
-// (defaultPrevented), or inside the xterm terminal. It reads data from existing globals, nothing is fetched here
+// (defaultPrevented), or in the xterm terminal where the key belongs to the shell (ShielKeys, shortcuts.js). It reads data from existing globals, nothing is fetched here
 // except through them:
 //   window.ChatApp.chats()          the chat list (app.js)
 //   window.CodeView.snapshot()      { sessions, projects } as Code has them now; CodeView.load() fetches them first when
@@ -39,7 +45,9 @@
   // The rows marked "sibling" ship in other branches of the UX launch-readiness work (Code Esc to stop, Cmd+Shift+O
   // for a new Code session, Cmd+Enter / Cmd+Backspace to answer an approval, "@" file mentions); list them here so
   // the sheet is complete once those merge.
-  const SHORTCUTS = [
+  const desktop = () => document.body.classList.contains("shiel-desktop");
+  const shortcuts = () => {
+    const sets = [
     { group: "Everywhere", rows: [
       { keys: [MOD, "K"], what: "Command palette" },
       { keys: ["?"], what: "Keyboard shortcuts" },
@@ -76,6 +84,20 @@
       { keys: ["Delete"], what: "Delete the selected items" },
     ] },
   ];
+    const g = (name) => sets.find((x) => x.group === name);
+    if (desktop()) {
+      g("Everywhere").rows.splice(4, 0,
+        { keys: [MOD, "N"], what: "New chat, or new Code session in Code" },
+        { keys: [MOD, ","], what: "Open Settings" },
+        { keys: [MOD, "1–3"], what: "Switch between Chat, Image and Code" },
+        { keys: [MOD, SHIFT, "S"], what: "Sync now" },
+        { keys: [MOD, SHIFT, "Space"], what: "Show Shiel from any app" });
+      if (window.FindBar) g("Everywhere").rows.splice(4, 0, { keys: [MOD, "F"], what: "Find in conversation" });
+    }
+    g("Image").rows.push({ keys: ["←", "→"], what: "Previous or next image in the viewer" });
+    sets.splice(sets.length - 1, 0, { group: "Vault note", rows: [{ keys: [MOD, "S"], what: "Save the note while editing" }] });
+    return sets;
+  };
 
   // ---------------------------------------------------------------- fuzzy filter
   // Every word of the query must match: as a run inside the text (best), or as letters in order.
@@ -169,6 +191,86 @@
   let dlg = null, head = null, input = null, list = null, titleEl = null, back = null, keysView = null, foot = null;
   let items = [], active = -1, view = "list", prev = null, closing = false, snap = { sessions: [], projects: [] }, uid = 0;
 
+  // ---------------------------------------------------------------- message search providers
+  const MSG_DELAY = 120, MSG_MIN = 2, MSG_CAP = 8;
+  const providers = [];                       // { fn, isDefault }
+  let msgRows = [], msgFor = "", msgBusy = false, msgTimer = 0, msgCtl = null, msgSeq = 0;
+
+  function registerProvider(fn, { replaceDefault = false } = {}) {
+    if (typeof fn !== "function") return () => {};
+    if (replaceDefault) for (let i = providers.length - 1; i >= 0; i--) if (providers[i].isDefault) providers.splice(i, 1);
+    const entry = { fn, isDefault: false };
+    providers.push(entry);
+    return () => { const i = providers.indexOf(entry); if (i >= 0) providers.splice(i, 1); };
+  }
+
+  // the hit's words in an accent wash: text and <mark> nodes, one line that starts just before the first hit
+  function highlight(text, query) {
+    const words = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    const frag = document.createDocumentFragment();
+    text = String(text || "");
+    if (!words.length) { frag.append(text); return frag; }
+    const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+    const first = text.search(re);
+    if (first > 12) text = "…" + text.slice(first - 12);
+    let at = 0, m;
+    re.lastIndex = 0;
+    while ((m = re.exec(text))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      if (m.index > at) frag.append(text.slice(at, m.index));
+      frag.append(el("mark", null, m[0]));
+      at = m.index + m[0].length;
+    }
+    if (at < text.length) frag.append(text.slice(at));
+    return frag;
+  }
+
+  // GET /api/search, as msgsearch.js does for the sidebar: chats, and Code sessions where Code is allowed
+  async function webProvider(q, { signal }) {
+    const ask = async (scope) => {
+      const r = await window.Api.req("GET", `/api/search?scope=${scope}&limit=${MSG_CAP}&q=${encodeURIComponent(q)}`, undefined, { signal });
+      return Array.isArray(r?.results) ? r.results : [];
+    };
+    const [chats, code] = await Promise.all([ask("chat").catch((e) => { if (signal.aborted) throw e; return []; }),
+      modeAvailable("code") ? ask("code").catch((e) => { if (signal.aborted) throw e; return []; }) : []]);
+    return [...chats, ...code].sort((a, b) => (b.updated || 0) - (a.updated || 0)).map((r) => ({
+      title: r.title || (r.kind === "code" ? "Session" : "Chat"),
+      snippet: r.snippet || "",
+      meta: [r.kind === "code" ? baseName(r.project) : "", ago(r.updated)].filter(Boolean).join(" · "),
+      run: () => { if (r.kind === "code") window.appShell?.setMode?.("code"); go((r.kind === "code" ? "code=" : "c=") + r.id); },
+    }));
+  }
+  providers.push({ fn: webProvider, isDefault: true });
+
+  function resetMessages() {
+    clearTimeout(msgTimer); msgTimer = 0;
+    msgSeq++; msgCtl?.abort(); msgCtl = null; msgBusy = false;
+  }
+
+  // typing: keep the last answer on screen until the next one arrives; under 2 characters there is none
+  function askMessages() {
+    resetMessages();
+    const q = input.value.trim();
+    if (q.length < MSG_MIN || !providers.length) {
+      msgRows = []; msgFor = "";
+      return;
+    }
+    msgBusy = true;
+    const mine = msgSeq;
+    msgTimer = setTimeout(async () => {
+      msgTimer = 0;
+      const ctl = msgCtl = new AbortController();
+      const lists = await Promise.all(providers.map(async (p) => {
+        try { const r = await p.fn(q, { signal: ctl.signal }); return Array.isArray(r) ? r : []; } catch { return []; }
+      }));
+      if (mine !== msgSeq || ctl.signal.aborted || !dlg?.open || input.value.trim() !== q) return;
+      msgBusy = false;
+      msgRows = lists.flat().filter((r) => r && typeof r.run === "function").slice(0, MSG_CAP);
+      msgFor = q;
+      paint(true);
+    }, MSG_DELAY);
+  }
+
   function build() {
     dlg = el("dialog", "dlg dlg-pick palette");
     dlg.setAttribute("aria-label", "Command palette");
@@ -197,7 +299,7 @@
     card.append(head, label, list, keysView, foot);
     dlg.append(card);
 
-    input.addEventListener("input", paint);
+    input.addEventListener("input", () => { askMessages(); paint(); });
     dlg.addEventListener("keydown", onKey);
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     window.Dialog?.backdrop(dlg, () => close());
@@ -216,7 +318,7 @@
   function onKey(e) {
     if (e.isComposing) return;
     // Cmd/Ctrl+K again puts it away
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (window.ShielKeys.chord(e, "k")) { e.preventDefault(); e.stopPropagation(); close(); return; }
     if (view !== "list") return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -240,7 +342,7 @@
 
   // nothing typed: the latest chats and sessions first, then every action; typing: the section with the best match first
   const CAP = { "Recent chats": 4, "Recent Code sessions": 3, "Repositories": 3, "Actions": 20 };
-  function paint() {
+  function paint(keep = false) {
     const q = input.value.trim();
     const pool = [...actions(), ...chatItems()];
     const code = codeItems(snap);
@@ -257,6 +359,7 @@
       for (const rows of bySection.values()) rows.sort((a, b) => b.score - a.score);
       order = order.filter((n) => bySection.has(n)).sort((a, b) => bySection.get(b)[0].score - bySection.get(a)[0].score);
     }
+    const keepKey = keep && items[active] ? `${items[active].section}|${items[active].label}|${items[active].meta || ""}` : "";
     items = [];
     const nodes = [];
     for (const section of order) {
@@ -277,12 +380,33 @@
         nodes.push(li);
       }
     }
-    if (!items.length) { const e = el("li", "pal-empty", q ? `Nothing matches “${q}”` : "Nothing to show"); e.setAttribute("role", "presentation"); nodes.push(e); }
+    // matches inside message text come last: the provider's rows, then a quiet "Searching…" while one is on its way
+    if (q.length >= MSG_MIN && (msgRows.length || msgBusy)) {
+      const h = el("li", "pal-section", "Messages"); h.setAttribute("role", "presentation");
+      nodes.push(h);
+      for (const r of msgRows) {
+        const i = items.length;
+        const li = el("li", "pal-item"); li.id = `palItem${i}`; li.dataset.i = String(i); li.setAttribute("role", "option"); li.setAttribute("aria-selected", "false");
+        const main = el("span", "pal-item-main pal-hit");
+        const top = el("span", "pal-hit-top");
+        top.append(el("span", "dlg-item-name", r.title || "Untitled"));
+        if (r.meta) top.append(el("span", "pal-item-meta", r.meta));
+        main.append(top);
+        if (r.snippet) { const sn = el("span", "msg-hit-snippet"); sn.append(highlight(r.snippet, msgFor || q)); main.append(sn); }
+        li.append(main);
+        items.push({ section: "Messages", label: r.title || "", meta: r.meta || "", run: r.run });
+        nodes.push(li);
+      }
+      if (!msgRows.length) { const e = el("li", "pal-empty", "Searching…"); e.setAttribute("role", "presentation"); nodes.push(e); }
+    }
+    if (!items.length && !(q.length >= MSG_MIN && msgBusy)) { const e = el("li", "pal-empty", q ? `Nothing matches “${q}”` : "Nothing to show"); e.setAttribute("role", "presentation"); nodes.push(e); }
     list.replaceChildren(...nodes);
+    // a late answer must not yank the highlight away from the row the arrow keys had reached
+    const was = keepKey ? items.findIndex((x) => `${x.section}|${x.label}|${x.meta || ""}` === keepKey) : -1;
     active = -1;
     input.removeAttribute("aria-activedescendant");
-    if (items.length) setActive(0, false);
-    list.scrollTop = 0;
+    if (items.length) setActive(was >= 0 ? was : 0, was >= 0);
+    if (was < 0) list.scrollTop = 0;
   }
 
   function showList() {
@@ -298,7 +422,7 @@
     titleEl.textContent = "Keyboard shortcuts";
     head.hidden = false; titleEl.hidden = false; back.hidden = !!direct;
     input.parentElement.hidden = true; list.hidden = true; foot.hidden = true; keysView.hidden = false;
-    const groups = SHORTCUTS.map((g) => {
+    const groups = shortcuts().map((g) => {
       const sec = el("section", "pal-keys-group");
       const h = el("h3", "pal-keys-head", g.group);
       const dl = el("dl", "pal-keys");
@@ -333,6 +457,7 @@
     prev = document.activeElement;
     input.value = "";
     snap = { sessions: [], projects: [] };
+    resetMessages(); msgRows = []; msgFor = "";
     document.body.append(dlg);
     if (opts.keys) showShortcuts(true); else showList();
     if (window.Anim) { Anim.guardDialog(dlg, "modal"); Anim.openDialog(dlg, "modal"); } else dlg.showModal();
@@ -349,6 +474,7 @@
   function close() {
     if (!dlg || !dlg.open || closing) return closed;
     closing = true;
+    resetMessages();
     try { prev?.focus?.({ preventScroll: true }); } catch {}
     closed = (window.Anim ? Anim.closeDialog(dlg, "modal") : Promise.resolve(dlg.close())).then(() => { dlg.remove(); closing = false; });
     return closed;
@@ -359,11 +485,11 @@
   // ---------------------------------------------------------------- opening keys
   const editable = (t) => !!t?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']");
   addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.isComposing) return;
-    if (e.target?.closest?.(".xterm")) return;
+    const K = window.ShielKeys;
+    if (K.shouldIgnore(e, { allowInModal: true })) return;   // composing, handled, or the terminal's own keys
     const other = document.querySelector("dialog[open]");
     if (other && other !== dlg) return;
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+    if (K.chord(e, "k")) {
       e.preventDefault();
       if (dlg?.open) close(); else open();
     } else if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !other && !editable(e.target)) {
@@ -372,5 +498,5 @@
     }
   });
 
-  window.Palette = { open: () => open(), shortcuts: () => open({ keys: true }), close: () => close(), get isOpen() { return !!dlg?.open; } };
+  window.Palette = { open: () => open(), shortcuts: () => open({ keys: true }), close: () => close(), registerProvider, get isOpen() { return !!dlg?.open; } };
 })();

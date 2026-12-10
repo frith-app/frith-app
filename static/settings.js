@@ -291,6 +291,14 @@
       labelled("Reply text size", choice("size", [["xs", "Compact"], ["s", "Small"], ["m", "Medium"], ["l", "Large"]], d.size || "m", (v) => set("display", { size: v }))),
       sw("Enter sends", "On a keyboard, Enter sends and Shift-Enter starts a new line.", d.enterSends !== false, (v) => set("display", { enterSends: v })),
       sw("Show technical details", "Show generation speed (tokens/sec) below each reply.", d.techDetails === true, (v) => set("display", { techDetails: v })));
+    // where a keyboard is likely: the palette's shortcut sheet
+    if (!matchMedia("(pointer: coarse)").matches) {
+      const keys = el("button", "btn-quiet", "Keyboard shortcuts");
+      keys.type = "button";
+      keys.addEventListener("click", () => window.Palette?.shortcuts?.());
+      const keysRow = el("div", "btn-row"); keysRow.append(keys);
+      appearance.append(keysRow);
+    }
     main.append(appearance, agents);
 
     // data

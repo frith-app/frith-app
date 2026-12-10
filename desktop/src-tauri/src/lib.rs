@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+#[cfg(target_os = "macos")]
+use tauri::menu::{AboutMetadata, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -72,6 +74,183 @@ pub fn gateway_drag_capability(port: u16) -> CapabilityBuilder {
         .remote(format!("http://127.0.0.1:{port}/*"))
         .permission("core:window:allow-start-dragging")
         .permission("core:window:allow-internal-toggle-maximize")
+}
+
+// JS the shell evaluates in the main window. The page's `ShielActions` contract may be missing when
+// the window shows an older server's UI, so every snippet falls back or does nothing.
+const JS_NEW_PRIMARY: &str = "(window.ShielActions?.newPrimary ? window.ShielActions.newPrimary() : document.getElementById('newChatTop')?.click())";
+const JS_OPEN_PALETTE: &str = "(window.ShielActions?.openPalette ? window.ShielActions.openPalette() : window.ShielDesktop?.openSearch?.())";
+
+/// Zoom limits and step for the View menu (WKWebView page zoom).
+const ZOOM_MIN: f64 = 0.5;
+const ZOOM_MAX: f64 = 2.0;
+const ZOOM_STEP: f64 = 0.1;
+
+/// The next zoom level for a View menu action (`delta` 0 resets to 100%), clamped and rounded so
+/// repeated steps never drift (0.1 steps in floating point).
+pub fn next_zoom(current: f64, delta: i32) -> f64 {
+    if delta == 0 {
+        return 1.0;
+    }
+    let next = current + ZOOM_STEP * f64::from(delta);
+    ((next.clamp(ZOOM_MIN, ZOOM_MAX)) * 100.0).round() / 100.0
+}
+
+/// What an application menu item does when picked.
+#[derive(Debug, PartialEq)]
+pub enum MenuAction {
+    /// Evaluate this script in the main window (after showing and focusing it).
+    Js(&'static str),
+    /// Change the main window's zoom by this many steps (0 = reset).
+    Zoom(i32),
+    Quit,
+}
+
+pub fn menu_action(id: &str) -> Option<MenuAction> {
+    Some(match id {
+        "app_new_chat" => MenuAction::Js(JS_NEW_PRIMARY),
+        "app_settings" => MenuAction::Js("window.ShielActions?.openSettings?.()"),
+        "app_palette" => MenuAction::Js(JS_OPEN_PALETTE),
+        "app_find" => MenuAction::Js("window.FindBar?.open?.()"),
+        "app_sidebar" => MenuAction::Js("window.ShielActions?.toggleSidebar?.()"),
+        "app_side_panel" => MenuAction::Js("window.ShielActions?.toggleSidePanel?.()"),
+        "app_zoom_in" => MenuAction::Zoom(1),
+        "app_zoom_out" => MenuAction::Zoom(-1),
+        "app_zoom_reset" => MenuAction::Zoom(0),
+        "app_quit" => MenuAction::Quit,
+        _ => return None,
+    })
+}
+
+static MAIN_ZOOM: std::sync::Mutex<f64> = std::sync::Mutex::new(1.0);
+
+fn handle_app_menu_event(app: &AppHandle, state: &Arc<AppState>, id: &str) {
+    let Some(action) = menu_action(id) else { return };
+    match action {
+        MenuAction::Js(js) => {
+            focus_main_window(app);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval(js);
+            }
+        }
+        MenuAction::Zoom(delta) => {
+            if let Some(win) = app.get_webview_window("main") {
+                let mut zoom = MAIN_ZOOM.lock().unwrap_or_else(|e| e.into_inner());
+                let next = next_zoom(*zoom, delta);
+                if win.set_zoom(next).is_ok() {
+                    *zoom = next;
+                }
+            }
+        }
+        MenuAction::Quit => {
+            state.setup.stop();
+            app.exit(0);
+        }
+    }
+}
+
+/// macOS application menu. Tauri's default menu is replaced, so Edit keeps the predefined
+/// Undo/Redo/Cut/Copy/Paste/Select All items (without them Cmd+C/V stop working in the webview).
+///
+/// Items for actions the page binds itself (command palette Cmd+K, sidebar Cmd+B, side panel
+/// Cmd+., new chat Cmd+N, settings Cmd+, and find Cmd+F) deliberately have NO accelerator: an
+/// NSMenu key equivalent is matched before the key reaches WKWebView, so the page would never see
+/// that keydown and its own guards (for example not opening the palette over a dialog) would be
+/// bypassed. They work by click only; the page's shortcuts keep working untouched.
+#[cfg(target_os = "macos")]
+fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let about = AboutMetadata {
+        name: Some("Shiel".into()),
+        version: Some(app.package_info().version.to_string()),
+        ..Default::default()
+    };
+    let settings = MenuItem::with_id(app, "app_settings", "Settings…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "app_quit", "Quit Shiel", true, Some("CmdOrCtrl+Q"))?;
+    let app_menu = Submenu::with_items(
+        app,
+        "Shiel",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some("About Shiel"), Some(about))?,
+            &PredefinedMenuItem::separator(app)?,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+
+    let new_chat = MenuItem::with_id(app, "app_new_chat", "New Chat", true, None::<&str>)?;
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &new_chat,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
+    let palette = MenuItem::with_id(app, "app_palette", "Command Palette", true, None::<&str>)?;
+    let find = MenuItem::with_id(app, "app_find", "Find in Conversation", true, None::<&str>)?;
+    let sidebar = MenuItem::with_id(app, "app_sidebar", "Toggle Sidebar", true, None::<&str>)?;
+    let side_panel = MenuItem::with_id(app, "app_side_panel", "Toggle Side Panel", true, None::<&str>)?;
+    let zoom_in = MenuItem::with_id(app, "app_zoom_in", "Zoom In", true, Some("CmdOrCtrl+="))?;
+    let zoom_out = MenuItem::with_id(app, "app_zoom_out", "Zoom Out", true, Some("CmdOrCtrl+-"))?;
+    let zoom_reset = MenuItem::with_id(app, "app_zoom_reset", "Actual Size", true, Some("CmdOrCtrl+0"))?;
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &palette,
+            &find,
+            &PredefinedMenuItem::separator(app)?,
+            &sidebar,
+            &side_panel,
+            &PredefinedMenuItem::separator(app)?,
+            &zoom_in,
+            &zoom_out,
+            &zoom_reset,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+        ],
+    )?;
+
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::bring_all_to_front(app, None)?,
+        ],
+    )?;
+
+    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
 }
 
 fn focus_main_window(app: &AppHandle) {
@@ -217,13 +396,13 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "new_chat" => {
                 focus_main_window(app);
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.eval("document.getElementById('newChatTop')?.click()");
+                    let _ = win.eval(JS_NEW_PRIMARY);
                 }
             }
             "search" => {
                 focus_main_window(app);
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.eval("window.ShielDesktop?.openSearch?.()");
+                    let _ = win.eval(JS_OPEN_PALETTE);
                 }
             }
             "sync" => {
@@ -269,7 +448,33 @@ pub fn run() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
 
-    tauri::Builder::default()
+    // Single-instance must be registered first. A second launch focuses the running window instead
+    // of opening another process that would fight over mirror.db and desktop.json.
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        focus_main_window(app);
+    }));
+    // Restore size, position, maximized and fullscreen. VISIBLE is left out so the window stays
+    // hidden until the gateway is up (it is created `visible: false` and shown below), and
+    // DECORATIONS so the overlay title bar can't be saved away. The plugin only restores a
+    // position that lies on a connected monitor, and with no saved file the tauri.conf.json
+    // default (1240x840, centered) stays. The sign-in window is not tracked.
+    let builder = builder.plugin(
+        tauri_plugin_window_state::Builder::new()
+            .with_state_flags(
+                tauri_plugin_window_state::StateFlags::SIZE
+                    | tauri_plugin_window_state::StateFlags::POSITION
+                    | tauri_plugin_window_state::StateFlags::MAXIMIZED
+                    | tauri_plugin_window_state::StateFlags::FULLSCREEN,
+            )
+            .with_denylist(&["auth"])
+            .build(),
+    );
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|app| build_app_menu(app));
+
+    builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -299,6 +504,14 @@ pub fn run() {
 
             let _ = setup_tray(app.handle(), state.clone());
             updater::start(app.handle().clone(), state.clone());
+
+            #[cfg(target_os = "macos")]
+            {
+                let menu_state = state.clone();
+                app.on_menu_event(move |app, event| {
+                    handle_app_menu_event(app, &menu_state, event.id().as_ref());
+                });
+            }
 
             let state_for_server = state.clone();
             let app_handle = app.handle().clone();
@@ -340,6 +553,15 @@ pub fn run() {
             if let Some(main_win) = app.get_webview_window("main") {
                 let win_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
+                    // macOS: the page rounds its corners except in full screen, which it can't tell from a
+                    // zoomed window on its own; tell it on every resize (entering or leaving full screen
+                    // resizes) and when the window gains focus (covers a page that loaded since).
+                    #[cfg(target_os = "macos")]
+                    if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(true)) {
+                        if let Ok(full) = win_clone.is_fullscreen() {
+                            let _ = win_clone.eval(format!("window.ShielDesktop?.setFullscreen?.({full})"));
+                        }
+                    }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         #[cfg(target_os = "macos")]
                         {
@@ -372,6 +594,39 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_steps_clamp_and_reset() {
+        assert_eq!(next_zoom(1.0, 1), 1.1);
+        assert_eq!(next_zoom(1.1, 1), 1.2);
+        assert_eq!(next_zoom(1.0, -1), 0.9);
+        assert_eq!(next_zoom(0.5, -1), 0.5);
+        assert_eq!(next_zoom(2.0, 1), 2.0);
+        assert_eq!(next_zoom(1.7, 0), 1.0);
+        let mut z = 1.0;
+        for _ in 0..30 {
+            z = next_zoom(z, 1);
+        }
+        assert_eq!(z, 2.0);
+    }
+
+    #[test]
+    fn menu_ids_map_to_actions() {
+        assert_eq!(menu_action("app_zoom_in"), Some(MenuAction::Zoom(1)));
+        assert_eq!(menu_action("app_zoom_reset"), Some(MenuAction::Zoom(0)));
+        assert_eq!(menu_action("app_quit"), Some(MenuAction::Quit));
+        assert_eq!(menu_action("quit"), None);
+        for id in ["app_new_chat", "app_settings", "app_palette", "app_find", "app_sidebar", "app_side_panel"] {
+            assert!(matches!(menu_action(id), Some(MenuAction::Js(_))), "{id}");
+        }
+    }
+
+    #[test]
+    fn page_actions_fall_back_for_older_servers() {
+        // Tray and menu share these: use the new contract, fall back to the old hooks.
+        assert!(JS_NEW_PRIMARY.contains("ShielActions?.newPrimary") && JS_NEW_PRIMARY.contains("newChatTop"));
+        assert!(JS_OPEN_PALETTE.contains("ShielActions?.openPalette") && JS_OPEN_PALETTE.contains("ShielDesktop?.openSearch"));
+    }
 
     #[test]
     fn prewarm_only_when_unconfigured() {

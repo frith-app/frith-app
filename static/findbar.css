@@ -1,0 +1,22 @@
+/* Find in conversation (findbar.js): a small floating bar at the top-right of the work area. Tokens only. */
+.findbar {
+  position: absolute; z-index: 5; top: calc(var(--find-top, 0px) + var(--s3)); right: var(--s3);
+  display: flex; align-items: center; gap: var(--s1);
+  width: min(24rem, calc(100% - 2 * var(--s3))); padding: var(--s1) var(--s1) var(--s1) var(--s3);
+  background: var(--raised); color: var(--ink); border-radius: var(--r-card); box-shadow: var(--shadow-pop);
+}
+.findbar[hidden] { display: none; }
+.findbar-input {
+  flex: 1 1 auto; min-width: 0; height: 2.25rem; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: none;
+  color: var(--ink); font: inherit; font-size: var(--t-sm); outline: none;
+}
+.findbar-input:focus { box-shadow: none; background: none; }
+.findbar-input::placeholder { color: var(--muted); }
+.findbar-count { flex: none; min-width: 3.5rem; padding: 0 var(--s1); color: var(--muted); font-size: var(--t-xs); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.findbar.none .findbar-count { color: var(--ink-2); }
+.findbar:focus-within { outline: 2px solid var(--accent); outline-offset: 0; }
+@media (pointer: coarse) { .findbar .icon-btn { width: 2.5rem; height: 2.5rem; } .findbar-input { height: 2.5rem; } }
+
+/* the matches in the thread */
+::highlight(find-all) { background-color: var(--accent-soft); color: inherit; }
+::highlight(find-current) { background-color: color-mix(in srgb, var(--accent) 45%, transparent); color: inherit; }

@@ -1,18 +1,25 @@
 // Shiel Desktop client integration: offline/sync status pill, server connection + Cloudflare Access
-// sign-in flow, Cmd+K unified offline FTS5 search (chats + Code sessions), and desktop shortcuts.
+// sign-in flow, the offline FTS5 message search (a provider for the command palette, static/palette.js, so
+// Cmd/Ctrl+K opens one dialog), and desktop shortcuts (routed through window.ShielActions, static/shortcuts.js).
 (() => {
   "use strict";
 
   document.body.classList.add("shiel-desktop");
 
+  const MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+
   // Window corners: macOS draws its own rounded outline (see --r-window in desktop.css), except in native
   // full screen where the window is square and the page must fill it edge to edge.
-  if (/Mac/i.test(navigator.platform || navigator.userAgent)) {
-    const root = document.documentElement;
-    const syncRound = () => {
-      const full = Math.abs(window.innerWidth - screen.width) <= 1 && Math.abs(window.innerHeight - screen.height) <= 1;
-      root.classList.toggle("desk-round", !full);
-    };
+  // This page is served from the loopback gateway and Tauri's JS API is not injected (no withGlobalTauri), so
+  // it cannot ask the window itself. The desktop shell can say so: it calls window.ShielDesktop.setFullscreen(bool)
+  // on enter/leave of full screen (and once at start). Until it has, a size check stands in: the page fills the
+  // whole screen. That check is wrong for a zoomed window with the menu bar hidden, hence the explicit call.
+  let hostFullscreen = null;
+  const syncRound = () => {
+    const sized = Math.abs(window.innerWidth - screen.width) <= 1 && Math.abs(window.innerHeight - screen.height) <= 1;
+    document.documentElement.classList.toggle("desk-round", !(hostFullscreen ?? sized));
+  };
+  if (MAC) {
     syncRound();
     window.addEventListener("resize", syncRound);
   }
@@ -31,8 +38,8 @@
     return n;
   };
 
-  async function dapi(method, path, body) {
-    const init = { method, cache: "no-store", headers: {} };
+  async function dapi(method, path, body, signal) {
+    const init = { method, cache: "no-store", headers: {}, signal };
     if (body !== undefined) {
       init.body = JSON.stringify(body);
       init.headers["Content-Type"] = "application/json";
@@ -70,7 +77,7 @@
     class: "desk-pill",
     "aria-haspopup": "dialog",
     "aria-expanded": "false",
-    onclick: () => togglePop(),
+    onclick: (e) => { togglePop(); if (popOpen && e.detail === 0) pop.focus({ preventScroll: true }); },
   }, pillDot, pillLabel);
 
   const topbar = document.querySelector(".topbar");
@@ -138,7 +145,7 @@
     hidden: true,
     onclick: () => { closePop(); openConnect(true, true); },
   });
-  const searchRow = popRow("Search history", "⌘K", () => { closePop(); openSearch(); });
+  const searchRow = popRow("Search history", MAC ? "⌘K" : "Ctrl+K", () => { closePop(); openSearch(); });
   const serverRow = popRow("Change server…", null, () => { closePop(); openConnect(true, true); });
   const setupRow = popRow("Set up this computer…", null, () => { closePop(); openSetup(); });
   const clearBtn = el("button", {
@@ -157,7 +164,7 @@
   });
   const popNote = el("p", { class: "desk-pop-note", hidden: true });
 
-  const pop = el("section", { class: "desk-pop", role: "dialog", "aria-label": "Offline sync status", hidden: true },
+  const pop = el("section", { class: "desk-pop", role: "dialog", "aria-label": "Offline sync status", tabindex: "-1", hidden: true },
     el("div", { class: "desk-pop-head" }, popTitle, popBadge),
     popMeta,
     popNote,
@@ -179,26 +186,53 @@
   // every use is optional: without it each overlay just closes in one frame, as before.
   // `popOpen` is the logical state; `pop.hidden` only flips once the exit animation has finished.
   let popOpen = false;
-  function closePop() {
+  function closePop({ refocus = false } = {}) {
     if (!popOpen) return;
     popOpen = false;
     pill.setAttribute("aria-expanded", "false");
     const hide = () => { pop.inert = false; pop.hidden = true; };
     if (window.Anim) Anim.leave(pop, "pop", { then: hide });
     else hide();
+    if (refocus) pill.focus({ preventScroll: true });
+  }
+  // Under the pill, right edges aligned, kept inside what is visible (the keyboard, a small window). It is
+  // placed again when the window changes size; it never closes on a resize or a scroll.
+  function placePop() {
+    const vv = window.visualViewport;
+    const vw = vv?.width || innerWidth, vh = vv?.height || innerHeight;
+    const gap = 8, edge = 12;
+    const r = pill.getBoundingClientRect();
+    const top = Math.min(Math.max(r.bottom + gap, edge), Math.max(edge, vh - 120));
+    pop.style.maxHeight = `${Math.max(120, vh - top - edge)}px`;
+    pop.style.overflowY = "auto";
+    const w = pop.offsetWidth;
+    const left = Math.min(Math.max(r.right - w, edge), Math.max(edge, vw - w - edge));
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
   }
   function togglePop() {
     if (popOpen) { closePop(); return; }
     popOpen = true;
     pop.hidden = false;
+    placePop();
     window.Anim?.origin(pop, pill.getBoundingClientRect());
     window.Anim?.enter(pop, "pop");   // mid-exit it springs back from where it is
     pill.setAttribute("aria-expanded", "true");
     pollStatus();
   }
+  window.addEventListener("resize", () => { if (popOpen) placePop(); });
+  window.visualViewport?.addEventListener("resize", () => { if (popOpen) placePop(); });
   document.addEventListener("pointerdown", (e) => {
     if (popOpen && !pop.contains(e.target) && !pill.contains(e.target)) closePop();
   });
+  // Esc closes it and hands focus back to the pill. Capture phase, so it is used up before the app's own Esc
+  // (which would stop a running reply). The terminal's Esc is the shell's, and an open dialog keeps its own.
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !popOpen) return;
+    if (window.ShielKeys?.shouldIgnore(e)) return;
+    e.preventDefault();
+    closePop({ refocus: true });
+  }, true);
 
   function isLoopbackUrl(u) {
     try {
@@ -218,6 +252,7 @@
 
   function paintStatus(s) {
     status = s;
+    paintCancel();
     if (s.platform === "macos") document.body.classList.add("platform-macos");
     const state = !s.server_url ? "offline"
       : s.auth_required ? "auth"
@@ -387,6 +422,9 @@
     if (!status?.server_url) { e.preventDefault(); return; }
     if (window.Anim) { e.preventDefault(); Anim.closeDialog(connDlg, "modal"); }
   });
+  // A press on the backdrop puts it away once Shiel is configured (opened from "Change server…"); on first run
+  // it stays, as Esc does.
+  window.Dialog?.backdrop(connDlg, () => { if (status?.server_url) closeDlg(connDlg); });
   document.body.append(connDlg);
 
   // Setup progress arrives over SSE (/_desktop/setup/stream pushes the snapshot on every change);
@@ -528,12 +566,19 @@
     }
   });
 
+  // "Continue offline" only makes sense when Shiel can't be reached; when it can, the button just backs out.
+  function paintCancel() {
+    const online = !!status?.server_url && !!status.connected && !status.auth_required;
+    connCancel.textContent = online ? "Cancel" : "Continue offline";
+  }
+
   function openConnect(allowCancel, expandServer = false) {
     connErr.hidden = true;
     setupErr.hidden = true;
     connInput.value = status?.server_url || "";
     connDetails.open = Boolean(expandServer || status?.server_url || getView() === "technical");
     connCancel.hidden = !allowCancel && !(status?.stats?.chats || status?.stats?.code_sessions);
+    paintCancel();
     openDlg(connDlg);
     dapi("GET", "/_desktop/setup/status").then((st) => {
       localQuickBtn.hidden = !st.local_running;
@@ -546,140 +591,36 @@
     }
   }
 
-  // ------------------------------------------------------------ Cmd+K Universal Offline Search
-  const searchInput = el("input", {
-    type: "search",
-    placeholder: "Search all chats and Code sessions (works offline)…",
-    "aria-label": "Search chats and Code sessions",
-    autocomplete: "off",
-    spellcheck: "false",
-  });
-  const searchList = el("div", { class: "desk-search-list", role: "listbox" });
-  const searchFootLeft = el("span", { text: "Searches full message bodies, branches, and Code transcripts locally." });
-  const searchDlg = el("dialog", { class: "desk-dlg", "aria-label": "Search history" },
-    el("div", { class: "desk-search-wrap" },
-      el("div", { class: "desk-search-bar" },
-        el("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", html: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>' }),
-        searchInput,
-        el("kbd", { text: "Esc" }),
-      ),
-      searchList,
-      el("div", { class: "desk-search-foot" }, searchFootLeft, el("span", { text: "↑↓ · Enter" })),
-    ),
-  );
-  document.body.append(searchDlg);
-  window.Anim?.guardDialog(searchDlg, "modal");
-
-  let hits = [];
-  let activeIdx = 0;
-  let searchTimer = null;
-
-  function renderHits() {
-    searchList.replaceChildren();
-    if (!hits.length) {
-      searchList.append(el("div", {
-        class: "desk-search-empty",
-        text: searchInput.value.trim() ? "No matching chats or Code sessions." : "No synced history yet.",
-      }));
-      return;
-    }
-    hits.forEach((h, i) => {
-      const btn = el("button", {
-        type: "button",
-        class: "desk-hit",
-        role: "option",
-        "aria-selected": String(i === activeIdx),
-        onclick: () => openHit(h),
-        onmouseenter: () => { activeIdx = i; syncSelected(); },
-      },
-        el("div", { class: "desk-hit-top" },
-          el("span", { class: "desk-hit-title", text: h.title || (h.kind === "code" ? "Code session" : "Chat") }),
-          el("span", { class: "desk-hit-sub", text: h.subtitle || h.kind }),
-        ),
-        h.snippet ? el("span", { class: "desk-hit-snip", text: h.snippet }) : null,
-      );
-      searchList.append(btn);
-    });
-  }
-
-  function syncSelected() {
-    const items = searchList.querySelectorAll(".desk-hit");
-    items.forEach((n, i) => {
-      n.setAttribute("aria-selected", String(i === activeIdx));
-      if (i === activeIdx) n.scrollIntoView({ block: "nearest" });
-    });
-  }
-
-  function openHit(h) {
-    if (!h) return;
-    closeDlg(searchDlg);
-    if (window.nav) window.nav(h.hash);
-    else location.hash = h.hash;
-  }
-
-  async function runSearch() {
-    try {
-      const q = searchInput.value.trim();
-      const res = await dapi("GET", `/_desktop/search?q=${encodeURIComponent(q)}&limit=25`);
-      hits = Array.isArray(res.hits) ? res.hits : [];
-      activeIdx = 0;
-      renderHits();
-    } catch {}
-  }
-
-  searchInput.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(runSearch, 90);
-  });
-
-  searchDlg.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      if (hits.length) { activeIdx = (activeIdx + 1) % hits.length; syncSelected(); }
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (hits.length) { activeIdx = (activeIdx - 1 + hits.length) % hits.length; syncSelected(); }
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      openHit(hits[activeIdx]);
-    }
-  });
-
-  searchDlg.addEventListener("click", (e) => {
-    if (e.target === searchDlg) closeDlg(searchDlg);
-  });
-
+  // ------------------------------------------------------------ Offline search, inside the command palette
+  // Cmd/Ctrl+K is the palette's (static/palette.js). This adds the local FTS5 index (/_desktop/search: message
+  // bodies, branches and Code transcripts, online or offline) as its "Messages" provider, replacing the default
+  // one that asks the server.
   function openSearch() {
-    openDlg(searchDlg);
-    searchInput.focus();
-    searchInput.select();
-    runSearch();
+    if (window.ShielActions?.openPalette) window.ShielActions.openPalette();
+    else window.Palette?.open?.();
   }
+  window.Palette?.registerProvider(async (q, { signal }) => {
+    const res = await dapi("GET", `/_desktop/search?q=${encodeURIComponent(q)}&limit=8`, undefined, signal);
+    return (Array.isArray(res?.hits) ? res.hits : []).map((h) => ({
+      title: h.title || (h.kind === "code" ? "Code session" : "Chat"),
+      snippet: h.snippet || "",
+      meta: h.subtitle || h.kind || "",
+      run: () => { if (window.nav) window.nav(h.hash); else location.hash = h.hash; },
+    }));
+  }, { replaceDefault: true });
 
   // ------------------------------------------------------------ Keyboard Shortcuts & External Links
+  // Desktop-only chords (a browser reserves these). Each goes through the shared guard (no terminal Ctrl keys,
+  // nothing under an open dialog, exact modifiers) and the app's own action (static/shortcuts.js).
   addEventListener("keydown", (e) => {
-    const mod = e.metaKey || e.ctrlKey;
-    if (!mod) return;
-    const k = e.key.toLowerCase();
-    if (k === "k") {
-      e.preventDefault();
-      openSearch();
-    } else if (k === "n" && !e.shiftKey) {
-      e.preventDefault();
-      document.getElementById("newChatTop")?.click();
-    } else if (k === ",") {
-      e.preventDefault();
-      window.nav ? window.nav("settings") : (location.hash = "#settings");
-    } else if (k === "1") {
-      e.preventDefault();
-      document.querySelector('.modes [data-mode="chat"]')?.click();
-    } else if (k === "2") {
-      e.preventDefault();
-      document.querySelector('.modes [data-mode="image"]')?.click();
-    } else if (k === "3") {
-      const codeTab = document.querySelector('.modes [data-mode="code"]');
-      if (codeTab && !codeTab.hidden) { e.preventDefault(); codeTab.click(); }
-    } else if (k === "s" && e.shiftKey) {
+    const K = window.ShielKeys, A = window.ShielActions;
+    if (!K || !A || K.shouldIgnore(e)) return;
+    if (K.chord(e, "n")) { e.preventDefault(); A.newPrimary(); }
+    else if (K.chord(e, ",")) { e.preventDefault(); A.openSettings(); }
+    else if (K.chord(e, "Digit1")) { e.preventDefault(); A.switchMode("chat"); }
+    else if (K.chord(e, "Digit2")) { e.preventDefault(); A.switchMode("image"); }
+    else if (K.chord(e, "Digit3")) { e.preventDefault(); A.switchMode("code"); }
+    else if (K.chord(e, "s", { shift: true })) {
       e.preventDefault();
       dapi("POST", "/_desktop/sync").then(() => window.appShell?.toast?.("Syncing…")).catch(() => {});
     }
@@ -698,7 +639,9 @@
 
   // ------------------------------------------------------------ Expose hook for Rust eval()
   window.ShielDesktop = {
-    openSearch,
+    openSearch,   // the tray's Search: the command palette
+    // The shell reports native full screen (true) or windowed (false); see the corner rounding above.
+    setFullscreen(on) { hostFullscreen = on == null ? null : !!on; if (MAC) syncRound(); },
     // The system folder chooser, for Code mode: { path, hostname, loopback } or null when cancelled.
     // `loopback` is true when the Shiel server is on this computer.
     async pickFolder() {

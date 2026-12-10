@@ -396,10 +396,12 @@
   // left alone: it closes menus and the phone drawer.
   addEventListener("keydown", (e) => {
     if (cardMode && showing) {
-      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]")) { e.preventDefault(); setOpen(false); return; }
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]") && !e.target?.closest?.(".xterm")) { e.preventDefault(); setOpen(false); return; }
       if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) trapTab(e);
     }
+    const K = window.ShielKeys;
     if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing) return;
+    if (K?.shouldIgnore(e)) return;   // the terminal's Ctrl chords, an open dialog, a key already handled
     if (e.key.toLowerCase() === "b") {
       if (!wide.matches) return;
       e.preventDefault();

@@ -3513,7 +3513,9 @@
   els.search.addEventListener("input", renderList);
   msgSearch = window.MsgSearch?.create({ scope: "chat", input: els.search, onChange: renderList });
   addEventListener("keydown", (e) => {
+    const K = window.ShielKeys;
     if (e.key === "Escape") {
+      if (K?.shouldIgnore(e)) return;   // the terminal's Esc is the shell's; an open dialog owns its own
       const hadDrawer = els.drawer.classList.contains("open");
       closeDrawer();
       if (!e.defaultPrevented && !hadDrawer && !document.querySelector("dialog[open], .ctx-menu, .pop:not([hidden]), .edit-box")) {
@@ -3522,11 +3524,11 @@
         if (mode === "chat" && chatBusy(current)) { e.preventDefault(); stop(lastMsg(current)); }
         else if (mode === "code" && window.CodeView?.isBusy?.()) { e.preventDefault(); window.CodeView.stop(); }
       }
+      return;
     }
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+    if (K ? (!K.shouldIgnore(e) && K.chord(e, "o", { shift: true })) : ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o")) {
       e.preventDefault();
-      if (mode === "code" && window.CodeView) window.CodeView.newSession();
-      else { nav(""); newChat(); }
+      window.ShielActions?.newPrimary?.();
     }
   });
 

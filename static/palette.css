@@ -43,3 +43,8 @@
 /* the keyboard on a phone: stay inside what is left above it */
 .kb-open .palette { max-height: calc(var(--app-h, 100dvh) - 2 * var(--s4)); margin-top: var(--s4); }
 .kb-open .pal-list { max-height: calc(var(--app-h, 100dvh) - 9rem); }
+
+/* a "Messages" row (message-text matches): the conversation and its time, the matching line under it */
+.pal-item-main.pal-hit { flex-direction: column; align-items: stretch; gap: 0; }
+.pal-hit-top { display: flex; align-items: baseline; gap: var(--s3); min-width: 0; }
+.pal-hit-top .dlg-item-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

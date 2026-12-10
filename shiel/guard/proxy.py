@@ -29,6 +29,11 @@ agent's sandbox). session_for() accepts it only from a local caller (no Cloudfla
 folder exists inside Code mode's own state folder (config dir "code-agents") or a "self_manage_roots" entry;
 the guard then keeps the model's editable context file there (freehand.py).
 
+Context size: context_size() is what api_proxy.py sends as the `X-Shiel-Context-Size` response header on
+/v1/chat/completions: budget.window() (the "window" setting, else the cached per-slot n_ctx, capped at the
+native 262144), or 0 (no header) when neither is known. It never blocks: it reads the cached facts, and works
+the same when the guard is off for the request.
+
 GET /api/runtime/guard (master key) returns stats() — counters and the last requests' notes.
 
 Standard library only.
@@ -170,6 +175,22 @@ class GuardHost:
                 threading.Thread(target=self._probe, args=(endpoint, api_key, f),
                                  name="shiel-guard-probe", daemon=True).start()
             return f
+
+    def context_size(self, path, cfg, endpoint, api_key):
+        """Effective context window in tokens for X-Shiel-Context-Size on a chat-completions reply, or 0
+        when unknown (or another endpoint). Cached facts only: the probe, if due, runs in the background."""
+        if fmt_for(path) != guard.OPENAI:
+            return 0
+        try:
+            from shiel.guard import budget
+            s = guard.settings(cfg)
+            n = int(self.facts(endpoint, api_key)["n_ctx"] or 0) if endpoint else 0
+            if not (budget._int(s.get("window")) > 0 or n > 0):
+                return 0
+            return int(budget.window(guard.Ctx("off", "", s, n_ctx=n)))
+        except Exception:  # noqa: BLE001  (a header is never worth failing a request)
+            log.exception("guard: context size failed")
+            return 0
 
     def _probe(self, endpoint, api_key, f):
         from shiel.guard import tokens

@@ -55,7 +55,7 @@ PROFILES = ("guided", "freehand")
 
 DEFAULTS = {
     "enabled": True,
-    "levels": {"claude-code": "full", "qwen-code": "full", "agent": "full", "chat": "safe", "api": "safe"},
+    "levels": {"shiel-native": "full", "claude-code": "full", "qwen-code": "full", "agent": "full", "chat": "safe", "api": "safe"},
     "allow_header": True,
     # safe
     "neutralize": True,
@@ -98,11 +98,13 @@ def settings(cfg):
 
 
 def detect_source(headers, doc=None):
-    """Who sent the request: "claude-code", "qwen-code", "chat", "agent" or "api"."""
+    """Who sent the request: "shiel-native", "claude-code", "qwen-code", "chat", "agent" or "api"."""
     h = {k.lower(): v for k, v in (headers or {}).items()}
     ua = (h.get("user-agent") or "").lower()
     if h.get("x-shiel-chat-id") or h.get("x-shiel-job-id"):
         return "chat"
+    if ua.startswith("shiel-native"):
+        return "shiel-native"
     if ua.startswith("claude-cli") or h.get("x-app") == "cli" or "claude-code" in ua:
         return "claude-code"
     if "qwen" in ua and "code" in ua:

@@ -13,6 +13,13 @@ Everything else (paths, headers, streaming) passes through untouched, except tha
 can't break out of their message, harness noise is cleaned up, long agent runs get task anchors, and an
 over-full prompt is masked or summarized ("context_guard" in this file's config; see shiel/guard/__init__.py).
 
+Response header: replies to /v1/chat/completions carry `X-Shiel-Context-Size: <tokens>` when the proxy knows
+the model's context window: the window the guard budgets against (its "window" setting, else the model
+server's per-slot n_ctx, probed in the background; see shiel/guard/proxy.py). It is sent even when the guard is
+off for the request, and left out while the size is unknown. A value already sent by an upstream Shiel proxy
+is kept. A broker reply whose SSE headers had to go out before a model was chosen (a model still loading)
+has no header.
+
 Keys: a request with llama-server's own key (admins) goes through as it is, and llama-server
 checks it. A request with an account key (shiel/accounts/api_keys.py, made in the web UI's Settings) has it
 swapped for llama-server's key here, and may only reach the model endpoints.
@@ -71,6 +78,7 @@ MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
 SKIP_REQUEST = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer",
                 "upgrade", "expect", "host", "content-length"}
 SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
+CONTEXT_HEADER = "X-Shiel-Context-Size"   # context window in tokens, on /v1/chat/completions replies when known
 MODEL_ENDPOINTS = {
     "/v1/chat/completions", "/chat/completions",
     "/v1/completions", "/completions",
@@ -410,6 +418,7 @@ class Handler(BaseHTTPRequestHandler):
         anthropic = path.startswith("/v1/messages")
         self._meter = None
         self._account = None
+        self._ctx_size = 0    # X-Shiel-Context-Size for this reply (chat completions only), 0 = unknown
         keys = getattr(self.server, "keys", None)
         key = caller_key(self.headers)
         master = _try_read_master_key(cfg)
@@ -466,6 +475,8 @@ class Handler(BaseHTTPRequestHandler):
                 new, ofilter = gp.doc, gp.filter
             if new is not doc:
                 body = json.dumps(new, ensure_ascii=False).encode()
+            if ghost is not None:
+                self._ctx_size = ghost.context_size(path, cfg, cfg["upstream"], master if self._account else (key or master))
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
         if self._account:
@@ -675,6 +686,7 @@ class Handler(BaseHTTPRequestHandler):
                     if gp.error:
                         return self._json_response(*gp.error)
                     new_doc, ofilter = gp.doc, gp.filter
+                    self._ctx_size = ghost.context_size(path, cfg, cfg["upstream"], master)
                 fwd_body = json.dumps(new_doc, ensure_ascii=False).encode("utf-8")
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
                 if ofilter is not None:
@@ -798,6 +810,9 @@ class Handler(BaseHTTPRequestHandler):
             ofilter = None
             ghost = getattr(self.server, "guard", None)
             if ghost is not None:
+                self._ctx_size = ghost.context_size(path, cfg, lease.endpoint_url or cfg["upstream"],
+                                                    lease.api_key or master)
+
                 def _guard_keepalive(msg):
                     # A summary can take a minute: keep a streaming client's connection alive meanwhile.
                     nonlocal sse_started
@@ -808,6 +823,8 @@ class Handler(BaseHTTPRequestHandler):
                             self.send_response(200)
                             self.send_header("Content-Type", "text/event-stream")
                             self.send_header("Cache-Control", "no-cache")
+                            if self._ctx_size:
+                                self.send_header(CONTEXT_HEADER, str(self._ctx_size))
                             self.send_header("Transfer-Encoding", "chunked")
                             self.end_headers()
                             sse_started = True
@@ -1168,9 +1185,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _start(self, resp, length=None, chunked=False):
         self.send_response(resp.status, resp.reason)
+        have_ctx = False
         for k, v in resp.getheaders():
             if k.lower() not in SKIP_RESPONSE:
                 self.send_header(k, v)
+                have_ctx = have_ctx or k.lower() == CONTEXT_HEADER.lower()
+        if getattr(self, "_ctx_size", 0) and resp.status == 200 and not have_ctx:
+            self.send_header(CONTEXT_HEADER, str(self._ctx_size))   # an upstream Shiel proxy's own value wins
         if chunked:
             self.send_header("Transfer-Encoding", "chunked")
         elif length is not None:

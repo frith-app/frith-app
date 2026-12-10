@@ -519,7 +519,7 @@ def _express_base(probe, catalog, use_ollama=False):
         "hfToken": "",
         "licenses": [],
         "code": False,
-        "codeHarness": "claude",
+        "codeHarness": "native",
         "claudeProvider": "proxy",
         "claudeApiKey": "",
         "search": "builtin",
@@ -866,12 +866,12 @@ def validate_choices(probe, choices, catalog):
             return "Enter the path to draw-things-cli."
 
     if choices.get("code"):
-        harness = choices.get("codeHarness") or "qwen"
-        if harness not in ("claude", "qwen", "both", "custom"):
+        harness = choices.get("codeHarness") or "native"
+        if harness not in ("native", "claude", "qwen", "both", "custom"):
             return "Choose a coding harness."
         if harness == "custom":
             cid = (choices.get("customAgentId") or "").strip()
-            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", cid) or cid in ("qwen", "claude"):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", cid) or cid in ("native", "qwen", "claude"):
                 return "Enter a lowercase id for your custom harness (letters, numbers, hyphens)."
             if not (choices.get("customAgentCmd") or "").strip():
                 return "Enter the command to launch your custom ACP harness."
@@ -1285,11 +1285,22 @@ def build_plan(probe, choices, catalog):
             })
 
     # Extras
-    code_harness = c.get("codeHarness") or "qwen"
+    code_harness = c.get("codeHarness") or "native"
+    needs_native = bool(c.get("code")) and code_harness == "native"
     needs_claude = bool(c.get("code")) and code_harness in ("claude", "both")
     needs_qwen = bool(c.get("code")) and code_harness in ("qwen", "both")
     needs_custom = bool(c.get("code")) and code_harness == "custom"
-    wants_api = bool(c.get("api")) or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+    wants_api = bool(c.get("api")) or needs_native or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+
+    if needs_native:
+        actions.append({
+            "id": "native-code",
+            "kind": "noop",
+            "what": "Configure Shiel Code",
+            "detail": "Built-in local coding harness pointed at your local model (no extra download)",
+            "gb": 0.0,
+            "params": {"model_id": model_id, "upstream": upstream},
+        })
 
     if needs_claude:
         cprov = c.get("claudeProvider", "proxy")

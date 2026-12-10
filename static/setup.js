@@ -233,7 +233,7 @@
       dt: mc.has.drawthings ? "existing" : "install", dtPath: mc.details?.drawthings_bin || "", dtPathTested: false, dtMsg: "", dtErr: "", dtLoras: false,
       comfyDir: mc.details?.comfy_dir || "", comfyDirTested: false, comfyDirMsg: "", comfyDirErr: "",
       comfyUrl: "", comfyTested: false, comfyMsg: "", comfyErr: "", licenses: new Set(), hfToken: "",
-      code: false, codeHarness: "claude", claudeProvider: "proxy", claudeApiKey: "",
+      code: false, codeHarness: "native", claudeProvider: "proxy", claudeApiKey: "",
       customAgentId: "my-agent", customAgentLabel: "My Coding Agent", customAgentCmd: "", customAgentArgs: "--acp",
       search: "builtin", searchTouched: false, braveKey: "", searxUrl: "", api: false, autostart: true,
       install: null, accessUrl: "http://127.0.0.1:8090", installErr: "",
@@ -604,10 +604,14 @@
         else a.push({ id: "img-" + im.id, what: `Download ${im.name}`, detail: v.engine === "drawthings" ? `${v.label}, via draw-things-cli models ensure` : `${v.label}, into ~/ComfyUI-Shared/models`, gb: v.dl });
       }
     }
+    const needsNative = S.code && S.codeHarness === "native";
     const needsClaude = S.code && (S.codeHarness === "claude" || S.codeHarness === "both");
     const needsQwen = S.code && (S.codeHarness === "qwen" || S.codeHarness === "both");
     const needsCustom = S.code && S.codeHarness === "custom";
-    const wantsApi = S.api || (needsClaude && S.claudeProvider === "proxy");
+    const wantsApi = S.api || needsNative || (needsClaude && S.claudeProvider === "proxy");
+    if (needsNative) {
+      a.push({ id: "native-code", what: "Configure Shiel Code", detail: "Built-in local coding harness pointed at your local model (no extra download)" });
+    }
     if (needsClaude) {
       if (has("claude")) {
         a.push({ id: "claude", what: "Configure Claude Code", detail: `Uses existing ${mc.details?.claude_bin || "claude"} as Shiel's default coding harness` });
@@ -648,7 +652,7 @@
     if (id === "ollama") return "Connect to Ollama";
     if (id === "server") return "Connect to your model server";
     if (id === "comfy" || id === "dt") return "Set up image tools";
-    if (id === "claude" || id === "code" || id === "node") return "Set up Code mode";
+    if (id === "native-code" || id === "claude" || id === "code" || id === "node") return "Set up Code mode";
     if (id === "api") return "Turn on the model API";
     if (id === "cf" || id === "ts") return "Set up remote access";
     if (id === "save") return "Save your settings";
@@ -1046,9 +1050,10 @@
         ${field("customAgentArgs", "Arguments", { value: S.customAgentArgs, ph: "--acp", hint: "Space-separated flags to launch the agent in ACP mode." })}`;
       const harnessGroup = !S.code ? "" : `
         <fieldset class="group"><legend class="group-title">Coding harness</legend>
-          <p class="group-hint">Claude Code is Shiel's default sandboxed coding harness. You can also run Qwen Code alongside it or bring any Agent Client Protocol (ACP) harness.</p>
+          <p class="group-hint">Shiel Code is Shiel's built-in sandboxed coding harness. You can also use Claude Code, Qwen Code, or bring any Agent Client Protocol (ACP) harness.</p>
           <div class="choices">
-            ${choice("codeHarness", "claude", "Claude Code", "Dedicated per-session sandboxed agent with Plan mode, subagents, rewind, fork, and Connectors.", { checked: S.codeHarness === "claude", tag: "Recommended", tagCls: "accent", more: claudeMore })}
+            ${choice("codeHarness", "native", "Shiel Code", "Built-in local coding harness tuned for local models with Context Guard and OS sandboxing. Zero external downloads.", { checked: S.codeHarness === "native", tag: "Recommended", tagCls: "accent" })}
+            ${choice("codeHarness", "claude", "Claude Code", "Dedicated per-session sandboxed agent with Plan mode, subagents, rewind, fork, and Connectors.", { checked: S.codeHarness === "claude", more: claudeMore })}
             ${choice("codeHarness", "both", "Claude Code + Qwen Code", "Claude Code as the default, with Qwen Code available in the session agent picker.", { checked: S.codeHarness === "both", more: S.codeHarness === "both" ? claudeMore + qwenMore : "" })}
             ${choice("codeHarness", "qwen", "Qwen Code", "Shared Qwen Code daemon (port 4170) pointed at your local model.", { checked: S.codeHarness === "qwen", more: S.codeHarness === "qwen" ? qwenMore : "" })}
             ${choice("codeHarness", "custom", "Bring your own harness (ACP)", "Connect any coding agent that speaks the Agent Client Protocol.", { checked: S.codeHarness === "custom", more: customMore })}
@@ -1101,8 +1106,8 @@
         : S.backend === "ollama" ? `${esc(S.ollamaTag)}<small>Ollama</small>` : `Your server<small>${esc(S.serverUrl)}</small>`;
       const comfyText = { existing: "your ComfyUI", folder: "your ComfyUI folder", install: "a new ComfyUI", url: "ComfyUI at " + esc(S.comfyUrl) }[S.comfy];
       const imgText = selectedImages().length ? selectedImages().map((im) => esc(im.name)).join(", ") + `<small>${[usesDt() && "Draw Things", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
-      const hLabel = S.code && ({ claude: "Claude Code", qwen: "Qwen Code", both: "Claude Code + Qwen Code", custom: S.customAgentLabel || S.customAgentId || "Custom ACP" }[S.codeHarness] || "Code mode");
-      const wantsApi = S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy");
+      const hLabel = S.code && ({ native: "Shiel Code", claude: "Claude Code", qwen: "Qwen Code", both: "Claude Code + Qwen Code", custom: S.customAgentLabel || S.customAgentId || "Custom ACP" }[S.codeHarness] || "Code mode");
+      const wantsApi = S.api || (S.code && S.codeHarness === "native") || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy");
       let extras = [hLabel, wantsApi && "Model API", { builtin: "built-in search", brave: "Brave Search", searxng: "SearXNG search" }[S.search], S.autostart && "starts with the computer"].filter(Boolean).join(", ");
       extras = extras.charAt(0).toUpperCase() + extras.slice(1);
       const row = (k, v, step) => `<div class="kv"><dt>${k}</dt><dd>${v}</dd><dd class="kv-act"><button type="button" class="link" data-goto="${step}">Change</button></dd></div>`;
@@ -1129,10 +1134,11 @@
         ["Web app", "port 8090"],
         usesComfy() && ["ComfyUI", S.comfy === "url" ? S.comfyUrl : "port 8188"],
         usesDt() && ["Draw Things", "draw-things-cli, started per picture"],
+        S.code && S.codeHarness === "native" && ["Shiel Code", "built-in, sandboxed per session"],
         S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && ["Claude Code", "sandboxed per session"],
         S.code && (S.codeHarness === "qwen" || S.codeHarness === "both") && ["Qwen Code", "port 4170"],
         S.code && S.codeHarness === "custom" && [S.customAgentLabel || S.customAgentId || "Custom agent", "ACP"],
-        (S.api || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy")) && ["Model API", "port 8081"],
+        (S.api || (S.code && S.codeHarness === "native") || (S.code && (S.codeHarness === "claude" || S.codeHarness === "both") && S.claudeProvider === "proxy")) && ["Model API", "port 8081"],
         S.search === "searxng" && ["SearXNG", S.searxUrl || "Docker, port 8888"],
       ].filter(Boolean);
       const technical = `<div class="done-facts">
@@ -1452,7 +1458,7 @@
     }
     if (id === "extras") {
       if (S.code && S.codeHarness === "custom") {
-        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test((S.customAgentId || "").trim()) || ["qwen", "claude"].includes((S.customAgentId || "").trim())) {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test((S.customAgentId || "").trim()) || ["native", "qwen", "claude"].includes((S.customAgentId || "").trim())) {
           return "Enter a lowercase id for your custom harness (letters, numbers, hyphens).";
         }
         if (!(S.customAgentCmd || "").trim()) return "Enter the command to launch your custom ACP harness.";

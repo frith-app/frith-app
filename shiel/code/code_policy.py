@@ -397,6 +397,32 @@ def safe_command(command, project):
     return True
 
 
+_INLINE_CODE_CMD = r"(python[0-9.]*|node|deno|bun|perl|ruby|php|osascript|swift|Rscript|lua)$"
+
+
+def command_block_reason(command, project):
+    """Why safe_command says no, for a message to the agent: None when it is safe, "lines" for a
+    multi-line command or heredoc, "inline_code" for -c / -e style code, else "other"."""
+    if safe_command(command, project):
+        return None
+    if not isinstance(command, str) or not command.strip():
+        return "other"
+    if "\n" in command.strip():
+        return "lines"
+    for seg in _SPLIT.split(command):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            continue
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words = words[1:]
+        if words and re.match(_INLINE_CODE_CMD, os.path.basename(words[0])) \
+                and any(a in ("-c", "-e", "-p", "--eval", "--print", "-E", "-r") or re.fullmatch(r"-[A-Za-z]*[ce]", a)
+                        for a in words[1:]):
+            return "inline_code"
+    return "other"
+
+
 def decide(intent, project, mode):
     """True when the bridge approves a request (an Intent) by itself in this permission mode."""
     if not isinstance(intent, Intent) or intent.questions or intent.ask:

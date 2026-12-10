@@ -61,6 +61,7 @@ from shiel.code import code_agents
 from shiel.code import code_bridge
 from shiel.code import code_claude
 from shiel.code import code_env
+from shiel.code import code_native
 from shiel.code import code_policy
 from shiel.code import code_sandbox
 from shiel.code import code_subagents
@@ -382,14 +383,14 @@ def _agents_cfg():
 
 
 def enabled_agents():
-    """(definitions, enabled ids with the default first). Only "qwen" when nothing is configured."""
+    """(definitions, enabled ids with the default first). Only "native" when nothing is configured."""
     c = _agents_cfg()
     defs = code_acp.load_definitions(extra=c.get("definitions") if isinstance(c.get("definitions"), list) else None)
     loose = c.get("allow_unverified") is True
-    want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["qwen"]
+    want = c.get("enabled") if isinstance(c.get("enabled"), list) else ["native"]
     on = [a for a in dict.fromkeys(want)
-          if a in ("qwen", "claude") or (a in defs and (defs[a].get("verified") is True or loose))]
-    on = on or ["qwen"]
+          if a in ("native", "qwen", "claude") or (a in defs and (defs[a].get("verified") is True or loose))]
+    on = on or ["native"]
     default = c.get("default") if c.get("default") in on else on[0]
     return defs, [default] + [a for a in on if a != default]
 
@@ -594,7 +595,10 @@ def agents():
     box = sandbox_box()
     out = {}
     for name in on:
-        if name == "qwen":
+        if name == "native":
+            out[name] = code_native.NativeAdapter(state, credentials=_credentials, sandbox=box, pool=pool,
+                                                 connectors_fn=_connectors_fn)
+        elif name == "qwen":
             out[name] = code_agents.QwenAdapter(_cfg.get("code_daemon") or DEFAULT_DAEMON, _token(), home=code_home(),
                                                 service=_cfg.get("code_service", SERVICE))
         elif name == "claude":

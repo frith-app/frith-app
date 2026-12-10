@@ -2195,17 +2195,20 @@ class InstallJob:
             webui["auth_mode"] = webui.get("auth_mode") if webui.get("auth_mode") == "builtin" else "local"
             webui["require_access"] = False
 
-        harness = (c.get("codeHarness") or "qwen") if c.get("code") else None
+        harness = (c.get("codeHarness") or "native") if c.get("code") else None
+        needs_native = harness == "native"
         needs_claude = harness in ("claude", "both")
         needs_qwen = harness in ("qwen", "both")
-        wants_api = bool(c.get("api")) or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
+        wants_api = bool(c.get("api")) or needs_native or (needs_claude and c.get("claudeProvider", "proxy") == "proxy")
 
         if wants_api:
             webui["api_users"] = webui.get("api_users") or "*"
             webui["api_models_from"] = "http://127.0.0.1:8081"
 
         if c.get("code"):
-            if harness == "claude":
+            if harness == "native":
+                webui["code_agents"] = {"enabled": ["native"], "default": "native"}
+            elif harness == "claude":
                 webui["code_agents"] = {"enabled": ["claude"], "default": "claude"}
             elif harness == "both":
                 webui["code_agents"] = {"enabled": ["claude", "qwen"], "default": "claude"}

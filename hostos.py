@@ -8,6 +8,9 @@ Everything OS-specific goes through here, so the other modules don't test sys.pl
 - restart_service(name): restarts a background service by name with launchctl (launchd agents) or
   systemctl --user (systemd user units). Returns False where there's no service manager to ask.
 - tool_dirs(): extra folders to look in for command-line tools a service's PATH may lack.
+- shell_argv(cmd), popen_group_kwargs(), terminate_process_tree(proc, force): run a shell command as
+  its own process group/tree and stop the whole tree (zsh or sh -lc on macOS/POSIX; PowerShell or
+  cmd.exe, CREATE_NEW_PROCESS_GROUP and taskkill /T on Windows). Tests patch IS_WINDOWS / IS_MAC.
 
 Standard library only.
 """
@@ -20,6 +23,7 @@ import sys
 
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
+IS_WINDOWS = sys.platform == "win32"
 HOME = os.path.expanduser("~")
 
 
@@ -222,3 +226,45 @@ def tool_path():
 def host_kind():
     """What the page calls the machine: "mac" ("your Mac", "This Mac") or "server" ("this server")."""
     return "mac" if IS_MAC else "server"
+
+
+def shell_argv(cmd):
+    """argv that runs the shell command text cmd: /bin/zsh -lc on macOS (when present), /bin/sh -lc on other
+    POSIX, PowerShell (pwsh, else powershell) on Windows, else cmd.exe."""
+    if IS_WINDOWS:
+        ps = shutil.which("pwsh") or shutil.which("powershell")
+        if ps:
+            return [ps, "-NoProfile", "-NonInteractive", "-Command", cmd]
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", cmd]
+    if IS_MAC and os.path.exists("/bin/zsh"):
+        return ["/bin/zsh", "-lc", cmd]
+    return ["/bin/sh", "-lc", cmd]
+
+
+def popen_group_kwargs():
+    """subprocess.Popen keyword arguments that put the child in its own process group (so the whole tree can
+    be stopped with terminate_process_tree)."""
+    if IS_WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def terminate_process_tree(proc, force=False):
+    """Stops proc and its children: killpg (SIGKILL when force, else SIGTERM) on POSIX, taskkill /T /F on
+    Windows. Falls back to proc.kill()/terminate() on the process alone; never raises."""
+    try:
+        if IS_WINDOWS:
+            r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10,
+                               check=False)
+            if r.returncode == 0:
+                return
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc.kill() if force else proc.terminate()
+    except OSError:
+        pass

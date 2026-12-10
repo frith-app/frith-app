@@ -105,8 +105,10 @@ async fn desktop_local_code_start(State(state): State<Arc<AppState>>, headers: H
         let expected = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(|h| format!("http://{h}"));
         if origin.to_str().ok() != expected.as_deref() { return forbidden(); }
     }
-    let origin = state.current_config().server_url;
-    if state.local_code.endpoint_for(&origin).is_some() { return Json(json!({"ok":true})).into_response(); }
+    let Some((namespace, identity)) = state.current_config().local_code_identity() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Sign in before starting local Code."}))).into_response();
+    };
+    if state.local_code.endpoint_for(&identity).is_some() { return Json(json!({"ok":true})).into_response(); }
     let Some(plan) = state.setup.plan_launch() else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Install Shiel on this computer to use local Code."}))).into_response();
     };
@@ -114,7 +116,16 @@ async fn desktop_local_code_start(State(state): State<Arc<AppState>>, headers: H
         Ok(c) => c,
         Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":e}))).into_response(),
     };
-    let result = tokio::task::spawn_blocking(move || state.local_code.start(&plan.app_dir, &origin, &creds.url, &creds.key, &creds.model)).await;
+    if state.current_config().local_code_identity().as_ref() != Some(&(namespace.clone(), identity.clone())) {
+        return (StatusCode::CONFLICT, Json(json!({"error":"Account changed while starting local Code. Try again."}))).into_response();
+    }
+    let started_state = state.clone();
+    let started_identity = identity.clone();
+    let result = tokio::task::spawn_blocking(move || started_state.local_code.start(&plan.app_dir, &namespace, &identity, &creds.url, &creds.key, &creds.model)).await;
+    if state.current_config().local_code_identity().map(|(_, id)| id) != Some(started_identity.clone()) {
+        state.local_code.stop_if_identity(&started_identity);
+        return (StatusCode::CONFLICT, Json(json!({"error":"Account changed while starting local Code. Try again."}))).into_response();
+    }
     match result {
         Ok(Ok(_)) => Json(json!({"ok":true})).into_response(),
         Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":e}))).into_response(),
@@ -131,7 +142,8 @@ async fn handle_local_code(State(state): State<Arc<AppState>>, req: Request) -> 
             .map(|host| format!("http://{host}"));
         if origin.to_str().ok() != expected.as_deref() { return forbidden(); }
     }
-    let Some((port, token)) = state.local_code.endpoint_for(&state.current_config().server_url) else {
+    let Some((_, identity)) = state.current_config().local_code_identity() else { return forbidden(); };
+    let Some((port, token)) = state.local_code.endpoint_for(&identity) else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"Local Code is unavailable. Start the local Code service and try again."}))).into_response();
     };
     let path = req.uri().path_and_query().map(|v| v.as_str()).unwrap_or("");
@@ -1463,7 +1475,7 @@ mod tests {
         let data = tempdir().unwrap();
         let assets = tempdir().unwrap();
         let state = AppState::new(data.path().into(), assets.path().into()).unwrap();
-        state.update_config(|c| c.server_url = "http://127.0.0.1:9".into()).unwrap();
+        state.update_config(|c| { c.server_url = "http://127.0.0.1:9".into(); c.account_email = Some("local".into()); }).unwrap();
         let cookie = format!("{COOKIE_NAME}={}", state.auth_token);
         let app = build_router(state);
         let req = Request::builder().uri("/_desktop/local-code/status").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();

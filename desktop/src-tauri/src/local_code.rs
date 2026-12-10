@@ -73,7 +73,7 @@ impl LocalCodeService {
         }
         match p.child.try_wait() { Ok(None) => Some((p.port, p.token.clone())), _ => { *guard = None; None } }
     }
-    pub fn start(&self, app_dir: &Path, origin: &str, model_url: &str, model_key: &str, model_id: &str) -> Result<(u16, String), String> {
+    pub fn start(&self, app_dir: &Path, namespace: &str, origin: &str, model_url: &str, model_key: &str, model_id: &str) -> Result<(u16, String), String> {
         let mut guard = self.running.lock().map_err(|_| "Local Code unavailable")?;
         if let Some(p) = guard.as_mut() {
             if p.origin == origin && matches!(p.child.try_wait(), Ok(None)) { return Ok((p.port,p.token.clone())); }
@@ -82,26 +82,30 @@ impl LocalCodeService {
         if !app_dir.join("server.py").is_file() { return Err("Install the local Shiel runtime before starting local Code".into()); }
         let python = if cfg!(windows) { app_dir.join("venv/Scripts/python.exe") } else { app_dir.join("venv/bin/python") };
         if !python.is_file() { return Err("The local Shiel runtime has no Python environment; run setup first".into()); }
-        let config = self.root.join("config");
+        // Namespace is a hash generated from the configured server and authenticated account.
+        if namespace.len() != 16 || !namespace.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid local Code account".into()); }
+        let root = self.root.join(namespace);
+        let config = root.join("config");
         std::fs::create_dir_all(&config).map_err(|e| e.to_string())?;
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?; std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?; }
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; for dir in [&self.root, &root, &config] { std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?; } }
         let key_path = config.join("model-key");
         private_write(&key_path, model_key)?;
         let doc = json!({"auth_mode":"local", "listen":"127.0.0.1", "port":0,
             "upstream":"http://127.0.0.1:9", "code_model_api":model_url,
             "code_model_key_path":key_path, "model_id":model_id,
             "code_agents":{"enabled":["qwen-acp"],"default":"qwen-acp"},
-            "code_agents_dir":self.root.join("agents"), "code_home":self.root.join("qwen-home")});
+            "code_agents_dir":root.join("agents"), "code_home":root.join("qwen-home"),
+            "code_containers":root.join("repositories"), "code_worktrees":root.join("worktrees")});
         private_write(&config.join("webui.json"), &doc.to_string())?;
         private_write(&config.join("api-key"), "local-code-unused\n")?;
         let mut bytes = [0u8;32]; rand::thread_rng().fill_bytes(&mut bytes); let token = hex::encode(bytes);
         let mut command = Command::new(python);
         // Per-file overrides from the parent must not redirect the isolated instance into live state.
         for (key, _) in std::env::vars_os() { let s = key.to_string_lossy(); if s.starts_with("SHIEL_") || s.starts_with("QWEN4_") { command.env_remove(key); } }
-        #[cfg(test)] { command.env("HOME", &self.root); command.env("USERPROFILE", &self.root); }
+        #[cfg(test)] { command.env("HOME", &root); command.env("USERPROFILE", &root); }
         let mut child = command.arg("-u").arg("-c").arg(BOOT).current_dir(app_dir)
-            .env("SHIEL_CONFIG_DIR", &config).env("SHIEL_DATA_DIR", self.root.join("data"))
-            .env("SHIEL_JOBS_DIR", self.root.join("jobs")).env("SHIEL_LOCAL_CODE_TOKEN", &token)
+            .env("SHIEL_CONFIG_DIR", &config).env("SHIEL_DATA_DIR", root.join("data"))
+            .env("SHIEL_JOBS_DIR", root.join("jobs")).env("SHIEL_LOCAL_CODE_TOKEN", &token)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|e| format!("Could not start local Code: {e}"))?;
         let stdout = child.stdout.take().ok_or("Could not read local Code startup")?;
@@ -111,6 +115,12 @@ impl LocalCodeService {
         *guard = Some(Running { child, port, token:token.clone(), origin: origin.to_string() }); Ok((port,token))
     }
     pub fn stop(&self) { let taken = self.running.lock().ok().and_then(|mut g| g.take()); if let Some(p) = taken { terminate(p); } }
+    pub fn stop_if_identity(&self, identity: &str) {
+        let taken = self.running.lock().ok().and_then(|mut g| {
+            if g.as_ref().map(|p| p.origin.as_str()) == Some(identity) { g.take() } else { None }
+        });
+        if let Some(p) = taken { terminate(p); }
+    }
 }
 impl Drop for LocalCodeService { fn drop(&mut self) { self.stop(); } }
 
@@ -124,7 +134,8 @@ mod tests {
         if !py.exists() { return; } // Installed Python runtime is optional on build machines.
         let temp = tempfile::tempdir().unwrap();
         let svc = LocalCodeService::new(temp.path().join("local"));
-        let (port, token) = svc.start(&app, "https://shiel.example", "http://127.0.0.1:9/v1", "test-only", "test-model").unwrap();
+        let namespace = "0123456789abcdef";
+        let (port, token) = svc.start(&app, namespace, "account-session", "http://127.0.0.1:9/v1", "test-only", "test-model").unwrap();
         let client = reqwest::Client::new();
         let code = format!("http://127.0.0.1:{port}/api/code/status");
         assert_eq!(client.get(&code).send().await.unwrap().status(), 403);
@@ -132,12 +143,38 @@ mod tests {
         assert_eq!(client.get(format!("http://127.0.0.1:{port}/api/internal/image/reclaim")).bearer_auth(&token).send().await.unwrap().status(), 404);
         let response = client.get(&code).bearer_auth(&token).header("Sec-Fetch-Site", "same-origin").send().await.unwrap();
         assert!(response.status().is_success(), "{}", response.status());
-        assert!(temp.path().join("local/data").exists());
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(temp.path().join("local/config/model-key")).unwrap().permissions().mode() & 0o777, 0o600); }
-        assert!(svc.endpoint_for("https://shiel.example").is_some());
+        assert!(temp.path().join("local").join(namespace).join("data").exists());
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(temp.path().join("local").join(namespace).join("config/model-key")).unwrap().permissions().mode() & 0o777, 0o600); }
+        assert!(svc.endpoint_for("account-session").is_some());
         // Another configured server never reuses this service or its model key.
         assert!(svc.endpoint_for("https://other.example").is_none());
-        assert!(svc.endpoint_for("https://shiel.example").is_none());
+        assert!(svc.endpoint_for("account-session").is_none());
+        let other_namespace = "abcdef0123456789";
+        let (other_port, other_token) = svc.start(&app, other_namespace, "other-account-session", "http://127.0.0.1:9/v1", "other-test-key", "test-model").unwrap();
+        svc.stop_if_identity("account-session");
+        assert!(svc.endpoint_for("other-account-session").is_some());
+        assert_eq!(client.get(format!("http://127.0.0.1:{other_port}/api/code/status")).bearer_auth(other_token).header("Sec-Fetch-Site", "same-origin").send().await.unwrap().status(), 200);
+        assert!(temp.path().join("local").join(other_namespace).join("data").exists());
+        assert_ne!(std::fs::read(temp.path().join("local").join(namespace).join("config/model-key")).unwrap(),
+                   std::fs::read(temp.path().join("local").join(other_namespace).join("config/model-key")).unwrap());
         svc.stop();
+    }
+
+    #[test]
+    fn account_and_session_changes_do_not_share_local_service_identity() {
+        let mut cfg = crate::config::DesktopConfig::default();
+        cfg.server_url = "https://shiel.example".into();
+        assert!(cfg.local_code_identity().is_none());
+        cfg.account_email = Some("alice@example.com".into());
+        cfg.cookie_header = Some("session=one".into());
+        let alice = cfg.local_code_identity().unwrap();
+        cfg.cookie_header = Some("session=two".into());
+        let refreshed = cfg.local_code_identity().unwrap();
+        assert_eq!(alice.0, refreshed.0);
+        assert_ne!(alice.1, refreshed.1);
+        cfg.account_email = Some("bob@example.com".into());
+        let bob = cfg.local_code_identity().unwrap();
+        assert_ne!(alice.0, bob.0);
+        assert_ne!(refreshed.1, bob.1);
     }
 }

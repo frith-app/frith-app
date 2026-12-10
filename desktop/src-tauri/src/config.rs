@@ -89,6 +89,19 @@ impl DesktopConfig {
         hex::encode(hasher.finalize())[..16].to_string()
     }
 
+    /// Identify the authenticated account and current session for the local Code process.
+    /// A missing account is not a local account: wait for authentication to identify it.
+    pub fn local_code_identity(&self) -> Option<(String, String)> {
+        let account = self.account_email.as_deref()?.trim();
+        if account.is_empty() || self.server_url.is_empty() { return None; }
+        let namespace = self.namespace_key();
+        let mut hash = Sha256::new();
+        hash.update(namespace.as_bytes());
+        hash.update(b"\0");
+        hash.update(self.cookie_header.as_deref().unwrap_or("").as_bytes());
+        Some((namespace, hex::encode(hash.finalize())))
+    }
+
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("desktop.json");
         match fs::read_to_string(&path) {

@@ -68,7 +68,7 @@ API (all JSON):
   POST /api/jobs/<id>/cancel           stop a reply
   POST /api/jobs/<id>/steer            steer a reply at the next step (finishes active tool, skips rest)
   POST /api/jobs/<id>/approve          {"call", "decision": "once"|"always"|"deny"} for a tool that asks first
-  GET  /api/activity?v=N, POST /api/activity/seen, /api/presence, /api/push/*   see shiel/ops/notify.py
+  GET  /api/activity?v=N, POST /api/activity/seen, /api/activity/seen-all, /api/presence, /api/push/*   see shiel/ops/notify.py
   /api/connectors/*                    MCP servers, skills and plugins of the account: see shiel/mcp/connectors.py
   /api/import/*                        bring chats, notes, skills and servers in from another app: see shiel/importers/importer.py
   /api/routines*, /api/todos*          routines, reminders and the to-do list: see shiel/chat/routines.py

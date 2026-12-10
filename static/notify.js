@@ -568,6 +568,30 @@
       window.Api.req("POST", "/api/activity/seen", { key }).catch(() => {});
       emit();
     },
+    // finished but not seen yet: what "Mark all as read" clears (waiting items stay until answered)
+    unread() {
+      let n = 0;
+      for (const it of items.values()) if ((it.state === "done" || it.state === "error") && !it.seen) n++;
+      return n;
+    },
+    // "Mark everything as read": every finished item counts as seen now, here and on the server.
+    // Returns how many the server marked; a failed call puts the local marks back and throws.
+    async markAllSeen() {
+      const marked = [];
+      for (const it of items.values()) {
+        if (it.seen || (it.state !== "done" && it.state !== "error")) continue;
+        it.seen = true;
+        marked.push(it);
+      }
+      emit();
+      try {
+        return (await window.Api.req("POST", "/api/activity/seen-all", {}))?.ok ?? 0;
+      } catch (e) {
+        for (const it of marked) it.seen = false;
+        emit();
+        throw e;
+      }
+    },
     // a page shows this item now (key null: nothing in particular)
     view(mode, key) { if (viewing[mode] === key) return; viewing[mode] = key; seeViewed(); emit(); },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },

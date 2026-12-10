@@ -1006,9 +1006,17 @@
     }
     grid.append(body);
     const gridNote = el("p", "field-hint");
+    // clearing unread marks: the dots and row marks of finished chats, Code sessions and images.
+    // Work still running or waiting for an OK is live state, not unread: it stays marked.
+    const markAll = el("button", "btn-quiet", "Mark everything as read");
+    markAll.type = "button";
+    const markRow = el("div", "btn-row");
+    markRow.append(markAll);
     sec.append(h2("Notifications"),
       el("p", "field-hint", "In-app banners show pending approvals and finished tasks. System notifications reach this device even when the app is closed. Configured per device."),
-      state, steps, btns, grid, gridNote);
+      state, steps, btns, grid, gridNote,
+      el("p", "field-hint", "Clears the dots and marks on finished chats, Code sessions and images. Work still running or waiting for your OK stays marked."),
+      markRow);
 
     let isOn = false;   // known before a click: Safari asks for permission only straight from the tap
     function stepsFor(lines) {
@@ -1065,6 +1073,24 @@
       try { await P.test(); window.appShell.toast("Sent. It can take a few seconds to arrive."); }
       catch (e) { window.appShell.toast(e.message, { error: true }); }
       finally { test.disabled = false; }
+    });
+    // offered only while something is unread; follows activity while the page is open
+    // (a rebuilt Settings page drops these)
+    const paintMarkAll = () => { markAll.disabled = !window.Activity?.unread(); };
+    let seen = false;
+    const offA = window.Activity?.on(() => { if (!sec.isConnected && seen) { offA(); return; } paintMarkAll(); });
+    requestAnimationFrame(() => { seen = sec.isConnected; });
+    paintMarkAll();
+    markAll.addEventListener("click", async () => {
+      markAll.disabled = true;
+      try {
+        const n = await window.Activity.markAllSeen();
+        window.appShell.toast(n ? "Marked everything as read." : "Everything is already read.");
+      } catch (e) {
+        window.appShell.toast(e.message, { error: true });
+      } finally {
+        paintMarkAll();
+      }
     });
     paint();
     return sec;

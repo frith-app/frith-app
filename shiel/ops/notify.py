@@ -17,6 +17,7 @@ Web Push (RFC 8030 / 8291 / 8292)
 Routes (signed-in, same-origin):
   GET  /api/activity?v=N              {"v", "items": [...]} (waits for a change past v)
   POST /api/activity/seen             {"key"}
+  POST /api/activity/seen-all         marks every finished item seen; {"ok": count}
   POST /api/presence                  {"active": bool, "device"}   the page is in use (focused, recent input)
   GET  /api/push/key                  {"key": VAPID public key (base64url)}
   POST /api/push/subscribe            {"subscription", "device", "prefs": {"waiting", "chat", "code", "image"}}
@@ -303,6 +304,22 @@ class Notifier:
             self._save_soon()
         return True
 
+    def seen_all(self, owner):
+        """Marks every finished item seen at once ("mark all as read"). Waiting items stay
+        until answered, as with seen(). Returns how many items were marked."""
+        now = int(time.time() * 1000)
+        n = 0
+        with self.cond:
+            for it in (self.items.get(owner) or {}).values():
+                if it.get("state") in ("done", "error") and not it.get("seen"):
+                    it["seen"] = True
+                    it["seen_at"] = now
+                    n += 1
+            if n:
+                self._bump()
+                self._save_soon()
+        return n
+
     def snapshot(self, owner):
         now = time.time() * 1000
         with self.cond:
@@ -467,6 +484,8 @@ def handle(h, method, path, query, owner, n, read_json):
         if b is None:
             return True
         return h._json(200, {"ok": n.seen(owner, str(b.get("key") or ""))}) or True
+    if method == "POST" and path == "/api/activity/seen-all":
+        return h._json(200, {"ok": n.seen_all(owner)}) or True
     if method == "POST" and path == "/api/presence":
         b = body()
         if b is None:

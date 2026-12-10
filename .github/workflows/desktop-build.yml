@@ -55,6 +55,12 @@ on:
         required: false
       APPLE_TEAM_ID:
         required: false
+      # Updater signing (optional): without both this and the TAURI_UPDATER_PUBKEY variable the
+      # release builds exactly as before, with no update artifacts.
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
 
 jobs:
   # A push to a branch that already has an open PR is built by the PR run;
@@ -106,6 +112,9 @@ jobs:
     env:
       # set only when release.yml calls this for a tag: the app then installs that tag's server code
       SHIEL_RELEASE_REF: ${{ inputs.ref }}
+      # tauri build signs the updater artifacts with these (release builds only; empty otherwise)
+      TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
     defaults:
       run:
         shell: bash
@@ -154,6 +163,23 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
+      # Updater artifacts (.app.tar.gz / NSIS .exe plus .sig) need the private signing key, and the app
+      # needs the matching public key compiled in. Release builds only, and only when both exist; the
+      # key never reaches branch or PR builds. Secrets can't be tested in `if:`, so map to env first.
+      - name: Prepare updater signing (release only)
+        env:
+          UPD_KEY: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          UPD_PUBKEY: ${{ inputs.ref != '' && vars.TAURI_UPDATER_PUBKEY || '' }}
+        run: |
+          if [ -n "$UPD_KEY" ] && [ -n "$UPD_PUBKEY" ]; then
+            cfg="$RUNNER_TEMP/updater-config.json"
+            python3 -c 'import json,os,sys; json.dump({"bundle":{"createUpdaterArtifacts":True},"plugins":{"updater":{"pubkey":os.environ["UPD_PUBKEY"]}}}, open(sys.argv[1],"w"))' "$cfg"
+            echo "SHIEL_UPDATER_CONFIG=$cfg" >> "$GITHUB_ENV"
+            echo "Updater artifacts: on"
+          else
+            echo "::notice::Updater signing skipped (set the TAURI_SIGNING_PRIVATE_KEY secret and the TAURI_UPDATER_PUBKEY variable to ship in-app updates)."
+          fi
+
       - name: Import Developer ID certificate (release only)
         if: runner.os == 'macOS' && inputs.ref != ''
         env:
@@ -190,7 +216,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           SHIEL_REQUIRE_NOTARIZATION: '1'
         working-directory: desktop
-        run: npm run build:macos
+        run: |
+          args=()
+          if [ -n "${SHIEL_UPDATER_CONFIG:-}" ]; then args=(--config "$SHIEL_UPDATER_CONFIG"); fi
+          npm run build:macos -- ${args[@]+"${args[@]}"}
 
       - name: Build test bundle (macOS)
         if: runner.os == 'macOS' && inputs.ref == ''
@@ -201,6 +230,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: desktop
         run: npx tauri build --bundles deb
+        # no updater artifacts here: a .deb is updated by the package manager (AppImage is not built yet)
 
       - name: Verify Linux package metadata
         if: runner.os == 'Linux'
@@ -217,7 +247,10 @@ jobs:
       - name: Build release bundle (Windows .msi + NSIS)
         if: runner.os == 'Windows'
         working-directory: desktop
-        run: npx tauri build --bundles msi,nsis
+        run: |
+          args=()
+          if [ -n "${SHIEL_UPDATER_CONFIG:-}" ]; then args=(--config "$SHIEL_UPDATER_CONFIG"); fi
+          npx tauri build --bundles msi,nsis ${args[@]+"${args[@]}"}
 
       # Runtime/size regression check (scripts/bench_desktop.py): gateway boot, FTS5
       # search, setup wizard start + proxy overhead, hwprobe latency, setup_server RSS,
@@ -237,10 +270,13 @@ jobs:
           path: |
             desktop/src-tauri/target/release/bundle/dmg/*.dmg
             desktop/src-tauri/target/release/bundle/macos/*.app
+            desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz
+            desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
             desktop/src-tauri/target/release/bundle/deb/*.deb
             desktop/src-tauri/target/release/bundle/rpm/*.rpm
             desktop/src-tauri/target/release/bundle/appimage/*.AppImage
             desktop/src-tauri/target/release/bundle/msi/*.msi
             desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
             bench-report.json
           if-no-files-found: warn

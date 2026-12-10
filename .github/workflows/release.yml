@@ -49,6 +49,8 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   publish:
     needs: [verify, build]
@@ -66,6 +68,14 @@ jobs:
           mkdir -p dist
           find artifacts -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
                -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} dist/ \;
+          # Updater artifacts exist only when the build had the signing key (see desktop-build.yml).
+          # The mac archive is named without an arch by Tauri; the manifest script keys on the name.
+          v="${{ needs.verify.outputs.version }}"
+          find artifacts -type f -name '*.app.tar.gz' | head -1 | while read -r f; do
+            cp "$f" "dist/Shiel_${v}_aarch64.app.tar.gz"
+            if [ -f "$f.sig" ]; then cp "$f.sig" "dist/Shiel_${v}_aarch64.app.tar.gz.sig"; fi
+          done
+          find artifacts -type f -name '*-setup.exe.sig' -exec cp {} dist/ \;
           # the installers attached to the release install that release, not main
           sed 's|SHIEL_REPO_BRANCH:-main|SHIEL_REPO_BRANCH:-${{ needs.verify.outputs.tag }}|' install.sh > dist/install.sh
           sed 's|} else { "main" }|} else { "${{ needs.verify.outputs.tag }}" }|' install.ps1 > dist/install.ps1
@@ -84,6 +94,17 @@ jobs:
             on { print }' CHANGELOG.md > notes.md
           test -s notes.md || echo "Shiel $v" > notes.md
           cat notes.md
+      # latest.json is what installed apps poll (releases/latest/download/latest.json). Only built from
+      # signed installers; without the signing key there are none, so the release ships as before.
+      - name: Update manifest (latest.json)
+        run: |
+          python3 scripts/make_update_manifest.py --dist dist --tag "${{ needs.verify.outputs.tag }}" \
+            --repo "${{ github.repository }}" --notes notes.md
+          if [ -f dist/latest.json ]; then
+            cat dist/latest.json
+          else
+            echo "::notice::No signed installers, so no latest.json. Set the TAURI_SIGNING_PRIVATE_KEY secret and the TAURI_UPDATER_PUBKEY variable to enable in-app updates."
+          fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

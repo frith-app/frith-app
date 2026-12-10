@@ -1,0 +1,72 @@
+/* Shiel Desktop update and rollback notice (updater.js). A floating island: --island surface, ground-style
+   buttons on it. Non-modal: it never takes focus or blocks the page. */
+.upd-note {
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  translate: -50% 0;
+  bottom: var(--s6);
+  width: min(30rem, calc(100vw - 1.5rem));
+  padding: var(--s4);
+  border-radius: var(--r-card);
+  background: var(--island);
+  color: var(--on-island);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  font-size: var(--t-sm);
+}
+.upd-note[hidden] {
+  display: none;
+}
+.upd-title {
+  font-size: var(--t-base);
+  font-weight: 600;
+  letter-spacing: var(--track-body);
+}
+.upd-body {
+  color: var(--on-island-muted);
+  line-height: 1.45;
+  white-space: pre-line;
+  max-height: 6rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.upd-body:empty {
+  display: none;
+}
+.upd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.upd-btn {
+  min-height: 2.5rem;
+  padding: 0 var(--s4);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--ground-fill);
+  color: var(--on-ground);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.upd-btn:hover {
+  background: var(--ground-fill-2);
+}
+.upd-btn.primary {
+  background: var(--ground-pill);
+  color: var(--ground-ink);
+}
+.upd-btn.primary:hover {
+  background: color-mix(in srgb, var(--ground-pill) 86%, var(--ground));
+}
+.upd-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+.upd-btn:active {
+  transform: scale(0.975);
+}

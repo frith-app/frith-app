@@ -23,6 +23,13 @@ pub struct DesktopConfig {
     /// Epoch milliseconds of the last completed background sync.
     #[serde(default)]
     pub last_sync_at: Option<i64>,
+    /// Look for a newer Shiel in the background (never installs on its own). See `updater.rs`.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_blob_cache_mb() -> u64 {
@@ -42,6 +49,7 @@ impl Default for DesktopConfig {
             blob_cache_mb: default_blob_cache_mb(),
             sync_interval_secs: default_sync_interval_secs(),
             last_sync_at: None,
+            auto_check_updates: true,
         }
     }
 }

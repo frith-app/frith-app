@@ -7,6 +7,7 @@ pub mod setup;
 pub mod state;
 pub mod sync;
 pub mod terminal;
+pub mod updater;
 
 use crate::state::AppState;
 use crate::sync::{probe_server, ProbeOutcome};
@@ -271,6 +272,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -296,6 +298,7 @@ pub fn run() {
             let _ = app.global_shortcut().register("CmdOrCtrl+Shift+Space");
 
             let _ = setup_tray(app.handle(), state.clone());
+            updater::start(app.handle().clone(), state.clone());
 
             let state_for_server = state.clone();
             let app_handle = app.handle().clone();

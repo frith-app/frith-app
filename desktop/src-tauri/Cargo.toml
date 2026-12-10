@@ -17,6 +17,8 @@ tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-ap
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-global-shortcut = "2"
+# In-app updates: signed manifest + signature check, see src/updater.rs. No install ID or extra query fields.
+tauri-plugin-updater = "2"
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 # No "ws"/"macros": no WebSocket routes or #[debug_handler]/derive macros in src/.

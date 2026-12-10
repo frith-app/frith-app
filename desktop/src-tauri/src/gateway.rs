@@ -18,8 +18,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 // lockdown.* make the window behave like an app: no UI text selection, no browser context menu.
-const DESKTOP_CSS: &str = concat!(include_str!("../../ui/desktop.css"), "\n", include_str!("../../ui/lockdown.css"));
-const DESKTOP_JS: &str = concat!(include_str!("../../ui/desktop.js"), "\n;\n", include_str!("../../ui/lockdown.js"));
+const DESKTOP_CSS: &str = concat!(include_str!("../../ui/desktop.css"), "\n", include_str!("../../ui/lockdown.css"), "\n", include_str!("../../ui/updater.css"));
+const DESKTOP_JS: &str = concat!(include_str!("../../ui/desktop.js"), "\n;\n", include_str!("../../ui/lockdown.js"), "\n;\n", include_str!("../../ui/updater.js"));
 const PREFERRED_PORT: u16 = 18490;
 const COOKIE_NAME: &str = "shiel_desktop";
 
@@ -32,6 +32,7 @@ const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data: blob:; media-
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .merge(crate::terminal::routes())
+        .merge(crate::updater::routes())
         .route("/_desktop/desktop.css", get(serve_desktop_css))
         .route("/_desktop/desktop.js", get(serve_desktop_js))
         .route("/_desktop/status", get(desktop_status))

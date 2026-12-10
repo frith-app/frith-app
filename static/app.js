@@ -18,6 +18,59 @@
   const coarse = matchMedia("(pointer: coarse)").matches;
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+  // ---------------------------------------------------------------- jump to latest
+  // The floating "Jump to latest" button of a scrolling thread (Chat here, Code in code.js through
+  // window.JumpLatest). It sits in a zero-height anchor right after the thread, so it floats over the
+  // thread's bottom edge and, by position in the flow, can never cover the queue strip or the composer
+  // (and so the approval cards in it), with or without the phone keyboard. It shows while the reader is
+  // more than JUMP_GAP px above the end, with a dot once output arrived meanwhile; a click re-anchors with
+  // a smooth scroll (instant under reduced motion). attach(thread, { onJump }) -> { update, fresh, reset }:
+  // update() re-reads the position (scroll, new content, resize), fresh() notes output that arrived while
+  // away, reset() hides it at once (another chat or session opened).
+  const JumpLatest = (() => {
+    const JUMP_GAP = 180;
+    function attach(thread, { onJump } = {}) {
+      const anchor = el("div", "jump-anchor");
+      const btn = el("button", "icon-btn jump-bottom");
+      btn.type = "button"; btn.hidden = true;
+      btn.setAttribute("aria-label", "Jump to latest");
+      btn.dataset.tooltip = "Jump to latest";
+      btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+      btn.append(el("span", "jump-dot"));
+      anchor.append(btn);
+      thread.after(anchor);
+      let shown = false, jumping = 0;
+      const gapOf = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+      function set(on) {
+        if (on === shown) return;
+        shown = on;
+        if (on) { btn.hidden = false; window.Anim?.enter(btn, "pop"); }
+        else if (window.Anim) window.Anim.leave(btn, "pop", { then: () => { if (!shown) { btn.hidden = true; delete btn.dataset.fresh; } } });
+        else { btn.hidden = true; delete btn.dataset.fresh; }
+      }
+      function update() {
+        const gap = gapOf();
+        if (jumping && gap <= JUMP_GAP) { clearTimeout(jumping); jumping = 0; }   // arrived
+        set(!jumping && gap > JUMP_GAP);
+      }
+      btn.addEventListener("click", () => {
+        onJump?.();
+        delete btn.dataset.fresh;
+        jumping = setTimeout(() => { jumping = 0; update(); }, 1200);
+        set(false);
+        thread.scrollTo({ top: thread.scrollHeight, behavior: window.Anim?.reduced() ? "auto" : "smooth" });
+      });
+      if (window.ResizeObserver) new ResizeObserver(update).observe(thread);   // the keyboard, a window resize
+      return {
+        update,
+        fresh() { if (shown || gapOf() > JUMP_GAP) btn.dataset.fresh = "1"; },
+        reset() { clearTimeout(jumping); jumping = 0; delete btn.dataset.fresh; shown = false; window.Anim?.cancel(btn); btn.hidden = true; },
+      };
+    }
+    return { attach };
+  })();
+  window.JumpLatest = JumpLatest;
+
   let list = [];                 // [{id, title, created, updated, pinned, archived, rev}]
   const docs = new Map();        // id -> full chat
   let current = null;            // open chat (may not be on the server yet)
@@ -167,7 +220,7 @@
   // a mouse press and for a finished tap, never for a scroll) so focus, caret and keyboard stay put;
   // the action itself is still on click.
   addEventListener("mousedown", (e) => {
-    if (!e.target.closest?.(".composer button, .composer label.attach, .pill-menu button")) return;
+    if (!e.target.closest?.(".composer button, .composer label.attach, .pill-menu button, .jump-bottom")) return;
     if (document.activeElement?.matches?.("textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=file])")) e.preventDefault();
   }, true);
 
@@ -1726,8 +1779,16 @@
     if (t.scrollTop < lastTop - 1) stick = gap < 2;
     else if (gap < 80) stick = true;
     lastTop = t.scrollTop;
+    jumpBtn.update();
   }, { passive: true });
-  function scrollToBottom(force) { if (force || stick) els.thread.scrollTop = els.thread.scrollHeight; }
+  // The floating "Jump to latest" button (JumpLatest, defined near the top of this file; Code uses it too).
+  const jumpBtn = JumpLatest.attach(els.thread, { onJump: () => { stick = true; } });
+  function scrollToBottom(force) {
+    if (force || stick) els.thread.scrollTop = els.thread.scrollHeight;
+    if (force) jumpBtn.reset();
+    else if (!stick) jumpBtn.fresh();   // output arrived while the reader is up the page
+    jumpBtn.update();
+  }
 
   // ================================================================ sending & queue
   const lastMsg = (chat) => chat?.messages[chat.messages.length - 1];
@@ -3455,13 +3516,18 @@
     if (e.key === "Escape") {
       const hadDrawer = els.drawer.classList.contains("open");
       closeDrawer();
-      if (!e.defaultPrevented && !hadDrawer && mode === "chat" && chatBusy(current)
-          && !document.querySelector("dialog[open], .ctx-menu, .pop, .edit-box")) {
-        e.preventDefault();
-        stop(lastMsg(current));
+      if (!e.defaultPrevented && !hadDrawer && !document.querySelector("dialog[open], .ctx-menu, .pop:not([hidden]), .edit-box")) {
+        // (Code keeps a hidden .slash-menu.pop in the page)
+        // Esc stops the reply that is running in the open mode (Code: window.CodeView, code.js)
+        if (mode === "chat" && chatBusy(current)) { e.preventDefault(); stop(lastMsg(current)); }
+        else if (mode === "code" && window.CodeView?.isBusy?.()) { e.preventDefault(); window.CodeView.stop(); }
       }
     }
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); nav(""); newChat(); }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      if (mode === "code" && window.CodeView) window.CodeView.newSession();
+      else { nav(""); newChat(); }
+    }
   });
 
   // ================================================================ start

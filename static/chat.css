@@ -761,6 +761,33 @@
   .learn-acts .btn-primary.small, .learn-acts .btn-quiet.small, .learn-done .btn-quiet.small { min-height: 2.5rem; padding: 0 1rem; font-size: var(--t-sm); }
 }
 
+/* ======================================================================== jump to latest */
+/* The floating "Jump to latest" button (app.js JumpLatest, used by Chat and Code). Its anchor is a zero-height
+   flex item right after the thread, so the button floats over the thread's bottom edge and sits above the queue
+   strip and the composer (the approval cards live in it) by position, whatever their height and with the phone
+   keyboard up. The negative margin takes back the gap the empty item would add. */
+.jump-anchor {
+  position: relative; z-index: 4; flex: none; height: 0;
+  margin-bottom: calc(-1 * var(--gap));
+  pointer-events: none;
+}
+.jump-bottom {
+  position: absolute; bottom: calc(var(--gap) + var(--s3)); left: 50%; margin-left: -1.25rem;
+  width: 2.5rem; height: 2.5rem;
+  background: var(--raised); color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+.jump-bottom:hover { background: var(--raised); color: var(--ink); }
+.jump-bottom svg { width: 1.125rem; height: 1.125rem; }
+.jump-dot {
+  position: absolute; top: .375rem; right: .375rem;
+  width: .5rem; height: .5rem; border-radius: 50%;
+  background: var(--dawn); box-shadow: 0 0 0 2px var(--raised);
+  display: none;
+}
+.jump-bottom[data-fresh] .jump-dot { display: block; }
+
 /* ======================================================================== chat queue */
 /* Full-width bar above the composer controls at one higher level of elevation (--raised + --shadow-pop). */
 .chat-queue {

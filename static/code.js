@@ -4,6 +4,9 @@
 // Full access (everything in the project); whatever the mode doesn't cover shows here as a
 // card to Allow or Reject. Also per session: thinking effort and the unfiltered adapter.
 // The page reads only Shiel frames (code_agents.py documents them), never an agent's own events.
+// Device-local state (localStorage, text only): unsent composer text per session (shiel.codeDrafts.v1) and
+// messages queued while a reply runs (shiel.codeQueues.v1); see "device-local drafts and queues" below.
+// window.CodeView offers isBusy() and stop() to the global Esc handler in app.js, and newSession() to ⌘/Ctrl+Shift+O.
 (() => {
   "use strict";
   const root = document.getElementById("view-code");
@@ -75,6 +78,8 @@
     rename: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
     read: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
+    up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>',
+    down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18" cy="12" r=".9"/></svg>',
     people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.25"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M15.5 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4c1.7.7 2.7 2.3 3 4.6"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
@@ -113,6 +118,7 @@
   const els = {};
   let sel = null;       // ⌘/Shift-click selection in the session list (ctxmenu.js)
   let following = true, followTop = 0;   // the thread follows new output (see build)
+  let jump = null;                       // the floating "Jump to latest" button (window.JumpLatest, app.js)
   const side = document.getElementById("drawerCode");
   function build() {
     // sidebar: same pieces and classes as the chat list. Grouped by repo (like Claude Code) or by date.
@@ -183,6 +189,7 @@
       if (t.scrollTop < followTop - 1) following = gap < 2;
       else if (gap < 120) following = true;
       followTop = t.scrollTop;
+      jump?.update();
     }, { passive: true });
     els.pending = h("div", { class: "code-pending", hidden: true });
     els.todos = h("div", { class: "code-todos", hidden: true });
@@ -275,6 +282,7 @@
       h("div", { class: "box" }, els.files, els.attach, els.input,
         h("div", { class: "box-actions" }, els.stopSend, els.send)));
     root.replaceChildren(els.banner, els.thread, els.queued, els.form);
+    jump = window.JumpLatest?.attach(els.thread, { onJump: () => { following = true; } }) || null;
     els.input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) { e.preventDefault(); addFiles(files); }
@@ -285,8 +293,14 @@
       e.preventDefault(); e.stopPropagation(); addFiles([...e.dataTransfer.files]);
     });
     els.newBtn.onclick = () => newSession();
-    els.input.addEventListener("input", () => { autosize(); paintSend(); });
+    els.input.addEventListener("input", () => { autosize(); paintSend(); saveDraftSoon(); });
     els.input.addEventListener("keydown", (e) => {
+      // ArrowUp in an empty message box takes the last queued message back to edit (as in Chat)
+      if (e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && window.Api?.settings?.defaults?.upArrowEditsQueue !== false
+          && !els.input.value && !st.files.length && els.input.selectionStart === 0 && els.input.selectionEnd === 0) {
+        const q = st.sid && queues.get(st.sid);
+        if (q?.length) { e.preventDefault(); editQueued(q[q.length - 1]); return; }
+      }
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); els.form.requestSubmit(); }
     });
     els.form.addEventListener("submit", (e) => {
@@ -368,6 +382,96 @@
   let flushFailedAt = 0;    // last failed flush; back off briefly so a rejected prompt isn't retried in a loop
   let queuedSid = null;     // the session the queue strip was last drawn for
   let queuedSig = null;    // last painted queue signature; render() runs every frame, the strip must not rebuild needlessly
+
+  // ---------------------------------------------------------------- device-local drafts and queues
+  // What was typed but not sent survives a session switch and a reload. Both are kept on this device only,
+  // as in Chat (app.js, "composer drafts"), and as text only: attachments are never written.
+  //   DRAFT_KEY  { [slot]: { text, at } }  slot = the session's id, or "new" for the composer of a session that
+  //              doesn't exist yet. at = last edit: untouched for 30 days it goes, and at most 100 stay.
+  //   QUEUE_KEY  { [sid]: [{ id, text }] }  messages queued while a reply runs. A queued message that carries
+  //              files stays in this page's memory only (files can't be stored); its row says so.
+  const DRAFT_KEY = "shiel.codeDrafts.v1", QUEUE_KEY = "shiel.codeQueues.v1";
+  const DRAFT_TTL = 30 * 864e5, DRAFT_MAX = 100, DRAFT_MAX_TEXT = 100000, QUEUE_MAX_SESSIONS = 50, QUEUE_MAX_ITEMS = 20;
+  let drafts = {};          // slot -> { text, at }: this page's copy of DRAFT_KEY
+  let draftSlot = null;     // the slot the composer currently belongs to
+  // Pure: the drafts worth keeping at `now` (well-formed, not blank, not expired, the newest DRAFT_MAX).
+  function pruneDrafts(all, now) {
+    const keep = Object.entries(all && typeof all === "object" ? all : {})
+      .filter(([, d]) => d && typeof d.text === "string" && typeof d.at === "number" && now - d.at < DRAFT_TTL)
+      .map(([k, d]) => [k, { text: d.text.slice(0, DRAFT_MAX_TEXT), at: d.at }])
+      .filter(([, d]) => d.text.trim())
+      .sort((a, b) => b[1].at - a[1].at);
+    return Object.fromEntries(keep.slice(0, DRAFT_MAX));
+  }
+  function loadDrafts() {
+    try { drafts = pruneDrafts(JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}"), Date.now()); } catch { drafts = {}; }
+  }
+  function storeDrafts() {
+    drafts = pruneDrafts(drafts, Date.now());
+    try {
+      if (Object.keys(drafts).length) localStorage.setItem(DRAFT_KEY, JSON.stringify(drafts));
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch {}   // storage full or off: the draft still lives in this page
+  }
+  // Writes the composer into its slot now. Unchanged text keeps its date; an empty composer frees the slot.
+  function saveDraft() {
+    clearTimeout(saveDraft.t);
+    if (!draftSlot || !els.input) return;
+    const text = els.input.value.slice(0, DRAFT_MAX_TEXT), had = drafts[draftSlot];
+    if (!text.trim()) { if (!had) return; delete drafts[draftSlot]; }
+    else if (had?.text === text) return;
+    else drafts[draftSlot] = { text, at: Date.now() };
+    storeDrafts();
+  }
+  const saveDraftSoon = () => { clearTimeout(saveDraft.t); saveDraft.t = setTimeout(saveDraft, 400); };
+  // Puts a slot's draft in the composer (empty when it has none), after saving what was there.
+  function loadDraft(slot) {
+    saveDraft();
+    if (slot === draftSlot) return;
+    draftSlot = slot;
+    const text = drafts[slot]?.text || "";
+    if (els.input.value !== text) els.input.value = text;
+    autosize(); paintSend();
+  }
+  // A deleted session's draft goes with it; if the composer holds it, it isn't saved back on the way out.
+  function dropDraft(slot) {
+    if (draftSlot === slot) { clearTimeout(saveDraft.t); draftSlot = null; }
+    if (drafts[slot]) { delete drafts[slot]; storeDrafts(); }
+  }
+  const hasSavedDraft = (sid) => !!drafts[sid] && sid !== st.sid;
+  addEventListener("pagehide", saveDraft);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveDraft(); });
+  // another tab changed a draft or a queue: take its copy (rows' labels follow), keeping this composer's own text
+  addEventListener("storage", (e) => {
+    if (e.key !== DRAFT_KEY && e.key !== QUEUE_KEY && e.key !== null) return;
+    if (e.key !== QUEUE_KEY) { loadDrafts(); if (st.started) paintSessions(); }
+  });
+  // the queue: loaded once, written after every change
+  function saveQueues() {
+    try {
+      const out = {};
+      for (const [sid, arr] of [...queues].slice(-QUEUE_MAX_SESSIONS)) {
+        // only text-only items: files can't be stored, and the text of an item that has files isn't sent without them
+        const keep = arr.filter((x) => !x.files?.length && String(x.text || "").trim()).slice(0, QUEUE_MAX_ITEMS)
+          .map((x) => ({ id: x.id, text: String(x.text).slice(0, DRAFT_MAX_TEXT) }));
+        if (keep.length) out[sid] = keep;
+      }
+      if (Object.keys(out).length) localStorage.setItem(QUEUE_KEY, JSON.stringify(out));
+      else localStorage.removeItem(QUEUE_KEY);
+    } catch {}
+  }
+  loadDrafts();
+  (function loadQueues() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_KEY) || "{}");
+      if (!raw || typeof raw !== "object") return;
+      for (const [sid, arr] of Object.entries(raw)) {
+        const items = (Array.isArray(arr) ? arr : []).filter((x) => x && typeof x.id === "string" && typeof x.text === "string" && x.text.trim())
+          .map((x) => ({ id: x.id, text: x.text, files: [] }));
+        if (items.length) queues.set(sid, items);
+      }
+    } catch {}
+  })();
 
   function topSegmented(label, options, getVal, setVal) {
     const hint = h("div", { class: "pill-env-hint" });
@@ -1101,6 +1205,7 @@
     };
     a.append(h("span", { class: "code-row-title", text: s.title || "New session" }));
     if (withRepo) a.append(h("span", { class: "code-row-repo", text: repoLabel(projectOf(s.project)) }));
+    if (hasSavedDraft(s.id)) a.append(h("span", { class: "tag chat-draft", text: "Draft" }));   // unsent words, kept per session
     const del = h("button", { type: "button", html: ICON.trash, "aria-label": `Delete "${s.title || "New session"}"`, "data-tooltip": "Delete" });
     del.onclick = () => deleteSessions([s.id]);
     // touch screens have no hover: a "more" button opens the row's tools in place, as in the chat list
@@ -1126,6 +1231,8 @@
       try {
         await api("DELETE", `/api/code/sessions/${encodeURIComponent(s.id)}?project=${encodeURIComponent(s.project || st.project || "")}`);
         st.list = st.list.filter((x) => x.id !== s.id);
+        dropDraft(s.id);
+        if (queues.delete(s.id)) { queuePaused.delete(s.id); saveQueues(); }
         if (st.sid === s.id) { nav("code"); showEmpty(); }
       } catch (e) { toast(e.message, { error: true }); break; }
     }
@@ -1183,8 +1290,10 @@
   function showEmpty() {
     close();
     settledSid = null; motionOn = false;
+    jump?.reset();
     st.sid = null; st.loading = false; st.sessAgent = null; st.sessEnv = null; st.protection = null; st.final = false; st.items = []; st.tools = new Map(); st.busy = false; st.suggestion = null; st.todos = []; st.status = ""; st.prefs = savedPrefs();
     paintAgent(); paintPrefs();
+    loadDraft("new");
     els.msgs.replaceChildren(); els.empty.hidden = false; paintPending(); paintSend(); paintQueued(); paintSessions(); paintWhere();
     emitCode("close");
   }
@@ -1219,7 +1328,7 @@
   function open(sid) {
     if (st.sid === sid && st.es) return;
     close();
-    following = true;
+    following = true; jump?.reset();
     settledSid = null; motionOn = false;
     Object.assign(st, { sid, epoch: "", lastN: 0, loading: true, items: [], tools: new Map(), busy: false, alive: true, trimmed: false, final: false, compacting: false, editing: null, todos: [], status: "", suggestion: null });
     const item = st.list.find((x) => x.id === sid);
@@ -1227,6 +1336,7 @@
     st.sessAgent = item?.agent || null;
     st.sessEnv = envOf(item);
     touched.clear();
+    loadDraft(sid);   // this session's unsent words (the one we left was saved)
     paintSessions(); paintWhere(); paintAgent();
     window.appShell?.closeDrawer();
     els.msgs.replaceChildren(h("div", { class: "code-loading", role: "status" },
@@ -1418,6 +1528,7 @@
   function render() {
     if (st.loading) return;
     const nearBottom = following && els.thread.scrollHeight - els.thread.scrollTop - els.thread.clientHeight < 120;
+    const heightBefore = els.thread.scrollHeight;
     const out = [], seen = new Set(), fresh = [];
     // Motion: only an item that is new since the first render of this session enters (the history that opens
     // with a session never does). A node rebuilt under the same key (streamed text) is the same item: it takes
@@ -1550,6 +1661,8 @@
     paintHead();
     motionOn = true;   // the session is showing: a change made before the next render may animate
     if (nearBottom) els.thread.scrollTop = els.thread.scrollHeight;
+    else if (els.thread.scrollHeight > heightBefore) jump?.fresh();   // output grew the thread while the reader is up the page
+    jump?.update();
     paintScrolled();
     flushQueued();
   }
@@ -2225,6 +2338,7 @@
         const used = st.base[st.project];
         if (used && r.environment !== "worktree" && projectOf(st.project)) projectOf(st.project).branch = used;   // Local switched the folder
         delete st.base[st.project]; delete st.branches[st.project];   // the next new session starts from what is checked out now
+        if (!from) { dropDraft("new"); draftSlot = r.id; }   // the words stay in the box while they are sent; they belong to the new session now
         st.list.unshift({ id: r.id, title: shortTitle(text || st.files[0]?.name || "New session"), updatedAt: new Date().toISOString(), project: r.project || st.project, agent: r.agent, environment: r.environment, branch: r.branch, path: r.path });
         history.replaceState(null, "", "#code=" + r.id);
         open(r.id);
@@ -2236,11 +2350,11 @@
       const turns = st.turns;
       await api("POST", `/api/code/sessions/${encodeURIComponent(sid)}/prompt`, { text, attachments, project });
       for (const a of files) if (a.preview) URL.revokeObjectURL(a.preview);
-      if (sid !== st.sid) { ok = true; return true; }
+      if (sid !== st.sid) { if (!from) dropDraft(sid); ok = true; return true; }   // sent from a session we left: its saved draft is stale
       if (!from) { st.files = st.files.filter((a) => !files.includes(a)); paintFiles(); }
       // a command like /usage can be over before this returns: don't call it working again
       st.busy = st.turns === turns; st.alive = true; emitCode("state");
-      if (!from) { els.input.value = ""; autosize(); }
+      if (!from) { els.input.value = ""; autosize(); saveDraft(); }
       if (!st.es) connect();
       ok = true;
     } catch (e) { if (!from || from.sid === st.sid) { st.busy = false; st.compacting = false; emitCode("state"); } toast(e.message, { error: true }); }
@@ -2266,8 +2380,10 @@
     const q = queues.get(st.sid) || [];
     q.push({ id: Math.random().toString(36).slice(2), text, files });
     queues.set(st.sid, q);
+    saveQueues();
     st.files = [];
     els.input.value = "";
+    saveDraft();
     paintFiles(); autosize(); paintSend(); paintQueued();
   }
   function paintQueued() {
@@ -2303,17 +2419,21 @@
     const rows = [];
     q.forEach((item, idx) => {
       const old = prevRows.get(item.id);
-      if (old) { old.firstElementChild.textContent = String(idx + 1); rows.push([item.id, old]); return; }
+      if (old) { old.firstElementChild.textContent = String(idx + 1); syncMove(old, idx, q.length); rows.push([item.id, old]); return; }
       const clean = String(item.text || "").replace(/\s+/g, " ").trim();
       const tx = h("div", { class: "cq-text" },
         h("div", { class: "cq-preview", text: clean || filesSummary(item.files) || "Message" }));
-      if (clean && item.files?.length) tx.append(h("div", { class: "cq-meta", text: filesSummary(item.files) }));
+      // files can't be stored: say so, so a reload doesn't look like it kept them
+      if (item.files?.length) tx.append(h("div", { class: "cq-meta", text: (clean ? filesSummary(item.files) + " · " : "") + "Not kept if the page reloads" }));
       const tools = h("div", { class: "cq-tools" },
         h("button", { type: "button", class: "cq-btn", "aria-label": "Edit queued message", "data-tooltip": "Edit", html: ICON.edit, onclick: () => editQueued(item) }),
+        h("button", { type: "button", class: "cq-btn cq-up", "aria-label": "Move message up", "data-tooltip": "Move up", html: ICON.up, onclick: () => moveQueued(item, -1) }),
+        h("button", { type: "button", class: "cq-btn cq-down", "aria-label": "Move message down", "data-tooltip": "Move down", html: ICON.down, onclick: () => moveQueued(item, 1) }),
         h("button", { type: "button", class: "cq-btn danger", "aria-label": "Remove queued message", "data-tooltip": "Remove", html: ICON.trash, onclick: () => removeQueued(item) }),
         h("button", { type: "button", class: "cq-btn cq-more", "aria-label": "Queued message actions", "aria-haspopup": "menu", "data-tooltip": "Actions", html: ICON.more, onclick: (e) => openQueuedMenu(e, item) }));
       const row = h("div", { class: "cq-item", role: "listitem" }, h("span", { class: "cq-num", text: String(idx + 1) }), tx, tools);
       row.dataset.k = item.id;
+      syncMove(row, idx, q.length);
       rows.push([item.id, row]);
     });
     const keep = new Set(rows.map(([k]) => k));
@@ -2343,11 +2463,29 @@
   }
   function openQueuedMenu(e, item) {
     const r = e.currentTarget.getBoundingClientRect();
+    const q = (st.sid && queues.get(st.sid)) || [], i = q.indexOf(item);
     window.ContextMenu?.show?.({ x: r.right, y: r.bottom + 4 }, [
       { label: "Edit", icon: ICON.edit, run: () => editQueued(item) },
+      ...(q.length > 1 ? [
+        { label: "Move up", icon: ICON.up, disabled: i === 0, run: () => moveQueued(item, -1) },
+        { label: "Move down", icon: ICON.down, disabled: i === q.length - 1, run: () => moveQueued(item, 1) },
+      ] : []),
       { separator: true },
       { label: "Remove", icon: ICON.trash, danger: true, run: () => removeQueued(item) },
     ], { label: "Queued message" });
+  }
+  // a row's Move up / Move down: only with more than one message, and not past either end
+  function syncMove(row, idx, total) {
+    const up = row.querySelector(".cq-up"), dn = row.querySelector(".cq-down");
+    if (up) { up.hidden = dn.hidden = total < 2; up.disabled = idx === 0; dn.disabled = idx === total - 1; }
+  }
+  function moveQueued(item, delta) {
+    const q = st.sid && queues.get(st.sid);
+    if (!q || flushBusy) return;
+    const i = q.indexOf(item), j = i + delta;
+    if (i < 0 || j < 0 || j >= q.length) return;
+    [q[i], q[j]] = [q[j], q[i]];
+    saveQueues(); paintQueued();
   }
   async function editQueued(item) {
     if (hasDraft() && !await Dialog.confirm("Replace your current draft with this queued message?", { ok: "Replace" })) return;
@@ -2357,6 +2495,7 @@
     if (i < 0) return;
     q.splice(i, 1);
     if (!q.length) queues.delete(st.sid);
+    saveQueues();
     restoreDraft(item);
     paintQueued();
   }
@@ -2368,6 +2507,7 @@
     q.splice(i, 1);
     for (const a of item.files || []) if (a.preview) URL.revokeObjectURL(a.preview);
     if (!q.length) { queues.delete(st.sid); queuePaused.delete(st.sid); }
+    saveQueues();
     paintQueued(); paintSend();
   }
   // put a queued message back in the composer to edit or send normally
@@ -2375,7 +2515,7 @@
     for (const a of st.files) if (a.preview) URL.revokeObjectURL(a.preview);
     st.files = item.files || [];
     els.input.value = item.text || "";
-    paintFiles(); autosize(); paintSend();
+    paintFiles(); autosize(); paintSend(); saveDraftSoon();
     els.input.focus({ preventScroll: true });
     els.input.setSelectionRange(els.input.value.length, els.input.value.length);
   }
@@ -2396,6 +2536,7 @@
         const i = q.indexOf(item);
         if (i >= 0) q.splice(i, 1);
         if (!q.length) queues.delete(sid);
+        saveQueues();
         paintQueued();
       } else {
         flushFailedAt = Date.now();
@@ -2418,6 +2559,7 @@
       const sid = location.hash.match(/^#code=([\w-]+)/)?.[1];
       if (sid && (sid !== st.sid || !st.es)) open(sid);
       else if (!sid && st.sid) showEmpty();
+      else if (!sid && !draftSlot) loadDraft("new");   // a fresh page on the new-session composer: its saved words
     });
   }
   addEventListener("hashchange", route);
@@ -2441,6 +2583,9 @@
     return hit?.closest(".code-diff") || null;
   }
   window.CodeView = { open: (sid) => { nav(sid ? "code=" + sid : "code"); }, newSession: () => newSession(),
+    // Esc in app.js stops a running turn: busy now, and stop it
+    isBusy: () => !!st.busy,
+    stop: () => { if (st.sid && st.busy) return stop(); },
     state: () => ({ sid: st.sid, project: st.project, busy: !!st.busy, alive: st.alive !== false }),
     prefill(text) {
       if (!els.input || (st.sid && st.final)) return false;

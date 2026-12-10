@@ -51,6 +51,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Feng Works LLC",
+    "copyright": "Copyright © 2026 Feng Works LLC",
     "license": "MIT",
     "licenseFile": "../../LICENSE",
     "homepage": "https://shiel.app",

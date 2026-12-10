@@ -352,6 +352,14 @@ def _cwd_of(sid):
     return rec["path"] if rec else None
 
 
+def _worktree_gone(sid):
+    """True for a worktree session whose worktree no longer checks out (removed after a merge, or deleted by
+    hand). Such a session must not take new prompts: _cwd_of has nothing to give, and the agent would otherwise
+    start in the project folder itself."""
+    rec = envs().get(sid)
+    return bool(rec and rec.get("kind") == "worktree") and _env_rec(sid) is None
+
+
 def _prepare_cwd(adapter, path):
     """Tells an agent that serves many folders (Qwen Code's daemon) about a worktree before a session uses it.
     Whether it took it is up to the agent: it refuses a session in a folder it doesn't know."""
@@ -1665,6 +1673,8 @@ def handle(h, method, path, query, email, owner, read_json):
                         return h._json(400, {"error": "Attach up to 20 files."}) or True
                     if not text and not files:
                         return h._json(400, {"error": "Write a message first."}) or True
+                    if _worktree_gone(sid):
+                        return h._json(409, {"error": "This session's worktree was removed. Start a new session to keep working."}) or True
                     if not _session(sid, body.get("project"), admin, owner):
                         return h._json(404, {"error": "No such Code session."}) or True
                     if body.get("prefs"):

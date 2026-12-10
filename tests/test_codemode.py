@@ -2,10 +2,13 @@
 import json
 import io
 import os
+import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,6 +44,8 @@ class Base(unittest.TestCase):
         os.makedirs(os.path.join(self.home, "Qwen Code"))
         os.makedirs(os.path.join(self.home, "proj"))
         os.makedirs(self.code_home)
+        with open(os.path.join(self.code_home, "projects.json"), "w") as f:   # no default project: seed one
+            json.dump([os.path.join(self.home, "Qwen Code")], f)
         self.store = store.Store(os.path.join(self.root, "data"))
         codemode.configure({"code_users": ["Me@X.com"], "code_daemon": "http://127.0.0.1:9",
                             "code_home": self.code_home, "code_service": None, "require_access": True,
@@ -73,6 +78,14 @@ class Access(Base):
 
 
 class DaemonDown(Base):
+    def setUp(self):
+        super().setUp()
+        codemode.configure({"code_users": ["Me@X.com"], "code_daemon": "http://127.0.0.1:9",
+                            "code_home": self.code_home, "code_service": None, "require_access": True,
+                            "code_containers": os.path.join(self.root, "containers"),
+                            "code_agents": {"enabled": ["qwen"]}},
+                           self.store, home=self.home)
+
     def test_daemon_down_is_503(self):
         t = time.time()
         handled, h = run("GET", "/api/code/sessions", {"project": [os.path.join(self.home, "Qwen Code")]})
@@ -216,7 +229,7 @@ class Projects(Base):
         handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj"), "/etc"]})
         self.assertEqual(h.status, 400)
         self.assertIn("/etc", h.body["error"])
-        self.assertFalse(os.path.exists(os.path.join(self.code_home, "projects.json")))
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "Qwen Code")])      # unchanged
 
     def test_projects_saved(self):
         want = [os.path.join(self.home, "Qwen Code"), os.path.join(self.home, "proj")]
@@ -232,11 +245,24 @@ class Projects(Base):
                                                                          os.path.join(self.home, "proj", "inner")]})
         self.assertEqual(h.status, 400)
         self.assertIn("inside", h.body["error"])
-        self.assertFalse(os.path.exists(os.path.join(self.code_home, "projects.json")))
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "Qwen Code")])      # unchanged
 
-    def test_empty_list_refused(self):
+    def test_no_default_project(self):
+        os.remove(os.path.join(self.code_home, "projects.json"))
+        self.assertEqual(codemode.projects(), [])
+        _, h = run("GET", "/api/code/status")
+        self.assertEqual(h.body["projects"], [])
+
+    def test_last_project_can_be_removed(self):
         handled, h = run("PUT", "/api/code/projects", body={"projects": []})
-        self.assertEqual(h.status, 400)
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(codemode.projects(), [])
+
+    def test_saving_creates_a_missing_code_home(self):
+        shutil.rmtree(self.code_home)      # the desktop's local Code service starts without one
+        handled, h = run("PUT", "/api/code/projects", body={"projects": [os.path.join(self.home, "proj")]})
+        self.assertEqual(h.status, 200, h.body)
+        self.assertEqual(codemode.projects(), [os.path.join(self.home, "proj")])
 
     def test_unknown_project_refused(self):
         handled, h = run("POST", "/api/code/sessions", body={"project": os.path.join(self.home, "proj")})
@@ -244,6 +270,14 @@ class Projects(Base):
 
 
 class Plugins(Base):
+    def setUp(self):
+        super().setUp()
+        codemode.configure({"code_users": ["Me@X.com"], "code_daemon": "http://127.0.0.1:9",
+                            "code_home": self.code_home, "code_service": None, "require_access": True,
+                            "code_containers": os.path.join(self.root, "containers"),
+                            "code_agents": {"enabled": ["qwen"]}},
+                           self.store, home=self.home)
+
     def test_plugins_list_and_remove(self):
         settings = {"model": {"name": "m"}, "mcpServers": {
             "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
@@ -287,9 +321,9 @@ class AgentPicker(Base):
             api_keys.PATH = self._keys
         super().tearDown()
 
-    def test_nothing_configured_keeps_qwen_only(self):
-        self.assertEqual(codemode.enabled_agents()[1], ["qwen"])
-        self.assertEqual(list(codemode.hub().agents), ["qwen"])
+    def test_nothing_configured_defaults_to_native(self):
+        self.assertEqual(codemode.enabled_agents()[1], ["native"])
+        self.assertEqual(list(codemode.hub().agents), ["native"])
 
     def test_unverified_stays_off(self):
         self.configure(enabled=["qwen", "opencode"])
@@ -321,6 +355,45 @@ if __name__ == "__main__":
 
 
 class GitHubRepos(Base):
+    def test_concurrent_clones_are_private_to_each_account(self):
+        release = threading.Event()
+        started = []
+        def fake(cmd, **kwargs):
+            if "clone" in cmd:
+                started.append(cmd[-1])
+                if not release.wait(5):
+                    raise RuntimeError("clone test timed out")
+                os.makedirs(os.path.join(cmd[-1], ".git"))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        try:
+            a = codemode.add_repo("octo/private", run=fake, register=lambda p: None, owner="a@example.com")
+            b = codemode.add_repo("Octo/Private", run=fake, register=lambda p: None, owner="b@example.com")
+            same = codemode.add_repo("OCTO/PRIVATE", run=fake, register=lambda p: None, owner="a@example.com")
+            self.assertIs(a, same)
+            self.assertIsNot(a, b)
+            self.assertNotEqual(a["path"], b["path"])
+            self.assertNotEqual(os.path.dirname(a["path"]), os.path.dirname(b["path"]))
+            self.assertTrue(wait(lambda: len(started) == 2))
+        finally:
+            release.set()
+        self.assertTrue(wait(lambda: a["path"] in codemode.projects() and b["path"] in codemode.projects()))
+        self.assertTrue(codemode.can_see(a["path"], "a@example.com", False))
+        self.assertFalse(codemode.can_see(a["path"], "b@example.com", False))
+        self.assertTrue(codemode.can_see(b["path"], "b@example.com", False))
+        self.assertFalse(codemode.can_see(b["path"], "a@example.com", False))
+
+    def test_other_accounts_existing_private_clone_does_not_block_mine(self):
+        fake, _ = self.fake_git()
+        ready = []
+        first = codemode.add_repo("octo/private", run=fake, register=ready.append, owner="a@example.com")
+        self.assertTrue(wait(lambda: first["path"] in codemode.projects()))
+        with mock.patch.object(codemode, "repo_info", return_value={"repo": "octo/private"}):
+            with self.assertRaises(ValueError):
+                codemode.add_repo("octo/private", run=fake, register=ready.append, owner="a@example.com")
+            second = codemode.add_repo("octo/private", run=fake, register=ready.append, owner="b@example.com")
+            self.assertTrue(wait(lambda: second["path"] in codemode.projects()))
+        self.assertNotEqual(first["path"], second["path"])
+
     def fake_git(self, fail=False):
         calls = []
 
@@ -349,7 +422,7 @@ class GitHubRepos(Base):
         self.assertIn(dest, codemode.projects())
         self.assertTrue(codemode.is_container(dest))
         self.assertEqual(registered, [dest])
-        self.assertNotIn("octo/hello", codemode._clones)
+        self.assertTrue(wait(lambda: (None, "octo/hello") not in codemode._clones))
 
     def test_clone_with_the_connected_token_keeps_it_out_of_argv_and_config(self):
         envs, cmds = [], []
@@ -359,12 +432,14 @@ class GitHubRepos(Base):
                 os.makedirs(os.path.join(cmd[-1], ".git"))
             return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
         registered = []
-        job = codemode.add_repo("octo/private", run=run, register=registered.append, token="ghp_secret")
-        self.assertTrue(wait(lambda: registered))
+        with mock.patch.object(codemode, "_tool", return_value="/fake/gh"):
+            job = codemode.add_repo("octo/private", run=run, register=registered.append, token="ghp_secret")
+            self.assertTrue(wait(lambda: registered))
         self.assertEqual(cmds[0][:2], ["git", "clone"])
         self.assertNotIn("ghp_secret", " ".join(cmds[0]))
         self.assertEqual(envs[0]["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraheader")
         self.assertIn("Authorization: Basic ", envs[0]["GIT_CONFIG_VALUE_0"])
+        self.assertEqual(len(cmds), 1)  # never install the host's gh identity for this account
         self.assertNotIn("token", {k for j in [job] for k in j})
 
     def test_failed_clone_reports_and_cleans_up(self):

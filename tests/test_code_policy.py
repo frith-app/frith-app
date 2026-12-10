@@ -370,6 +370,18 @@ class DecideIntents(unittest.TestCase):
         self.assertFalse(cp.grants_trust("claude mcp list --trust"))
 
 
+class CommandBlockReason(unittest.TestCase):
+    def test_reasons(self):
+        P = os.path.realpath(tempfile.gettempdir())
+        r = cp.command_block_reason
+        self.assertIsNone(r("python3 check_x.py", P))
+        self.assertEqual(r("python3 -c 'print(1)'", P), "inline_code")
+        self.assertEqual(r("ls && node -e 'x'", P), "inline_code")
+        self.assertEqual(r("python3 - <<'EOF'\nprint(1)\nEOF", P), "lines")
+        self.assertEqual(r("sudo ls", P), "other")
+        self.assertEqual(r("", P), "other")
+
+
 class ModeCeiling(unittest.TestCase):
     def test_clamp_mode(self):
         self.assertEqual(cp.clamp_mode("full", "auto"), "auto")

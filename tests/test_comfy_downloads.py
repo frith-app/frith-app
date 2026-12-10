@@ -203,8 +203,8 @@ class TestStep(unittest.TestCase):
         job._thread.join(5)
         snap = job.snapshot()
         self.assertEqual(snap["items"][0]["state"], "fail")
-        self.assertIn("no token", snap["items"][0]["err"])
-        self.assertIn("https://huggingface.co/org/x", snap["items"][0]["err"])
+        self.assertIn("no token", snap["items"][0]["errDetail"])
+        self.assertIn("https://huggingface.co/org/x", snap["items"][0]["errDetail"])
         self.assertEqual(fake.calls, [])
 
     def test_gated_file_without_license_fails(self):

@@ -125,6 +125,52 @@ class Parsers(unittest.TestCase):
             self.assertEqual(sysstats._drm_gpu_name(d), "AMD Radeon AI PRO R9700")
 
 
+class ProcessMemory(unittest.TestCase):
+    APP = "/srv/shiel"
+
+    def test_classify(self):
+        c = lambda exe, args: sysstats.classify_process(exe, args, self.APP)  # noqa: E731
+        self.assertEqual(c("/opt/llama/llama-server", "/opt/llama/llama-server -m m.gguf"), "llm")
+        self.assertEqual(c("/usr/bin/ollama", "ollama serve"), "llm")
+        self.assertEqual(c("/bin/draw-things-cli", "draw-things-cli generate"), "img")
+        self.assertEqual(c("Python", "python main.py --listen 127.0.0.1 --port 8188"), "img")
+        self.assertEqual(c("Python", "python /srv/shiel/mlx_engine.py"), "img")
+        self.assertEqual(c("Python", "python -I /srv/shiel/server.py"), "svc")
+        self.assertEqual(c("Python", "python -I /srv/shiel/api_proxy.py"), "svc")
+        self.assertEqual(c("node", "node /x/.bin/qwen serve --port 4170"), "svc")
+        self.assertEqual(c("cloudflared", "cloudflared tunnel --config c.yml run"), "svc")
+        # not Shiel's: another tunnel, a shell that merely mentions the folder, a browser
+        self.assertIsNone(c("cloudflared", "cloudflared access tcp --hostname nas"))
+        self.assertIsNone(c("zsh", "zsh -c cd /srv/shiel; ls"))
+        self.assertIsNone(c("Safari", "/Applications/Safari.app/Contents/MacOS/Safari"))
+
+    def test_parse_and_group_with_inherited_kinds(self):
+        rss = """  1     0   1000 /sbin/launchd
+ 10     1   2000 /usr/bin/python3
+ 11    10    500 /usr/local/bin/claude
+ 12    11    100 /bin/zsh
+ 20     1 4000000 /opt/llama/llama-server
+ 30     1   3000 /Applications/Safari.app/Contents/MacOS/Safari
+"""
+        args = """  1 /sbin/launchd
+ 10 /usr/bin/python3 -I /srv/shiel/server.py
+ 11 claude --print
+ 12 /bin/zsh -c ls
+ 20 /opt/llama/llama-server -m /m/a.gguf
+ 30 /Applications/Safari.app/Contents/MacOS/Safari
+"""
+        procs = sysstats.parse_ps(rss, args)
+        self.assertEqual(procs[1], (10, 1, 2000 * 1024, "/usr/bin/python3", "/usr/bin/python3 -I /srv/shiel/server.py"))
+        g = sysstats.group_processes(procs, self.APP)
+        self.assertEqual(g["llm"], {"bytes": 4000000 * 1024, "count": 1})
+        self.assertEqual(g["svc"], {"bytes": (2000 + 500 + 100) * 1024, "count": 3})  # a Code agent and its shell
+        self.assertEqual(g["img"], {"bytes": 0, "count": 0})
+
+    def test_no_ps_means_no_breakdown(self):
+        with mock.patch.object(sysstats, "_run", lambda *a, **k: ""):
+            self.assertIsNone(sysstats.process_memory())
+
+
 class Sampler(unittest.TestCase):
     def fake(self, readings):
         """Patches the readers to step through `readings` (cpu, net, io) one sample at a time."""
@@ -139,6 +185,8 @@ class Sampler(unittest.TestCase):
             mock.patch.object(sysstats, "disk_io", lambda: state["r"][2]),
             mock.patch.object(sysstats, "memory", lambda: {"total": 100, "used": 40}),
             mock.patch.object(sysstats, "gpus", lambda: [{"name": "G", "util": 12}]),
+            mock.patch.object(sysstats, "process_memory", lambda: {
+                "llm": {"bytes": 30, "count": 1}, "img": {"bytes": 2, "count": 1}, "svc": {"bytes": 1, "count": 4}}),
         ]
 
     def test_rates_between_readings(self):
@@ -161,7 +209,8 @@ class Sampler(unittest.TestCase):
         self.assertEqual(cur["cpu"], 50.0)
         self.assertEqual((cur["rx"], cur["tx"]), (100.0, 50.0))
         self.assertEqual((cur["read"], cur["write"]), (200.0, 400.0))
-        self.assertEqual(m.history[-1], (110.0, 50.0, 12, 40, 100.0, 50.0, 200.0, 400.0))
+        self.assertEqual(m.history[-1], (110.0, 50.0, 12, 40, 100.0, 50.0, 200.0, 400.0, 30, 2, 1))
+        self.assertEqual(cur["memory"]["parts"]["llm"], {"bytes": 30, "count": 1})
         step()
         cur = m.sample()
         self.assertEqual((cur["cpu"], cur["rx"], cur["tx"]), (0.0, 0, 10.0))
@@ -172,7 +221,7 @@ class Sampler(unittest.TestCase):
         m._host, m._boot = {"name": "t"}, 0
         m.current = {"t": 10_000.0}
         for i in range(1000):
-            m.history.append((10_000.0 - 999 + i, float(i), None, 1, 2, 3, 4, 5))
+            m.history.append((10_000.0 - 999 + i, float(i), None, 1, 2, 3, 4, 5, 6, 7, 8))
         with mock.patch.object(sysstats, "disks", lambda paths: []):
             snap = m.snapshot(window=600, points=100)
         self.assertEqual(len(snap["history"]), 100)

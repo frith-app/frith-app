@@ -136,6 +136,8 @@ class AvailableModelsAndRouteTests(unittest.TestCase):
         self.code_home = os.path.join(self.root, "qwen-code")
         os.makedirs(os.path.join(self.home, "Qwen Code"))
         os.makedirs(self.code_home)
+        with open(os.path.join(self.code_home, "projects.json"), "w") as f:   # no default project: seed one
+            json.dump([os.path.join(self.home, "Qwen Code")], f)
         self.store = store.Store(os.path.join(self.root, "data"))
         self._orig_keys = api_keys.PATH
         api_keys.PATH = os.path.join(self.root, "api-keys.json")

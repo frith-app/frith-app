@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 
+from shiel.runtime import broker as broker_mod  # noqa: E402
 from shiel.runtime import (
     BrokerError,
     GpuLease,
@@ -854,6 +855,82 @@ class TestModelBroker(unittest.TestCase):
                 worker.load_gate.set()
                 a.join(timeout=3.0)
                 broker.shutdown()
+
+
+class TestEvictSettle(unittest.TestCase):
+    def _broker(self, tmp, snaps, settle_s):
+        reg = _write_registry(
+            tmp,
+            models=[
+                {"id": "big-a", "engine": "llama", "est_vram_gb": 40.0, "est_total_gb": 40.0, "pinned": True},
+                {"id": "big-b", "engine": "llama", "est_vram_gb": 30.0, "est_total_gb": 30.0},
+            ],
+            policy={"evict_settle_s": settle_s},
+        )
+        state = {"evicted": False}
+        worker = _FakeWorker()
+        orig_unload = worker.unload_model
+
+        def unload(model_id, *a, **k):
+            state["evicted"] = True
+            return orig_unload(model_id, *a, **k)
+
+        worker.unload_model = unload
+        worker.sleep_model = lambda model_id: False
+
+        def snapshot():
+            if not state["evicted"]:
+                return _mac_64gb_snapshot(wired_gb=44.0 if worker_loaded() else 2.0)
+            return snaps.pop(0) if snaps else _mac_64gb_snapshot(wired_gb=2.0)
+
+        def worker_loaded():
+            return state.get("a_loaded", False)
+
+        broker = ModelBroker(reg, worker_factory=lambda _spec: worker, snapshot_fn=snapshot)
+        return broker, state
+
+    def test_admin_load_waits_for_evicted_memory_to_come_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slow = [_mac_64gb_snapshot(wired_gb=44.0) for _ in range(3)]  # still wired just after exit
+            broker, state = self._broker(tmp, slow, settle_s=5.0)
+            try:
+                broker.load_model("big-a")
+                state["a_loaded"] = True
+                res = broker.load_model("big-b", timeout_s=10.0)
+                self.assertEqual(res["state"], "loaded")
+                by_id = {m["model_id"]: m for m in broker.status()["models"]}
+                self.assertEqual(by_id["big-a"]["state"], "unloaded")
+            finally:
+                broker.shutdown()
+
+    def test_without_settle_time_a_slow_release_still_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slow = [_mac_64gb_snapshot(wired_gb=44.0) for _ in range(3)]
+            broker, state = self._broker(tmp, slow, settle_s=0)
+            try:
+                broker.load_model("big-a")
+                state["a_loaded"] = True
+                with self.assertRaises(MemoryLimitError):
+                    broker.load_model("big-b", timeout_s=10.0)
+            finally:
+                broker.shutdown()
+
+
+class TestEnginePolicyKwargs(unittest.TestCase):
+    def test_policy_engine_settings_become_worker_kwargs(self):
+        kw = broker_mod._engine_kwargs_from_policy({
+            "llama_bin": "~/llama/llama-server",
+            "api_key_file": "/etc/key",
+            "engine_log_dir": "/logs",
+            "sleep_idle_s": 5,
+        })
+        self.assertEqual(kw, {
+            "llama_bin": os.path.expanduser("~/llama/llama-server"),
+            "api_key_file": "/etc/key",
+            "log_dir": "/logs",
+        })
+        self.assertEqual(broker_mod._engine_kwargs_from_policy({"llama_bin": "  ", "engine_log_dir": None}), {})
+
 
 
 if __name__ == "__main__":

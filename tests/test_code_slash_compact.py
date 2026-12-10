@@ -182,6 +182,9 @@ class CodemodeSlashAndQwenCompactTests(unittest.TestCase):
         self.home = os.path.join(self.root, "home")
         self.proj = os.path.join(self.home, "Qwen Code")
         os.makedirs(self.proj)
+        os.makedirs(os.path.join(self.root, "code-home"))
+        with open(os.path.join(self.root, "code-home", "projects.json"), "w") as f:   # no default project: seed one
+            json.dump([self.proj], f)
         self.store = store_mod.Store(os.path.join(self.root, "shiel.db"))
         self.conn = connectors.Connectors(self.store, os.path.join(self.root, "conn"), {"admins": [OWNER]}, lambda e: e == OWNER)
         self.conn._write_skill(OWNER, {"name": "review-pr"}, {

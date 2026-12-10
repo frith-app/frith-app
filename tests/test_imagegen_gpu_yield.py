@@ -260,6 +260,75 @@ class TestImageGenGpuYield(unittest.TestCase):
         self.assertIn("qwen-mac", worker.loaded)
         self.assertEqual(broker.status()["stats"]["gpu_yields"], 0)
 
+    def test_unset_image_policy_defers_to_broker_never(self):
+        # models.json says "never" and memory is tight: an image job must not evict the pinned LLM
+        reg = _write_registry(
+            self.tmp.name,
+            models=[{"id": "qwen-mac", "engine": "llama", "est_vram_gb": 41.5, "est_total_gb": 41.5, "pinned": True}],
+            policy={"min_residency_s": 0.0, "max_wait_s": 0.0, "max_batch_window_s": 0.0, "yield_policy": "never"},
+        )
+        worker = _FakeWorker()
+        wired = {"gb": 2.0}
+        broker = ModelBroker(reg, worker_factory=lambda _s: worker,
+                             snapshot_fn=lambda: _mac_64gb_snapshot(wired_gb=wired["gb"]))
+        self.addCleanup(broker.shutdown)
+        broker.load_model("qwen-mac")
+        wired["gb"] = 45.7   # now loaded: ~2 GB of Metal headroom left, so no image fits beside it
+
+        svc = imagegen.Service()
+        svc.set_broker(broker)
+        policies = []
+        orig_acquire = broker.acquire_gpu
+
+        def spy_acquire(*args, **kwargs):
+            policies.append(kwargs.get("yield_policy"))
+            return orig_acquire(*args, **kwargs)
+
+        def fake_render(j):
+            j.image = {"id": j.id}
+
+        with mock.patch.dict(imagegen.CFG, {"yield_policy": ""}), \
+                mock.patch.object(broker, "acquire_gpu", side_effect=spy_acquire), \
+                mock.patch.object(imagegen, "use_drawthings", return_value=True), \
+                mock.patch.object(svc, "_render", side_effect=fake_render):
+            jobs = svc.submit("u@example.com", _sample_params(), count=1)
+            _wait_all_done(svc, jobs)
+
+        self.assertEqual([j.status for j in jobs], ["done"])
+        self.assertEqual(policies, [None])
+        self.assertIn("qwen-mac", worker.loaded)
+        self.assertEqual(broker.status()["stats"]["gpu_yields"], 0)
+
+    def test_http_acquire_sends_yield_policy_only_when_set(self):
+        bodies = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                bodies.append(json.loads(self.rfile.read(length) or b"{}"))
+                raw = json.dumps({"lease_id": "l1", "exclusive": False}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        client = imagegen.BrokerGpuClient(base_url=f"http://127.0.0.1:{srv.server_address[1]}",
+                                          api_key_path=os.path.join(self.tmp.name, "none"))
+        with mock.patch.dict(imagegen.CFG, {"yield_policy": ""}):
+            client.acquire(2.5, "drawthings", timeout_s=5.0)
+        with mock.patch.dict(imagegen.CFG, {"yield_policy": "Always"}):
+            client.acquire(2.5, "drawthings", timeout_s=5.0)
+        self.assertNotIn("yield_policy", bodies[0])
+        self.assertEqual(bodies[1]["yield_policy"], "always")
+
     def test_contended_batching_single_lease_for_3_images_and_splits_at_max_2(self):
         reg = _write_registry(
             self.tmp.name,

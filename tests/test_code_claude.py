@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -263,6 +264,28 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(self.replies()[0]["behavior"], "deny")
         self.assertIn("skipped", self.replies()[0]["message"])
 
+    def test_sandbox_preference_is_applied_and_required_policy_wins(self):
+        modes = []
+        launch = code_sandbox.Box.launch
+
+        def record(box, *args, **kwargs):
+            modes.append(box.settings["mode"])
+            return launch(box, *args, **kwargs)
+
+        with mock.patch.object(code_sandbox.Box, "launch", record):
+            session = self.hub.open_new(self.P, owner="u1", prefs={"sandbox": False})
+            self.assertEqual(modes[-1], "off")
+            self.assertFalse(self.adapter.protection(session.id)["on"])
+            self.hub.set_prefs(session.id, {"sandbox": True})
+            self.turn(session, "hello")
+            self.assertEqual(modes[-1], "on")
+            self.assertTrue(self.adapter.journal.meta(session.id)["sandbox"])
+
+            self.adapter.sandbox.settings["mode"] = "required"
+            self.adapter.sandbox._have = None
+            with self.assertRaises(code_sandbox.Refused):
+                self.hub.open_new(self.P, owner="u1", prefs={"sandbox": False})
+
     def test_subagent_stream_rewind_fork_and_plan_mode(self):
         s = self.hub.open_new(self.P, owner="u1", prefs={"mode": "plan", "effort": "high", "restricted": True})
         init_argv = self.logs()[0]["argv"]
@@ -298,6 +321,39 @@ class ClaudeAdapterTests(unittest.TestCase):
         start = self.logs()[0]
         self.assertTrue(start["tmp"].startswith(self.state), start)
         self.assertEqual(start["claude_tmp"], start["tmp"])
+
+    def sandboxed_launch(self, **settings):
+        """Opens a session as if a sandbox were on (the fake agent isn't wrapped); returns (argv, env)."""
+        seen = {}
+        start = code_claude._StreamProc.start
+
+        def record(proc):
+            seen["argv"], seen["env"] = proc.argv, proc.env
+            return start(proc)
+
+        self.adapter.sandbox = code_sandbox.Box(code_sandbox.settings({"code_sandbox": settings}), have="seatbelt")
+        with mock.patch.object(code_sandbox, "wrap", lambda argv, *a, **k: list(argv)), \
+                mock.patch.object(code_claude._StreamProc, "start", record):
+            self.hub.open_new(self.P, owner="u1")
+        return seen["argv"], seen["env"]
+
+    def test_sandboxed_session_gets_the_note_and_temp_traps_closed(self):
+        argv, env = self.sandboxed_launch()
+        note = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn(env["TMPDIR"], note)
+        self.assertIn("dangerouslyDisableSandbox", note)
+        self.assertEqual(env["TMPPREFIX"], os.path.join(env["TMPDIR"], "zsh"))
+        if sys.platform == "darwin":
+            self.assertTrue(env["PATH"].split(os.pathsep)[0].endswith("/shims"))
+            self.assertTrue(os.access(os.path.join(env["PATH"].split(os.pathsep)[0], "mktemp"), os.X_OK))
+
+    def test_note_follows_the_network_tier_and_is_absent_without_a_sandbox(self):
+        argv, _ = self.sandboxed_launch(network="all")
+        self.assertIn("network is open", argv[argv.index("--append-system-prompt") + 1])
+        argv, env = self.sandboxed_launch(mode="off")
+        self.assertNotIn("--append-system-prompt", argv)
+        self.assertFalse(env["PATH"].split(os.pathsep)[0].endswith("/shims"))
+        self.assertEqual(env["TMPPREFIX"], os.path.join(env["TMPDIR"], "zsh"))
 
     def test_background_tasks_are_listed_while_they_run(self):
         s = self.hub.open_new(self.P, owner="u1")

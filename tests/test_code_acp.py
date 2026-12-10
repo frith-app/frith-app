@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -80,6 +81,64 @@ class Base(unittest.TestCase):
     def turn(self, s, text, n=1):
         self.hub.prompt(s.id, text)
         self.assertTrue(wait_for(lambda: self.types(s).count("turn_end") >= n), self.types(s))
+
+
+class SandboxNote(Base):
+    """A sandboxed session's agent is told the sandbox's limits (its own mechanism: a launch flag when the
+    definition names one, else the front of the first prompt after each launch); an unsandboxed one isn't."""
+
+    def launch(self, defn_extra=None, **settings):
+        seen = []
+        start = code_acp.Rpc.start
+
+        def record(rpc):
+            seen.append((rpc.argv, rpc.env))
+            return start(rpc)
+
+        d = dict(defn(FAKE_ACP_LOG=self.log), **(defn_extra or {}))
+        box = code_sandbox.Box(code_sandbox.settings({"code_sandbox": settings}), have="seatbelt")
+        self.agent = code_acp.AcpAdapter(d, self.state, pool=self.pool, sandbox=box,
+                                         credentials=lambda o: {"base_url": "http://127.0.0.1:9/v1", "api_key": KEY, "model": "m1"})
+        self.hub.close_all()
+        self.hub = cb.Hub({"fake-acp": self.agent})
+        with mock.patch.object(code_sandbox, "wrap", lambda argv, *a, **k: list(argv)), \
+                mock.patch.object(code_acp.Rpc, "start", record):
+            s = self.hub.open_new(self.P, owner="u1")
+        return s, seen[-1]
+
+    def prompts(self):
+        return [m["params"]["prompt"][0]["text"] for m in self.methods() if m["method"] == "session/prompt"]
+
+    def test_flag_when_the_definition_names_one(self):
+        s, (argv, env) = self.launch({"instructions_arg": "--append-system-prompt"})
+        note = argv[argv.index("--append-system-prompt") + 1]
+        self.assertIn(env["TMPDIR"], note)
+        self.assertIn("dangerouslyDisableSandbox", note)
+        self.assertEqual(env["TMPPREFIX"], os.path.join(env["TMPDIR"], "zsh"))
+        self.turn(s, "hello")
+        self.assertEqual(self.prompts(), ["hello"])
+
+    def test_front_of_the_first_prompt_otherwise_once(self):
+        s, (argv, env) = self.launch()
+        self.assertNotIn("--append-system-prompt", argv)
+        self.turn(s, "hello")
+        self.turn(s, "again", 2)
+        first, second = self.prompts()
+        self.assertTrue(first.endswith("\n\nhello"), first)
+        self.assertIn(env["TMPDIR"], first)
+        self.assertEqual(second, "again")
+        self.assertEqual(self.agent.list(self.P)[0]["title"], "hello")        # the user's words, not the note
+        self.assertNotIn("sandbox", " ".join(f.get("text") or "" for f in s.frames if f["type"] == "user_chunk"))
+
+    def test_nothing_without_a_sandbox(self):
+        s, (argv, env) = self.launch({"instructions_arg": "--append-system-prompt"}, mode="off")
+        self.assertNotIn("--append-system-prompt", argv)
+        self.turn(s, "hello")
+        self.assertEqual(self.prompts(), ["hello"])
+        self.assertEqual(env["TMPDIR"], env["TMPPREFIX"][:-len("/zsh")])
+
+    def test_qwen_definition_uses_its_flag(self):
+        self.assertEqual(code_acp.load_definitions()["qwen-acp"]["instructions_arg"], "--append-system-prompt")
 
 
 class Handshake(Base):

@@ -192,6 +192,43 @@ class WithLoras(unittest.TestCase):
         self.assertEqual(self.saved, [])
 
     # -- queue
+    def test_character_schemas_and_chat_generation(self):
+        gen = imagegen._build_tools(A)[0][0]["function"]["parameters"]["properties"]
+        queue = next(t["function"] for t in imageskill.TOOLS if t["function"]["name"] == "queue_images")
+        task = queue["parameters"]["properties"]["tasks"]["items"]["properties"]
+        self.assertEqual(gen["characters"], task["characters"])
+        self.assertEqual(gen["characters"]["maxItems"], 4)
+        chars = [{"gender": "girl", "prompt": "red hair", "negative": "glasses", "position": "ml"},
+                 {"gender": "boy", "prompt": "blue hair", "position": "mr"}]
+        settings = {"image": {"characters": [{"prompt": "stale"}]}}
+
+        with mock.patch.object(imagegen, "regional_ok", return_value=True):
+            text, ui = self.run_tool("queue_images", {"tasks": [{"prompt": "park", "characters": chars}]}, settings)
+        self.assertTrue(ui["ok"], text)
+        queued = self.svc.jobs[0].params
+        self.assertTrue(queued["regional"])
+        self.assertEqual([c["position"] for c in queued["characters"]], ["ml", "mr"])
+        self.assertEqual(queued["characters"][0]["negative"], "glasses")
+        self.assertIn("regional conditioning", text)
+        self.assertIn("red hair", text)
+
+        job = mock.Mock(status="done", image={"id": "img", "w": 1280, "h": 1280}, id="job")
+        job.public.return_value = {"status": "done"}
+        with mock.patch.object(imagegen, "regional_ok", return_value=False), \
+             mock.patch.object(self.svc, "submit", return_value=[job]) as submit:
+            text, ui = imagegen.run_tool("generate_image", {"prompt": "park", "characters": chars}, A, settings)
+        self.assertTrue(ui["ok"], text)
+        generated = submit.call_args.args[1]
+        self.assertFalse(generated["regional"])
+        self.assertEqual([c["prompt"] for c in generated["characters"]], ["red hair", "blue hair"])
+        self.assertEqual(generated["characters"][1]["position"], "mr")
+        self.assertIn("combined without regional conditioning", text)
+        self.assertIn("glasses", imagegen.final_prompts(generated)[1])
+
+        with mock.patch.object(self.svc, "submit", return_value=[job]) as submit:
+            imagegen.run_tool("generate_image", {"prompt": "park"}, A, settings)
+        self.assertEqual(submit.call_args.args[1]["characters"], [])
+
     def test_queue_tasks(self):
         settings = {"image": {"loras": [{"name": "Style.safetensors", "weight": 0.5}], "width": 1280, "height": 1280}}
         text, ui = self.run_tool("queue_images", {"tasks": [

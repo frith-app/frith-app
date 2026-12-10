@@ -184,6 +184,130 @@ class MultiModelJobAndRoutingTests(unittest.TestCase):
         self.assertEqual(h2.out[0], 201)
         self.assertEqual(captured[-1]["model"], "my-model-30b")
 
+    def _start_with(self, params, mode=None, chat_id="chat-mode", profile="normal", files=None, extra=None):
+        captured = []
+
+        def fake_thread(target=None, args=(), **k):
+            class T:
+                def start(self_t):
+                    captured.append(args[0])
+            return T()
+
+        owner = store.owner_key("me@x")
+        server.ensure_settings(owner)
+        user = {"id": "u1", "role": "user", "text": "hello"}
+        if files:
+            user["files"] = files
+        req = {"chat": {"id": chat_id, "title": "T", "profile": profile,
+                        "messages": [user, {"id": "a1", "role": "assistant", "content": "", "streaming": True}]},
+               "rev": None, "assistant_id": "a1", "web": False, "params": params}
+        if mode is not None:
+            req["mode"] = mode
+        h = FakeStartHandler(req)
+        with mock.patch.object(server.threading, "Thread", fake_thread), \
+                mock.patch.object(server, "_effort_levels", lambda mid: ["low", "high", "xhigh"]), \
+                mock.patch.object(server, "_model_thinks", lambda mid: True), \
+                mock.patch.object(server, "_broker_ready_models", lambda: (extra or {}).get("loaded", frozenset())):
+            server.Handler._start(h, "me@x", owner)
+        self.assertEqual(h.out[0], 201, h.out)
+        return captured[-1], self.st.get_chat(owner, chat_id)
+
+    def test_start_mode_sets_model_and_effort_without_pinning_chat(self):
+        body, saved = self._start_with({}, mode="balanced")
+        self.assertEqual(body["model"], server.MODEL_ID)
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertNotIn("model", saved)
+        self.assertEqual(saved["messages"][1]["mode"], "balanced")
+        self.assertNotIn("mode", body)
+
+        body, saved = self._start_with({}, mode="fast", chat_id="chat-fast")
+        self.assertEqual(body["reasoning_effort"], "off")
+        self.assertEqual((body["temperature"], body["top_p"], body["presence_penalty"]), (0.7, 0.8, 1.5))
+        self.assertEqual(saved["messages"][1]["mode"], "fast")
+
+        body, _ = self._start_with({}, mode="nonsense", chat_id="chat-odd")
+        self.assertEqual(body["reasoning_effort"], "low")
+
+    def test_start_mode_budget_on_template_without_levels(self):
+        with mock.patch.object(server, "resolve_chat_mode",
+                               lambda mode, msgs, lora: {"mode": "balanced", "model": server.MODEL_ID,
+                                                         "reasoning_effort": "high",
+                                                         "reasoning_budget_tokens": 1024, "sampling": {}}):
+            body, _ = self._start_with({}, mode="balanced", chat_id="chat-budget")
+        self.assertEqual(body["reasoning_budget_tokens"], 1024)
+
+    def test_page_cannot_send_a_budget(self):
+        body, _ = self._start_with({"reasoning_effort": "high", "reasoning_budget_tokens": 5}, chat_id="chat-nob")
+        self.assertNotIn("reasoning_budget_tokens", body)
+
+    def test_explicit_model_or_effort_wins_over_mode(self):
+        body, saved = self._start_with({"reasoning_effort": "xhigh"}, mode="fast", chat_id="chat-e")
+        self.assertEqual(body["reasoning_effort"], "xhigh")
+        self.assertNotIn("temperature", body)
+        self.assertNotIn("mode", saved["messages"][1])
+        body, saved = self._start_with({"model": "other-model"}, mode="quality", chat_id="chat-m")
+        self.assertEqual(body["model"], "other-model")
+        self.assertNotIn("reasoning_effort", body)
+        self.assertEqual(saved["model"], "other-model")
+
+    def test_resolve_chat_mode_uses_registry_and_loaded_set(self):
+        models_path = os.path.join(self.dir, "models.json")
+        _write_models_file(models_path, {
+            server.MODEL_ID: {"name": "Main", "est_total_gb": 20.0},
+            "small": {"name": "Small", "pinned": True, "est_total_gb": 3.0},
+            "big": {"name": "Big", "est_total_gb": 40.0},
+            "eyes": {"name": "Eyes", "vision": True, "est_total_gb": 10.0},
+        }, {"shiel:default": server.MODEL_ID, "shiel:fast": "small", "shiel:quality": "big",
+            "shiel:vision": "eyes"})
+        reg = registry.RegistryStore(config_path=models_path, stack_path=os.path.join(self.dir, "s.json"),
+                                     webui_path=os.path.join(self.dir, "w.json"),
+                                     api_proxy_path=os.path.join(self.dir, "a.json"))
+        user = [{"role": "user", "text": "hi"}]
+        pic = [{"role": "user", "text": "look", "files": [{"id": "f1", "kind": "image"}]}]
+        with mock.patch.object(server, "_runtime_registry", lambda: reg), \
+                mock.patch.object(server, "_effort_levels", lambda mid: None), \
+                mock.patch.object(server, "_model_thinks", lambda mid: True):
+            with mock.patch.object(server, "_broker_ready_models", lambda: frozenset({"small"})):
+                self.assertEqual(server.resolve_chat_mode("fast", user, False)["model"], "small")
+                self.assertEqual(server.resolve_chat_mode("fast", user, True)["model"], server.MODEL_ID)
+                self.assertEqual(server.resolve_chat_mode("fast", pic, False)["model"], "eyes")
+            with mock.patch.object(server, "_broker_ready_models", lambda: frozenset()):
+                self.assertEqual(server.resolve_chat_mode("fast", user, False)["model"], server.MODEL_ID)
+                q = server.resolve_chat_mode("quality", user, False)
+                self.assertEqual((q["model"], q["reasoning_effort"]), ("big", "high"))
+                b = server.resolve_chat_mode("balanced", user, False)
+                self.assertEqual((b["model"], b["reasoning_effort"], b["reasoning_budget_tokens"]),
+                                 (server.MODEL_ID, "high", 1024))
+
+    def test_effort_levels_read_and_cached(self):
+        calls = []
+
+        def fake_upstream_json(path, **k):
+            calls.append(path)
+            return 200, {"chat_template_caps": {"reasoning_effort_levels": ["low", "high"]}}
+        with mock.patch.dict(server._EFFORT_LEVELS, clear=True), \
+                mock.patch.object(server, "upstream_json", fake_upstream_json):
+            self.assertEqual(server._effort_levels(server.MODEL_ID), ["low", "high"])
+            self.assertEqual(server._effort_levels(server.MODEL_ID), ["low", "high"])
+            self.assertEqual(calls, ["/props"])
+        with mock.patch.dict(server._EFFORT_LEVELS, clear=True), \
+                mock.patch.object(server, "upstream_json",
+                                  lambda path, **k: (200, {"model_alias": server.MODEL_ID,
+                                                           "chat_template_caps": {"reasoning_effort_levels": ["low"]}})):
+            self.assertIsNone(server._effort_levels("someone-else"))   # /props answered for another model
+        with mock.patch.dict(server._EFFORT_LEVELS, clear=True), \
+                mock.patch.object(server, "upstream_json", mock.Mock(side_effect=OSError)):
+            self.assertIsNone(server._effort_levels(server.MODEL_ID))
+
+    def test_controls_default(self):
+        self.assertEqual(server._controls({}), "simple")
+        self.assertEqual(server._controls({"effort": "high"}), "simple")   # the old default, saved by every page
+        self.assertEqual(server._controls({"effort": "low"}), "advanced")
+        self.assertEqual(server._controls({"effort": "off"}), "advanced")
+        self.assertEqual(server._controls({"effort": "high", "controls": "simple"}), "simple")
+        self.assertEqual(server._controls({"controls": "advanced"}), "advanced")
+        self.assertEqual(server._controls({"controls": "bogus"}), "simple")
+
     def test_round_sends_chat_id_header_and_emits_sse_comment_statuses(self):
         stream = (
             b": loading model...\n\n"
@@ -197,6 +321,7 @@ class MultiModelJobAndRoutingTests(unittest.TestCase):
 
         self.assertEqual(job.status, "done")
         self.assertEqual(RecordingConn.requests[0]["headers"].get("X-Shiel-Chat-Id"), "chat-affinity-42")
+        self.assertEqual(RecordingConn.requests[0]["headers"].get("X-Shiel-Job-Id"), "jobstatus1")
         statuses = [e["status"] for e in job.events if "status" in e and not e.get("done")]
         self.assertEqual(statuses, ["loading model...", "warming kv cache"])
         text = "".join(e["c"] for e in job.events if "c" in e)
@@ -274,6 +399,36 @@ class ContextAndFastModelTests(unittest.TestCase):
         self.assertEqual((title, gist), ("Fallback title", "Worked via primary."))
 
 
+class HelperModelFollowsLoadedTests(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.dict(server._BROKER_LOADED, {"at": 0.0, "ids": None})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _status(self, *loaded):
+        return (200, {"models": [{"model_id": m, "state": "loaded"} for m in loaded]
+                      + [{"model_id": "idle-model", "state": "unloaded"}]})
+
+    def test_helper_uses_the_loaded_model_instead_of_swapping(self):
+        with mock.patch.object(server, "broker_origin", return_value="http://127.0.0.1:8081"), \
+                mock.patch.object(server, "broker_json", return_value=self._status("test-27b")) as bj:
+            self.assertEqual(server.fast_model_id(), "test-27b")
+            self.assertEqual(server.fast_model_id(), "test-27b")
+            self.assertEqual(bj.call_count, 1)  # cached
+
+    def test_helper_keeps_default_when_it_is_loaded_or_nothing_is(self):
+        with mock.patch.object(server, "broker_origin", return_value="http://127.0.0.1:8081"), \
+                mock.patch.object(server, "broker_json", return_value=self._status("other", server.MODEL_ID)):
+            self.assertEqual(server.fast_model_id(), server.MODEL_ID)
+        server._BROKER_LOADED.update(at=0.0, ids=None)
+        with mock.patch.object(server, "broker_origin", return_value="http://127.0.0.1:8081"), \
+                mock.patch.object(server, "broker_json", return_value=self._status()):
+            self.assertEqual(server.fast_model_id(), server.MODEL_ID)
+        server._BROKER_LOADED.update(at=0.0, ids=None)
+        with mock.patch.object(server, "broker_origin", return_value=None):
+            self.assertEqual(server.fast_model_id(), server.MODEL_ID)
+
+
 class HandlerMultiModelEndpointsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -344,6 +499,33 @@ class HandlerMultiModelEndpointsTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(cfg_doc["multi_model"])
         self.assertEqual(len(cfg_doc["models"]), 2)
+        self.assertIn("effort_levels", cfg_doc)
+        self.assertIn("thinking", cfg_doc)
+
+        # levels are asked of the default model and loaded ones only: /props must never load a model
+        asked = []
+
+        def levels(mid):
+            asked.append(mid)
+            return {server.MODEL_ID: ["low", "high"], "coder-7b": []}.get(mid)
+        online = {"models": [{"id": server.MODEL_ID, "state": "loaded"}, {"id": "coder-7b", "state": "sleeping"}],
+                  "multi_model": True, "default": server.MODEL_ID, "aliases": {}}
+        with mock.patch.object(server, "_effort_levels", levels), \
+                mock.patch.object(server, "upstream_json", lambda *a, **k: (200, {"data": []})), \
+                mock.patch.object(server, "_probe_lora_upstream", lambda **k: False), \
+                mock.patch.object(server, "_models_payload", lambda online=None: online_doc):
+            online_doc = online
+            st, cfg_doc = self.req("GET", "/api/config", email="user@x")
+        self.assertEqual(cfg_doc["effort_levels"], {server.MODEL_ID: ["low", "high"]})
+        self.assertEqual(asked, [server.MODEL_ID])
+        online["models"][1]["state"] = "loaded"
+        asked.clear()
+        with mock.patch.object(server, "_effort_levels", levels), \
+                mock.patch.object(server, "upstream_json", lambda *a, **k: (200, {"data": []})), \
+                mock.patch.object(server, "_probe_lora_upstream", lambda **k: False), \
+                mock.patch.object(server, "_models_payload", lambda online=None: online_doc):
+            st, cfg_doc = self.req("GET", "/api/config", email="user@x")
+        self.assertEqual(cfg_doc["effort_levels"], {server.MODEL_ID: ["low", "high"], "coder-7b": []})
 
         # Broker-backed /api/models prefers live Broker state when reachable
         broker_reply = {

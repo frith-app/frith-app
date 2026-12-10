@@ -237,6 +237,94 @@ class Profile(unittest.TestCase):
         self.assertEqual(bad.count("["), 1)
 
 
+class DaemonProtect(unittest.TestCase):
+    def test_daemon_protects_repo_and_override_data_dirs(self):
+        override = os.path.join(tempfile.gettempdir(), "acct-data")
+        with mock.patch.object(cs, "backend", return_value="seatbelt"), \
+                mock.patch.object(cs, "plan", side_effect=RuntimeError("stop")) as plan, \
+                mock.patch.dict(os.environ, {"SHIEL_DATA_DIR": override}):
+            with self.assertRaises(RuntimeError):
+                cs.daemon_argv([tempfile.gettempdir()], tempfile.mkdtemp(), "1")
+        protect = plan.call_args.kwargs["protect"]
+        self.assertIn(os.path.join(cs._repo_root(), "data"), protect)
+        self.assertIn(override, protect)
+
+
+class SandboxNote(unittest.TestCase):
+    def test_note_for_each_network_tier(self):
+        t = "/state/tmp/abc"
+        model, off, anything = (cs.note(t, n) for n in ("model", "off", "all"))
+        for text in (model, off, anything):
+            self.assertIn(t, text)
+            self.assertIn("dangerouslyDisableSandbox", text)
+            self.assertIn("did not run", text)
+            self.assertLessEqual(len(text.splitlines()), 8)
+        self.assertIn("only network allowed is the connection to the model", model)
+        self.assertIn("no network at all", off)
+        self.assertNotIn("Operation not permitted\" there", anything.split("hidden")[0])
+        self.assertIn("network is open", anything)
+        self.assertNotIn("binding a port", anything)
+
+    def test_only_a_sandboxed_session_gets_it(self):
+        on = cs.Box(cs.settings({}), have="seatbelt")
+        self.assertIn("/t/x", on.note("/t/x"))
+        self.assertIn("no network at all", cs.Box(cs.settings({"code_sandbox": {"network": "off"}}), have="seatbelt").note("/t"))
+        self.assertIsNone(cs.Box(cs.settings({}), have=None).note("/t/x"))
+        self.assertIsNone(cs.Box(cs.settings({"code_sandbox": {"mode": "off"}}), have="seatbelt").note("/t/x"))
+
+    def test_temp_env_covers_zsh_here_documents(self):
+        self.assertEqual(cs.temp_env("/s/t"), {"TMPDIR": "/s/t", "TMPPREFIX": "/s/t/zsh"})
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS mktemp")
+class MktempShim(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        self.t = os.path.join(self.root, "t")
+        os.makedirs(self.t)
+        self.shim = os.path.join(cs.install_shims(os.path.join(self.root, "shims")), "mktemp")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_shim(self, *args, cwd=None):
+        r = subprocess.run([self.shim, *args], capture_output=True, text=True, cwd=cwd,
+                           env={"PATH": "/usr/bin:/bin", "TMPDIR": self.t + "/"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_macos_mktemp_ignores_tmpdir_and_the_shim_does_not(self):
+        real = subprocess.run(["/usr/bin/mktemp", "-d"], capture_output=True, text=True, env={"TMPDIR": self.t}).stdout.strip()
+        self.assertFalse(real.startswith(self.t))          # the trap
+        os.rmdir(real)
+        for args in ((), ("-d",), ("-d", "-t", "foo"), ("-dt", "foo"), ("-t", "foo")):
+            out = self.run_shim(*args)
+            self.assertEqual(os.path.dirname(out), self.t, args)
+        self.assertTrue(os.path.isdir(self.run_shim("-d")))
+
+    def test_explicit_templates_and_directories_are_left_alone(self):
+        self.assertEqual(os.path.dirname(self.run_shim("-p", self.root, "-d")), self.root)
+        self.assertEqual(os.path.dirname(self.run_shim("-dp", self.root)), self.root)
+        self.assertEqual(os.path.dirname(self.run_shim(self.root + "/x.XXXXXX")), self.root)
+        out = self.run_shim("rel.XXXXXX", cwd=self.root)
+        self.assertEqual(out, "rel." + out[4:])             # relative to the working folder, as mktemp does
+        self.assertTrue(os.path.exists(os.path.join(self.root, out)))
+
+    def test_no_usable_tmpdir_falls_through(self):
+        r = subprocess.run([self.shim, "-u"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0)
+        self.assertFalse(r.stdout.startswith(self.t))
+
+    def test_install_is_idempotent_and_only_on_macos(self):
+        before = os.stat(self.shim).st_mtime_ns
+        cs.install_shims(os.path.join(self.root, "shims"))
+        self.assertEqual(os.stat(self.shim).st_mtime_ns, before)
+        self.assertTrue(os.access(self.shim, os.X_OK))
+        with mock.patch.object(cs.sys, "platform", "linux"):
+            self.assertIsNone(cs.install_shims(os.path.join(self.root, "other")))
+
+
 class LowModelPort(unittest.TestCase):
     """bwrap "model": a model URL on a port below 1024 (http://127.0.0.1/v1, https on 443)."""
 
@@ -395,10 +483,10 @@ class RealEnforcement(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def sh(self, script, box=None, host_port=None, edit=None):
+    def sh(self, script, box=None, host_port=None, edit=None, env_extra=None, shell="/bin/sh"):
         """Runs script in the sandbox. host_port: where Shiel's end of the model relay connects instead
         of the model URL's port; edit(argv): changes the wrapped argv before it runs."""
-        argv, plan, relay = (box or self.box).launch(["/bin/sh", "-c", script], self.proj, self.t, self.agent,
+        argv, plan, relay = (box or self.box).launch([shell, "-c", script], self.proj, self.t, self.agent,
                                                      os.path.join(self.r, "agents"),
                                                      relay_dir=os.path.join(self.r, "relay"))
         self.assertIsNotNone(plan)
@@ -407,6 +495,7 @@ class RealEnforcement(unittest.TestCase):
         if edit:
             edit(argv)
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.join(self.agent, "home"), "TMPDIR": self.t}
+        env.update(env_extra or {})
         try:
             return subprocess.run(argv, cwd=self.proj, env=env, capture_output=True, text=True, timeout=60)
         finally:
@@ -416,6 +505,21 @@ class RealEnforcement(unittest.TestCase):
     def test_writes_inside_the_project_and_temp_work(self):
         r = self.sh('echo hi > inside.txt && cat inside.txt && echo t > "$TMPDIR/x" && echo tmp-ok')
         self.assertEqual(r.stdout.split(), ["hi", "tmp-ok"], r.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.exists("/bin/zsh"), "macOS zsh and mktemp")
+    def test_mktemp_and_zsh_here_documents_use_the_session_temp_folder(self):
+        """Without the fix both fail with "Operation not permitted" (mktemp: the account's /var/folders temp
+        folder; zsh: /tmp/zsh), which sent an agent in circles."""
+        shims = cs.install_shims(os.path.join(self.agent, "shims"))
+        env = dict(cs.temp_env(self.t), PATH=f"{shims}:/usr/bin:/bin:/usr/sbin:/sbin")
+        script = 'd=$(mktemp -d) && echo "$d" && cat > "$d/f" <<\'EOF\'\nhello\nEOF\ncat "$d/f"'
+        bad = self.sh(script, shell="/bin/zsh", env_extra={"PATH": "/usr/bin:/bin"})
+        self.assertNotEqual(bad.returncode, 0, "the trap is gone: the shim may no longer be needed")
+        r = self.sh(script, shell="/bin/zsh", env_extra=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d, text = r.stdout.split()
+        self.assertEqual(os.path.dirname(d), self.t)
+        self.assertEqual(text, "hello")
 
     def test_write_outside_the_project_fails(self):
         target = os.path.join(self.r, "outside.txt")

@@ -81,7 +81,9 @@ class ChatPanel(unittest.TestCase):
         self.assertEqual(b["chat"], "chat0001")
         self.assertEqual(b["profile"], {"id": "normal", "name": "Normal", "unfiltered": False, "about_chars": 11,
                                         "instructions_chars": 9, "notes_chars": 10, "has_instructions": True})
-        self.assertEqual(set(b["settings"]), {"model", "thinking", "web", "memory", "review", "reply_font"})
+        self.assertEqual(set(b["settings"]), {"model", "thinking", "mode", "web", "memory", "review", "reply_font"})
+        # a new account uses simple controls: Answers (Balanced), no thinking level
+        self.assertEqual((b["settings"]["mode"], b["settings"]["thinking"]), ("balanced", None))
         self.assertEqual(b["settings"]["model"], server.CFG["model_name"])
         self.assertIs(b["settings"]["memory"], True)
         self.assertEqual(set(b["memories"]), {"enabled", "count", "chars", "items", "frozen_at", "stale"})

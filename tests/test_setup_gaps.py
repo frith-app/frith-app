@@ -111,7 +111,7 @@ class QwenCodeSettings(Base):
             calls.append(cmd)
             return mock.Mock(returncode=0, stdout="", stderr="")
 
-        job, plan = self.job(_choices(code=True), run_cmd=run)
+        job, plan = self.job(_choices(code=True, codeHarness="qwen"), run_cmd=run)
         p = next(a["params"] for a in plan["actions"] if a["kind"] == "code_install")
         self.assertEqual(p, {"model_id": "qwen4-35b-a3b", "upstream": "http://127.0.0.1:8080"})
         p = dict(p, upstream=upstream)
@@ -296,10 +296,27 @@ class UnfilteredAdapter(Base):
 
 
 class CodeHarnessSetupTests(Base):
-    def test_claude_harness_is_default_in_express_and_writes_config(self):
+    def test_native_harness_is_default_in_express_and_writes_config(self):
         ex = setup_plan.express_choices(_probe(), CATALOG)
-        self.assertEqual(ex["codeHarness"], "claude")
+        self.assertEqual(ex["codeHarness"], "native")
 
+        c = _choices(code=True)
+        job, plan = self.job(c)
+        ids = [a["id"] for a in plan["actions"]]
+        kinds = [a["kind"] for a in plan["actions"]]
+        self.assertIn("native-code", ids)
+        self.assertNotIn("code_install", kinds)
+        self.assertNotIn("claude_install", kinds)
+        self.assertIn("api", ids)
+        svc_params = next(a["params"] for a in plan["actions"] if a["kind"] == "install_services")
+        self.assertFalse(svc_params["code_qwen"])
+        self.assertTrue(svc_params["api"])
+
+        webui = self.write_config(job, plan)
+        self.assertEqual(webui["code_agents"], {"enabled": ["native"], "default": "native"})
+        self.assertTrue(os.path.exists(os.path.join(self.paths["config_dir"], "api-proxy.json")))
+
+    def test_claude_harness_writes_config(self):
         probe = dict(_probe(), has={"claude": True}, details={"claude_bin": "/usr/local/bin/claude"})
         c = _choices(code=True, codeHarness="claude", claudeProvider="proxy")
         job, plan = self.job(c, probe=probe)

@@ -132,6 +132,22 @@ class NotifierTest(unittest.TestCase):
         self.assertFalse(self.n.seen("a", "code:x"))
         self.assertEqual(self.n.badge("a"), 1)
 
+    def test_seen_all(self):
+        self.n.update("a", "chat:1", "done", title="One")
+        self.n.update("a", "chat:2", "error", title="Two")
+        self.n.update("a", "image", "done", title="Images")
+        self.n.update("a", "code:x", "waiting", title="Waiting")
+        self.n.update("a", "code:y", "running", title="Running")
+        self.assertEqual(self.n.badge("a"), 4)               # 3 finished unseen + 1 waiting
+        self.assertEqual(self.n.seen_all("a"), 3)
+        self.assertEqual(self.n.badge("a"), 1)               # only the waiting one is left
+        self.assertEqual(self.n.seen_all("a"), 0)            # nothing left to mark
+        self.assertEqual(self.n.seen_all("b"), 0)            # other accounts are untouched
+        items = {it["key"]: it for it in self.n.snapshot("a")[1]}
+        self.assertFalse(items["code:x"]["seen"])            # waiting stays until answered
+        self.assertTrue(items["chat:1"]["seen"])
+        self.assertNotIn("seen_at", items["code:x"])
+
     def test_push_respects_prefs_and_presence(self):
         self.sub(prefs={"waiting": True, "done": False})
         self.n.update("a", "chat:1", "done", title="T", body="b", push="done")
@@ -159,12 +175,23 @@ class NotifierTest(unittest.TestCase):
 
     def test_old_pages_done_pref(self):
         self.assertEqual(notify.push_prefs({"waiting": True, "done": False}),
-                         {"waiting": True, "chat": False, "code": False, "image": False})
-        self.assertEqual(notify.push_prefs(None), {"waiting": True, "chat": True, "code": True, "image": True})
+                         {"waiting": True, "chat": False, "code": False, "image": False, "reminder": True})
+        self.assertEqual(notify.push_prefs(None), {"waiting": True, "chat": True, "code": True, "image": True,
+                                                   "reminder": True})
         old = {"waiting": True, "done": False}            # stored by an older page
         self.assertFalse(notify.wants(old, "done", "chat:1"))
         self.assertTrue(notify.wants(old, "waiting", "code:1"))
         self.assertTrue(notify.wants({"waiting": False, "done": True}, "done", "image"))
+
+    def test_reminders_kind_and_presence(self):
+        self.sub(prefs={"waiting": True, "done": False})   # an older page: reminders still on
+        self.n.present("a", "laptop", True)
+        self.n.push("a", "done", "Call Mum", "Call", "/", tag="chat:1")
+        self.n.push("a", "done", "Call Mum", "Call", "/", tag="reminder:r_1")                  # in use: held
+        self.n.push("a", "done", "Call Mum", "Call", "/", tag="reminder:r_2", presence=False)  # sent anyway
+        self.drain()
+        self.assertEqual([m["tag"] for _, m in self.sent], ["reminder:r_2"])
+        self.assertFalse(notify.wants({"reminder": False}, "done", "reminder:r_1"))
 
     def test_gone_subscription_is_dropped(self):
         n = notify.Notifier(self.dir.name, vapid_path=os.path.join(self.dir.name, "v.json"), sender=lambda s, m: 410)

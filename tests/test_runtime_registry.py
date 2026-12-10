@@ -46,6 +46,16 @@ def _write_synthetic_gguf(path, kv_pairs, pad_bytes=0):
 
 
 class ModelSpecTests(unittest.TestCase):
+    def test_paths_expand_home(self):
+        spec = registry.ModelSpec.from_dict({
+            "id": "m", "path": "~/models/m.gguf", "mmproj": "~/models/mm.gguf",
+            "lora": {"path": "~/loras/l.gguf", "scale": 0},
+        })
+        home = os.path.expanduser("~")
+        self.assertEqual(spec.path, os.path.join(home, "models", "m.gguf"))
+        self.assertEqual(spec.mmproj, os.path.join(home, "models", "mm.gguf"))
+        self.assertEqual(spec.lora["path"], os.path.join(home, "loras", "l.gguf"))
+
     def test_mlock_sanitized_for_switchable_models(self):
         for bad_mode in ("mlock", "mmap+mlock", "MLOCK"):
             with self.subTest(bad_mode=bad_mode):
@@ -313,6 +323,53 @@ class RegistryStoreTests(unittest.TestCase):
             self.assertEqual(spec.engine, "llama")
             self.assertEqual(spec.ctx, 65536)
             self.assertEqual(spec.parallel, 2)
+
+
+class QualityAliasAndThinkingTests(unittest.TestCase):
+    def _store(self, tmp, aliases):
+        path = os.path.join(tmp, "models.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"models": {
+                "main": {"name": "Main", "est_total_gb": 8.0},
+                "big": {"name": "Big", "est_total_gb": 30.0},
+                "gemma": {"name": "Gemma", "thinking": False},
+            }, "aliases": aliases}, f)
+        return registry.RegistryStore(config_path=path, stack_path=os.path.join(tmp, "stack.json"),
+                                      webui_path=os.path.join(tmp, "webui.json"),
+                                      api_proxy_path=os.path.join(tmp, "api-proxy.json"))
+
+    def test_quality_alias_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, {"shiel:default": "main", "shiel:quality": "big"})
+            self.assertEqual(store.quality_model_id(), "big")
+            spec, _, rid = store.resolve("shiel:quality")
+            self.assertEqual((spec.id, rid), ("big", "big"))
+
+    def test_quality_alias_unset_or_missing_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, {"shiel:default": "main"})
+            self.assertIsNone(store.quality_model_id())
+            self.assertEqual(store.resolve("shiel:quality")[0].id, "main")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, {"shiel:default": "main", "shiel:quality": "gone"})
+            self.assertIsNone(store.quality_model_id())
+
+    def test_thinking_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self._store(tmp, {})
+            self.assertTrue(store.get_model("main").thinking)
+            self.assertFalse(store.get_model("gemma").thinking)
+            self.assertFalse(registry.model_thinks(store.get_model("gemma")))
+            self.assertTrue(registry.model_thinks(store.get_model("main"), catalog={"chat_models": []}))
+
+    def test_model_thinks_from_catalog(self):
+        cat = {"chat_models": [{"id": "gemma3-27b", "name": "Gemma 3 27B", "thinking": False},
+                               {"id": "qwen3-8b", "name": "Qwen3 8B"}]}
+        self.assertFalse(registry.model_thinks("gemma3-27b", catalog=cat))
+        self.assertFalse(registry.model_thinks("x", path="/m/gemma-3-27b-it-Q4_K_M.gguf", catalog=cat))
+        self.assertTrue(registry.model_thinks("qwen3-8b", catalog=cat))
+        self.assertTrue(registry.model_thinks("my-custom-model", catalog=cat))
+        self.assertTrue(registry.model_thinks("", catalog=cat))
 
 
 class DiscoverLocalModelsTests(unittest.TestCase):

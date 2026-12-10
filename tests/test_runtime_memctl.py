@@ -67,6 +67,19 @@ class SnapshotTests(unittest.TestCase):
         )
         self.assertIsInstance(snap.to_dict(), dict)
 
+    def test_mac_metal_budget_prefers_device_working_set(self):
+        ws = 55662788608  # recommendedMaxWorkingSetSize of a 64 GB M1 Max
+        # Unset wired limit: the device's working set wins over the 72% guess.
+        self.assertAlmostEqual(
+            memctl._mac_metal_budget_gb(64.0, sysctl_fn=lambda _k: "0", metal_fn=lambda: ws), 51.84, places=2)
+        # An explicit iogpu.wired_limit_mb still wins.
+        self.assertEqual(
+            memctl._mac_metal_budget_gb(64.0, sysctl_fn=lambda _k: "49152", metal_fn=lambda: ws), 48.0)
+        # Unreadable or implausible readings fall back to 72% of RAM.
+        for bad in (lambda: 0, lambda: 200 * GIB, lambda: (_ for _ in ()).throw(OSError())):
+            self.assertAlmostEqual(
+                memctl._mac_metal_budget_gb(64.0, sysctl_fn=lambda _k: "0", metal_fn=bad), 46.08, places=2)
+
     def test_linux_discrete_snapshot_and_zram(self):
         mem_fn = lambda: {  # noqa: E731
             "total": 64 * GIB, "used": 20 * GIB, "cached": 12 * GIB,
@@ -126,6 +139,16 @@ class CanFitAndLoadModeTests(unittest.TestCase):
         ok_extra, reason = memctl.can_fit(24.0, snap=snap, extra_used_vram_gb=6.0)
         self.assertFalse(ok_extra)
         self.assertIn("Metal", reason)
+
+    def test_can_fit_metal_fraction(self):
+        snap = memctl.MemorySnapshot(
+            platform="mac", unified=True, total_ram_gb=64.0, used_ram_gb=10.0, avail_ram_gb=50.0,
+            cached_gb=4.0, swap_total_gb=0.0, swap_used_gb=0.0, wired_gb=4.7, compressed_gb=0.0,
+            vram_total_gb=51.84, vram_used_gb=0.0, vram_free_gb=47.0, metal_budget_gb=51.84,
+            zram_gb=0.0, pressure="ok")
+        self.assertFalse(memctl.can_fit(40.0, snap=snap)[0])            # 0.85 * 51.84 - 4.7 = 39.4
+        self.assertTrue(memctl.can_fit(40.0, snap=snap, metal_fraction=0.92)[0])  # 43.0
+        self.assertFalse(memctl.can_fit(47.0, snap=snap, metal_fraction=5)[0])    # clamped: 0.98 * 51.84 - 4.7 = 46.1
 
     def test_can_fit_committed_models_are_a_floor_not_an_addition(self):
         def mac(wired):

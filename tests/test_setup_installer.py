@@ -603,7 +603,7 @@ class TestRuntimeHandoff(unittest.TestCase):
                 time.sleep(0.02)
             snap = job.snapshot()
             self.assertEqual(snap["items"][0]["state"], "fail")
-            self.assertIn("no network", snap["items"][0]["err"])
+            self.assertIn("no network", snap["items"][0]["errDetail"])
             self.assertEqual(snap["items"][1]["state"], "wait")   # nothing ran past the runtime step
             self.assertEqual(order, [("runtime", paths["app_dir"])])
 

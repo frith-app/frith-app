@@ -230,6 +230,7 @@ class BuiltinAuthServerTests(unittest.TestCase):
         # Public assets are served, login.html directly is 404
         self.assertEqual(self.req("GET", "/shiel.css")[0], 200)
         self.assertEqual(self.req("GET", "/login.js")[0], 200)
+        self.assertEqual(self.req("GET", "/touch.js")[0], 200)
         self.assertEqual(self.req("GET", "/login.html")[0], 302)  # not in PUBLIC_STATIC
 
         # Remote setup (via proxy header) requires setup_token

@@ -1,9 +1,10 @@
-"""Imported by every test module before any app module: config and secrets go to a scratch folder.
+"""Imported by every test module before any app module: config, secrets and runtime data go to a scratch folder.
 
 The app reads ~/.config/shiel (webui.json, api-key, api-keys.json, imagegen.json, ...) at import time and writes
 some of it later (account API keys, VAPID keys). Tests must never see or change that: a test that saw the real
 webui.json could issue or revoke a real account's key. This points SHIEL_CONFIG_DIR and every per-file override at
 an empty scratch folder with a dummy llama-server key, so the tests run the same on this Mac and on a bare CI runner.
+SHIEL_DATA_DIR and SHIEL_JOBS_DIR point at scratch folders too, so no test opens the real chats in data/.
 """
 import atexit
 import os
@@ -24,6 +25,10 @@ os.environ.update({
     "SHIEL_API_KEYS": os.path.join(CONFIG_DIR, "api-keys.json"),
     "SHIEL_API_PROXY_CONFIG": os.path.join(CONFIG_DIR, "api-proxy.json"),
     "SHIEL_TELEMETRY_DB": os.path.join(DIR, "telemetry.db"),
+    # server.py opens its store (chats, settings, activity) and job folder at import time; without these
+    # it would use the real data/ and jobs/ next to server.py
+    "SHIEL_DATA_DIR": os.path.join(DIR, "data"),
+    "SHIEL_JOBS_DIR": os.path.join(DIR, "jobs"),
 })
 for k in [k for k in os.environ if k.startswith("QWEN4_")] + ["SHIEL_GITHUB_TOKEN"]:
     os.environ.pop(k, None)   # names from before the rename, and a real token
@@ -32,4 +37,6 @@ with open(os.path.join(CONFIG_DIR, "api-key"), "w") as f:
 # No test may reach a real model server (on a dev machine llama-server listens on the default 8080):
 # port 9 (discard) refuses at once. Tests that need a model start their own fake and set "upstream".
 with open(os.path.join(CONFIG_DIR, "webui.json"), "w") as f:
-    f.write('{"upstream": "http://127.0.0.1:9"}\n')
+    # obsidian_default off: tests keep profile text in settings and memories in the database unless they
+    # turn the default vault on themselves (tests/test_profile_vault.py), so no test writes a vault by accident.
+    f.write('{"upstream": "http://127.0.0.1:9", "obsidian_default": false}\n')

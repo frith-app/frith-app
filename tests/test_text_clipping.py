@@ -101,7 +101,6 @@ class TextClippingTest(unittest.TestCase):
             ".pill",
             ".chip",
             ".segmented span, .segmented button",
-            ".toast-action",
         }
         found = set()
         for sel, body in _iter_css_blocks(shiel):

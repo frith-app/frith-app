@@ -130,6 +130,84 @@ class ApiProxy(unittest.TestCase):
                   headers={"Authorization": "", "x-api-key": "k"})
         self.assertEqual(self.sent(), {"model": "qwen4-35b-a3b", "max_tokens": 5, "messages": []})
 
+    def test_tool_reference_blocks_become_text(self):
+        # Claude Code's ToolSearch returns tool_reference blocks; llama-server's chat template fails on them (500)
+        msgs = [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "tool_reference", "tool_name": "WebFetch"}, {"type": "text", "text": "ok"}]}]}]
+        self.call("POST", "/v1/messages", {"model": "qwen4-35b-a3b", "max_tokens": 5, "messages": msgs},
+                  headers={"Authorization": "", "x-api-key": "k"})
+        self.assertEqual(self.sent()["messages"][0]["content"][0]["content"],
+                         [{"type": "text", "text": "Tool loaded: WebFetch"}, {"type": "text", "text": "ok"}])
+        # the OpenAI API is left as it is
+        self.call("POST", "/v1/chat/completions", {"model": "qwen4-35b-a3b", "messages": msgs})
+        self.assertEqual(self.sent()["messages"][0]["content"][0]["content"][0]["type"], "tool_reference")
+
+    def test_sanitize_documents_search_results_and_images(self):
+        pdf = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "AAAA"}}
+        txt = {"type": "document", "title": "Notes", "source": {"type": "text", "media_type": "text/plain", "data": "hello"}}
+        sr = {"type": "search_result", "title": "T", "source": "http://x", "content": [{"type": "text", "text": "body"}]}
+        url = {"type": "image", "source": {"type": "url", "url": "http://x/a.png"}}
+        b64 = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA"}}
+        doc = {"messages": [{"role": "user", "content": [pdf, txt, url, b64,
+                                                          {"type": "tool_result", "tool_use_id": "t", "content": [sr]}]}]}
+        self.assertEqual(api_proxy.sanitize_anthropic(doc), 4)
+        c = doc["messages"][0]["content"]
+        self.assertIn("PDF document omitted", c[0]["text"])
+        self.assertEqual(c[1], {"type": "text", "text": "Notes\nhello"})
+        self.assertIn("Image omitted", c[2]["text"])
+        self.assertEqual(c[3], b64)
+        self.assertEqual(c[4]["content"], [{"type": "text", "text": "T\nhttp://x\nbody"}])
+
+    def test_sanitize_text_and_dropped_blocks(self):
+        doc = {"messages": [{"role": "assistant", "content": [
+            {"type": "text"}, {"type": "server_tool_use", "id": "s"}, {"type": "redacted_thinking", "data": "x"},
+            {"type": "web_search_tool_result", "content": []}, {"type": "mystery"},
+            {"type": "tool_use", "id": "u", "name": "n", "input": {}}]}]}
+        self.assertEqual(api_proxy.sanitize_anthropic(doc), 5)
+        self.assertEqual(doc["messages"][0]["content"],
+                         [{"type": "text", "text": ""}, {"type": "tool_use", "id": "u", "name": "n", "input": {}}])
+
+    def test_sanitize_emptied_messages(self):
+        doc = {"messages": [
+            {"role": "system", "content": [{"type": "tool_addition", "x": 1}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "u", "name": "n", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u",
+                                          "content": [{"type": "mcp_tool_result"}]}, {"type": "container_upload"}]},
+            {"role": "user", "content": [{"type": "web_fetch_tool_result"}]},
+            {"role": "assistant", "content": []}, {"role": "user", "content": "hi"}]}
+        api_proxy.sanitize_anthropic(doc)
+        m = doc["messages"]
+        self.assertEqual([x["role"] for x in m], ["assistant", "user", "user", "assistant", "user"])
+        ph = [{"type": "text", "text": "(omitted)"}]
+        self.assertEqual(m[1]["content"], [{"type": "tool_result", "tool_use_id": "u", "content": ph}])
+        self.assertEqual(m[2]["content"], ph)
+        self.assertEqual(m[3]["content"], [])
+        self.assertEqual(m[4]["content"], "hi")
+
+    def test_sanitize_effort(self):
+        for given, want in (("medium", "high"), ("max", "xhigh"), ("high", "high"), ("low", "low"),
+                            ("xhigh", "xhigh"), ("off", "off")):
+            doc = {"output_config": {"effort": given, "format": 1}, "messages": []}
+            api_proxy.sanitize_anthropic(doc)
+            self.assertEqual(doc["output_config"]["effort"], want)
+        doc = {"output_config": {"effort": "bogus"}, "messages": []}
+        self.assertEqual(api_proxy.sanitize_anthropic(doc), 1)
+        self.assertNotIn("output_config", doc)
+        doc = {"output_config": {"effort": 5, "format": 1}}
+        api_proxy.sanitize_anthropic(doc)
+        self.assertEqual(doc["output_config"], {"format": 1})
+
+    def test_sanitize_noop(self):
+        doc = {"model": "m", "output_config": {"effort": "high"}, "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "t"}, {"type": "text", "text": "a"},
+                                              {"type": "tool_use", "id": "u", "name": "n", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u", "content": "ok"}]}]}
+        before = json.dumps(doc)
+        self.assertEqual(api_proxy.sanitize_anthropic(doc), 0)
+        self.assertEqual(json.dumps(doc), before)
+        self.assertEqual(api_proxy.sanitize_anthropic(None), 0)
+
     def test_anthropic_token_count_maps_name(self):
         self.call("POST", "/v1/messages/count_tokens", {"model": "qwen4-35b-a3b-unfiltered", "messages": []},
                   headers={"Authorization": "", "x-api-key": "k"})

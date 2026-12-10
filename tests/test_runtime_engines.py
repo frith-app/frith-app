@@ -503,6 +503,48 @@ class TestStandaloneProcessWorker(unittest.TestCase):
         worker.stop_all()
 
 
+class TestStandaloneEngineLogs(unittest.TestCase):
+    def test_log_dir_sends_engine_output_to_a_per_model_file(self):
+        calls = []
+
+        def fake_popen(argv, env=None, cwd=None, log_path=None):
+            calls.append(log_path)
+            return _FakeProc(pid=6100 + len(calls))
+
+        worker = StandaloneProcessWorker(
+            llama_bin="/opt/bin/llama-server",
+            log_dir="/var/log/shiel-engines",
+            popen_fn=fake_popen,
+            http_fn=lambda *a: (200, {"status": "ok"}),
+            port_fn=lambda host: 21100,
+            sleep_fn=lambda _: None,
+            poll_interval_s=0.0,
+        )
+        worker.load_model(_make_spec(id="qwen3.8/27b:Q5", engine="llama", path="/m.gguf"), timeout_s=1.0)
+        self.assertEqual(calls, [os.path.join("/var/log/shiel-engines", "qwen3.8_27b_Q5.log")])
+        worker.stop_all()
+
+    def test_without_log_dir_popen_gets_no_log_path(self):
+        def fake_popen(argv, env=None, cwd=None):  # the old signature keeps working
+            return _FakeProc(pid=6200)
+
+        worker = StandaloneProcessWorker(
+            popen_fn=fake_popen,
+            http_fn=lambda *a: (200, {"status": "ok"}),
+            port_fn=lambda host: 21101,
+            sleep_fn=lambda _: None,
+            poll_interval_s=0.0,
+        )
+        worker.load_model(_make_spec(id="m", engine="llama", path="/m.gguf"), timeout_s=1.0)
+        worker.stop_all()
+
+    def test_factory_passes_log_dir_to_standalone_worker(self):
+        factory = WorkerFactory(log_dir="/tmp/eng-logs", llama_bin="/opt/llama-server")
+        worker = factory.worker_for_spec(_make_spec(id="ll", engine="llama"))
+        self.assertEqual(worker.log_dir, "/tmp/eng-logs")
+        self.assertEqual(worker.llama_bin, "/opt/llama-server")
+
+
 class TestExternalEndpointWorker(unittest.TestCase):
     def test_external_worker_non_destructive(self):
         calls = []

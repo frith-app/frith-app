@@ -18,6 +18,23 @@ def chat(cid, **kw):
     return dict({"id": cid, "title": cid, "messages": [], "created": 1.0, "updated": 2.0}, **kw)
 
 
+class ReplyUnarchives(unittest.TestCase):
+    """Page-side contract (read as text): replying in an archived chat takes it out of the archive, so the
+    sidebar lists it again. The chat sent to /api/jobs is what the server saves, so the flag must go first."""
+
+    def test_reply_clears_archived_before_the_job_starts(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "static", "app.js"), encoding="utf-8") as f:
+            src = f.read()
+        body = src[src.index("async function reply(chat, prepare"):]
+        body = body[:body.index("window.Api.startJob")]
+        self.assertIn("delete chat.archived", body)
+        # and again on the retry after another device changed the chat
+        retry = src[src.index("if (r.conflict) {"):]
+        retry = retry[:retry.index("continue;")]
+        self.assertIn("delete chat.archived", retry)
+
+
 class ChatArchive(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

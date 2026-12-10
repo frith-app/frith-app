@@ -53,7 +53,7 @@ class Chat(Base):
             mock.patch.object(server.imagegen, "tools_for", lambda *a: []),
             mock.patch.object(server.Job, "save", lambda job: None),
             mock.patch.object(server.Job, "store_result", lambda job, done: None),
-            mock.patch.object(server.Job, "_round", lambda job, body: ("About 15 years.", "", [], "stop", False)),
+            mock.patch.object(server.Job, "_round", lambda job, body, **kw: ("About 15 years.", "", [], "stop", False)),
             mock.patch.dict(server.JOBS, clear=True),
         )
 

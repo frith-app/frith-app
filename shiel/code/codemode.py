@@ -1199,6 +1199,26 @@ def _list_sessions(project):
     return out
 
 
+def search_sessions(query, owner, limit=20):
+    """Code sessions of `owner` (and only theirs, admin or not) with `query` in a user or agent message:
+    see code_search. Sessions come from each agent's journal, titles from a rename if there is one."""
+    from shiel.code import code_search
+    journals, items = [], []
+    for a in list(hub().agents.values()):
+        j = getattr(a, "journal", None)
+        if j is not None:
+            journals.append(j)
+            items.extend(j.sessions())
+    items = [i for i in items if isinstance(i.get("id"), str)]
+    owners = _owners_of([i["id"] for i in items])
+    items = [i for i in items if owners.get(i["id"]) == owner]
+    meta = _store.code_meta([i["id"] for i in items]) if _store is not None else {}
+    items = [dict(i, title=(meta.get(i["id"]) or {}).get("title") or i.get("title") or "Session",
+                  updated=(i.get("updated") or 0) * 1000) for i in items
+             if not (meta.get(i["id"]) or {}).get("archived")]
+    return code_search.search(journals, items, query, limit)
+
+
 def _auto_title(sid, text, owner):
     """Gives a session that has no title yet a short one, written by the model from its first message
     (the agent files the message itself as the title). Runs off the request, once per session; a

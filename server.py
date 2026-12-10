@@ -37,6 +37,11 @@ API (all JSON):
   POST /api/api-key                    a new key for the account, replacing its old one (api_users only)
   GET  /api/settings | PUT (partial)   per-account settings; PUT merges top-level keys
   GET  /api/chats                      chat list {id, title, updated, pinned, archived, rev}
+  GET  /api/search?q=&scope=chat|code&limit=20   words found inside the account's own messages (every profile):
+                                       {"results": [{id, kind, title, snippet, msg_id, updated (ms), project}]};
+                                       q under 2 characters -> []. chat: the full-text index behind search_chat;
+                                       code: the user's and agent's text in the account's own Code session
+                                       journals (shiel/code/code_search.py), 403 without Code access
   GET  /api/archive/chats              {chats: {id: {turns, snippet}}} for the archived ones
   GET|PUT|DELETE /api/chats/<id>       one chat; PUT {"chat": doc, "rev": base} -> 409 + current if stale
                                        (archiving or deleting a chat cancels the reply still being written)
@@ -3335,6 +3340,8 @@ class Handler(BaseHTTPRequestHandler):
                 if c["id"] in rc:
                     c["routine"] = rc[c["id"]]
             return self._json(200, {"chats": chats})
+        if path == "/api/search":
+            return self._search(owner, email, q)
         if path == "/api/archive/chats":      # what the Archive page's cards show of each archived chat
             return self._json(200, {"chats": STORE.archive_digest(owner)})
         if path == "/api/export":
@@ -3618,6 +3625,31 @@ class Handler(BaseHTTPRequestHandler):
         except filepicker.PickerError as exc:
             return self._json(400, {"error": str(exc)})
         return self._json(200, {"path": path})
+
+    def _search(self, owner, email, q):
+        """GET /api/search: message-text hits for the sidebar search, only in the signed-in account's own data."""
+        one = lambda k: (q.get(k) or [""])[0]  # noqa: E731
+        query = one("q").strip()[:200]
+        scope = one("scope") or "chat"
+        try:
+            limit = max(1, min(50, int(one("limit") or 20)))
+        except ValueError:
+            limit = 20
+        if scope not in ("chat", "code"):
+            return self._json(400, {"error": "scope must be chat or code."})
+        if len(query) < 2:
+            return self._json(200, {"results": []})
+        if scope == "code":
+            if not codemode.allowed(email, CFG):
+                return self._json(403, {"error": "Code mode isn't available for this account."})
+            return self._json(200, {"results": codemode.search_sessions(query, owner, limit)})
+        out = []
+        for c in STORE.search_chats(owner, None, query, limit=limit, per_chat=1):
+            h = c["hits"][0] if c["hits"] else {}
+            out.append({"id": c["id"], "kind": "chat", "title": c["title"], "snippet": h.get("snippet", ""),
+                        "msg_id": h.get("msg"), "path": h.get("path") or [], "updated": c.get("updated"),
+                        "project": None})
+        return self._json(200, {"results": out})
 
     def _vault(self, owner, update=False):
         paths = CFG.get("obsidian_vault_paths")

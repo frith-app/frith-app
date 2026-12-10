@@ -24,6 +24,7 @@
     for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : String(c));
     return n;
   }
+  let msgSearch = null;   // the "In messages" group of the session search (msgsearch.js)
   const toast = (t, o) => window.appShell?.toast ? window.appShell.toast(t, o) : console.log(t);
   const localCode = () => document.body.classList.contains("shiel-desktop") && localStorage.getItem("shiel.code.location") === "desktop";
   const codePath = (path) => localCode() && path.startsWith("/api/code/") ? path.replace("/api/code/", "/_desktop/local-code/") : path;
@@ -123,6 +124,7 @@
     side.replaceChildren(els.newBtn,
       h("label", { class: "chat-search", html: ICON.search }, els.search), els.group, els.list);
     els.search.addEventListener("input", paintSessions);
+    msgSearch = window.MsgSearch?.create({ scope: "code", input: els.search, onChange: paintSessions, enabled: () => !localCode() });
     sel = window.RowSelect.create({ container: els.list, row: ".chat-item", onMenu: (ids, at) => sessionMenu(ids, at) });
     els.group.addEventListener("keydown", (e) => {
       if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"].includes(e.key)) return;
@@ -940,6 +942,10 @@
     const q = els.search.value.trim().toLowerCase();
     const shown = st.list.filter((s) => !(s.archived > 0)).filter((s) => !q || (s.title || "").toLowerCase().includes(q) || [repoLabel(projectOf(s.project)), projectOf(s.project)?.repo || ""].some((n) => n.toLowerCase().includes(q)));
     const out = st.groupBy === "repo" ? byRepo(shown, q) : byDate(shown);
+    out.push(...(msgSearch?.nodes({
+      accept: (r) => { const s = st.list.find((x) => x.id === r.id); return !!s && !(s.archived > 0) && !shown.includes(s); },
+      pick: (r) => { window.appShell?.closeDrawer(); nav("code=" + r.id); open(r.id); },
+    }) || []));
     if (!out.length) out.push(h("p", { class: "chat-none code-none", text: q ? "No sessions match."
       : !st.projects.length ? "No projects yet. Add a folder in Settings, under Code, or a GitHub repo from the repository menu. Projects others share with you appear here too."
       : st.up === false ? OFFLINE_NONE

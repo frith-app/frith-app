@@ -611,6 +611,7 @@
     saveCache();
   }
 
+  let msgSearch = null;   // the "In messages" group of the search box (msgsearch.js)
   function renderList() {
     paintTitle();
     window.Activity?.view("chat", current?.rev !== undefined || current?.messages?.length ? "chat:" + current.id : null);
@@ -631,6 +632,12 @@
       els.chatList.append(el("div", "chat-group", label));
       for (const c of items) els.chatList.append(chatRow(c));
     }
+    const shownIds = new Set(groups.flatMap(([, items]) => items.map((c) => c.id)));
+    els.chatList.append(...(msgSearch?.nodes({
+      // only chats this list could show: not archived, in this profile, not already listed by title
+      accept: (r) => { const c = list.find((x) => x.id === r.id); return !!c && !c.archived && !shownIds.has(c.id) && (!separate || profileById(c.profile).id === mode); },
+      pick: (r) => { closeDrawer(); openChatAt(r.id, r.msg_id, r.path); },
+    }) || []));
     if (!els.chatList.children.length) {
       els.chatList.append(el("p", "chat-none", q ? "No chats match." : separate ? `No ${profileById(mode).name} chats yet.` : "Your chats will appear here."));
     }
@@ -3443,6 +3450,7 @@
   $("#newChatTop").onclick = () => { if (mode === "code" && window.CodeView) { window.CodeView.newSession(); return; } setMode("chat"); newChat(); };
   $("#newChatSide").onclick = () => { if (location.hash.startsWith("#image") || location.hash.startsWith("#settings")) nav(""); newChat(); };
   els.search.addEventListener("input", renderList);
+  msgSearch = window.MsgSearch?.create({ scope: "chat", input: els.search, onChange: renderList });
   addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       const hadDrawer = els.drawer.classList.contains("open");

@@ -577,3 +577,18 @@ body:has(.drawer.open) .notices:not(.docked) { z-index: 38; }
 .notices.docked .notice-out { top: auto; }
 .notices:not(.docked) .notice-out { display: grid; inset: 0 0 auto; }
 @media (prefers-reduced-motion: reduce) { .notice-mark { animation: none !important; } }
+
+/* "In messages" under the title matches of a sidebar search (msgsearch.js): the chat or session, then the
+   one line of it that matched, with the words that did in an accent wash */
+.msg-hit {
+  flex: none; display: block; min-width: 0; padding: .4375rem var(--row-inset);
+  border-radius: var(--r-ctl); color: var(--ink-2); text-decoration: none;
+  transition: background var(--dur-1) var(--ease);
+}
+.msg-hit:hover { background: color-mix(in srgb, var(--ink) 5%, var(--tile-2)); color: var(--ink); }
+.msg-hit:focus-visible { outline-offset: -2px; }
+.msg-hit-title, .msg-hit-snippet { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
+.msg-hit-title { font-size: var(--t-sm); color: var(--ink); }
+.msg-hit-snippet { margin-top: .1rem; font-size: var(--t-xs); color: var(--muted); }
+.msg-hit-snippet mark { padding: 0 .1em; border-radius: 3px; background: var(--accent-soft); color: var(--ink); }
+@media (pointer: coarse) { .msg-hit { min-height: 2.75rem; } }

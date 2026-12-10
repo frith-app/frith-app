@@ -519,6 +519,8 @@ class Store:
     def _scope_sql(self, profiles):
         """WHERE clause for chats of a profile. profiles: (profile id, is the account's first profile,
         all profile ids). Chats filed under no profile, or one since deleted, continue with the first."""
+        if profiles is None:      # every profile of the account (the sidebar search)
+            return "1=1", []
         pid, first, known = profiles
         if not first:
             return "m.profile = ?", [pid]
@@ -526,9 +528,11 @@ class Store:
         return (f"(m.profile = ? OR m.profile IS NULL OR m.profile NOT IN ({','.join('?' * len(known))}))",
                 [pid, *known])
 
-    def search_chats(self, owner, profiles, query, exclude_chat=None):
-        """The chats of one owner and profile that best match query, ranked by bm25: up to SEARCH_CHATS
-        of {"id", "title", "date", "hits": [{"msg", "role", "path", "snippet"}]} (SEARCH_SNIPPETS each)."""
+    def search_chats(self, owner, profiles, query, exclude_chat=None, limit=None, per_chat=None):
+        """The chats of one owner and profile (profiles None: every profile) that best match query, ranked
+        by bm25: up to `limit` (SEARCH_CHATS) of {"id", "title", "date", "updated", "hits": [{"msg", "role",
+        "path", "snippet"}]} (`per_chat`, SEARCH_SNIPPETS, each)."""
+        limit, per_chat = limit or SEARCH_CHATS, per_chat or SEARCH_SNIPPETS
         long_, short = search_terms(query)
         if not long_ and not short:
             return []
@@ -560,11 +564,12 @@ class Store:
         for cid, mid, role, body, path, title, updated in rows:
             hit = by_id.get(cid)
             if hit is None:
-                if len(out) >= SEARCH_CHATS:
+                if len(out) >= limit:
                     continue
-                hit = by_id[cid] = {"id": cid, "title": title or "Untitled chat", "date": _day(updated), "hits": []}
+                hit = by_id[cid] = {"id": cid, "title": title or "Untitled chat", "date": _day(updated),
+                                    "updated": updated, "hits": []}
                 out.append(hit)
-            if len(hit["hits"]) < SEARCH_SNIPPETS and all(h["msg"] != mid or h["role"] != role for h in hit["hits"]):
+            if len(hit["hits"]) < per_chat and all(h["msg"] != mid or h["role"] != role for h in hit["hits"]):
                 hit["hits"].append({"msg": mid, "role": role, "path": json.loads(path) if path else [],
                                     "snippet": _snippet(body, terms)})
         return out

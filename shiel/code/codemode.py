@@ -700,7 +700,13 @@ def _owners_of(sids):
 
 
 def _agent_of(sid):
-    return _store.code_session_agent(sid) if _store else _agents.get(sid)
+    """The agent on record for sid. A session with no record and an id that isn't one Shiel's own harnesses make
+    (hex, code_acp._SID) is Qwen Code's (a UUID), from before agents were recorded: it opens on "qwen" instead of
+    falling to the default agent, which can't read it."""
+    agent = _store.code_session_agent(sid) if _store else _agents.get(sid)
+    if agent is None and isinstance(sid, str) and sid and not code_acp._SID.fullmatch(sid):
+        return "qwen"
+    return agent
 
 
 def _claim(sid, owner, project=None, agent=None):

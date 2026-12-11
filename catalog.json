@@ -437,7 +437,7 @@
       "mmprojGB": 0.16,
       "kvKB": 16,
       "kv": {"kvBytesPerToken": 16384, "swaBytesPerToken": 655360, "swaWindow": 1024, "from": "GGUF header, unsloth/gemma-4-12b-it-GGUF Q4_K_M (40 of 48 layers use a 1024-token window)"},
-      "bench": {"chat": 90, "code": 94, "agent": 90, "tok_s": 16.2, "ref_gbs": 400},
+      "bench": {"chat": 90, "code": 94, "agent": 90, "tok_s": 23, "ref_gbs": 400},
       "prefer_over": ["qwen3.5-9b"],
       "alt_for": ["qwen3.5-9b"],
       "alt_tag": "Better answers, slower",

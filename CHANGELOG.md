@@ -10,7 +10,7 @@ pre-releases.
 
 ### Setup model lineup
 - Setup now offers Qwen3.5 4B, Gemma 4 E4B, Qwen3.5 9B, Gemma 4 12B, Gemma 4 26B-A4B and Qwen4 35B-A3B (small to large), picked from Shiel's own overnight benchmark. Express recommends Gemma 4 E4B on 8 GB graphics cards (Qwen3.5 4B on 8 GB Macs and laptops, where E4B and its image reader don't fit), Qwen3.5 9B on 16 GB, Gemma 4 26B-A4B on 32 GB and Qwen4 35B-A3B on 64 GB or more, still stepping down the quantization and context to fit; the model list marks the pick and tags the other one for the size ("Better answers, slower" for Gemma 4 12B next to Qwen3.5 9B).
-- On a Mac with fast enough memory (about 250 GB/s or more: M4 Pro and every Max and Ultra chip), the 16 GB pick is Gemma 4 12B instead of Qwen3.5 9B. It decodes about 16 tokens a second at 400 GB/s but only about 5 on a base M4, so setup reads the chip name and keeps Qwen3.5 9B when the speed is lower or unknown.
+- On a Mac with fast enough memory (about 175 GB/s or more: M1, M2 and M4 Pro and every Max and Ultra chip), the 16 GB pick is Gemma 4 12B instead of Qwen3.5 9B. It decodes about 23 tokens a second at 400 GB/s but only about 7 on a base M4, so setup reads the chip name and keeps Qwen3.5 9B when the speed is lower or unknown.
 - Qwen3 30B-A3B, Gemma 3 27B, Qwen3 8B and Qwen3 4B left the list. They stay in `catalog.json` as `"legacy": true`, so installs that already use them, and Radiance, which runs only those and Qwen4, keep working. The catalog entries carry the file sizes of every quantization and the image reader size, so the memory estimate uses the real files.
 
 ### Sign out

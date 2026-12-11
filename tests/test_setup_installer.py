@@ -241,13 +241,13 @@ class TestSetupPlan(unittest.TestCase):
         self.assertFalse(setup_plan.is_iquant(ex["quant"]))
 
     def test_sixteen_gb_picks_by_memory_bandwidth(self):
-        # Gemma 4 12B decodes ~16.2 tok/s at 400 GB/s; the catalog wants 10 tok/s before it takes the 16 GB pick.
+        # Gemma 4 12B decodes ~23 tok/s at 400 GB/s (2026-12-11 rerun with --cache-ram capped); the catalog wants 10 tok/s before it takes the 16 GB pick.
         m12 = setup_plan._find_model("gemma-4-12b", {}, CATALOG)
-        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 400), 16.2, places=1)
-        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 120), 4.86, places=1)   # a base M4 Mac
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 400), 23.0, places=1)
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 120), 6.9, places=1)   # a base M4 Mac
         self.assertIsNone(setup_plan.est_decode_tok_s(m12, None))
-        for bw, want in [(None, "qwen3.5-9b"), (120, "qwen3.5-9b"), (200, "qwen3.5-9b"), (246, "qwen3.5-9b"),
-                         (248, "gemma-4-12b"), (273, "gemma-4-12b"), (400, "gemma-4-12b")]:
+        for bw, want in [(None, "qwen3.5-9b"), (120, "qwen3.5-9b"), (150, "qwen3.5-9b"), (173, "qwen3.5-9b"),
+                         (175, "gemma-4-12b"), (200, "gemma-4-12b"), (273, "gemma-4-12b"), (400, "gemma-4-12b")]:
             with self.subTest(bandwidth=bw):
                 p = _mac(16, bandwidth=bw)
                 ex = setup_plan.express_choices(p, CATALOG)

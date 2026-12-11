@@ -40,6 +40,10 @@ on:
         description: "Branch or tag whose server code a test build installs (default: main)"
         type: string
         default: ""
+      sign:
+        description: "Sign, notarize and sign updater artifacts as a release build would, without publishing"
+        type: boolean
+        default: false
   # release.yml calls this to build the bundles it attaches to a GitHub Release
   workflow_call:
     inputs:
@@ -118,11 +122,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # set only when release.yml calls this for a tag: the app then installs that tag's server code
-      # a manual test run can point its app at a branch with install_ref instead (no release signing)
+      # a manual test run can point its app at a branch with install_ref instead
+      # a manual run with sign: true takes the release signing path below but only uploads workflow artifacts
       SHIEL_RELEASE_REF: ${{ inputs.ref || inputs.install_ref }}
       # tauri build signs the updater artifacts with these (release builds only; empty otherwise)
-      TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ (inputs.ref != '' || inputs.sign) && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ (inputs.ref != '' || inputs.sign) && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
     defaults:
       run:
         shell: bash
@@ -176,8 +181,8 @@ jobs:
       # key never reaches branch or PR builds. Secrets can't be tested in `if:`, so map to env first.
       - name: Prepare updater signing (release only)
         env:
-          UPD_KEY: ${{ inputs.ref != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          UPD_PUBKEY: ${{ inputs.ref != '' && vars.TAURI_UPDATER_PUBKEY || '' }}
+          UPD_KEY: ${{ (inputs.ref != '' || inputs.sign) && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          UPD_PUBKEY: ${{ (inputs.ref != '' || inputs.sign) && vars.TAURI_UPDATER_PUBKEY || '' }}
         run: |
           if [ -n "$UPD_KEY" ] && [ -n "$UPD_PUBKEY" ]; then
             cfg="$RUNNER_TEMP/updater-config.json"
@@ -189,7 +194,7 @@ jobs:
           fi
 
       - name: Import Developer ID certificate (release only)
-        if: runner.os == 'macOS' && inputs.ref != ''
+        if: runner.os == 'macOS' && (inputs.ref != '' || inputs.sign)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -216,7 +221,7 @@ jobs:
           security find-identity -v -p codesigning "$keychain" | grep -F -- "$APPLE_SIGNING_IDENTITY"
 
       - name: Build notarized release bundle (macOS)
-        if: runner.os == 'macOS' && inputs.ref != ''
+        if: runner.os == 'macOS' && (inputs.ref != '' || inputs.sign)
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -230,7 +235,7 @@ jobs:
           npm run build:macos -- ${args[@]+"${args[@]}"}
 
       - name: Build test bundle (macOS)
-        if: runner.os == 'macOS' && inputs.ref == ''
+        if: runner.os == 'macOS' && (inputs.ref == '' && !inputs.sign)
         working-directory: desktop
         run: npm run build:macos
 
@@ -266,7 +271,7 @@ jobs:
       # Informational on Windows until it has a measured baseline.
       - name: Benchmark regression check
         # informational on Windows, and on release builds (a noisy runner must not block a release)
-        continue-on-error: ${{ runner.os == 'Windows' || inputs.ref != '' }}
+        continue-on-error: ${{ runner.os == 'Windows' || (inputs.ref != '' || inputs.sign) }}
         env:
           SHIEL_DESKTOP_NO_PREWARM: "1"
         run: python scripts/bench_desktop.py --platform ci --json bench-report.json

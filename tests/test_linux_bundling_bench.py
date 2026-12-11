@@ -295,7 +295,8 @@ class TestEngineEligibilityAndPlan(unittest.TestCase):
                 _probe_linux_amd_rdna4(has_rocm=False, has_docker=True), "qwen4-35b-a3b", CATALOG,
                 choices={"radianceVulkan": True},
             )
-            self.assertEqual([e["id"] for e in c_amd_vk], ["llama-vulkan", "llama-rocm", "radiance-rocm", "radiance-vulkan"])
+            # Radiance 2.9.0 has no Vulkan backend: the catalog marks it unavailable, so the choice adds nothing
+            self.assertEqual([e["id"] for e in c_amd_vk], ["llama-vulkan", "llama-rocm", "radiance-rocm"])
 
         # 5. macOS / CPU -> empty (stays on classic llama.cpp path)
         self.assertEqual(engine_bench.eligible_engines({"osKind": "mac", "accel": "mac"}, "qwen4-35b-a3b", CATALOG), [])
@@ -322,7 +323,7 @@ class TestEngineEligibilityAndPlan(unittest.TestCase):
         self.assertIn("engine_benchmark", kinds_amd)
         self.assertIn("node_install", kinds_amd)
         self.assertLess(kinds_amd.index("node_install"), kinds_amd.index("code_install"))
-        self.assertEqual(plan_amd["engines"], ["llama-vulkan", "llama-rocm", "radiance-rocm", "radiance-vulkan"])
+        self.assertEqual(plan_amd["engines"], ["llama-vulkan", "llama-rocm", "radiance-rocm"])
         self.assertEqual(plan_amd["bench_profile"], "code")
 
         # Explicit single engine skips benchmark
@@ -565,9 +566,9 @@ class TestAutoBenchmarkAndPruning(unittest.TestCase):
                 )
             self.assertEqual(rc, 0, lines)
             saved = setup_apply._read_json(os.path.join(paths["config_dir"], "stack.json"))
-            self.assertEqual(saved["engine"]["id"], "radiance-vulkan")
-            self.assertTrue(os.path.isdir(os.path.join(paths["engines_dir"], "radiance-vulkan")))
-            self.assertFalse(os.path.exists(os.path.join(paths["engines_dir"], "radiance-rocm")))
+            self.assertEqual(saved["engine"]["id"], "radiance-rocm")   # radiance-vulkan is unavailable in 2.9.0
+            self.assertTrue(os.path.isdir(os.path.join(paths["engines_dir"], "radiance-rocm")))
+            self.assertFalse(os.path.exists(os.path.join(paths["engines_dir"], "radiance-vulkan")))
             self.assertFalse(os.path.exists(os.path.join(paths["engines_dir"], "llama-vulkan")))
             self.assertFalse(os.path.exists(os.path.join(paths["engines_dir"], "llama-rocm")))
 

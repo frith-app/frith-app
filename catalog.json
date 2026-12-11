@@ -24,6 +24,8 @@
   "llama_cpp": {
     "repo": "ggml-org/llama.cpp",
     "fallback_tag": "b13043",
+    "min_external_build": 12977,
+    "min_external_build_note": "Oldest llama.cpp build Shiel uses from outside its own folder: b12977 is the build this deployment runs Qwen4 on with every flag Shiel passes (--jinja, --api-key-file, -fa on, --n-cpu-moe, --mmproj, --lora-scaled, --alias, --list-devices). The flags are older than that; the model's architecture support is the binding limit, so the floor is the oldest build verified to run it. engine_scan also reads --help and rejects a build missing any flag. --spec-type ngram-mod is optional (setup_apply.llama_spec_type asks the binary).",
     "targets": {
       "mac-arm64": {
         "label": "macOS arm64, Metal",
@@ -84,11 +86,10 @@
       "linux-rocm": {
         "label": "Linux x64, ROCm/HIP",
         "support": "experimental",
-        "mb": 140,
+        "mb": 292,
         "patterns": [
           "llama-.*-bin-ubuntu-rocm-.*-x64\\.(tar\\.gz|zip)$",
-          "llama-.*-bin-ubuntu-hip-.*-x64\\.(tar\\.gz|zip)$",
-          "llama-.*-bin-ubuntu-vulkan-x64\\.(tar\\.gz|zip)$"
+          "llama-.*-bin-ubuntu-hip-.*-x64\\.(tar\\.gz|zip)$"
         ]
       },
       "linux-vulkan": {
@@ -100,6 +101,12 @@
           "llama-.*-bin-ubuntu-x64-vulkan\\.(tar\\.gz|zip)$",
           "llama-.*-bin-ubuntu-x64\\.(tar\\.gz|zip)$"
         ]
+      },
+      "linux-arm64": {
+        "label": "Linux arm64, CPU",
+        "support": "experimental",
+        "mb": 25,
+        "patterns": ["llama-.*-bin-ubuntu-arm64\\.(tar\\.gz|zip)$"]
       },
       "linux-cpu": {
         "label": "Linux x64, CPU",
@@ -192,7 +199,9 @@
       "backend": "rocm",
       "accel": "rocm",
       "llama_target": "linux-rocm",
-      "mb": 140,
+      "mb": 292,
+      "gfx_targets": ["gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201"],
+      "min_system_rocm": 7,
       "desc": "GGUF engine using AMD ROCm/HIP (with bundled user-space ROCm libs when needed)."
     },
     "strata": {
@@ -246,13 +255,18 @@
       "accel": "rocm",
       "repo": "https://codeberg.org/StillDeadcode/radiance",
       "docker_image": "stilldeadcode/radiance",
-      "gfx_prefixes": ["gfx1200", "gfx1201", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1151", "gfx1152", "gfx906", "gfx908"],
+      "image": "stilldeadcode/radiance",
+      "tag": "2.9.0",
+      "digest": "sha256:cd312e7a25a0b4f2d1e7a56c3a456d9eab5ba96baf088077af081227213c58ca",
+      "mode": "native",
+      "gfx_targets": ["gfx1201", "gfx12-generic", "gfx11-generic", "gfx1151"],
+      "gfx_prefixes": ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201"],
       "models": ["qwen4-35b-a3b", "qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"],
       "model_format": "rad",
       "runtime_lora": true,
       "lora_format": "peft",
-      "mb": 950,
-      "desc": "Native AMD C++/HIP engine (RDNA4/RDNA3/Strix Halo kernels) with bundled ROCm runtime."
+      "mb": 434,
+      "desc": "Native AMD C++/HIP engine (RDNA4/RDNA3/Strix Halo kernels) with bundled ROCm runtime; downloaded from Docker Hub and run without Docker."
     },
     "radiance-vulkan": {
       "name": "Radiance (Vulkan)",
@@ -269,6 +283,8 @@
       "lora_format": "peft",
       "mb": 950,
       "optional_backend": true,
+      "available": false,
+      "unavailable_reason": "Radiance 2.9.0 has no Vulkan backend",
       "desc": "Radiance Vulkan backend (benchmarked alongside ROCm when supported by the installed build)."
     }
   },

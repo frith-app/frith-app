@@ -142,6 +142,172 @@ def parse_kfd_gfx_version(val):
     return f"gfx{major}{minor:x}{step:x}"
 
 
+# Linux AMD paths (module constants so tests can point them at a fake tree).
+_SYS_DRM = "/sys/class/drm"
+_SYS_KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"
+_DEV_KFD = "/dev/kfd"
+_DEV_DRI = "/dev/dri"
+_VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _read_int(path):
+    try:
+        return int(_read_text(path).split()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
+def _kfd_gpu_nodes(nodes_dir):
+    """[(gfx target, render minor)] for each GPU node of the KFD topology (the CPU node has target 0)."""
+    out = []
+    try:
+        names = sorted(os.listdir(nodes_dir), key=lambda n: (len(n), n))
+    except OSError:
+        return out
+    for node in names:
+        text = _read_text(os.path.join(nodes_dir, node, "properties"))
+        m = re.search(r"^gfx_target_version\s+(\d+)", text, re.M)
+        gfx = parse_kfd_gfx_version(m.group(1)) if m else ""
+        if not gfx:
+            continue
+        r = re.search(r"^drm_render_minor\s+(\d+)", text, re.M)
+        out.append((gfx, int(r.group(1)) if r else 0))
+    return out
+
+
+def read_amd_sysfs(drm_dir=None, kfd_nodes_dir=None):
+    """The AMD GPU in /sys, with no ROCm tools needed: `{found, vram_gb, gtt_gb, name, gfx}`.
+
+    With several AMD GPUs the one with the most dedicated memory wins (a graphics card over the
+    processor's built-in GPU). Its gfx target comes from the KFD node that drives the same device
+    (matched through the render node), not just the first node, which may be the built-in GPU."""
+    drm_dir = drm_dir or _SYS_DRM
+    kfd_nodes_dir = kfd_nodes_dir or _SYS_KFD_NODES
+    best = {"found": False, "vram_gb": 0.0, "gtt_gb": 0.0, "name": "", "gfx": "", "_dev": ""}
+    try:
+        cards = sorted(os.listdir(drm_dir))
+    except OSError:
+        cards = []
+    for c in cards:
+        if not re.fullmatch(r"card\d+", c):
+            continue
+        dev = os.path.join(drm_dir, c, "device")
+        if _read_text(os.path.join(dev, "vendor")).lower() != "0x1002":
+            continue
+        vram = _read_int(os.path.join(dev, "mem_info_vram_total")) / (1024 ** 3)
+        gtt = _read_int(os.path.join(dev, "mem_info_gtt_total")) / (1024 ** 3)
+        if best["found"] and (vram, gtt) <= (best["vram_gb"], best["gtt_gb"]):
+            continue
+        best.update(found=True, vram_gb=round(vram, 1), gtt_gb=round(gtt, 1),
+                    name=_read_text(os.path.join(dev, "product_name")), _dev=os.path.realpath(dev))
+    nodes = _kfd_gpu_nodes(kfd_nodes_dir)
+    if nodes:
+        minor = 0
+        if best["_dev"]:
+            try:
+                for n in sorted(os.listdir(drm_dir)):
+                    m = re.fullmatch(r"renderD(\d+)", n)
+                    if m and os.path.realpath(os.path.join(drm_dir, n, "device")) == best["_dev"]:
+                        minor = int(m.group(1))
+                        break
+            except OSError:
+                pass
+        best["gfx"] = next((g for g, rm in nodes if minor and rm == minor), nodes[0][0])
+    best.pop("_dev", None)
+    return best
+
+
+def vulkan_amd_icd_present(dirs=None):
+    """True when a Mesa RADV (or AMD's own) Vulkan driver file is installed (mesa-vulkan-drivers on Ubuntu)."""
+    for d in (dirs or _VULKAN_ICD_DIRS):
+        try:
+            for n in os.listdir(d):
+                if n.endswith(".json") and ("radeon" in n.lower() or "amd" in n.lower()):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def amd_device_access(kfd_path=None, dri_dir=None):
+    """Whether this user may open the GPU device files from a service that starts at boot.
+
+    Shiel's services are systemd user units started before any desktop login, so they don't get the
+    ACL the desktop session adds to /dev/dri/renderD* and /dev/kfd. They need the user to be in the
+    group that owns those files (`render` on Ubuntu). os.access() would say yes from a desktop
+    session, so this compares group membership instead.
+
+    Returns None when it doesn't apply (not Linux, no such device files, root), else
+    `{ok, relogin, groups, fix}`: `relogin` means the user is already in the groups on disk but this
+    session started before that, `fix` is the exact command to run when they are not."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import grp   # noqa: PLC0415
+        import pwd   # noqa: PLC0415
+    except ImportError:
+        return None
+    if os.geteuid() == 0:
+        return None
+    kfd_path = kfd_path or _DEV_KFD
+    dri_dir = dri_dir or _DEV_DRI
+    paths = [kfd_path] if os.path.exists(kfd_path) else []
+    try:
+        paths += [os.path.join(dri_dir, n) for n in sorted(os.listdir(dri_dir)) if n.startswith("renderD")]
+    except OSError:
+        pass
+    if not paths:
+        return None
+    try:
+        me = pwd.getpwuid(os.getuid())
+    except KeyError:
+        return None
+    session = set(os.getgroups()) | {os.getgid()}
+    names, missing_now, missing_on_disk = [], [], []
+    for p in paths:
+        try:
+            gid = os.stat(p).st_gid
+            g = grp.getgrgid(gid)
+        except (OSError, KeyError):
+            continue
+        gid = g.gr_gid
+        if g.gr_name not in names:
+            names.append(g.gr_name)
+        if gid in session:
+            continue
+        missing_now.append(g.gr_name)
+        if me.pw_name not in g.gr_mem and gid != me.pw_gid:
+            missing_on_disk.append(g.gr_name)
+    if not names:
+        return None
+    want = [n for n in ("render", "video") if n in names or _group_exists(grp, n)]
+    want += [n for n in names if n not in want]
+    fix = f"sudo usermod -aG {','.join(want)} $USER"
+    return {
+        "ok": not missing_now,
+        "relogin": bool(missing_now) and not missing_on_disk,
+        "groups": want,
+        "fix": fix,
+    }
+
+
+def _group_exists(grp, name):
+    try:
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+
 def parse_glibc_version():
     """Return [major, minor] for glibc on Linux, or [] elsewhere."""
     if not sys.platform.startswith("linux"):
@@ -314,6 +480,44 @@ def _os_kind_arch():
         arch_norm = arch
     os_kind = "mac" if sys.platform == "darwin" else ("windows" if sys.platform == "win32" else "linux")
     return os_kind, arch_norm
+
+
+def cpu_llama_target(os_kind, arch):
+    """llama.cpp build for a host with no usable GPU backend. Linux arm64 needs its own build: the
+    `linux-cpu` assets are x64-only and would not run there."""
+    if os_kind == "mac":
+        return "mac-x64"
+    if os_kind == "windows":
+        return "win-cpu"
+    return "linux-arm64" if arch == "arm64" else "linux-cpu"
+
+
+def has_graphical_session(environ=None):
+    """True when the probing process runs inside a desktop session on Linux: DISPLAY or
+    WAYLAND_DISPLAY is set, or XDG_SESSION_TYPE is x11 or wayland. setup_server.py is started by
+    the desktop app inside the user's session, so these are set there and not under a bare ssh
+    login or a systemd service. Pass `environ` (a dict) to test; default is os.environ."""
+    env = os.environ if environ is None else environ
+    return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+                or str(env.get("XDG_SESSION_TYPE", "")).strip().lower() in ("x11", "wayland"))
+
+
+# RAM (GB) a Linux desktop session keeps for itself on a CPU-only computer. Measured on an Ubuntu
+# 24.04 arm64 desktop VM (GNOME on Xorg, Shiel Desktop running, model loaded): WebKitWebProcess
+# 439 MB, gnome-shell 391, Xorg 173, shiel-desktop 150, mutter 110, xdg-desktop-portal 107,
+# server.py 78, i.e. about 1.8-2.2 GB of overhead beside llama-server. 3.0 GB is that plus
+# headroom for page cache and a browser tab; the earlier 2.0 GB reserve got llama-server OOM-killed.
+_LINUX_DESKTOP_RESERVE_GB = 3.0
+_LINUX_HEADLESS_RESERVE_GB = 2.0
+
+
+def cpu_sys_reserve_floor(os_kind, desktop=False):
+    """Smallest RAM (GB) kept for the OS on a CPU-only computer. A headless Linux box has no
+    desktop-class background load, so it keeps 2 GB; a Linux desktop session keeps 4 GB (see
+    _LINUX_DESKTOP_RESERVE_GB). macOS and Windows keep 3 GB. `desktop` is has_graphical_session()."""
+    if os_kind != "linux":
+        return 3.0
+    return _LINUX_DESKTOP_RESERVE_GB if desktop else _LINUX_HEADLESS_RESERVE_GB
 
 
 # Used when the computer's memory can't be read: small enough that setup picks a model that runs anywhere.
@@ -519,53 +723,16 @@ def _probe_gpu(sysinfo):
                 },
             }
 
-    # 3. Linux AMD (sysfs + KFD + ROCm/Vulkan)
+    # 3. Linux AMD (sysfs + KFD + ROCm/Vulkan). Works on a stock Ubuntu with no ROCm installed: the
+    #    card, its memory and its gfx target all come from sysfs.
     if os_kind == "linux":
-        amd_vram_gb = 0.0
-        sysfs_name = ""
-        base = "/sys/class/drm"
-        try:
-            for c in sorted(os.listdir(base)):
-                if not re.fullmatch(r"card\d+", c):
-                    continue
-                v_path = os.path.join(base, c, "device", "vendor")
-                m_path = os.path.join(base, c, "device", "mem_info_vram_total")
-                n_path = os.path.join(base, c, "device", "product_name")
-                if os.path.exists(v_path):
-                    with open(v_path, encoding="utf-8") as f:
-                        if f.read().strip().lower() != "0x1002":
-                            continue
-                    if os.path.exists(m_path):
-                        with open(m_path, encoding="utf-8") as f:
-                            gb = int(f.read().strip()) / (1024 ** 3)
-                            if gb > amd_vram_gb:
-                                amd_vram_gb = round(gb, 1)
-                                if os.path.exists(n_path):
-                                    try:
-                                        with open(n_path, encoding="utf-8") as nf:
-                                            sysfs_name = nf.read().strip()
-                                    except OSError:
-                                        pass
-        except (OSError, ValueError):
-            pass
-
-        gfx_target = ""
-        kfd_nodes = "/sys/class/kfd/kfd/topology/nodes"
-        if os.path.isdir(kfd_nodes):
-            try:
-                for node in sorted(os.listdir(kfd_nodes)):
-                    prop = os.path.join(kfd_nodes, node, "properties")
-                    if not os.path.isfile(prop):
-                        continue
-                    with open(prop, encoding="utf-8", errors="replace") as f:
-                        m = re.search(r"^gfx_target_version\s+(\d+)", f.read(), re.M)
-                        if m:
-                            cand = parse_kfd_gfx_version(m.group(1))
-                            if cand:
-                                gfx_target = cand
-                                break
-            except OSError:
-                pass
+        amd = read_amd_sysfs()
+        amd_vram_gb = amd["vram_gb"]
+        amd_gtt_gb = amd["gtt_gb"]
+        sysfs_name = amd["name"]
+        gfx_target = amd["gfx"]
+        # An APU: a small dedicated carve-out (0.5-2 GB) and the rest of the model in shared (GTT) memory.
+        amd_apu = bool(amd["found"]) and amd_vram_gb < 4.0 and amd_gtt_gb >= 4.0
 
         vk_name = ""
         vulkan_ok = False
@@ -578,66 +745,85 @@ def _probe_gpu(sysinfo):
                         vk_name = d["name"]
                         break
         if not vulkan_ok:
-            for lib in ("/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/usr/lib64/libvulkan.so.1", "/usr/lib/libvulkan.so.1"):
+            for lib in ("/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+                        "/usr/lib64/libvulkan.so.1", "/usr/lib/libvulkan.so.1"):
                 if os.path.exists(lib):
                     vulkan_ok = True
                     break
+        # libvulkan alone is only the loader: the card needs Mesa's RADV driver (an ICD file) too.
+        vulkan_icd = vulkan_amd_icd_present()
 
         rocm_ver = ""
+        rocm_sys = False
         if os.path.isfile("/opt/rocm/.info/version"):
             try:
                 with open("/opt/rocm/.info/version", encoding="utf-8") as f:
                     rocm_ver = parse_amd_rocm_version(f.read())
+                rocm_sys = True
             except OSError:
                 pass
         if (not rocm_ver or not gfx_target) and _which("rocminfo"):
             rc, out, _ = _run(["rocminfo"])
             if rc == 0 and "gfx" in out.lower():
-                rocm_ver = rocm_ver or "7.2"
+                rocm_sys = True   # the version is unknown here: rocminfo doesn't print it
                 gfx_target = gfx_target or parse_amd_gfx_target(out)
 
         rocm_bundled = any(
             "rocm" in d for d in hostos.bundled_runtime_lib_dirs()
         )
-        kfd_ok = os.path.exists("/dev/kfd") and os.access("/dev/kfd", os.R_OK | os.W_OK)
+        kfd_ok = os.path.exists(_DEV_KFD) and os.access(_DEV_KFD, os.R_OK | os.W_OK)
         dri_ok = False
         try:
-            for dev in os.listdir("/dev/dri"):
-                if dev.startswith("renderD") and os.access(os.path.join("/dev/dri", dev), os.R_OK | os.W_OK):
+            for dev in os.listdir(_DEV_DRI):
+                if dev.startswith("renderD") and os.access(os.path.join(_DEV_DRI, dev), os.R_OK | os.W_OK):
                     dri_ok = True
                     break
         except OSError:
             pass
+        access = amd_device_access()
 
-        if amd_vram_gb >= 4.0:
+        if amd_vram_gb >= 4.0 or amd_apu:
             ram_gb = sysinfo["ram_gb"]
             gpu_name = vk_name or sysfs_name or "AMD Radeon GPU"
-            backend_tag = f"ROCm {rocm_ver}" if rocm_ver else ("Bundled ROCm + Vulkan" if rocm_bundled else "Vulkan")
+            backend_tag = f"ROCm {rocm_ver}" if rocm_ver else ("ROCm" if rocm_sys else ("Bundled ROCm + Vulkan" if rocm_bundled else "Vulkan"))
             if gfx_target:
                 backend_tag = f"{backend_tag}, {gfx_target}"
             sys_ram = round(min(6.0, max(3.0, ram_gb * 0.12)), 1)
-            return {
-                "accel": "rocm",
-                "gpu_desc": f"{gpu_name}, {int(round(amd_vram_gb))} GB ({backend_tag})",
-                "gpus": [{"vendor": "amd", "name": gpu_name, "vram_gb": amd_vram_gb, "gfx": gfx_target}],
-                "pools": [
+            if amd_apu:
+                # Shared memory: the GPU can address about as much as the kernel's GTT allows (half
+                # the RAM by default), and it is the same RAM the system uses.
+                shown_gb = round(min(amd_gtt_gb, ram_gb), 1)
+                pools = [{"id": "main", "label": "Shared memory", "gb": shown_gb, "sys": sys_ram}]
+                desc = f"{gpu_name}, {int(round(shown_gb))} GB shared ({backend_tag})"
+            else:
+                shown_gb = amd_vram_gb
+                pools = [
                     {"id": "vram", "label": "GPU memory", "gb": amd_vram_gb, "sys": 0.8},
                     {"id": "ram", "label": "System RAM", "gb": ram_gb, "sys": sys_ram},
-                ],
+                ]
+                desc = f"{gpu_name}, {int(round(amd_vram_gb))} GB ({backend_tag})"
+            return {
+                "accel": "rocm",
+                "gpu_desc": desc,
+                "gpus": [{"vendor": "amd", "name": gpu_name, "vram_gb": shown_gb, "gfx": gfx_target}],
+                "pools": pools,
                 "llama_target": "linux-vulkan",
                 "torch": f"PyTorch for ROCm {rocm_ver or '7.2'}",
-                "rocm_found": bool(rocm_ver or rocm_bundled),
-                "rocm_version": rocm_ver or ("bundled" if rocm_bundled else ""),
+                "rocm_found": bool(rocm_sys or rocm_bundled),
+                "rocm_version": rocm_ver or ("bundled" if (rocm_bundled and not rocm_sys) else ""),
                 "gpu_info": {
                     "vendor": "amd",
                     "name": gpu_name,
-                    "vram_gb": amd_vram_gb,
+                    "vram_gb": shown_gb,
                     "gfx_target": gfx_target,
                     "rocm_version": rocm_ver,
                     "rocm_bundled": rocm_bundled,
+                    "apu": amd_apu,
                     "kfd_ok": kfd_ok,
                     "dri_ok": dri_ok,
                     "vulkan_ok": vulkan_ok,
+                    "vulkan_icd": vulkan_icd,
+                    "access": access,
                 },
             }
 
@@ -669,9 +855,9 @@ def _probe_gpu(sysinfo):
                 }
 
     # 5. CPU fallback (Intel Mac, Linux CPU, Windows CPU)
-    target = "mac-x64" if os_kind == "mac" else ("win-cpu" if os_kind == "windows" else "linux-cpu")
+    target = cpu_llama_target(os_kind, arch)
     ram_gb = sysinfo["ram_gb"]
-    sys_ram = round(min(5.0, max(3.0, ram_gb * 0.2)), 1)
+    sys_ram = round(min(5.0, max(cpu_sys_reserve_floor(os_kind, has_graphical_session()), ram_gb * 0.2)), 1)
     return {
         "accel": "cpu",
         "gpu_desc": "Integrated or none (models run on the processor)",
@@ -989,8 +1175,29 @@ def _start_tool_probes(pool, with_drawthings):
     return futs
 
 
+def amd_found_items(gpu_info):
+    """`found` entries for the AMD-on-Linux things a first run trips over: the GPU device files and the
+    Vulkan driver. Empty when everything is in place."""
+    gi = gpu_info or {}
+    items = []
+    acc = gi.get("access")
+    if acc and not acc.get("ok"):
+        if acc.get("relogin"):
+            items.append({"ok": False, "k": "amd-groups", "t": "Restart to use the graphics card",
+                          "d": "You were added to the groups that own the GPU, but this login started earlier. "
+                               "Restart the computer, then run setup again"})
+        else:
+            items.append({"ok": False, "k": "amd-groups", "t": "Not allowed to use the graphics card",
+                          "d": f"Run this once in a terminal: {acc.get('fix', 'sudo usermod -aG render,video $USER')}  "
+                               "Then restart the computer. Shiel never runs sudo itself"})
+    if gi.get("vendor") == "amd" and gi.get("vulkan_icd") is False:
+        items.append({"ok": False, "k": "amd-vulkan", "t": "No Vulkan driver for the graphics card",
+                      "d": "Run: sudo apt install -y mesa-vulkan-drivers libvulkan1"})
+    return items
+
+
 def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="", _prefetched=None,
-                _sequential=False):
+                _sequential=False, gpu_info=None):
     """Probe already-installed tools and local services.
 
     `_prefetched` maps tool names to Futures already started by probe_machine(); anything missing is
@@ -1013,7 +1220,7 @@ def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="",
                     h, d, f = {"rocm": True}, {}, [{
                         "ok": True,
                         "k": "rocm",
-                        "t": f"ROCm {rocm_version}",
+                        "t": f"ROCm {rocm_version}".strip() if rocm_version != "bundled" else "ROCm (bundled)",
                         "d": "Image generation can use the GPU",
                     }]
                 else:
@@ -1035,6 +1242,9 @@ def probe_tools(accel="cpu", os_kind="linux", rocm_found=False, rocm_version="",
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
+
+    if accel == "rocm" and os_kind == "linux":
+        found.extend(amd_found_items(gpu_info))
 
     # CPU-only note
     if accel == "cpu":
@@ -1307,6 +1517,27 @@ def scan_local_gguf(max_files=_GGUF_MAX_FILES, max_entries=_GGUF_MAX_ENTRIES):
         return []
 
 
+def scan_found_engines(catalog=None):
+    """Engines already installed on this computer (llama.cpp, Radiance, Strata), checked but not yet matched to
+    this machine (engine_scan.scan_engines). Never raises; [] on any failure or when SHIEL_NO_ENGINE_SCAN is set."""
+    if os.environ.get("SHIEL_NO_ENGINE_SCAN"):
+        return []
+    try:
+        import engine_scan
+        return engine_scan.scan_engines(catalog, app_dir=os.path.dirname(os.path.abspath(__file__)))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def assess_found_engines(found, probe, catalog=None):
+    """`found` with ok/reason settled for this machine: the backend it runs on must be one the plan needs."""
+    try:
+        import engine_scan
+        return engine_scan.assess_for_host(found, probe, catalog)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def recommend_defaults(probe, catalog=None):
     """Pick sensible, safe one-click defaults tailored to the probed hardware."""
     accel = probe["accel"]
@@ -1323,6 +1554,14 @@ def recommend_defaults(probe, catalog=None):
         if main >= 28:
             return {"model": "qwen4-35b-a3b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
         if main >= 16:
+            return {"model": "qwen3-8b", "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
+        return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
+
+    if accel == "rocm" and not vram and main:
+        # An AMD APU: the model lives in shared memory like on a Mac, but no images by default.
+        if main >= 28:
+            return {"model": "qwen4-35b-a3b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
+        if main >= 12:
             return {"model": "qwen3-8b", "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
         return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
 
@@ -1430,7 +1669,7 @@ def _fallback_probe(catalog=None, err=None):
     elif os_kind == "windows":
         target = "win-cpu"
     else:
-        target = "linux-cpu"
+        target = cpu_llama_target(os_kind, arch)
     accel = "mac" if target == "mac-arm64" else "cpu"
     sys_gb = round(min(8.0, max(3.5, _RAM_FALLBACK_GB * 0.14)), 1) if accel == "mac" else 3.0
     pool = ({"id": "main", "label": "Unified memory"} if accel == "mac" else {"id": "ram", "label": "System RAM"})
@@ -1469,6 +1708,7 @@ def _probe_machine(catalog=None, _sequential=False):
         tool_futs = _start_tool_probes(pool, with_drawthings=_wants_drawthings(
             "mac" if (os_kind == "mac" and arch == "arm64") else "", os_kind))
         f_gguf = pool.submit(scan_local_gguf)
+        f_engines = pool.submit(scan_found_engines, cat)
         disk_gb, disk_label = _disk_free()
         lan_ip = _lan_ip()
         sysinfo = f_sys.result()
@@ -1478,10 +1718,12 @@ def _probe_machine(catalog=None, _sequential=False):
             os_kind=sysinfo["os_kind"],
             rocm_found=gpu["rocm_found"],
             rocm_version=gpu["rocm_version"],
+            gpu_info=gpu.get("gpu_info"),
             _prefetched=tool_futs,
             _sequential=_sequential,
         )
         local_gguf = f_gguf.result()
+        found_engines = f_engines.result()
     finally:
         pool.shutdown(wait=True)
     svc, svc_path, paths = _paths_and_service(sysinfo["os_kind"])
@@ -1535,6 +1777,7 @@ def _probe_machine(catalog=None, _sequential=False):
         "localGguf": local_gguf,
         "ramKnown": bool(sysinfo.get("ram_known", True)),
     }
+    probe["foundEngines"] = assess_found_engines(found_engines, probe, cat)
     probe["defaults"] = recommend_defaults(probe, cat)
     return probe
 

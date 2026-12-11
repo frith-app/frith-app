@@ -53,6 +53,8 @@ def _make_worker_handler(name, expected_key=None):
                 return self._send_json(200, {"status": "ok", "worker": self.worker_name})
             if not self._check_auth():
                 return
+            if self.path == "/props":   # llama-server (shiel/runtime/compat.py probes it)
+                return self._send_json(200, {"default_generation_settings": {"n_ctx": 4096}})
             if self.path == "/v1/models":
                 return self._send_json(200, {
                     "object": "list",

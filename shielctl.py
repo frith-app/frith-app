@@ -196,6 +196,13 @@ def cmd_status(paths, stack):
             perf = (f" ({win_row['decode_tok_s']:.1f} tok/s decode, {win_row['prefill_tok_s']:.1f} tok/s prompt)"
                     if win_row and win_row.get("decode_tok_s") else "")
             print(f"Engine        : {eng['name']}{perf}")
+        try:
+            import engine_scan
+            problem = engine_scan.engine_path_problem(stack)
+        except Exception:
+            problem = ""
+        if problem:
+            print(f"Engine problem: {problem}")
     print(f"Config folder : {paths['config_dir']}")
     return 0 if app_ok else 1
 
@@ -240,6 +247,19 @@ def cmd_doctor(paths):
     libs = hostos.bundled_runtime_lib_dirs(paths["app_dir"])
     if libs:
         print("Bundled runtime libs     : " + ", ".join(libs))
+    found = probe.get("foundEngines") or []
+    if found:
+        print("\nEngines already on this computer:")
+        for f in found:
+            print(f"  [{'OK' if f.get('ok') else '--'}] {f.get('note') or f.get('path')}")
+    try:
+        import engine_scan
+        stack = setup_apply._read_json(os.path.join(paths["config_dir"], "stack.json"), {})
+        problem = engine_scan.engine_path_problem(stack)
+    except Exception:
+        problem = ""
+    if problem:
+        print(f"\n[!!] {problem}")
     print(f"Config folder: {paths['config_dir']}")
     return 0
 

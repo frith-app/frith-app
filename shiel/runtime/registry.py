@@ -72,6 +72,8 @@ class ModelSpec:
     thinking: bool = True
     slot_save: bool = False
     extra_args: list = field(default_factory=list)
+    kv_type: str = ""   # llama KV cache type (-ctk/-ctv); "" = setup_plan.DEFAULT_KV_TYPE, "f16" opts out
+    chat_template: str = "auto"   # shiel/runtime/chat_templates.py: auto | none | a shipped family | a file
     upstream_url: str = ""
     api_key: str = ""
     pack_meta: dict = field(default_factory=dict)
@@ -108,6 +110,11 @@ class ModelSpec:
         self.hybrid_ssm = bool(self.hybrid_ssm)
         self.thinking = self.thinking is not False
         self.extra_args = [str(a) for a in (self.extra_args or [])]
+        raw_kv = str(self.kv_type or "").strip()
+        self.kv_type = setup_plan.normalize_kv_type(raw_kv) or ""
+        if raw_kv and not self.kv_type:
+            self.warnings.append(f"unknown kv_type {raw_kv!r}; using {setup_plan.DEFAULT_KV_TYPE}")
+        self.chat_template = str(self.chat_template or "auto").strip() or "auto"
         self.upstream_url = str(self.upstream_url or "")
         self.api_key = str(self.api_key or "")
         self.pack_meta = dict(self.pack_meta) if isinstance(self.pack_meta, dict) else {}
@@ -138,6 +145,10 @@ class ModelSpec:
     def to_dict(self):
         d = asdict(self)
         d.pop("warnings", None)
+        if d.get("chat_template") == "auto":   # the default: keep models.json as it was
+            d.pop("chat_template")
+        if not d.get("kv_type"):
+            d.pop("kv_type", None)
         return d
 
     @classmethod
@@ -167,6 +178,8 @@ class ModelSpec:
             thinking=d.get("thinking", True) is not False,
             slot_save=bool(d.get("slot_save", False)),
             extra_args=list(d.get("extra_args") or []),
+            kv_type=str(d.get("kv_type") or ""),
+            chat_template=str(d.get("chat_template") or "auto"),
             upstream_url=str(d.get("upstream_url") or d.get("upstream") or ""),
             api_key=str(d.get("api_key") or ""),
             pack_meta=dict(d.get("pack_meta") or {}),
@@ -401,7 +414,9 @@ def estimate_model_memory(spec_or_dict, catalog=None):
             kv_model = cat_entry
         else:
             kv_model = {"kvKB": 64}
-        kv_gb = setup_plan.kv_cache_gb(kv_model, ctx_k, parallel)
+        # The cache type the llama launch really uses: kv_type, overridden by -ctk/-ctv in extra_args.
+        kv_types = setup_plan.effective_kv_types(d.get("kv_type"), d.get("extra_args"))
+        kv_gb = setup_plan.kv_cache_gb(kv_model, ctx_k, parallel, kv_types)
 
         computed_total = round(weights_gb + kv_gb, 2)
         if est_total <= 0.0:
@@ -1156,7 +1171,8 @@ def discover_local_models(probe=None, catalog=None, extra_dirs=None):
                 w_gb += 0.9
             ctx_k = max(1, round(spec.ctx / 1024.0))
             cat_entry = _match_catalog_entry(spec.id, spec.name, spec.path, cat)
-            kv_gb = setup_plan.kv_cache_gb(cat_entry or {"kvKB": 64}, ctx_k, spec.parallel)
+            kv_gb = setup_plan.kv_cache_gb(cat_entry or {"kvKB": 64}, ctx_k, spec.parallel,
+                                           setup_plan.effective_kv_types(spec.kv_type, spec.extra_args))
             spec.est_total_gb = round(w_gb + kv_gb, 2)
             spec.est_vram_gb = spec.est_total_gb
         specs.append(spec)

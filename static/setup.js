@@ -158,7 +158,10 @@
     { q: "Q5_K_M", bpw: 5.7, qual: "Very close" }, { q: "Q4_K_M", bpw: 4.85, qual: "Close, the usual choice" },
     { q: "Q3_K_M", bpw: 3.9, qual: "Noticeably weaker" }, { q: "IQ2_M", bpw: 2.7, qual: "Last resort" },
   ];
-  let CTX = [16, 32, 64, 128, 256, 512];
+  // The server never plans less than 8K per chat (setup_plan.MIN_CHAT_CTX_K); Customize offers it too, so a computer
+  // with 8 GB has a context that fits. The catalog's list starts at 16K, so 8K is always added to it.
+  const MIN_CTX_K = 8;
+  let CTX = [MIN_CTX_K, 16, 32, 64, 128, 256, 512];
   let IMAGE_MODELS = [
     { id: "wai", name: "WAI-Illustrious v17", base: "SDXL", license: "unknown", commercial_ok: false, desc: "Anime and illustration. Prompted with Danbooru tags.",
       variants: { mac: { engine: "drawthings", label: "Draw Things, fp16", dl: 6.8, peak: 2.5 }, cuda: { engine: "comfy", label: "ComfyUI, fp16", dl: 7.3, peak: 8.5 },
@@ -225,8 +228,8 @@
       machine, step: 0, maxStep: 0, fixed: new Set(), checking: "", openHowto: new Set(), reveal: null,
       access: "local", cfDomain: "", cfAud: "", cfAdmin: "", cfTested: false, cfMsg: "", cfErr: "",
       backend: "managed", engine: "auto", autoBench: mc.osKind === "linux" && (mc.accel === "cuda" || mc.accel === "rocm"),
-      benchProfile: "balanced", radianceVulkan: false,
-      model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
+      benchProfile: "balanced", radianceVulkan: false, engineUse: {},
+      model: d.model, quant: null, quantTouched: false, ctx: d.ctx, parallel: d.parallel, vision: !!CHAT_MODELS.find((x) => x.id === d.model)?.vision, lora: false,
       customRepo: "", customTested: false, customMsg: "", customErr: "", customModel: null, useLocal: true,
       ollamaTag: oTags[0]?.tag || "", serverUrl: "", serverKey: "", serverModel: "", serverTested: false, serverMsg: "", serverErr: "",
       wantImages: d.images.length > 0, images: new Set(d.images), comfy: d.comfy || "install",
@@ -247,7 +250,7 @@
 
   function applyChoices(c) {
     if (!c || typeof c !== "object") return;
-    const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "engine", "autoBench", "benchProfile", "radianceVulkan",
+    const keys = ["access", "cfDomain", "cfAud", "cfAdmin", "backend", "engine", "autoBench", "benchProfile", "radianceVulkan", "engineUse",
       "model", "quant", "ctx", "parallel", "vision", "lora",
       "ollamaTag", "serverUrl", "serverKey", "serverModel", "wantImages", "comfy", "dt", "dtPath", "dtLoras",
       "comfyDir", "comfyUrl", "hfToken", "code", "codeHarness", "claudeProvider", "claudeApiKey",
@@ -261,12 +264,22 @@
     if (!S.quant) S.quant = recommend();
   }
 
+  // Customize ("Choose options myself") opens on the Express plan's choices, which the server already checked against
+  // this computer's memory, instead of the catalog defaults (which may not fit an 8 GB machine).
+  function startFromExpress() {
+    const c = LIVE && LIVE_EXPRESS ? LIVE_EXPRESS.choices : null;
+    if (!S || !c || c.tooSmall || (c.backend && c.backend !== "managed")) return;
+    const pick = {};
+    for (const k of ["model", "quant", "ctx", "parallel", "vision", "lora", "wantImages", "images", "cpuOnly"]) if (k in c) pick[k] = c[k];
+    applyChoices(pick);
+  }
+
   function exportChoices() {
     return {
       access: S.access, cfDomain: S.cfDomain, cfAud: S.cfAud, cfAdmin: S.cfAdmin,
-      backend: S.backend, engine: S.engine, autoBench: S.autoBench, benchProfile: S.benchProfile, radianceVulkan: S.radianceVulkan,
-      model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel, cpuOnly: !!S.cpuOnly,
-      vision: S.vision, lora: S.lora, customModel: S.customModel, useLocal: S.useLocal,
+      backend: S.backend, engine: S.engine, autoBench: S.autoBench, benchProfile: S.benchProfile, radianceVulkan: S.radianceVulkan, engineUse: { ...(S.engineUse || {}) },
+      model: S.model, quant: S.quant, ctx: S.ctx, parallel: S.parallel, cpuOnly: !!S.cpuOnly, kvType: S.kvType || undefined,
+      vision: !!(S.vision && chatModel().vision), lora: S.lora, customModel: S.customModel, useLocal: S.useLocal,
       ollamaTag: S.ollamaTag, serverUrl: S.serverUrl, serverKey: S.serverKey, serverModel: S.serverModel,
       wantImages: S.wantImages, images: Array.from(S.images), comfy: S.comfy,
       dt: S.dt, dtPath: S.dtPath, dtLoras: S.dtLoras,
@@ -337,11 +350,57 @@
     }
     return out;
   }
+  // ---- engines already installed on this computer (probe.foundEngines, checked by engine_scan.py on the server).
+  // Mirrors setup_plan.build_plan: a usable one replaces the download of the same family and backend, a pinned one
+  // is used alone, an excluded one is ignored.
+  const foundEngines = () => { try { return (S && M() && Array.isArray(M().foundEngines)) ? M().foundEngines : []; } catch (_) { return []; } };
+  const engineUseOf = (id) => { const v = S && S.engineUse && S.engineUse[id]; return v === "pin" || v === "exclude" ? v : "auto"; };
+  const foundUsable = () => foundEngines().filter((f) => f.ok && engineUseOf(f.id) !== "exclude")
+    .sort((a, b) => (engineUseOf(b.id) === "pin") - (engineUseOf(a.id) === "pin") || (b.build || 0) - (a.build || 0));
+  const targetBackend = (t) => { t = String(t || "").toLowerCase(); return t.startsWith("mac") ? "metal" : ["cuda", "rocm", "vulkan"].find((b) => t.includes(b)) || "cpu"; };
+  const foundCandidate = (f, replaces) => ({ ...(replaces || {}), id: f.id, name: f.name, family: f.family, backend: f.backend, mb: 0,
+    desc: f.note || "", source: "found", path: f.path, build: f.build, replaces: replaces ? replaces.id : undefined });
+  function mergeFound(cands) {
+    const out = cands.slice(), used = [];
+    for (const f of foundUsable()) {
+      if (f.family !== "llama" && f.family !== "radiance") continue;
+      const i = out.findIndex((c) => c.family === f.family && c.backend === f.backend && c.source !== "found");
+      if (i < 0 || out.some((c) => c.source === "found" && c.family === f.family && c.backend === f.backend)) continue;
+      out[i] = foundCandidate(f, out[i]); used.push(f);
+    }
+    let pin = used.find((f) => engineUseOf(f.id) === "pin");
+    if (pin) return { cands: out, pin: out.find((c) => c.id === pin.id) };
+    // a pinned build that replaced nothing still means "use this one"
+    pin = foundUsable().find((f) => f.family === "llama" && engineUseOf(f.id) === "pin");
+    if (pin) { const c = foundCandidate(pin); out.unshift(c); return { cands: out, pin: c }; }
+    return { cands: out, pin: null };
+  }
+  // The found llama.cpp that stands in for the llama.cpp download on a computer that doesn't benchmark.
+  function foundLlamaPick() {
+    const want = S.cpuOnly ? "cpu" : targetBackend(M().llamaTarget);
+    return foundUsable().find((f) => f.family === "llama" && (engineUseOf(f.id) === "pin" || f.backend === want)) || null;
+  }
+  // The found engine this setup will run in place of a download, if any: the plan's own list, then the single llama.cpp
+  // that stands in for the download, then (live) the server's Express plan. Safe to call before S exists.
+  function foundInUse() {
+    try {
+      if (!S || !M()) return null;
+      const sel = selectedEngines();
+      const hit = sel.list.find((e) => e.source === "found");
+      if (hit) return hit;
+      if (sel.list.length) return null;
+      return foundLlamaPick() || (LIVE && LIVE_EXPRESS?.plan?.found_engine) || null;
+    } catch (_) { return null; }
+  }
+  const foundLine = (f, benchmarked) => `${benchmarked ? "Tests" : "Uses"} the ${f.family === "llama" ? "llama.cpp" : f.family[0].toUpperCase() + f.family.slice(1)} already on this computer (${f.dir ? shortHome(f.dir) : f.path}${f.build ? `, build ${f.build}` : ""})`;
+  const shortHome = (p) => String(p || "").replace(/^\/(?:Users|home)\/[^/]+/, "~");
   function selectedEngines() {
-    const cands = eligibleEngines();
+    const raw = eligibleEngines();
+    const { cands, pin } = mergeFound(raw);
+    if (pin) return { list: [pin], autoBench: false };
     if (!cands.length) return { list: [], autoBench: false };
     if (S.engine && S.engine !== "auto") {
-      const hit = cands.find((e) => e.id === S.engine);
+      const hit = cands.find((e) => e.id === S.engine || e.replaces === S.engine);
       return { list: hit ? [hit] : cands.slice(0, 1), autoBench: false };
     }
     if (S.autoBench && cands.length >= 2) return { list: cands, autoBench: true };
@@ -413,15 +472,19 @@
   // (context per chat x chats at once, mirrors setup_plan.llama_ctx_tokens); sliding-window layers
   // only hold window x chats + one batch.
   const ctxTokens = () => S.ctx * 1024 * S.parallel;
+  // KV cache type (llama-server -ctk/-ctv); mirrors setup_plan.DEFAULT_KV_TYPE / KV_TYPE_BYTES.
+  const KV_TYPE_BYTES = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32 };
+  const kvTypeFactor = (t) => (KV_TYPE_BYTES[String(t || "").toLowerCase()] ?? 2) / 2;
   function kvGb(m) {
+    const f = kvTypeFactor(S.kvType || "q8_0");
     const g = m.gguf || m.kv;
     if (g && g.kvBytesPerToken != null) {
       const t = ctxTokens();
       let b = t * (g.kvBytesPerToken || 0);
       if (g.swaBytesPerToken) b += (g.swaWindow ? Math.min(t, g.swaWindow * S.parallel + 512) : t) * g.swaBytesPerToken;
-      return b / GiB + 1.2;
+      return b * f / GiB + 1.2;
     }
-    return S.ctx * S.parallel * (m.kvKB || 64) / 1024 + 1.2;
+    return S.ctx * S.parallel * (m.kvKB || 64) / 1024 * f + 1.2;
   }
   // Exact MoE split (mirrors setup_plan.moe_split): dense weights on the GPU, whole expert layers to RAM.
   function moeSplit(m, w, budget) {
@@ -484,8 +547,21 @@
   const FIT_LABEL = { ok: "Fits", tight: "Tight", offload: "Experts in RAM", slow: "Partly on the processor", no: "Too big" };
   const FIT_TAG = { ok: "ok", tight: "signal", offload: "signal", slow: "signal", no: "danger" };
 
+  const isIQuant = (q) => /^IQ/.test(String(q));
+  const cpuOnlyNow = () => { try { return !!S && (M().accel === "cpu" || !!S.cpuOnly); } catch (_) { return false; } };
+  // The server's Express quant when the current model and settings are exactly the Express plan's, so the badge never
+  // disagrees with what Express would install.
+  function expressQuant() {
+    const c = LIVE && LIVE_EXPRESS ? LIVE_EXPRESS.choices : null;
+    if (!S || !c || c.tooSmall || !c.quant || (c.backend && c.backend !== "managed") || S.backend !== "managed") return null;
+    const m = chatModel();
+    if (S.model !== c.model || S.ctx !== c.ctx || S.parallel !== c.parallel || !!(S.vision && m.vision) !== !!(c.vision && m.vision)) return null;
+    return QUANTS.some((x) => x.q === c.quant) ? c.quant : null;
+  }
   function recommend() {
     if (S.model === "custom" && S.customModel?.localQuant) return S.customModel.localQuant;
+    const ex = expressQuant();
+    if (ex && fitOf(ex) !== "no") return ex;
     const st = Object.fromEntries(QUANTS.map((x) => [x.q, fitOf(x.q)]));
     // A good quant that's already on disk and fits beats a download (mirrors setup_plan.recommend_quant).
     const onDisk = QUANTS.slice(0, 4).map((x) => x.q).find((q) => (st[q] === "ok" || st[q] === "tight") && localFor(q));
@@ -509,14 +585,18 @@
     for (const p of pars) for (const x of (roomy.length ? roomy : list.slice(0, 1))) cands.push([x, p]);
     for (const x of short) for (const p of pars) if (!cands.some(([a, b]) => a === x && b === p)) cands.push([x, p]);
     const good = QUANTS.slice(0, 4).map((x) => x.q);
-    let fallback = null;
+    let fallback = null, kFallback = null;
     for (const [ctx, par] of cands) {
       S.ctx = ctx; S.parallel = par;
       const q = recommend(), st = fitOf(q);
       if (good.includes(q) && (st === "ok" || st === "offload")) return;
-      if (!fallback && st !== "no") fallback = [ctx, par];
+      if (st !== "no") {
+        if (!fallback) fallback = [ctx, par];
+        if (!kFallback && !isIQuant(q)) kFallback = [ctx, par];
+      }
     }
-    [S.ctx, S.parallel] = fallback || cands[cands.length - 1];
+    // On a processor-only computer a K-quant at a smaller context beats an I-quant (mirrors setup_plan.express_choices).
+    [S.ctx, S.parallel] = (cpuOnlyNow() && kFallback) || fallback || cands[cands.length - 1];
   }
   // After a model or backend change, re-pick context from this computer's default unless the user set it.
   function refitAll() {
@@ -533,10 +613,18 @@
   }
   function rangePlans() {
     const d = M().defaults;
-    const low = withState({ backend: "managed", model: "qwen3-4b", quant: "Q4_K_M", ctx: 16, parallel: 1, vision: false, lora: false, wantImages: false, code: false },
-      () => ({ L: layout(), dl: downloadGb() }));
-    const high = withState({ backend: "managed", model: d.model, ctx: d.ctx, parallel: d.parallel, vision: true, lora: false,
-      wantImages: d.images.length > 0, images: new Set(d.images) }, () => ({ L: layout(), dl: downloadGb() }));
+    // The smallest setup: the smallest chat model at the context floor, with the quantization that fits it.
+    const low = withState({ backend: "managed", model: "qwen3-4b", quant: "Q4_K_M", ctx: MIN_CTX_K, parallel: 1, vision: false, lora: false, wantImages: false, code: false },
+      () => { if (fitOf(S.quant) === "no") S.quant = recommend(); return { L: layout(), dl: downloadGb() }; });
+    // The setup Express would install when the server sent one (it already fits); otherwise this computer's default,
+    // stepped down until it fits.
+    const c = LIVE && LIVE_EXPRESS && !LIVE_EXPRESS.choices?.tooSmall ? LIVE_EXPRESS.choices : null;
+    const hm = CHAT_MODELS.find((x) => x.id === (c ? c.model : d.model));
+    const patch = c
+      ? { backend: "managed", model: c.model, quant: c.quant || undefined, ctx: c.ctx, parallel: c.parallel, vision: !!(c.vision && hm?.vision), lora: false,
+          wantImages: !!c.wantImages, images: new Set(c.images || []) }
+      : { backend: "managed", model: d.model, ctx: d.ctx, parallel: d.parallel, vision: !!hm?.vision, lora: false, wantImages: d.images.length > 0, images: new Set(d.images) };
+    const high = withState(patch, () => { if (!c) { fitContext(S.ctx, S.parallel); S.quant = recommend(); } return { L: layout(), dl: downloadGb() }; });
     return { low, high };
   }
   const exact = () => S.maxStep >= 2;
@@ -552,11 +640,14 @@
           a.push({ id: "rocm-runtime", what: "Bundle ROCm user-space runtime", detail: "Installs pip ROCm libraries into Shiel's private runtime (no sudo)", gb: 0.9 });
         }
         for (const eng of engPlan.list) {
-          a.push({ id: "engine-" + eng.id, what: `Bundle ${eng.name}`, detail: eng.desc, gb: (eng.mb || 0) / 1024 });
+          if (eng.source === "found") a.push({ id: "engine-" + eng.id, what: `Use the ${eng.family === "llama" ? "llama.cpp" : "Radiance"} already on this computer`, detail: `${eng.path}${eng.build ? `, build ${eng.build}` : ""}, nothing to download`, gb: 0 });
+          else a.push({ id: "engine-" + eng.id, what: `Bundle ${eng.name}`, detail: eng.desc, gb: (eng.mb || 0) / 1024 });
           if (!famPlans.has(eng.family)) famPlans.set(eng.family, engineModelPlan(eng.family, m));
         }
       } else {
-        a.push({ id: "llama", what: "Download llama.cpp", detail: `${mc.llama.build} build from ggml-org/llama.cpp`, gb: mc.llama.mb / 1024 });
+        const fl = foundLlamaPick();
+        if (fl) a.push({ id: "llama", what: "Use the llama.cpp already on this computer", detail: `${fl.path}, build ${fl.build}, nothing to download`, gb: 0 });
+        else a.push({ id: "llama", what: "Download llama.cpp", detail: `${mc.llama.build} build from ggml-org/llama.cpp`, gb: mc.llama.mb / 1024 });
         famPlans.set("llama", { family: "llama", format: "gguf", strategy: "gguf", includes_vision: false, gb: 0 });
       }
       const needsGguf = [...famPlans.values()].some((fp) => fp.strategy === "gguf" || fp.strategy === "convert_gguf");
@@ -732,7 +823,9 @@
     for (const c of cands) {
       try { const u = new URL(c); if (u.port) return `http://127.0.0.1:${u.port}`; } catch (_) {}
     }
-    return "";
+    // Setup may have moved the web app off 8090 (a busy port); the install snapshot says where it went.
+    const web = Number(S.ports?.web);
+    return web > 0 && web < 65536 ? `http://127.0.0.1:${web}` : "";
   }
   const setExpressFlag = (on) => { try { on ? localStorage.setItem("shielSetupExpress", "1") : localStorage.removeItem("shielSetupExpress"); } catch (_) {} };
 
@@ -754,9 +847,9 @@
       ${browse && CAN_BROWSE ? `<span class="browse-row">${input}<button type="button" class="btn-quiet" data-act="browse" data-k="${k}" data-kind="${browse}" aria-label="Browse for ${esc(label.toLowerCase())}">Browse…</button></span>` : input}
       ${hint ? `<span class="field-hint">${hint}</span>` : ""}</label>`;
   };
-  const sw = (k, title, desc, { disabled, why, more = "" } = {}) => `
+  const sw = (k, title, desc, { disabled, why, more = "", checked = !!S[k] } = {}) => `
     <div class="switch-block"><label class="switch-row"><span class="switch-text"><span class="switch-title">${title}</span><span class="switch-desc">${desc}</span>${why ? `<span class="why">${ico("alert")}<span>${why}</span></span>` : ""}</span>
-      <input type="checkbox" class="switch" data-k="${k}" ${S[k] ? "checked" : ""} ${disabled ? "disabled" : ""}></label>${more ? `<div class="switch-more">${more}</div>` : ""}</div>`;
+      <input type="checkbox" class="switch" data-k="${k}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}></label>${more ? `<div class="switch-more">${more}</div>` : ""}</div>`;
   const head = (title, lead, dim = "") => `<header class="step-head"><h2 class="display">${title}${dim ? ` <span class="dim">${dim}</span>` : ""}</h2><p class="lead">${lead}</p></header>`;
   const recheck = (k, label = "Check again") => `<button type="button" class="btn small" data-act="recheck" data-what="${k}" ${S.checking === k ? 'aria-busy="true"' : ""}>${
     S.checking === k ? '<span class="door sm live" aria-hidden="true"></span><span class="live-text">Checking</span>' : ico("retry") + " " + label}</button>`;
@@ -766,6 +859,26 @@
     const unknown = m.license === "unknown";
     return `<span class="meta">License: ${unknown ? "Unknown" : esc(m.license)} · Commercial use: ${unknown ? "Check the model page" : m.commercial_ok ? "Yes" : "No"}</span>`;
   };
+  // Technical mode: the engines already on this computer, each with the choice to pin it, leave it out, or let the
+  // benchmark decide (the default). The choice is S.engineUse[id], sent with the other choices.
+  function foundEnginesSection() {
+    const rows = foundEngines().map((f) => {
+      const use = engineUseOf(f.id);
+      const meta = [f.version && f.family === "llama" ? `build ${f.build ?? f.version}` : f.version, f.backend && f.family === "llama" ? ({ cuda: "CUDA", rocm: "ROCm", vulkan: "Vulkan", metal: "Metal", cpu: "CPU" }[f.backend] || f.backend) : ""].filter(Boolean).join(" · ");
+      const radios = [["auto", "Let setup decide"], ["pin", "Use this one"], ["exclude", "Don't use"]].map(([v, lbl]) =>
+        `<label><input type="radio" name="eu-${esc(f.id)}" id="eu-${esc(f.id)}-${v}" value="${v}" data-k="engineUse" data-eid="${esc(f.id)}" ${use === v ? "checked" : ""}><span>${lbl}</span></label>`).join("");
+      const status = f.ok ? (use === "exclude" ? "Not used" : use === "pin" ? "Pinned" : "Usable") : "Not used";
+      return `<li class="${f.ok ? "is-found" : "missing"}"><span class="found-ico">${ico(f.ok ? "found" : "missing")}</span>
+        <span class="found-text"><span class="found-title">${esc(f.name || f.family)}</span>
+          <small class="found-path">${esc(f.path)}</small>${meta ? `<small class="num">${esc(meta)}</small>` : ""}
+          ${f.ok ? `<span class="segmented found-use" role="radiogroup" aria-label="Use ${esc(f.name || f.family)}">${radios}</span>`
+            : `<small class="found-why">${esc(f.reason || "Shiel can't use it.")} Shiel installs its own copy instead.</small>`}</span>
+        <span class="found-state">${status}</span></li>`;
+    }).join("");
+    return `<section class="group found-engines"><h3 class="group-title">Engines on this computer</h3>
+      <p class="group-hint">Shiel starts these as they are and never changes them. When setup benchmarks, a usable one is tested with the downloads and kept if it is fastest; otherwise it is used in place of a download.</p>
+      <ul class="found">${rows}</ul></section>`;
+  }
   const ok = (text) => `<span class="inline-ok">${ico("check")} ${esc(text)}</span>`;
   const errMsg = (text) => `<span class="inline-err">${ico("fail")} ${esc(text)}</span>`;
 
@@ -835,7 +948,7 @@
         ${ex.choices.tooSmall
           ? `<p class="express-desc">${esc(ex.choices.tooSmallMsg || "This computer doesn't have enough memory for a chat model.")}</p>`
           : `<p class="express-desc">Shiel will download a private AI model that runs only on this computer. ${bits.join(", ")}. You can add more later.${ex.gb > 10 ? " Keep this computer plugged in and on Wi-Fi." : ""}</p>
-            ${tiers}${techLine}`}
+            ${tiers}${techLine}${ex.plan?.found_engine?.summary ? `<p class="express-quiet found-engine-line">${esc(ex.plan.found_engine.summary)}</p>` : ""}`}
         <div class="express-actions">
           ${ex.choices.tooSmall
             ? `<button type="button" class="btn" data-act="express-recheck" ${S.checkingAgain ? 'aria-busy="true" disabled' : ""}>${ico("retry")} ${S.checkingAgain ? "Checking" : "Check again"}</button>`
@@ -843,7 +956,9 @@
           <button type="button" class="btn-quiet" data-goto="1">Choose options myself</button>
         </div>
       </section>${ollamaBtn}`;
-      const warn = mc.accel === "rocm" && !hasRocm() && detailed
+      const grp = mc.accel === "rocm" ? (mc.found || []).find((f) => f.k === "amd-groups" && !f.ok) : null;
+      const grpNote = grp ? `<div class="notice">${ico("alert")}<div><p><b>${esc(grp.t)}.</b> ${esc(grp.d)}</p></div></div>` : "";
+      const warn = grpNote + (mc.accel === "rocm" && !hasRocm() && detailed
         ? `<div class="notice">${ico("alert")}<div><p><b>No system ROCm found — Shiel bundles ROCm libraries automatically.</b> Setup bundles user-space ROCm libraries via pip for ROCm inference and ComfyUI, and benchmarks ROCm vs Vulkan to keep whichever is faster.</p>
             <p class="muted">Make sure your user is in the <code>render</code> and <code>video</code> groups so the GPU device is accessible without sudo.</p>
             ${howto("rocm", { open: false, after: `<p>${recheck("rocm")}</p>` })}</div></div>`
@@ -851,7 +966,7 @@
           : mc.accel === "cpu" ? (detailed
             ? `<div class="notice">${ico("alert")}<div><p><b>No GPU found.</b> Small models still answer at a few words a second.
             Images are off by default here, because one picture would take many minutes.</p></div></div>`
-            : `<p class="express-calm">This computer has no graphics card for AI, so setup picked a model that runs well without one. Replies appear a little more slowly, word by word.</p>`) : "";
+            : `<p class="express-calm">This computer has no graphics card for AI, so setup picked a model that runs well without one. Replies appear a little more slowly, word by word.</p>`) : "");
       const NOT_NEEDED = /node|docker|tailscale|llama|draw things|rocm|comfy|searx|claude|gpu/i;
       const found = mc.found.filter((f) => {
         const isOk = f.ok || (f.k && has(f.k));
@@ -892,8 +1007,11 @@
 
     chat() {
       const mc = M(), m = chatModel(), oTags = ollamaTags();
+      const usedFound = S.backend === "managed" ? foundInUse() : null;
       const backends = `<fieldset class="group"><legend class="group-title">Where it runs</legend><div class="choices">
-        ${choice("backend", "managed", "Download llama.cpp for me", `The ${esc(mc.llama.build)} build, ${mc.llama.mb} MB. Shiel starts and stops it automatically.`, { checked: S.backend === "managed", tag: "Recommended", tagCls: "accent" })}
+        ${usedFound
+          ? choice("backend", "managed", "Use the llama.cpp already on this computer", `${esc(shortHome(usedFound.path))}${usedFound.build ? `, build ${esc(usedFound.build)}` : ""}. Nothing to download. Shiel starts and stops it automatically and never changes it.${TECH ? " To download Shiel's own copy instead, choose Don't use under Engines on this computer." : ""}`, { checked: S.backend === "managed", tag: "Recommended", tagCls: "accent" })
+          : choice("backend", "managed", "Download llama.cpp for me", `The ${esc(mc.llama.build)} build, ${mc.llama.mb} MB. Shiel starts and stops it automatically.`, { checked: S.backend === "managed", tag: "Recommended", tagCls: "accent" })}
         ${mc.has.ollama && oTags.length ? choice("backend", "ollama", "Use Ollama", "Use a model Ollama already has pulled — instant setup, zero extra download.", { checked: S.backend === "ollama", tag: "Found", tagCls: "ok" }) : ""}
         ${choice("backend", "server", "Use a model server I already run", "llama-server, LM Studio, vLLM, or anything with an OpenAI-style API.", {
           checked: S.backend === "server",
@@ -930,6 +1048,7 @@
       const reuse = lpNow && !m.localPath ? `<div class="panel reuse">${sw("useLocal", `Use the file you already have <span class="tag ok">0 GB download</span>`,
         `${esc(lpNow.name || baseName(lpNow.path))}, from ${SRC_LABEL[lpNow.source] || "this computer"}. <span class="path">${esc(lpNow.path)}</span>`)}</div>` : "";
       const engCands = eligibleEngines();
+      const foundSection = TECH && foundEngines().length ? foundEnginesSection() : "";
       const engineSection = engCands.length >= 2 ? `<fieldset class="group"><legend class="group-title">Inference engine</legend>
         <p class="group-hint">Shiel can benchmark eligible engines on your exact model during setup, keep the fastest one, and delete the rest.</p>
         <div class="choices">
@@ -952,7 +1071,7 @@
           ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc) + licenseLine(x), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
           ${choice("model", "custom", "Another model from Hugging Face", "Paste any GGUF repository. Setup reads its files and sizes before anything downloads.", { checked: S.model === "custom", disabled: !LIVE, why: LIVE ? "" : "Available in live setup.", more: customMore })}
         </div></fieldset>
-        ${engineSection}
+        ${foundSection}${engineSection}
         <section class="group"><h3 class="group-title">Quantization</h3>
           <p class="group-hint">Smaller files fit in less memory and answer faster, and lose a little quality. Sizes are for ${esc(m.name)}.</p>
           <div class="quants" role="radiogroup" aria-label="Quantization">
@@ -970,7 +1089,7 @@
           <p class="seg-note">Context and working memory: ${fmt(kv)}. More chats wait their turn.</p>
         </section>
         <section class="group"><h3 class="group-title">Options</h3><div class="panel">
-          ${sw("vision", "Read images and video", "Adds the image reader, ~0.9 GB.", { disabled: !m.vision, why: m.vision ? "" : `${esc(m.name)} reads text only.` })}
+          ${sw("vision", "Read images and video", "Adds the image reader, ~0.9 GB.", { disabled: !m.vision, checked: !!(S.vision && m.vision), why: m.vision ? "" : `${esc(m.name)} reads text only.` })}
           ${sw("lora", "Unfiltered adapter", "Adds a switch to profiles that turns it on per chat.", { disabled: !m.lora, why: m.lora ? "" : `There's no built-in adapter for ${esc(m.name)}.` })}
         </div></section>`;
     },
@@ -1108,7 +1227,9 @@
       const engPlan = selectedEngines();
       const engLabel = engPlan.autoBench ? `auto-benchmark (${engPlan.list.map((e) => e.name).join(" vs ")})`
         : engPlan.list[0] ? engPlan.list[0].name : "llama.cpp";
-      const chatText = S.backend === "managed" ? `${esc(m.name)}, ${esc(S.quant)}<small>${esc(engLabel)}, ${S.ctx}K context, ${S.parallel} at once${S.vision && m.vision ? ", reads images" : ""}${S.lora && m.lora ? ", Unfiltered adapter" : ""}</small>`
+      const foundUsed = S.backend === "managed" ? (engPlan.list.find((e) => e.source === "found") || (engPlan.list.length ? null : foundLlamaPick())) : null;
+      const foundSmall = foundUsed ? `<small class="found-engine-line">${esc(foundLine(foundUsed, engPlan.autoBench))}</small>` : "";
+      const chatText = S.backend === "managed" ? `${esc(m.name)}, ${esc(S.quant)}<small>${esc(engLabel)}, ${S.ctx}K context, ${S.parallel} at once${S.vision && m.vision ? ", reads images" : ""}${S.lora && m.lora ? ", Unfiltered adapter" : ""}</small>${foundSmall}`
         : S.backend === "ollama" ? `${esc(S.ollamaTag)}<small>Ollama</small>` : `Your server<small>${esc(S.serverUrl)}</small>`;
       const comfyText = { existing: "your ComfyUI", folder: "your ComfyUI folder", install: "a new ComfyUI", url: "ComfyUI at " + esc(S.comfyUrl) }[S.comfy];
       const imgText = selectedImages().length ? selectedImages().map((im) => esc(im.name)).join(", ") + `<small>${[usesDt() && "Draw Things", usesComfy() && comfyText].filter(Boolean).join(" and ")}</small>` : "None";
@@ -1392,7 +1513,7 @@
       const { low, high } = rangePlans();
       $("#budgetSub").textContent = "Depends on the models you pick. Exact numbers from the Chat model step.";
       mc.pools.forEach((p, i) => {
-        const lo = low.L.pools[i].used, hi = Math.max(lo, high.L.pools[i].used), scale = Math.max(p.gb, hi);
+        const a = low.L.pools[i].used, b = high.L.pools[i].used, lo = Math.min(a, b), hi = Math.max(a, b), scale = Math.max(p.gb, hi);
         paintPool(p.id, { val: `${fmtRange(lo, hi)} of ${p.gb} GB`, aria: `${p.label}: ${fmtRange(lo, hi)} of ${p.gb} GB`, scale,
           gb: { sys: p.sys, weights: Math.max(0, lo - p.sys), range: Math.max(0, hi - lo) } });
       });
@@ -1429,7 +1550,7 @@
     let big, rows;
     if (!exact()) {
       const { low, high } = rangePlans();
-      big = fmtRange(low.dl, high.dl).replace("about ", "");
+      big = fmtRange(Math.min(low.dl, high.dl), Math.max(low.dl, high.dl)).replace("about ", "");
       rows = [["Free disk", fmtDisk(mc.disk)], ["Exact size", "from the Chat model step"]];
     } else {
       const dl = downloadGb();
@@ -1478,7 +1599,7 @@
     return "";
   }
 
-  const installRunning = () => !!S.install && !S.install.items.some((x) => x.state === "fail") && S.install.items.some((x) => x.state !== "done");
+  const installRunning = () => !!S?.install &&!S.install.items.some((x) => x.state === "fail") && S.install.items.some((x) => x.state !== "done");
   function paintNav() {
     const id = STEPS[S.step].id, b = blocker();
     const installing = id === "review" && S.install && S.install.items.some((x) => x.state !== "done");
@@ -1606,14 +1727,22 @@
     else if (k === "wantImages") { S.wantImages = t.value === "yes"; if (S.wantImages && !S.images.size) S.images.add("wai"); refit(); }
     else if (t.type === "checkbox") {
       S[k] = t.checked;
+      if (k === "vision") S.visionTouched = true;
       if (k === "vision" || k === "lora" || k === "useLocal") refit();
       if (k === "lora" && !S.searchTouched) S.search = loraOn() ? "searxng" : "builtin";
     }
     else if (k === "ctx" || k === "parallel") { S[k] = Number(t.value); S.ctxTouched = true; refit(); }
     else if (k === "quant") { S.quant = t.value; S.quantTouched = true; }
-    else if (k === "model") { S.model = t.value; S.quantTouched = false; S.lora = S.lora && chatModel().lora; refitAll(); }
+    else if (k === "model") { S.model = t.value; S.quantTouched = false; S.lora = S.lora && chatModel().lora; if (!S.visionTouched) S.vision = !!chatModel().vision; refitAll(); }
     else if (k === "backend") { S.backend = t.value; refit(); }
     else if (k === "search") { S.search = t.value; S.searchTouched = true; }
+    else if (k === "engineUse") {
+      // per engine: "pin" | "exclude"; "auto" (the default) is stored as no entry. One pin at a time.
+      const use = { ...(S.engineUse || {}) }, id = t.dataset.eid;
+      if (t.value === "auto") delete use[id];
+      else { if (t.value === "pin") for (const o of Object.keys(use)) if (use[o] === "pin") delete use[o]; use[id] = t.value; }
+      S.engineUse = use;
+    }
     else S[k] = t.value;
     render();
     if (t.id) $("#" + CSS.escape(t.id))?.focus();
@@ -1851,14 +1980,14 @@
             // the Unfiltered switch needs a downloadable adapter (catalog "lora_adapter"; setup_plan.lora_adapter)
             if (data.catalog?.chat_models) CHAT_MODELS = data.catalog.chat_models.map((m) => ({ ...m, lora: !!(m.lora && m.lora_adapter?.repo && m.lora_adapter?.file) }));
             if (data.catalog?.quants) QUANTS = data.catalog.quants;
-            if (data.catalog?.context_sizes) CTX = data.catalog.context_sizes;
+            if (data.catalog?.context_sizes) CTX = Array.from(new Set([MIN_CTX_K, ...data.catalog.context_sizes.map(Number).filter((k) => k >= MIN_CTX_K)])).sort((a, b) => a - b);
             if (data.catalog?.image_models) IMAGE_MODELS = data.catalog.image_models;
             if (data.catalog?.inference_engines) INFERENCE_ENGINES = data.catalog.inference_engines;
             LIVE_EXPRESS = data.express || null;
             LIVE_EXPRESS_OLLAMA = data.expressOllama || null;
             LIVE_TIERS = data.expressTiers || null;
             fresh("live");
-            if (data.draft) applyChoices(data.draft);
+            if (data.draft) applyChoices(data.draft); else startFromExpress();
             if (data.install) {
               applySnapshot(data.install);
               S.step = S.maxStep = 5;

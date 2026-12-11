@@ -339,18 +339,60 @@ class PlanTests(unittest.TestCase):
     def test_exact_kv_uses_llama_ctx_tokens(self):
         g = gh.model_facts(gh.parse_metadata(make_gguf(llama_like()))["kv"])
         model = setup_plan._find_model("custom", custom_choices(g), CATALOG)
-        gb = setup_plan.kv_cache_gb(model, 32, 2)
+        gb = setup_plan.kv_cache_gb(model, 32, 2, "f16")
         # -c is ctx per chat x chats: 32K x 2 tokens x 144 KiB = 9 GiB, + 1.2
         self.assertAlmostEqual(gb, 32 * 1024 * 2 * 147456 / 1024 ** 3 + 1.2, places=6)
+        # the default cache type is q8_0: 34/64 of the f16 cache term
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(model, 32, 2), 9 * 34 / 64 + 1.2, places=6)
         # without header facts: the old heuristic
         model2 = setup_plan._find_model("custom", custom_choices(None), CATALOG)
-        self.assertAlmostEqual(setup_plan.kv_cache_gb(model2, 32, 2), 32 * 2 * 64 / 1024 + 1.2)
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(model2, 32, 2, "f16"), 32 * 2 * 64 / 1024 + 1.2)
 
     def test_swa_layers_capped_at_window(self):
         m = {"kv": {"kvBytesPerToken": 1000, "swaBytesPerToken": 5000, "swaWindow": 1024}}
         tokens = 64 * 1024 * 2
         exp = (tokens * 1000 + (1024 * 2 + 512) * 5000) / 1024 ** 3 + 1.2
-        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2), exp)
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, "f16"), exp)
+        # the sliding-window term scales with the cache type too
+        exp8 = (tokens * 1000 + (1024 * 2 + 512) * 5000) * 34 / 64 / 1024 ** 3 + 1.2
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2), exp8)
+
+    def test_kv_type_scales_only_the_cache_term(self):
+        m = {"kv": {"kvBytesPerToken": 100000, "swaBytesPerToken": 0}}
+        over = setup_plan.runtime_overhead_gb(64 * 1024 * 2)
+        f16 = setup_plan.kv_cache_gb(m, 64, 2, "f16") - over
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, "q8_0") - over, f16 * 0.53125)
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, "q4_0") - over, f16 * 0.28125)
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, "bogus") - over, f16)   # unknown = f16
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, "") - over, f16)   # empty = f16
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2, ("q8_0", "f16")) - over, f16 * (0.53125 + 1) / 2)
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 64, 2) , setup_plan.kv_cache_gb(m, 64, 2, "q8_0"))
+        k = {"kvKB": 64}
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(k, 32, 2, "q8_0") - setup_plan.runtime_overhead_gb(32 * 1024 * 2),
+                               32 * 2 * 64 / 1024 * 0.53125)
+
+    def test_kv_type_helpers(self):
+        self.assertEqual(setup_plan.normalize_kv_type(" Q8_0 "), "q8_0")
+        self.assertIsNone(setup_plan.normalize_kv_type("q3_k"))
+        self.assertEqual(setup_plan.kv_types_from_args(["-ctk", "Q4_0", "--cache-type-v=q5_1"]), ("q4_0", "q5_1"))
+        self.assertEqual(setup_plan.effective_kv_types(None, ["-ctv", "f16"]), ("q8_0", "f16"))
+
+    def test_kv_type_choice_and_plan(self):
+        g = gh.model_facts(gh.parse_metadata(make_gguf(llama_like()))["kv"])
+        plan = setup_plan.build_plan(MAC, custom_choices(g, quant="Q4_K_M"), CATALOG)
+        run = next(a for a in plan["actions"] if a["kind"] == "write_config")["params"]["llama_run"]
+        self.assertEqual(run["kv_type"], "q8_0")
+        plan = setup_plan.build_plan(MAC, custom_choices(g, quant="Q4_K_M", kvType="f16"), CATALOG)
+        run = next(a for a in plan["actions"] if a["kind"] == "write_config")["params"]["llama_run"]
+        self.assertEqual(run["kv_type"], "f16")
+        stack = {"llama_bin": "/b/llama-server", "model_path": "/m.gguf", "model_id": "m", "llama_run": run}
+        paths = {"bin_dir": "/b", "config_dir": "/c", "app_dir": "/a", "models_dir": "/m"}
+        args = setup_apply.llama_server_args(stack, paths)
+        self.assertEqual(args[args.index("-ctk") + 1], "f16")
+        self.assertEqual(args[args.index("-ctv") + 1], "f16")
+        stack["llama_run"] = {}
+        args = setup_apply.llama_server_args(stack, paths)
+        self.assertEqual(args[args.index("-ctk") + 1:args.index("-ctk") + 4:2], ["q8_0", "q8_0"])
 
     def test_plan_ctx_matches_kv_math(self):
         g = gh.model_facts(gh.parse_metadata(make_gguf(llama_like()))["kv"])

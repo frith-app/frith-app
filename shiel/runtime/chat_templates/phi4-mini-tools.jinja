@@ -1,0 +1,88 @@
+{#- Phi-4-mini-instruct, with tools (Shiel: shiel/runtime/chat_templates.py).
+    Microsoft's turn format (<|system|> <|user|> <|assistant|> ... <|end|>) plus, in the model's own special tokens:
+      - the request's `tools` at the start of the system turn as <|tool|>[{"name", "description", "parameters"}]<|/tool|>,
+        after one line on how to call, with parameters flattened to the JSON Schema's properties (the model card's
+        format: with full JSON Schema Phi answers in prose);
+      - assistant tool calls as <|tool_call|>[{"name": ..., "arguments": {...}}]<|/tool_call|>, which is what the
+        model writes and what llama.cpp parses back into OpenAI tool_calls;
+      - tool results as <|tool_response|>...<|end|>;
+      - with tools, a one-line reminder of the call syntax at the end of each user turn.
+    Shiel's "[Sent <time>]" note moves from the end of a user message to its start.
+    Deterministic and append-only: nothing here depends on the time, and an earlier turn renders the same way
+    whatever comes after it. -#}
+{%- set ns = namespace(start=0, sys="", text="") -%}
+{%- if messages and messages[0]['role'] == 'system' -%}
+    {%- set ns.start = 1 -%}
+    {%- if messages[0]['content'] is string -%}
+        {%- set ns.sys = messages[0]['content'] -%}
+    {%- elif messages[0]['content'] -%}
+        {%- for item in messages[0]['content'] -%}
+            {%- if item['type'] == 'text' -%}
+                {%- set ns.sys = ns.sys + item['text'] -%}
+            {%- endif -%}
+        {%- endfor -%}
+    {%- endif -%}
+{%- endif -%}
+{%- if ns.start or tools -%}
+    {{- '<|system|>' -}}
+    {%- if tools -%}
+        {#- The tool block goes first, as in Microsoft's examples (a short system line, then the tools). After a
+            long system prompt (Shiel's Chat prompt) Phi stops writing <|tool_call|> and starts its call with a
+            bare "[" (0 of 8 calls); first, 15 of 16. Without the line on how to call, it rarely calls at all. -#}
+        {{- 'You can call the tools listed below. To call one, reply with only <|tool_call|>[{"name": "<tool name>", "arguments": {<arguments as JSON>}}]<|/tool_call|> and stop; each result comes back as <|tool_response|>. Use a tool only when the request needs one; otherwise answer the user directly.' -}}
+        {{- '<|tool|>[' -}}
+        {%- for t in tools -%}
+            {%- set f = t['function'] if t['function'] is defined else t -%}
+            {%- if not loop.first -%}{{- ', ' -}}{%- endif -%}
+            {{- '{"name": ' + (f['name'] | tojson) + ', "description": ' + ((f['description'] if f['description'] is defined and f['description'] else '') | tojson) + ', "parameters": ' + ((f['parameters']['properties'] if f['parameters'] is defined and f['parameters'] and f['parameters']['properties'] is defined else {}) | tojson) + '}' -}}
+        {%- endfor -%}
+        {{- ']<|/tool|>' + ('\n\n' if ns.sys else '') -}}
+    {%- endif -%}
+    {{- ns.sys + '<|end|>' -}}
+{%- endif -%}
+{%- for message in messages[ns.start:] -%}
+    {%- set ns.text = "" -%}
+    {%- if message['content'] is string -%}
+        {%- set ns.text = message['content'] -%}
+    {%- elif message['content'] -%}
+        {%- for item in message['content'] -%}
+            {%- if item['type'] == 'text' -%}
+                {%- set ns.text = ns.text + item['text'] -%}
+            {%- endif -%}
+        {%- endfor -%}
+    {%- endif -%}
+    {%- if message['role'] == 'user' and '\n\n[Sent ' in ns.text and ns.text.endswith(']') -%}
+        {#- Shiel ends each Chat message with "[Sent <time>]". Last in the turn, it pulls a small model's reply
+            into bracketed text: the model starts its call with "[" instead of <|tool_call|>, or echoes the
+            note. The same note first in the message doesn't. -#}
+        {%- set parts = ns.text.split('\n\n[Sent ') -%}
+        {%- if '\n' not in parts[-1] -%}
+            {%- set ns.text = '[Sent ' + parts[-1] + '\n\n' + (parts[:-1] | join('\n\n[Sent ')) -%}
+        {%- endif -%}
+    {%- endif -%}
+    {%- if message['role'] == 'assistant' -%}
+        {{- '<|assistant|>' + ns.text -}}
+        {%- if message['tool_calls'] -%}
+            {{- '<|tool_call|>[' -}}
+            {%- for tc in message['tool_calls'] -%}
+                {%- set f = tc['function'] if tc['function'] is defined else tc -%}
+                {%- if not loop.first -%}{{- ', ' -}}{%- endif -%}
+                {{- '{"name": ' + (f['name'] | tojson) + ', "arguments": ' + (f['arguments'] if f['arguments'] is string else (f['arguments'] | tojson)) + '}' -}}
+            {%- endfor -%}
+            {{- ']<|/tool_call|>' -}}
+        {%- endif -%}
+        {{- '<|end|>' -}}
+    {%- elif message['role'] == 'tool' -%}
+        {{- '<|tool_response|>' + ns.text + '<|end|>' -}}
+    {%- elif message['role'] == 'system' -%}
+        {{- '<|system|>' + ns.text + '<|end|>' -}}
+    {%- else -%}
+        {#- With tools, each user turn ends with a one-line reminder of how to call. Without it, after Shiel's
+            long system prompts Phi announces what it will do ("I will read the file...") and stops: Code 0 of 8
+            calls, Chat CSV 0 of 8; with it 7 and 8 of 8, while plain questions still get plain answers. -#}
+        {{- '<|user|>' + ns.text + ('\n\n(If this needs a tool, for example to look at, run or change something, reply now with only <|tool_call|>[{"name": "<tool name>", "arguments": {<arguments as JSON>}}]<|/tool_call|>; otherwise just answer.)' if tools else '') + '<|end|>' -}}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|assistant|>' -}}
+{%- endif -%}

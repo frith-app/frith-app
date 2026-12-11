@@ -96,12 +96,18 @@ def _glibc_ok(probe, min_glibc):
     return tuple(int(x) for x in cur[:2]) >= tuple(int(x) for x in min_glibc[:2])
 
 
-def radiance_supports_vulkan(radiance_bin=None, run_cmd=subprocess.run):
-    """Return True if a local Radiance binary advertises a Vulkan backend/plugin."""
+def radiance_supports_vulkan(radiance_bin=None, run_cmd=subprocess.run, native=None):
+    """Return True if a local Radiance binary advertises a Vulkan backend/plugin. `native` is the metadata
+    of an unpacked image (radiance_fetch): it is run through its own loader."""
     if not radiance_bin or not os.path.isfile(radiance_bin):
         return False
     try:
-        r = run_cmd([radiance_bin, "--help"], capture_output=True, text=True, timeout=4, check=False)
+        if native:
+            import radiance_fetch
+            cmd, kw = radiance_fetch.launch_argv(native, "x")[:-2] + ["--help"], {"env": radiance_fetch.launch_env(native)}
+        else:
+            cmd, kw = [radiance_bin, "--help"], {}
+        r = run_cmd(cmd, capture_output=True, text=True, timeout=4 if not native else 30, check=False, **kw)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).lower()
         if "vulkan" in out:
             return True
@@ -118,6 +124,16 @@ def radiance_supports_vulkan(radiance_bin=None, run_cmd=subprocess.run):
             except OSError:
                 pass
     return False
+
+
+def system_rocm_ok(probe, min_major=7):
+    """True when the ROCm installed on this computer is at least `min_major` (the prebuilt llama.cpp
+    HIP build links libamdhip64.so.7), so Shiel needn't bundle its own."""
+    if not (probe.get("has") or {}).get("rocm"):
+        return False
+    ver = str((probe.get("gpuInfo") or {}).get("rocm_version") or "")
+    m = re.match(r"(\d+)", ver)
+    return bool(m) and int(m.group(1)) >= int(min_major)
 
 
 def eligible_engines(probe, model_id, catalog, choices=None, run_cmd=subprocess.run):
@@ -213,22 +229,34 @@ def eligible_engines(probe, model_id, catalog, choices=None, run_cmd=subprocess.
     # 1. llama.cpp Vulkan (Mesa RADV)
     add("llama-vulkan", llama_target="linux-vulkan")
 
-    # 2. llama.cpp ROCm/HIP (uses /opt/rocm or bundled rocm[libraries])
-    if kfd_ok or has.get("rocm"):
-        add("llama-rocm", llama_target="linux-rocm", needs_rocm_bundle=not bool(has.get("rocm")))
+    # 2. llama.cpp ROCm/HIP (bundled rocm[libraries], or a system ROCm new enough for the build).
+    #    Needs /dev/kfd, a gfx target the prebuilt kernels cover, and dedicated GPU memory: on an APU
+    #    with a small carve-out HIP can't use the shared memory, so Vulkan is the only candidate there.
+    rocm_spec = engines_cat.get("llama-rocm") or {}
+    covered = rocm_spec.get("gfx_targets") or []
+    gfx_covered = (not gfx) or (not covered) or gfx in covered
+    if kfd_ok and gfx_covered and not gpu.get("apu"):
+        add("llama-rocm", llama_target="linux-rocm",
+            needs_rocm_bundle=not system_rocm_ok(probe, rocm_spec.get("min_system_rocm", 7)))
 
     # 3. Radiance (ROCm/HIP native kernels; plus Vulkan backend when supported by the build)
     rad_spec = engines_cat.get("radiance-rocm") or {}
     rad_models = set(rad_spec.get("models") or [])
     gfx_ok = (not gfx) or any(gfx.startswith(p) for p in (rad_spec.get("gfx_prefixes") or []))
     rad_bin = shutil.which("radiance") or ""
-    can_rad = bool(rad_bin) or bool(has.get("docker"))
+    # Native (the image's layers unpacked, no Docker, no binary on PATH) is the default whenever /dev/kfd
+    # works and the image's kernels cover this GPU; Docker is only offered when that is not the case.
+    import radiance_fetch
+    rad_native = radiance_fetch.native_candidate_ok(probe, rad_spec)
+    can_rad = bool(rad_bin) or rad_native or bool(has.get("docker"))
     if gfx_ok and (not rad_models or model_id in rad_models) and (kfd_ok or has.get("rocm")) and can_rad:
-        rad_mode = "binary" if rad_bin else "docker"
+        rad_mode = "binary" if rad_bin else ("native" if rad_native else "docker")
         add("radiance-rocm", mode=rad_mode, radiance_bin=rad_bin)
-        # Benchmark Radiance Vulkan vs ROCm when the Radiance build exposes a Vulkan backend
-        # or the user explicitly enabled `radianceVulkan` in choices.
-        if choices.get("radianceVulkan") or (rad_bin and radiance_supports_vulkan(rad_bin, run_cmd=run_cmd)):
+        # Radiance 2.9.0 has no Vulkan backend: the catalog marks radiance-vulkan unavailable. It is a
+        # candidate only when a build on PATH advertises Vulkan, or a future catalog entry says it can.
+        vk_spec = engines_cat.get("radiance-vulkan") or {}
+        if (choices.get("radianceVulkan") and vk_spec.get("available", True)) or \
+                (rad_bin and radiance_supports_vulkan(rad_bin, run_cmd=run_cmd)):
             add("radiance-vulkan", mode=rad_mode, radiance_bin=rad_bin)
 
     return out
@@ -659,13 +687,62 @@ def _copy_shared_libs(extracted, dest_dir):
         base = os.path.basename(fpath)
         if base.endswith((".so", ".dylib", ".dll")) or ".so." in base:
             dst = os.path.join(dest_dir, base)
-            shutil.copy2(fpath, dst)
+            if os.path.lexists(dst):
+                os.remove(dst)
+            link = os.readlink(fpath) if os.path.islink(fpath) else ""
+            if link and "/" not in link and os.sep not in link:
+                os.symlink(link, dst)   # libfoo.so.1 -> libfoo.so.1.2.3 stays a link beside its target
+            else:
+                shutil.copy2(fpath, dst)
             copied.append(dst)
     return copied
 
 
+class GpuBackendError(RuntimeError):
+    """A GPU engine was installed but cannot see a GPU; the message is a plain sentence for the user."""
+
+
+_LLAMA_DEVICE_RE = re.compile(r"^\s*(Vulkan|ROCm|HIP|CUDA|Metal|SYCL)\d*\s*:", re.M | re.I)
+
+
+def llama_gpu_check(exe, backend, env, run_cmd=subprocess.run, access=None, lib_error=None):
+    """Make sure a llama.cpp GPU build can see a GPU: "" when it can (or when we can't tell), else the plain
+    sentence to show. llama.cpp loads GPU backends as plugins and carries on with the processor when one
+    fails to load, so without this a missing Vulkan driver or ROCm library only shows as a model that
+    answers very slowly. Asks `llama-server --list-devices`, which lists the devices each backend found."""
+    if backend not in ("vulkan", "rocm"):
+        return ""
+    try:
+        r = run_cmd([exe, "--list-devices"], capture_output=True, text=True, check=False, timeout=60, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    out = f"{getattr(r, 'stderr', '') or ''}\n{getattr(r, 'stdout', '') or ''}"
+    if not isinstance(out, str) or not out.strip():
+        return ""
+    low = out.lower()
+    if "error while loading shared libraries" in low:
+        return (lib_error(out) if lib_error else "") or "The AI engine needs a system library this computer doesn't have."
+    if "invalid argument" in low or "unknown argument" in low or "unrecognized" in low:
+        return ""   # a build too old to list devices
+    want = {"vulkan": ("vulkan",), "rocm": ("rocm", "hip")}[backend]
+    kinds = {m.group(1).lower() for m in _LLAMA_DEVICE_RE.finditer(out)}
+    if kinds & set(want):
+        return ""
+    access_hint = ""
+    if access and not access.get("ok"):
+        access_hint = (f" This user can't open the graphics card's device files yet: run "
+                       f"{access.get('fix', 'sudo usermod -aG render,video $USER')} and restart the computer.")
+    if backend == "vulkan":
+        return ("The Vulkan engine started but found no graphics card. Run: sudo apt install -y "
+                "mesa-vulkan-drivers libvulkan1" + ("." if access_hint else " (if they are already installed, check the "
+                "graphics card's device permission).") + access_hint)
+    return ("The ROCm engine started but found no graphics card it can use (the ROCm libraries are missing, "
+            "or this card isn't supported by the prebuilt kernels)." + access_hint)
+
+
 def install_engine(engine_id, probe, catalog, paths, *, fetch_json, downloader, extract_archive,
-                   run_cmd=subprocess.run, log=lambda m: None, on_progress=None, engine_params=None):
+                   run_cmd=subprocess.run, log=lambda m: None, on_progress=None, engine_params=None,
+                   lib_error=None):
     """Install a single inference engine into `<app_dir>/engines/<engine_id>/`.
 
     Returns a metadata dict describing the installed engine for launching and benchmarking.
@@ -733,6 +810,17 @@ def install_engine(engine_id, probe, catalog, paths, *, fetch_json, downloader, 
             pass
         if not found_exe or not os.path.isfile(found_exe):
             raise RuntimeError(f"llama-server binary not found inside {rel['name']}")
+
+        # A GPU build that can't see a GPU would quietly run on the processor and could even win the
+        # benchmark. Say so here, and drop the files (the ROCm build alone is 1.4 GB).
+        if sys.platform.startswith("linux") and backend in ("vulkan", "rocm"):
+            genv = dict(os.environ)
+            genv["LD_LIBRARY_PATH"] = _merge_ld_library_path(paths, extra_dirs=[edir])
+            problem = llama_gpu_check(found_exe, backend, genv, run_cmd=run_cmd,
+                                      access=(probe.get("gpuInfo") or {}).get("access"), lib_error=lib_error)
+            if problem:
+                shutil.rmtree(edir, ignore_errors=True)
+                raise GpuBackendError(problem)
 
         # Bundle companion CUDA runtime libraries (`cudart-llama-...`) into `<app_dir>/runtimes/cuda/lib`
         # AND into `edir` so neither llama.cpp nor Basalt needs a host CUDA Toolkit install.
@@ -865,6 +953,22 @@ def install_engine(engine_id, probe, catalog, paths, *, fetch_json, downloader, 
                 "backend": backend, "dir": edir, "bin": rad_bin, "mode": "binary",
                 "pulled_image": False, "env": {},
             }
+        native_err = ""
+        if engine_params.get("mode") != "docker" and spec.get("image"):
+            # Default: the published image's layers unpacked into engines/radiance-rocm/root and run
+            # through the image's own loader (radiance_fetch.py). Docker is only the fallback.
+            import radiance_fetch
+            try:
+                meta = radiance_fetch.install_native(
+                    spec, paths, engine_id, downloader=downloader, run_cmd=run_cmd,
+                    write_yaml=_write_radiance_yaml, log=log, on_progress=on_progress)
+                meta.update({"id": engine_id, "name": spec.get("name", engine_id), "family": "radiance", "backend": backend})
+                return meta
+            except Exception as exc:
+                native_err = str(exc) or exc.__class__.__name__
+                if not shutil.which("docker"):
+                    raise RuntimeError(f"Radiance could not be set up: {native_err}") from exc
+                log(f"  radiance: native install failed ({native_err}); trying Docker")
         docker = shutil.which("docker")
         image = spec.get("docker_image", "stilldeadcode/radiance")
         if not docker:
@@ -895,21 +999,27 @@ def _merge_ld_library_path(paths, extra_dirs=(), base_env=None):
         for d in existing.split(os.pathsep):
             if d and d not in dirs:
                 dirs.append(d)
+    # A system ROCm, last so a bundled runtime always wins over it.
+    sys_rocm = "/opt/rocm/lib"
+    if sys.platform.startswith("linux") and os.path.isdir(sys_rocm) and sys_rocm not in dirs:
+        dirs.append(sys_rocm)
     return os.pathsep.join(dirs)
 
 
 def _write_radiance_yaml(path, model_id, model_path, host, port, ctx, parallel, backend="rocm",
-                         api_key_env="RADIANCE_API_KEY", lora_name="", lora_path=""):
+                         api_key_env="RADIANCE_API_KEY", lora_name="", lora_path="", radiance_home=""):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lines = [
         "server:",
         f"  host: {host}",
         f"  port: {int(port)}",
     ]
+    if radiance_home:   # native install: where kernels/ lives (also given as RADIANCE_HOME)
+        lines.append(f"  radiance-home: {radiance_home}")
     if api_key_env:
         lines.append(f"  api-key-env: {api_key_env}")
-    if backend == "vulkan":
-        lines.append("  backend: vulkan")
+    # No `backend:` key: Radiance 2.9.0 refuses unknown server keys ("server.backend is not a server
+    # key") and its builds are HIP only; a Vulkan build, if one ships, is picked by RADIANCE_BACKEND.
     lines.extend([
         "models:",
         f"  {model_id}:",
@@ -918,11 +1028,11 @@ def _write_radiance_yaml(path, model_id, model_path, host, port, ctx, parallel, 
         f"    max-num-seqs: {max(1, int(parallel))}",
     ])
     if lora_name and lora_path:
+        # `lora` takes NAME=PATH strings (radiance --help; `--check` refuses name/path maps).
         lines.extend([
             "    max-loras: 1",
             "    lora:",
-            f"      - name: {lora_name}",
-            f"        path: {lora_path}",
+            f"      - {lora_name}={lora_path}",
         ])
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -943,6 +1053,22 @@ def _write_basalt_config(path, model_path, host, port, ctx, parallel):
     return path
 
 
+def _docker_group_args():
+    """`--group-add` arguments so the container's user can open /dev/kfd and /dev/dri. The host's numeric
+    group ids, because the image's own `render` group (if it has one) has a different id."""
+    out = []
+    try:
+        import grp  # noqa: PLC0415
+    except ImportError:
+        return ["--group-add=video", "--group-add=render"]
+    for name in ("video", "render"):
+        try:
+            out.append(f"--group-add={grp.getgrnam(name).gr_gid}")
+        except KeyError:
+            out.append(f"--group-add={name}")
+    return out
+
+
 def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080, api_key_file=None, container_name=None):
     """Build `{argv, env, working_dir, health_url, api_base, cleanup_cmd}` to run `engine_meta`."""
     family = engine_meta.get("family", "llama")
@@ -960,6 +1086,9 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
         cand = os.path.join(edir, sub)
         if os.path.isdir(cand):
             extra_lib_dirs.append(cand)
+    # An engine found on this computer keeps its libraries beside its own binary (engine_scan.adopt_found); `dir`
+    # is only Shiel's work folder for it.
+    extra_lib_dirs.extend(d for d in (engine_meta.get("lib_dirs") or []) if d not in extra_lib_dirs)
     env = dict(engine_meta.get("env") or {})
     if sys.platform.startswith("linux"):
         ld = _merge_ld_library_path(paths, extra_dirs=extra_lib_dirs)
@@ -991,6 +1120,8 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
             argv.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
         if int(run.get("n_cpu_moe") or 0) > 0:
             argv.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+        kv_type = setup_plan.normalize_kv_type(run.get("kv_type")) or setup_plan.DEFAULT_KV_TYPE
+        argv.extend(["-ctk", kv_type, "-ctv", kv_type])
         if stack.get("spec_type"):
             argv.extend(["--spec-type", stack["spec_type"]])
         return {
@@ -1043,6 +1174,7 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
 
     if family == "radiance":
         yaml_path = os.path.join(edir, f"radiance_{backend}_{port}.yaml")
+        native = engine_meta.get("mode") == "native"
         model_dir = os.path.dirname(os.path.abspath(model_path)) if model_path else paths["models_dir"]
         model_in_cfg = f"/models/{os.path.basename(model_path)}" if engine_meta.get("mode") == "docker" else model_path
         lora_info = stack.get("lora_info") or {}
@@ -1053,6 +1185,7 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
         _write_radiance_yaml(
             yaml_path, model_id, model_in_cfg, host, port, ctx, parallel,
             backend=backend, lora_name=lora_name, lora_path=lora_cfg_path,
+            radiance_home=engine_meta.get("home", "") if native and engine_meta.get("home_in_yaml") else "",
         )
         if key_file and os.path.isfile(key_file):
             try:
@@ -1069,7 +1202,7 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
             argv = [
                 docker, "run", "--rm", "--name", cname,
                 "--device=/dev/kfd", "--device=/dev/dri",
-                "--group-add=video", "--group-add=render",
+                *_docker_group_args(),
                 "-p", f"{host}:{int(port)}:{int(port)}",
                 "-v", f"{model_dir}:/models:ro",
                 "-v", f"{yaml_path}:/etc/radiance.yaml:ro",
@@ -1085,6 +1218,15 @@ def engine_launch_spec(engine_meta, stack, paths, *, host="127.0.0.1", port=8080
             return {
                 "argv": argv, "env": env, "working_dir": edir,
                 "health_url": f"{api_base}/health", "api_base": api_base, "cleanup_cmd": cleanup_cmd,
+            }
+        if native:
+            # The image's own loader and libraries; a host LD_LIBRARY_PATH would mix in another ROCm.
+            import radiance_fetch
+            env.pop("LD_LIBRARY_PATH", None)
+            env.update(radiance_fetch.launch_env(engine_meta, env.get("RADIANCE_API_KEY", "")))
+            return {
+                "argv": radiance_fetch.launch_argv(engine_meta, yaml_path), "env": env, "working_dir": edir,
+                "health_url": f"{api_base}/health", "api_base": api_base, "cleanup_cmd": None,
             }
         exe = engine_meta["bin"]
         argv = [exe, "--config", yaml_path]
@@ -1260,7 +1402,7 @@ def _measure_chat_completion(api_base, model_id, prompt, max_tokens, api_key="",
     }
 
 
-def benchmark_single_engine(engine_meta, stack, paths, *, profile="balanced", startup_timeout_s=90.0,
+def benchmark_single_engine(engine_meta, stack, paths, *, profile="balanced", startup_timeout_s=240.0,
                             request_timeout_s=90.0, popen=subprocess.Popen, run_cmd=subprocess.run,
                             measure_fn=None, log=lambda m: None):
     """Benchmark one installed candidate engine end-to-end on the user's chosen model."""
@@ -1371,6 +1513,14 @@ def prune_losing_engines(winner_id, candidates, paths, *, keep_rocm_runtime=Fals
     for eng in candidates:
         eid = eng["id"]
         if eid == winner_id:
+            continue
+        if eng.get("source") == "found":
+            # Not Shiel's: only its empty work folder (engines/<id>) goes, never the engine's own files.
+            wd = eng.get("dir") or ""
+            if wd and os.path.isdir(wd) and os.path.realpath(wd) != winner_dir \
+                    and os.path.realpath(os.path.dirname(eng.get("bin") or "")) != os.path.realpath(wd) \
+                    and os.path.realpath(wd).startswith(os.path.realpath(os.path.join(paths["app_dir"], "engines")) + os.sep):
+                shutil.rmtree(wd, ignore_errors=True)
             continue
         edir = eng.get("dir")
         if edir and os.path.isdir(edir) and os.path.realpath(edir) != winner_dir:

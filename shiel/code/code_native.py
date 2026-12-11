@@ -102,7 +102,7 @@ from shiel.code import code_sandbox
 from shiel.code import code_web
 
 USER_AGENT = "shiel-native/1"
-MAX_TOOL_ROUNDS = 80
+MAX_TOOL_ROUNDS = 120
 WRAP_UP_ROUNDS = 3  # tool rounds left when the model is told to start wrapping up
 # Basenames (case-insensitive globs) that look like throwaway files; the harness only reminds the
 # model about them once per turn and never deletes anything.
@@ -305,8 +305,9 @@ _SYSTEM_BASE = (
     "- Auto mode does not auto-approve commands with inline code (python -c, heredocs) or several lines. "
     "There, check your work with a small script in the project (e.g. `check_<name>.py`, run with "
     "`python3 check_<name>.py`) and remove throwaway check files when done unless the user wants them. In "
-    "other modes inline checks are fine; put throwaway scripts and scratch output in the temp folder "
-    "($TMPDIR), not in the project, and don't leave them behind.\n"
+    "other modes: inline checks (python -c, heredocs) are fine. Make any throwaway script with a shell "
+    "command in $TMPDIR (for example `cat > \"$TMPDIR/check.py\" <<'EOF'`), never with write_file or "
+    "edit_file, which ask before writing outside the project. Don't leave throwaway files in the project.\n"
     "- Plan mode: inspect files and propose a plan; don't edit files or run mutating commands. When the "
     "plan is ready, call exit_plan_mode with it and wait for the user's answer.\n"
     "- A line like `[Shiel: permission mode is now plan.]` at the start of a user message tells you the "
@@ -316,13 +317,17 @@ _SYSTEM_BASE = (
     "- For complex tasks spanning multiple files or steps, keep a brief checklist in `.shiel/plan.md` "
     "(create it with write_file, update it as steps finish or change, and re-read it if you lose track).\n"
     "- Keep `.shiel/plan.md` short and factual: goal, current step, remaining steps, and key findings or "
-    "file paths. Do not create it for quick one-step questions or tiny edits.\n\n"
+    "file paths. Do not create it for quick one-step questions or tiny edits.\n"
+    "- For a request with several parts, list the parts first, do the small independent ones early, and get "
+    "each part working before polishing any one.\n\n"
     "Verification and reporting:\n"
     "- Run targeted tests or checks after changes when practical.\n"
     "- Be concise, direct, and honest about what you verified and what you could not run. If a check was "
     "denied or could not be run, say so plainly in your final answer; never call code verified without it.\n\n"
     "Before your final answer:\n"
     "- Re-read the request and any docs it points to; check each requirement against what you built.\n"
+    "- For each reported bug, reproduce it first, then confirm the output now shows what the report expects.\n"
+    "- Apply the request's restrictions exactly as written, no wider.\n"
     "- Test the way a user would, end to end (e.g. save, restart or advance time, load).\n"
     "- Test the edge cases the request implies and check actual values, not just that nothing errors: wrong "
     "types (bool or str where a number is expected), boundaries, empty or missing fields, escaped or special "
@@ -380,7 +385,8 @@ def _review_note(user_msg):
         request = request[:REVIEW_REQUEST_CHARS] + "…"
     return (
         f'[Shiel: before you finish, check your work against the request. The request was: "{request}". '
-        "Re-read any docs it names. For each requirement, name the check that shows it works. For anything "
+        "Re-read any docs it names. For each requirement, name the check that shows it works. For each reported bug, "
+        "re-run its reproduction and check the output is what the report expects. For anything "
         "not checked yet, and for the edge cases it implies (wrong input types, boundaries, empty or "
         "missing values, special or escaped characters, a save-and-load round trip), run a check now and "
         "fix what fails. Then give your final answer.]")
@@ -482,7 +488,12 @@ def _denial_note(intent, cwd):
     if why == "inline_code":
         return ("Not approved. Commands with inline code (-c, -e) are not auto-approved; put the code in a "
                 "script file in the project and run that.")
-    return "Denied."
+    note = "Denied."
+    if intent.kind == "edit" and intent.builtin and intent.paths and not all(
+            code_sandbox._inside(os.path.realpath(p), os.path.realpath(cwd)) for p in intent.paths):
+        note += (" Editor tools can't write outside the project without approval; make scratch files with a "
+                 "shell command in $TMPDIR instead.")
+    return note
 
 
 class _NativeSession:

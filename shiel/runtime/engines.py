@@ -32,6 +32,13 @@ try:
 except ImportError:  # pragma: no cover - defensive fallback if imported standalone
     engine_bench = None
 
+try:
+    import setup_plan
+except ImportError:  # pragma: no cover - defensive fallback if imported standalone
+    setup_plan = None
+
+from shiel.runtime import chat_templates
+
 
 _ALLOWED_LOAD_MODES = ("mmap", "none", "dio")
 _ENGINE_DEFAULT_BINS = {
@@ -40,6 +47,23 @@ _ENGINE_DEFAULT_BINS = {
     "basalt": "basalt",
     "radiance": "radiance",
 }
+
+
+def _kv_cache_args(spec: Any, extra_args: list[str] | None = None) -> list[str]:
+    """`-ctk/-ctv` for a llama launch from the spec's `kv_type` (default q8_0; "f16" opts out).
+
+    A side already named by `-ctk/--cache-type-k` (or the V form) in `extra_args` is skipped, so
+    the explicit flag wins and nothing is emitted twice."""
+    if setup_plan is None:
+        return []
+    kv_type = setup_plan.normalize_kv_type(_spec_get(spec, "kv_type")) or setup_plan.DEFAULT_KV_TYPE
+    k_set, v_set = setup_plan.kv_types_from_args(extra_args or [])
+    out: list[str] = []
+    if not k_set:
+        out += ["-ctk", kv_type]
+    if not v_set:
+        out += ["-ctv", kv_type]
+    return out
 
 
 def _spec_get(spec: Any, key: str, default: Any = None) -> Any:
@@ -241,8 +265,16 @@ def build_llama_preset_ini(
         lines.append("flash-attn = on")
         lines.append("jinja = true")
         lines.append("kv-unified = true")
+        if setup_plan is not None:   # the INI carries no extra_args, so fold their -ctk/-ctv in here
+            k_t, v_t = setup_plan.effective_kv_types(
+                _spec_get(spec, "kv_type"), [str(a) for a in (_spec_get(spec, "extra_args") or [])])
+            lines.append(f"cache-type-k = {k_t}")
+            lines.append(f"cache-type-v = {v_t}")
         if lora_scaled:
             lines.append(f"lora-scaled = {lora_scaled}")
+        template = chat_templates.resolve(spec)
+        if template:
+            lines.append(f"chat-template-file = {template}")
         if slot_save and not hybrid_ssm and slot_save_dir:
             lines.append(f"slot-save-path = {slot_save_dir}")
         if sleep_idle_s is not None and int(sleep_idle_s) > 0:
@@ -457,7 +489,11 @@ class LlamaRouterWorker(EngineWorker):
                 argv.extend(["--sleep-idle-seconds", str(self.sleep_idle_s)])
 
             self._loaded_models.clear()
-            self._proc = self._popen(argv, env=self.env or None, cwd=self.working_dir)
+            try:
+                self._proc = self._popen(argv, env=self.env or None, cwd=self.working_dir)
+            except FileNotFoundError as exc:
+                self._base_url = None
+                raise RuntimeError(f"The engine at {self.llama_bin} is missing ({exc}).") from exc
             try:
                 self._wait_router_ready(
                     self._base_url,
@@ -760,6 +796,8 @@ class StandaloneProcessWorker(EngineWorker):
             key_file = pack_meta.get("api_key_file") or self.api_key_file
             if key_file:
                 argv.extend(["--api-key-file", str(key_file)])
+            argv.extend(_kv_cache_args(spec, extra_args))
+            argv.extend(chat_templates.launch_args(spec))   # Gemma 3 / Phi-4-mini: a template that carries tools
             if extra_args:
                 argv.extend(extra_args)
             return {

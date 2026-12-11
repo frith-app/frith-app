@@ -27,6 +27,25 @@ Token counts of each reply are recorded for the web UI's admin dashboard (shiel/
 source "api" for requests that came through Cloudflare (the public API), "code" for local
 ones (Qwen Code on this Mac), under the account whose key was used.
 
+Other model servers (shiel/runtime/compat.py): for a model server that is not llama-server (vLLM, SGLang,
+Ollama, LM Studio, mlx-lm...: Chat's single upstream, or a broker model with engine "external"), chat requests
+are translated with compat.adapt_chat after the guard (thinking "off" becomes enable_thinking=false, llama-only
+fields are dropped, a stream asks for usage). A request that turns a LoRA adapter on is refused there with 400
+(such a server can't apply one per request). A 404/405 from such a server on /v1/messages becomes an Anthropic
+not_found_error saying the server has no Messages API (Claude Code needs it). llama-server and Shiel's own
+engines (Strata, Basalt, Radiance) get every request as before.
+
+Tool calls written as text (shiel/runtime/call_salvage.py): for a model the broker started with Shiel's
+Phi-4-mini chat template, a chat completion with tools whose reply ends in a bare
+[{"name": ..., "arguments": {...}}] array (Phi often leaves out its <|tool_call|> token) gets that array
+back as tool_calls, streamed or not, after the guard's own reply filter. The same filter removes a copy of
+Shiel's "[Sent <time>]" note from Gemma 3 and Phi-4-mini replies.
+
+A client that hangs up ends its reply: while a reply is relayed, a watcher (Handler._hangup_watch) closes the
+model server's connection as soon as the client's socket closes, and llama-server cancels a request whose
+connection closes, which also frees the broker's slot. Writing to a gone client would notice it too, but a
+reply that sends nothing for minutes (a non-streamed one, or output the server holds back) never writes.
+
 The Code agents' web search is served here too: POST /mcp is a small MCP server (shiel/code/code_web.py)
 exposing Chat's web_search and fetch_url. It needs an account key or llama-server's key, is answered by the
 proxy itself (nothing goes to llama-server, no tokens are counted), and account keys may use it.
@@ -50,6 +69,9 @@ import ipaddress
 import json
 import os
 import secrets
+import select
+import socket
+import ssl
 import sys
 import threading
 import time
@@ -62,6 +84,8 @@ import hostos  # noqa: E402  (config dir per OS)
 from shiel.ops import telemetry  # noqa: E402  (token usage for the admin dashboard)
 from shiel.code import code_web  # noqa: E402  (built-in web search MCP server for Code agents)
 from shiel.guard import proxy as guard_proxy  # noqa: E402  (context guard)
+from shiel.runtime import call_salvage  # noqa: E402  (Phi-4-mini: tool calls written as text)
+from shiel.runtime import compat  # noqa: E402  (non-llama model servers: request translation)
 from shiel.runtime import (  # noqa: E402  (multi-model broker & registry)
     BrokerError,
     LeaseTimeoutError,
@@ -78,6 +102,8 @@ MAX_BODY = 64 * 1024 * 1024  # images arrive inline as base64
 SKIP_REQUEST = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer",
                 "upgrade", "expect", "host", "content-length"}
 SKIP_RESPONSE = SKIP_REQUEST | {"server", "date"}
+CHAT_PATHS = ("/v1/chat/completions", "/chat/completions")
+CLIENT_POLL_S = 0.5   # how often a relay checks that its client is still connected (Handler._hangup_watch)
 CONTEXT_HEADER = "X-Shiel-Context-Size"   # context window in tokens, on /v1/chat/completions replies when known
 MODEL_ENDPOINTS = {
     "/v1/chat/completions", "/chat/completions",
@@ -377,6 +403,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def _engine_adapt(self, path, doc, endpoint, api_key):
+        """(doc to send, error message or None) for the model server at endpoint (compat.py): unchanged
+        unless it is an "openai" server; then a chat request is translated, and one that needs a LoRA
+        adapter is refused."""
+        if not isinstance(doc, dict) or not (path in CHAT_PATHS or path.startswith("/v1/messages")):
+            return doc, None
+        if compat.CACHE.get(endpoint, api_key)["kind"] != "openai":
+            return doc, None
+        if compat.wants_lora(doc):
+            return doc, compat.LORA_UNSUPPORTED.format(model=doc.get("model") or "this model")
+        return (compat.adapt_chat(doc), None) if path in CHAT_PATHS else (doc, None)
+
+    @staticmethod
+    def _messages_missing(path, endpoint, status):
+        """True when an "openai" server answered /v1/messages with 404/405: it has no Messages API."""
+        return (path.startswith("/v1/messages") and status in (404, 405)
+                and compat.CACHE.peek(endpoint)["kind"] == "openai")
+
     def _maybe_reload(self):
         srv = self.server
         cfg_path = getattr(srv, "_cfg_path", None)
@@ -473,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
                 if gp.error:
                     return self._json_response(*gp.error)
                 new, ofilter = gp.doc, gp.filter
+            new, err = self._engine_adapt(path, new, cfg["upstream"], master if self._account else (key or master))
+            if err:
+                return self._error(400, err, anthropic=anthropic)
             if new is not doc:
                 body = json.dumps(new, ensure_ascii=False).encode()
             if ghost is not None:
@@ -517,18 +564,67 @@ class Handler(BaseHTTPRequestHandler):
         if data and self.command != "HEAD":
             self.wfile.write(data)
 
+    def _hangup_watch(self, conn):
+        """Watch this request's client while conn (the model server's connection) is in use; when the client
+        hangs up, shut conn down so the model stops generating (llama-server cancels a request whose connection
+        closes). The relay only notices a gone client when it writes to it, and a reply that sends nothing for a
+        while (a non-streamed one, or output the model server holds back) would otherwise run to the end of its
+        context and keep the broker's slot. Peeks only: the client's bytes are never consumed. Returns stop(),
+        which ends the watch and says whether it fired."""
+        sock = self.connection
+        if not isinstance(sock, socket.socket) or isinstance(sock, ssl.SSLSocket):
+            return lambda: False   # peeking needs the plain socket
+        done, fired = threading.Event(), threading.Event()
+
+        def watch():
+            while not done.is_set():
+                try:
+                    readable = select.select([sock], [], [], CLIENT_POLL_S)[0]
+                    gone = bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+                except ConnectionError:
+                    readable, gone = True, True   # reset: we wrote to it after it closed
+                except (OSError, ValueError):
+                    return   # can't tell: leave the reply alone
+                if done.is_set():
+                    return
+                if gone:
+                    fired.set()
+                    try:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                    except (OSError, AttributeError):
+                        pass
+                    return
+                if readable:          # the client sent more (a pipelined request): don't spin on it
+                    done.wait(CLIENT_POLL_S)
+
+        threading.Thread(target=watch, name="client-hangup", daemon=True).start()
+
+        def stop():
+            done.set()
+            return fired.is_set()
+        return stop
+
     def _forward_http(self, endpoint_url, req_path, clean_path, body, headers, ofilter=None):
         conn, base_path = _open_http_connection(endpoint_url, timeout=10)
         target_path = (base_path + req_path) if base_path else req_path
+        stop_watch = lambda: False  # noqa: E731
         try:
             conn.connect()
-            conn.sock.settimeout(None)  # replies can take minutes; the client hanging up ends them
+            conn.sock.settimeout(None)  # replies can take minutes; the client hanging up ends them (_hangup_watch)
             conn.request(self.command, target_path, body=body or None, headers=headers)
+            stop_watch = self._hangup_watch(conn)
             resp = conn.getresponse()
         except OSError as e:
+            gone = stop_watch()
             conn.close()
+            if gone:
+                self.close_connection = True
+                return
             return self._error(502, f"The model server isn't answering ({e.__class__.__name__}).")
         try:
+            if self._messages_missing(clean_path, endpoint_url, resp.status):
+                resp.read()
+                return self._json_response(*compat.anthropic_error(compat.MESSAGES_UNSUPPORTED))
             if self.command == "GET" and clean_path == "/v1/models" and resp.status == 200:
                 data = resp.read()
                 try:
@@ -541,7 +637,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._relay(resp, ofilter)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True  # closing upstream below makes llama-server stop the reply
+        except (http.client.HTTPException, OSError, ValueError):
+            if not stop_watch():
+                raise
+            self.close_connection = True  # the client left and _hangup_watch cut the reply short
         finally:
+            stop_watch()
             conn.close()
             self._record_usage()
 
@@ -687,6 +788,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json_response(*gp.error)
                     new_doc, ofilter = gp.doc, gp.filter
                     self._ctx_size = ghost.context_size(path, cfg, cfg["upstream"], master)
+                new_doc, err = self._engine_adapt(path, new_doc, cfg["upstream"], master)
+                if err:
+                    return self._error(400, err, anthropic=anthropic)
                 fwd_body = json.dumps(new_doc, ensure_ascii=False).encode("utf-8")
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
                 if ofilter is not None:
@@ -794,6 +898,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(503, str(exc), anthropic=anthropic, kind="overloaded_error" if anthropic else "server_error")
 
         try:
+            endpoint = lease.endpoint_url or cfg["upstream"]
+            engine = str(getattr(lease.spec, "engine", "") or "")
+            compat.CACHE.note(endpoint, engine)   # llama / Strata / Basalt / Radiance: sent as they are
             fwd_doc = dict(new_doc)
             if not preserve_client_model and lease.resolved_model:
                 fwd_doc["model"] = lease.resolved_model
@@ -847,6 +954,15 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     return self._json_response(status, err_body)
                 fwd_doc, ofilter = gp.doc, gp.filter
+            if engine == "external":
+                fwd_doc, err = self._engine_adapt(path, fwd_doc, endpoint, lease.api_key or master)
+                if err:
+                    if sse_started:
+                        self._write_sse_error_and_close(err, 400, anthropic)
+                        return
+                    return self._error(400, err, anthropic=anthropic)
+            # Phi-4-mini often writes a call as a bare JSON array instead of <|tool_call|>[...]: make it a call.
+            ofilter = call_salvage.chain(ofilter, call_salvage.for_request(lease.spec, path, fwd_doc))
             fwd_body = json.dumps(fwd_doc, ensure_ascii=False).encode("utf-8")
 
             headers = {k: v for k, v in self.headers.items() if k.lower() not in SKIP_REQUEST}
@@ -864,16 +980,21 @@ class Handler(BaseHTTPRequestHandler):
                 headers["Authorization"] = f"Bearer {lease.api_key}"
             headers["Content-Length"] = str(len(fwd_body))
 
-            endpoint = lease.endpoint_url or cfg["upstream"]
             conn, base_path = _open_http_connection(endpoint, timeout=10)
             target_path = (base_path + self.path) if base_path else self.path
+            stop_watch = lambda: False  # noqa: E731
             try:
                 conn.connect()
                 conn.sock.settimeout(None)
                 conn.request(self.command, target_path, body=fwd_body, headers=headers)
+                stop_watch = self._hangup_watch(conn)   # a client that leaves stops the model (and frees the slot)
                 resp = conn.getresponse()
             except OSError as e:
+                gone = stop_watch()
                 conn.close()
+                if gone:
+                    self.close_connection = True
+                    return
                 msg = f"The model server isn't answering ({e.__class__.__name__})."
                 if sse_started:
                     self._write_sse_error_and_close(msg, 502)
@@ -881,6 +1002,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(502, msg, anthropic=anthropic)
 
             try:
+                if self._messages_missing(path, endpoint, resp.status):
+                    resp.read()
+                    if sse_started:
+                        self._write_sse_error_and_close(compat.MESSAGES_UNSUPPORTED, 404, anthropic)
+                        return
+                    return self._json_response(*compat.anthropic_error(compat.MESSAGES_UNSUPPORTED))
                 if sse_started:
                     if resp.status != 200:
                         raw_err = resp.read()
@@ -917,7 +1044,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._relay(resp, ofilter)
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
+            except (http.client.HTTPException, OSError, ValueError):
+                if not stop_watch():
+                    raise
+                self.close_connection = True   # the client left and _hangup_watch cut the reply short
             finally:
+                stop_watch()
                 conn.close()
                 self._record_usage()
         finally:

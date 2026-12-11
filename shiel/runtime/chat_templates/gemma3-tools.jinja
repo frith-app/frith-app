@@ -1,0 +1,103 @@
+{#- Gemma 3 instruction-tuned models, with tools (Shiel: shiel/runtime/chat_templates.py).
+    Google's own turn format (bos, <start_of_turn>user|model, <end_of_turn>, the system prompt as the start of
+    the first user turn, <start_of_image> for images) plus:
+      - the request's `tools`, described after the system prompt, with how to call them;
+      - assistant tool calls as a fenced ```tool_call block holding {"name": ..., "arguments": {...}}: Gemma's
+        own habit (12B writes it even when asked for <tool_call> tags), and the syntax llama.cpp learns from
+        this template and parses back into OpenAI tool_calls;
+      - tool results as ```tool_output blocks, in one user turn per batch of results.
+    Roles needn't alternate (the original raises on any tool message). Shiel's "[Sent <time>]" note moves from
+    the end of a user message to its start.
+    Deterministic and append-only: nothing here depends on the time, and an earlier turn renders the same way
+    whatever comes after it. -#}
+{{ bos_token }}
+{%- set ns = namespace(prefix="", tools="", body="") -%}
+{%- if messages and messages[0]['role'] == 'system' -%}
+    {%- if messages[0]['content'] is string -%}
+        {%- set ns.prefix = messages[0]['content'] -%}
+    {%- else -%}
+        {%- set ns.prefix = messages[0]['content'][0]['text'] -%}
+    {%- endif -%}
+    {%- set loop_messages = messages[1:] -%}
+{%- else -%}
+    {%- set loop_messages = messages -%}
+{%- endif -%}
+{%- if tools -%}
+    {%- set ns.tools = "" -%}
+    {%- for t in tools -%}
+        {%- set ns.tools = ns.tools + (t | tojson) + "\n" -%}
+    {%- endfor -%}
+    {%- set tool_text = "# Tools\n\nYou can call these tools (JSON Schema function signatures):\n<tools>\n" + ns.tools + "</tools>\n\nTo call a tool, reply with one or more blocks in exactly this form, nothing after them:\n```tool_call\n{\"name\": \"<tool name>\", \"arguments\": {<arguments as JSON>}}\n```\n\nEach result comes back to you in a ```tool_output block. Use the results to continue. When you need no tool, answer normally." -%}
+    {%- set ns.prefix = (ns.prefix + "\n\n" if ns.prefix else "") + tool_text -%}
+{%- endif -%}
+{%- if ns.prefix and not loop_messages -%}
+    {{ '<start_of_turn>user\n' + ns.prefix + '<end_of_turn>\n' }}
+{%- endif -%}
+{%- for message in loop_messages -%}
+    {%- set first = loop.first -%}
+    {%- if message['role'] == 'tool' -%}
+        {%- if first or loop_messages[loop.index0 - 1]['role'] != 'tool' -%}
+            {{ '<start_of_turn>user\n' + (ns.prefix + '\n\n' if first and ns.prefix else '') }}
+        {%- else -%}
+            {{ '\n' }}
+        {%- endif -%}
+        {{ '```tool_output\n' }}
+        {%- if message['content'] is string -%}
+            {{ message['content'] | trim }}
+        {%- elif message['content'] is iterable -%}
+            {%- for item in message['content'] -%}
+                {%- if item['type'] == 'text' -%}
+                    {{ item['text'] | trim }}
+                {%- endif -%}
+            {%- endfor -%}
+        {%- endif -%}
+        {{ '\n```' }}
+        {%- if loop.last or loop_messages[loop.index0 + 1]['role'] != 'tool' -%}
+            {{ '<end_of_turn>\n' }}
+        {%- endif -%}
+    {%- else -%}
+        {%- set role = 'model' if message['role'] == 'assistant' else 'user' -%}
+        {{ '<start_of_turn>' + role + '\n' + (ns.prefix + '\n\n' if first and ns.prefix else '') }}
+        {%- set ns.body = "" -%}
+        {%- if message['content'] is string -%}
+            {%- set ns.body = message['content'] | trim -%}
+        {%- elif message['content'] is iterable -%}
+            {%- for item in message['content'] -%}
+                {%- if item['type'] == 'image' -%}
+                    {%- set ns.body = ns.body + '<start_of_image>' -%}
+                {%- elif item['type'] == 'text' -%}
+                    {%- set ns.body = ns.body + (item['text'] | trim) -%}
+                {%- endif -%}
+            {%- endfor -%}
+        {%- endif -%}
+        {%- if message['role'] == 'user' and '\n\n[Sent ' in ns.body and ns.body.endswith(']') -%}
+            {#- Shiel ends each Chat message with "[Sent <time>]". Last in the turn, it pulls a small model's
+                reply into echoing it or into bracketed text instead of a tool call; first in the message it
+                doesn't. -#}
+            {%- set parts = ns.body.split('\n\n[Sent ') -%}
+            {%- if '\n' not in parts[-1] -%}
+                {%- set ns.body = '[Sent ' + parts[-1] + '\n\n' + (parts[:-1] | join('\n\n[Sent ')) -%}
+            {%- endif -%}
+        {%- endif -%}
+        {{ ns.body }}
+        {%- if message['role'] == 'assistant' and message['tool_calls'] -%}
+            {%- for tc in message['tool_calls'] -%}
+                {%- set f = tc['function'] if tc['function'] is defined else tc -%}
+                {%- if ns.body or not loop.first -%}
+                    {{ '\n' }}
+                {%- endif -%}
+                {{ '```tool_call\n{"name": "' + f['name'] + '", "arguments": ' }}
+                {%- if f['arguments'] is string -%}
+                    {{ f['arguments'] }}
+                {%- else -%}
+                    {{ f['arguments'] | tojson }}
+                {%- endif -%}
+                {{ '}\n```' }}
+            {%- endfor -%}
+        {%- endif -%}
+        {{ '<end_of_turn>\n' }}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{ '<start_of_turn>model\n' }}
+{%- endif -%}

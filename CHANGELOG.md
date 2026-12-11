@@ -17,6 +17,28 @@ pre-releases.
 ### First-run onboarding
 - The first visit after sign-in or install now opens a full-screen, five-step setup over an animated doorway scene: your name and detail level, appearance with a live sample, answer, web search and memory defaults, notifications and time zone, then a workspace step for importing from another app and adding Code project folders. Each choice saves as you go, and Skip setup (or Esc) closes it at any point. It adapts to the account: server installs say "this server", and Code folders, host notes and setup hints appear only where the account can use them.
 
+### KV cache memory
+- The model's context memory (KV cache) now defaults to 8-bit (`q8_0`), roughly half the size of before with little quality loss, so setup fits more context on smaller computers. In `models.json`, `"kv_type"` sets it per model and `"f16"` keeps the old size; a `-ctk`/`-ctv` in `extra_args` still wins. Changing it discards a model's saved conversation slots.
+
+### Engines already on this computer
+- Setup looks for llama.cpp and Radiance already installed (on `PATH`, `~/llama.cpp/build*/bin`, `/opt/...`), checks each one starts, sees the graphics card and is new enough (llama.cpp build 12977 or newer), and uses it in place of a download; where setup benchmarks engines, it competes with the downloads. Simple mode says which one it uses; Technical mode lists them under Engines on this computer, with Let setup decide, Use this one and Don't use.
+- Shiel never changes an engine it didn't install. One that is too old or doesn't work is left alone and Shiel uses its own copy. Shiel's own llama.cpp and Radiance can be updated in place, keeping the previous copy until the new one passes its check.
+- Radiance runs without Docker: setup downloads the published image from Docker Hub, checks every layer's digest, unpacks it into Shiel's folder and runs it with the libraries it ships. No Docker, no administrator password.
+
+### AMD graphics on a fresh Linux install
+- Setup finds an AMD card from the kernel alone, with no ROCm installed, and picks the right gfx target even when the processor has a built-in GPU as well. Ryzen APUs with a small dedicated memory carve-out run from shared memory on Vulkan.
+- Setup tells you when you are not in the `render` group (the boot-time services can't open the GPU without it), with the exact `sudo usermod -aG render,video $USER` command and a restart reminder, and when Mesa's Vulkan driver is missing.
+- A llama.cpp Vulkan or ROCm engine that starts but finds no GPU is now reported with the fix instead of quietly running on the processor. The ROCm build is only tried on cards its kernels cover, with the bundled ROCm 7 libraries (a system ROCm older than 7 is not used), and Vulkan is used when the bundle can't be installed.
+- The Radiance Docker container gets the host's own `video` and `render` group ids.
+- Radiance starts with the configuration Shiel writes: LoRA adapters use the `NAME=PATH` form Radiance 2.9 expects, the Vulkan setting it rejects is gone, and Radiance is offered only for the cards its build supports (RDNA3, RDNA4 and Strix Halo).
+
+### Tool calling on Gemma 3 and Phi-4-mini
+- Gemma 3 and Phi-4-mini can use Chat's and Code's tools (files, web search, memory, commands, edits), including multi-step Code tasks. Their own chat templates never show the model the tools, so Shiel now starts them with a template of its own in each model's own call format, and llama.cpp turns their calls into real tool calls, streamed as usual. Shiel picks it from the model file; `chat_template` in models.json sets it per model (`auto`, `none`, `gemma3`, `phi4-mini` or a template file). Models that already handle tools, such as Qwen, gpt-oss, Mistral Small and Inkling, are unchanged.
+- When Phi-4-mini writes a tool call as plain JSON instead of its call token (it often does after a tool result), Shiel still runs it as a call instead of showing the JSON.
+- Gemma 3 and Phi-4-mini replies no longer end with a copy of the "[Sent …]" time note.
+- With Gemma 3, a conversation that contains a tool call or a tool result no longer fails with "Conversation roles must alternate".
+- A reply that stops because the app or agent gave up (Shiel Code's 5-minute model timeout, Stop, a closed tab) now stops the model at once, even while the model is producing nothing visible. Before, such a reply kept the model busy until it ended by itself, up to the whole context, and every request after it waited.
+
 ### Two-step sign-in and remote Code
 - Two-step sign-in with an authenticator app and ten single-use recovery codes, under Settings → Data. Admins and Code users must turn it on to use Code and admin settings from another device. Without it they keep a chat-only session until they do.
 - From outside the computer running Shiel, Code, Admin, model changes and connectors that run commands ask you to confirm it's you with a fresh code: after 15 minutes idle, and at least every 12 hours. Turning the Code sandbox off from another device asks too.
@@ -30,7 +52,22 @@ pre-releases.
 ### Updates (Shiel Desktop)
 - Shiel Desktop checks for signed updates in the background and offers Update and restart, Later or Skip this version. It never installs without a click. If an update doesn't start cleanly, it offers a download of the previous version. In-app updates begin with the first signed stable release.
 
+### Linux
+- Setup on Linux keeps the library links inside the AI engine, CUDA runtime and Node.js downloads. Without them the engine couldn't start (`libllama-common.so.1` missing) and the bundled `npm` and `npx` were missing. Try again after a failed engine check now downloads the engine again.
+- First run on Linux: arm64 computers get a CPU build of the AI engine, and a missing `python3-venv`, `curl` or engine library stops setup with the exact `sudo apt install` line to run.
+- Setup never plans a chat context below 8K tokens (Shiel's own instructions and tools take about 3.6K), stepping down the quantization or model first. On a Linux desktop it keeps 3 GB for the system and Shiel Desktop, so an 8 GB laptop gets Qwen3 4B Q3_K_M instead of a model the system runs out of memory for, and a 6 GB desktop is reported as too small. Computers without a graphics card get K-quants, which read prompts about twice as fast on a processor as I-quants.
+- Setup's systemd user services work without a desktop login trick: no `network-online.target`, logs go to Shiel's log folder, and when there is no user session setup says to run `loginctl enable-linger` and starts Shiel directly instead.
+- Shiel Desktop on Linux: no blank window on NVIDIA or in a virtual machine (WebKitGTK workarounds, turned off with `SHIEL_WEBKIT_NO_WORKAROUNDS=1`), a native title bar, the `.deb` pulls in Python, `curl` and `tar`, an arm64 build, and the app connects as soon as the new server answers after setup.
+
+### Other model servers
+- Chat, Shiel Code and Context Guard work better with model servers other than llama.cpp, such as vLLM, SGLang, Ollama, LM Studio or mlx-lm, whether connected as your own server or as an external model. Shiel checks what the server is. On a server that isn't llama.cpp, Fast mode and summaries turn thinking off with `enable_thinking`, llama.cpp-only fields are left out, and streamed replies report token counts.
+- Context Guard and Chat read the context size from the server's model list (vLLM, SGLang, LM Studio) when there is no `/props`, so compaction starts before the prompt overflows. Ollama doesn't report one: set the guard's `window` for it.
+- Chat shows thinking from servers that send it as `reasoning`.
+- On such a server, a model name that needs a LoRA adapter is refused with an explanation instead of quietly answering without it. Claude Code gets a clear error when the server has no Anthropic Messages API.
+
 ### Setup and Settings
+- The setup wizard in Shiel Desktop no longer opens empty on a new install (a script error stopped it before it loaded).
+- Choose options myself starts from the plan setup recommends, so it fits: on an 8 GB computer it opens on Qwen3 4B Q3_K_M with an 8K context instead of a setup that doesn't fit with Continue turned off. Read images and video is off for models that read text only, the recommended quantization matches setup's own, Where it runs offers an engine already on the computer, and the first step's download size and memory estimate are right.
 - Setup picks the next free port when 8090 (web) or 8080 (model server) is busy, and says which one it used.
 - Windows with an NVIDIA GPU: setup downloads the CUDA runtime with the llama.cpp CUDA build. If it can't, setup falls back to the build that works on any graphics card and says so.
 - Settings has a Simple | Technical switch, shared with setup and the welcome screen. Simple opens on Appearance and puts Image, Code, Coding agents and Obsidian Vault under Advanced.
@@ -113,6 +150,9 @@ pre-releases.
 - A sandboxed coding agent is told what the sandbox blocks (sockets, local servers, hidden folders) and that its own bypass options don't lift it, so it skips what can't run instead of debugging the sandbox. Temporary files work inside the sandbox: `mktemp` and shell here-documents use the session's own temp folder.
 - When an agent reruns the same command (for example the whole test suite) with only a different filter on its output and no edit in between, the context guard reminds it on the third run to read the output it already has.
 - Shiel Code's built-in agent is told to check its work with a small script file instead of `python -c` or heredocs, to switch approach after a denial, and to say plainly when a check could not run. A declined command now says why (inline code and multi-line commands are not auto-approved) instead of "Denied by user".
+- Shiel Code's built-in agent gets 120 tool steps per turn instead of 50, is asked to wrap up three steps before the limit, and on reaching it writes a final answer saying what it changed and what is left, shown with "Stopped: step limit".
+- Before its final answer, Shiel Code's built-in agent is told to re-read the request, test end to end as a user would, test the edge cases the request implies, reproduce each reported bug and confirm the output the report expects, apply the request's restrictions exactly as written, follow the code's conventions for errors and exit codes, and never edit a failing test just to make it pass. When a turn that changed files is about to end, the agent is shown the request once more and asked to check each requirement and edge case before answering.
+- The advice to check work with a script file in the project now applies only in Auto mode; in other modes the agent may run inline checks and makes throwaway files with shell commands in its temp folder. A request with several parts is worked part by part, small independent parts first. If a turn leaves scratch-looking files it created (such as `check_*.py`), the agent is reminded once to delete them or say why they stay. Nothing is deleted automatically.
 
 ### Web search in Code mode
 - Coding agents can now search the web and read pages, with nothing to set up. Claude Code and Qwen Code get Shiel's own **Search the web** and **Read a web page** tools, the same ones Chat uses, and they work inside the sandbox. Searches and page reads show and ask for your OK like the agents' other web tools; pages on private or local addresses can't be read.

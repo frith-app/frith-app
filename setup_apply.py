@@ -37,6 +37,10 @@ try:
     import engine_bench
 except ImportError:
     engine_bench = None
+try:
+    import engine_scan
+except ImportError:
+    engine_scan = None
 import gguf_header
 import hostos
 import lora_gguf
@@ -200,11 +204,12 @@ class SetupError(RuntimeError):
     """A step failure with a known kind ("network" | "disk" | "port" | "engine" | "busy" | "other")."""
     kind = "other"
 
-    def __init__(self, message, kind=None, need_gb=None):
+    def __init__(self, message, kind=None, need_gb=None, plain=None):
         super().__init__(message)
         if kind:
             self.kind = kind
         self.need_gb = need_gb
+        self.plain = plain   # shown instead of the generic text for this kind (e.g. the exact apt command)
 
 
 class DiskSpaceError(SetupError):
@@ -428,10 +433,10 @@ def friendly_error(exc, item=None):
     The plain message is free of jargon and ends with one obvious next step."""
     raw = (str(exc) or exc.__class__.__name__).strip()
     chain = _chain(exc)
-    kind, need = "other", None
+    kind, need, plain = "other", None, None
     for e in chain:
         if isinstance(e, SetupError):
-            kind, need = e.kind, e.need_gb
+            kind, need, plain = e.kind, e.need_gb, getattr(e, "plain", None)
             break
         if isinstance(e, OSError) and getattr(e, "errno", None) == errno.ENOSPC:
             kind = "disk"
@@ -467,6 +472,8 @@ def friendly_error(exc, item=None):
                "choose a smaller model.")
     else:
         msg = "This step didn't finish. Press Try again."
+    if plain:
+        msg = plain
     return kind, msg, raw
 
 
@@ -951,13 +958,22 @@ def extract_archive(archive_path, dest_dir):
                     shutil.copyfileobj(src, dst)
                 extracted.append(target)
     else:
+        # Links come after the regular files so their targets exist. Linux release tarballs (llama.cpp,
+        # the CUDA runtime, Node.js) ship `libfoo.so.1 -> libfoo.so.1.2.3` and `bin/npm -> ../lib/...`;
+        # the binaries load the short names, so dropping links leaves them unable to start.
+        links = []
         with tarfile.open(archive_path, "r:*") as tf:
             for member in tf.getmembers():
-                if not member.isfile():
+                if not (member.isfile() or member.issym() or member.islnk()):
                     continue
-                target = os.path.realpath(os.path.join(dest_dir, member.name))
+                # Resolve the parent only: a link member's own path must not be followed.
+                target = os.path.join(os.path.realpath(os.path.dirname(os.path.join(dest_dir, member.name))),
+                                      os.path.basename(member.name))
                 if not target.startswith(real_dest + os.sep):
                     raise RuntimeError(f"Blocked unsafe tar path: {member.name}")
+                if not member.isfile():
+                    links.append((member, target))
+                    continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 src = tf.extractfile(member)
                 if src is not None:
@@ -966,7 +982,43 @@ def extract_archive(archive_path, dest_dir):
                     if member.mode & 0o111 and sys.platform != "win32":
                         os.chmod(target, 0o755)
                     extracted.append(target)
+        for member, target in links:
+            if member.issym():
+                if os.path.isabs(member.linkname):
+                    raise RuntimeError(f"Blocked absolute tar link: {member.name} -> {member.linkname}")
+                pointee = os.path.realpath(os.path.join(os.path.dirname(target), member.linkname))
+            else:   # hard link: linkname is the archive path of the file it shares data with
+                pointee = os.path.realpath(os.path.join(dest_dir, member.linkname))
+            if not pointee.startswith(real_dest + os.sep):
+                raise RuntimeError(f"Blocked unsafe tar link: {member.name} -> {member.linkname}")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                os.remove(target)
+            try:
+                if not member.issym():
+                    raise OSError("hard link")
+                os.symlink(member.linkname, target)
+            except OSError:   # hard links, and Windows without symlink rights: a plain copy
+                if not os.path.isfile(pointee):
+                    continue
+                shutil.copy2(pointee, target)
+            extracted.append(target)
     return extracted
+
+
+def place_file(src, dst):
+    """Copy `src` to `dst`, keeping a symlink whose target sits beside it (`libllama.so.1 ->
+    libllama.so.1.1.1`) as a symlink, so flattening an archive into one folder keeps the names a
+    binary loads without copying each library three times. Anything else is copied as a file."""
+    if os.path.lexists(dst):
+        os.remove(dst)
+    if os.path.islink(src) and os.sep not in os.readlink(src) and "/" not in os.readlink(src):
+        try:
+            os.symlink(os.readlink(src), dst)
+            return
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
 
 
 # ------------------------------------------------------------------ Service generators (pure, testable)
@@ -1013,6 +1065,8 @@ def llama_server_args(stack, paths):
         args.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
     if int(run.get("n_cpu_moe") or 0) > 0:
         args.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+    kv_type = setup_plan.normalize_kv_type(run.get("kv_type")) or setup_plan.DEFAULT_KV_TYPE
+    args.extend(["-ctk", kv_type, "-ctv", kv_type])
     if stack.get("spec_type"):
         args.extend(["--spec-type", stack["spec_type"]])
     return args
@@ -1049,22 +1103,105 @@ def render_launchd_plist(label, argv, log_path, working_dir=None, env=None):
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML)
 
 
-def render_systemd_unit(description, exec_start, working_dir, after="network-online.target", env=None):
-    """Return text for a Linux systemd user service unit."""
-    env_lines = "".join(f'Environment="{k}={v}"\n' for k, v in (env or {}).items())
+_SYSTEMD_PLAIN_ARG = re.compile(r"[A-Za-z0-9_@+=:,./%$-]+")
+
+
+def systemd_exec_line(argv):
+    """ExecStart= text for `argv`: every argument quoted the way systemd reads it. systemd expands
+    `%` specifiers and `$` variables itself, so a literal `%` or `$` in a path is doubled."""
+    parts = []
+    for a in argv:
+        a = str(a).replace("%", "%%").replace("$", "$$")
+        if _SYSTEMD_PLAIN_ARG.fullmatch(a):
+            parts.append(a)
+        else:
+            parts.append('"' + a.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    return " ".join(parts)
+
+
+def render_systemd_unit(description, exec_start, working_dir, after=None, env=None, log_path=None):
+    """Return text for a Linux systemd *user* service unit.
+
+    `exec_start` is a ready line or an argv list (quoted by systemd_exec_line). `after` names another
+    unit to start behind (e.g. "shiel-server.service"); never network-online.target, which a user
+    manager does not have. With `log_path`, output is appended there (systemd 240+) so the setup
+    wizard and `shiel logs` can read it, as on macOS."""
+    if not isinstance(exec_start, str):
+        exec_start = systemd_exec_line(exec_start)
+    env_lines = "".join(
+        'Environment="{}={}"\n'.format(k, str(v).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%"))
+        for k, v in (env or {}).items())
+    log_lines = ""
+    if log_path and not re.search(r"\s", log_path):
+        log_lines = f"StandardOutput=append:{log_path}\nStandardError=append:{log_path}\n"
+    after_line = f"After={after}\n" if after else ""
     return (
         f"[Unit]\n"
         f"Description={description}\n"
-        f"After={after}\n\n"
+        f"{after_line}\n"
         f"[Service]\n"
         f"WorkingDirectory={working_dir}\n"
         f"{env_lines}"
         f"ExecStart={exec_start}\n"
+        f"{log_lines}"
         f"Restart=always\n"
         f"RestartSec=5\n\n"
         f"[Install]\n"
         f"WantedBy=default.target\n"
     )
+
+
+def systemd_user_env(environ=None, uid=None, isdir=None):
+    """Environment for `systemctl --user`. It needs XDG_RUNTIME_DIR to find the user bus; a login
+    over plain SSH or `su` often lacks it even though /run/user/<uid> exists."""
+    env = dict(os.environ if environ is None else environ)
+    if not env.get("XDG_RUNTIME_DIR"):
+        run = f"/run/user/{os.getuid() if uid is None else uid}"
+        if (isdir or os.path.isdir)(run):
+            env["XDG_RUNTIME_DIR"] = run
+    return env
+
+
+def systemd_user_hint(text):
+    """A plain sentence for a failed `systemctl --user` call, or "" when the failure isn't a missing user manager."""
+    low = (text or "").lower()
+    if any(w in low for w in ("failed to connect to bus", "no medium found", "dbus_session_bus_address",
+                              "xdg_runtime_dir", "not been booted with systemd",
+                              "system has not been booted")):
+        return ("there is no systemd user session here (a container, or an SSH login without a desktop "
+                "session). Log in on this computer's desktop, or run `loginctl enable-linger $USER` "
+                "and log in again")
+    return ""
+
+
+# Shared libraries a llama.cpp build needs from the host, and the Ubuntu/Debian package holding each.
+_APT_PACKAGE_FOR_LIB = {
+    "libgomp.so.1": "libgomp1",
+    "libstdc++.so.6": "libstdc++6",
+    "libvulkan.so.1": "libvulkan1",
+    "libcurl.so.4": "libcurl4t64",
+    "libssl.so.3": "libssl3t64",
+    "libcrypto.so.3": "libssl3t64",
+    "libnuma.so.1": "libnuma1",            # the bundled ROCm runtime (libhsa-runtime64)
+    "libdrm.so.2": "libdrm2",
+    "libdrm_amdgpu.so.1": "libdrm-amdgpu1",
+    "libelf.so.1": "libelf1t64",
+}
+
+
+def missing_library_error(output):
+    """A plain message when `output` (from running a binary) says a shared library is missing, else "".
+    Names the apt command for the libraries we know; Shiel never runs sudo itself."""
+    libs = re.findall(r"error while loading shared libraries: ([^\s:]+)", output or "")
+    if not libs:
+        return ""
+    lib = libs[0]
+    pkg = _APT_PACKAGE_FOR_LIB.get(lib)
+    if pkg:
+        return (f"Shiel's AI engine needs a system library that this computer doesn't have ({lib}). "
+                f"Run: sudo apt install -y {pkg}   Then press Try again.")
+    return (f"Shiel's AI engine needs a system library that this computer doesn't have ({lib}). "
+            "Install the package that provides it with your package manager, then press Try again.")
 
 
 def _python_bin(app_dir):
@@ -1237,7 +1374,10 @@ def prepare_runtime(app_dir, script, log, popen=None, poll_s=0.5, wait_timeout_s
     rc = proc.wait()
     if rc != 0 or not runtime_ready(app_dir):
         last = next((t for t in reversed(tail) if t), "")
-        raise RuntimeError(f"Preparing the Shiel runtime failed (exit {rc})" + (f": {last}" if last else "."))
+        # install.sh words its own failures for people ("Error: ... Run: sudo apt install -y ..."): show that line.
+        plain = last[len("Error:"):].strip() if last.startswith("Error:") else None
+        raise SetupError(f"Preparing the Shiel runtime failed (exit {rc})" + (f": {last}" if last else "."),
+                         plain=plain)
 
 
 # ------------------------------------------------------------------ Install runner
@@ -1464,7 +1604,37 @@ class InstallJob:
         script = rt.get("script") or find_bootstrap_script(self.paths["app_dir"])
         prepare(self.paths["app_dir"], script, self._log)
 
+    def _plan_choices(self):
+        """The choices this plan was built from (the save step carries them)."""
+        for a in self.items:
+            if a["kind"] == "write_config":
+                return (a.get("params") or {}).get("choices") or {}
+        return {}
+
+    def _log_engine_notes(self):
+        """Once per run: why engines already on this computer were not used (too old, wrong backend, excluded)."""
+        if self.state_ctx.get("engine_notes_logged"):
+            return
+        self.state_ctx["engine_notes_logged"] = True
+        for n in self.plan.get("engine_notes") or []:
+            self._log("  " + n)
+
+    def _adopt_found_engine(self, found):
+        """Engine meta for an engine found on this computer, checked again now; None when it no longer works."""
+        if not engine_scan:
+            return None
+        return engine_scan.adopt_found(found, self.probe, self.paths, catalog=self.catalog, run_cmd=self.run_cmd,
+                                       log=self._log, choices=self._plan_choices())
+
     def _do_llama_download(self, idx, p):
+        self._log_engine_notes()
+        if p.get("found"):
+            meta = self._adopt_found_engine(p["found"])
+            if meta:
+                self.state_ctx["llama_bin"] = meta["bin"]
+                self.state_ctx["active_engine"] = meta
+                return
+            self._log("  the llama.cpp already on this computer can't be used now, so Shiel downloads its own")
         bin_dir = self.paths["bin_dir"]
         os.makedirs(bin_dir, exist_ok=True)
         exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
@@ -1532,7 +1702,7 @@ class InstallJob:
             base = os.path.basename(fpath)
             dst = os.path.join(bin_dir, base)
             if base in (exe_name, bench_name) or base.endswith((".dylib", ".so", ".dll", ".metallib")) or ".so." in base:
-                shutil.copy2(fpath, dst)
+                place_file(fpath, dst)
                 if base in (exe_name, bench_name) and sys.platform != "win32":
                     os.chmod(dst, 0o755)
                 if base == exe_name:
@@ -1544,6 +1714,16 @@ class InstallJob:
             pass
         if not found_exe or not os.path.isfile(found_exe):
             raise RuntimeError("llama-server binary not found inside downloaded archive")
+        try:
+            self._check_llama_runs(found_exe, bin_dir)
+        except SetupError:
+            # Without the binary, Try again downloads afresh instead of taking this folder for a
+            # finished install from before the marker existed (_llama_extract_complete).
+            try:
+                os.remove(found_exe)
+            except OSError:
+                pass
+            raise
 
         # Bundle companion CUDA runtime libraries when present (no host CUDA Toolkit required).
         cudart = rel.get("cudart")
@@ -1584,6 +1764,31 @@ class InstallJob:
         with open(marker, "w", encoding="utf-8") as mf:
             mf.write(f"{rel.get('tag', '')}\n")
         self.state_ctx["llama_bin"] = found_exe
+
+    def _check_llama_runs(self, exe, bin_dir):
+        """On Linux, run `llama-server --version` once so a missing system library (libgomp1 on a bare
+        Ubuntu) or a build for the wrong CPU is reported here, with the fix, not later as a model
+        server that never answers."""
+        if not sys.platform.startswith("linux"):
+            return
+        env = dict(os.environ)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(x for x in (bin_dir, env.get("LD_LIBRARY_PATH", "")) if x)
+        try:
+            r = self.run_cmd([exe, "--version"], capture_output=True, text=True, check=False, timeout=30, env=env)
+        except OSError as e:
+            if getattr(e, "errno", None) == errno.ENOEXEC:
+                raise SetupError(f"The llama.cpp build can't run on this processor ({e})", kind="engine",
+                                 plain="The AI engine Shiel downloaded doesn't run on this processor. "
+                                       "Please report this with your computer's model.") from e
+            return
+        except subprocess.SubprocessError:
+            return
+        out = f"{getattr(r, 'stderr', '') or ''}\n{getattr(r, 'stdout', '') or ''}"
+        if not isinstance(out, str):
+            return
+        msg = missing_library_error(out)
+        if msg:
+            raise SetupError(out.strip()[-300:], kind="engine", plain=msg)
 
     @staticmethod
     def _llama_extract_complete(bin_dir, marker):
@@ -1654,10 +1859,15 @@ class InstallJob:
         has_uv = os.path.isfile(uv) or bool(shutil.which("uv"))
         vpy = os.path.join(rt_dir, "bin", "python")
         if not os.path.isfile(vpy):
-            if has_uv:
-                self.run_cmd([uv, "venv", "--python", "3.12", rt_dir], check=True, capture_output=True)
-            else:
-                self.run_cmd([sys.executable, "-m", "venv", rt_dir], check=True, capture_output=True)
+            try:
+                if has_uv:
+                    self.run_cmd([uv, "venv", "--python", "3.12", rt_dir], check=True, capture_output=True)
+                else:
+                    self.run_cmd([sys.executable, "-m", "venv", rt_dir], check=True, capture_output=True)
+            except (subprocess.SubprocessError, OSError) as e:
+                # No private Python for the libraries (Ubuntu without python3-venv, offline): not fatal.
+                self._log(f"  warning: could not create the ROCm runtime folder ({e}); Vulkan backend remains available")
+                return
         self._update_item(idx, p=0.25)
         rocm_idx = (self.catalog.get("comfyui", {}).get("torch_index") or {}).get(
             "rocm_sdk_index", "https://repo.amd.com/rocm/whl-multi-arch/"
@@ -1680,6 +1890,29 @@ class InstallJob:
         """Install one inference engine candidate into `<app_dir>/engines/<id>/`."""
         eid = p["engine_id"]
         has_bench = any(it["kind"] == "engine_benchmark" for it in self.items)
+        self._log_engine_notes()
+        if (p.get("engine") or {}).get("source") == "found":
+            meta = self._adopt_found_engine(p["engine"])
+            if meta:
+                self._register_installed_engine(meta, has_bench)
+                return
+            # it vanished or stopped working since the scan: fall back to the download it stood in for
+            fb = p["engine"].get("fallback")
+            if not fb:
+                raise SetupError(f"The engine at {p['engine'].get('path')} is missing or no longer works.", kind="engine",
+                                 plain=f"The engine at {p['engine'].get('path')} is missing or no longer works. "
+                                       "Run setup again to let Shiel use its own copy.")
+            self._log(f"  using Shiel's own {fb.get('name', fb['id'])} instead")
+            eid = fb["id"]
+            p = dict(p, engine_id=eid, engine=fb)
+        # The ROCm build ships no ROCm libraries. Without the bundled ones (or a new enough system ROCm)
+        # it can't start, so don't download 300 MB to find that out.
+        if eid == "llama-rocm" and (p.get("engine") or {}).get("needs_rocm_bundle") \
+                and not self.state_ctx.get("rocm_runtime_dir") and has_bench \
+                and any(it["kind"] == "engine_install" and it["id"] != f"engine-{eid}" for it in self.items):
+            self._log("  skipping llama-rocm (the ROCm libraries did not install; Vulkan is used instead)")
+            self.state_ctx.setdefault("engine_install_errors", {})[eid] = "the ROCm libraries did not install"
+            return
         try:
             meta = engine_bench.install_engine(
                 eid,
@@ -1693,6 +1926,7 @@ class InstallJob:
                 log=self._log,
                 on_progress=lambda frac: self._update_item(idx, p=frac),
                 engine_params=p.get("engine") or {},
+                lib_error=missing_library_error,
             )
         except Exception as e:
             # In multi-engine auto-benchmarking, a secondary engine failing to install (e.g. Docker
@@ -1702,11 +1936,18 @@ class InstallJob:
             if has_bench and other_engines:
                 self._log(f"  skipping {eid} (install failed: {e})")
                 self.state_ctx.setdefault("engine_install_errors", {})[eid] = str(e)
+                if isinstance(e, engine_bench.GpuBackendError):
+                    self.state_ctx.setdefault("engine_gpu_errors", []).append(str(e))
                 return
+            if isinstance(e, engine_bench.GpuBackendError):
+                raise SetupError(str(e), kind="engine", plain=str(e)) from e
             raise
 
+        self._register_installed_engine(meta, has_bench)
+
+    def _register_installed_engine(self, meta, has_bench):
         installed = self.state_ctx.setdefault("installed_engines", [])
-        installed[:] = [e for e in installed if e["id"] != eid]
+        installed[:] = [e for e in installed if e["id"] != meta["id"]]
         installed.append(meta)
         if not has_bench:
             self.state_ctx["active_engine"] = meta
@@ -1771,6 +2012,9 @@ class InstallJob:
         candidates = list(self.state_ctx.get("installed_engines") or [])
         if not candidates:
             errs = self.state_ctx.get("engine_install_errors") or {}
+            gpu_errs = self.state_ctx.get("engine_gpu_errors") or []
+            if gpu_errs:
+                raise SetupError(gpu_errs[0], kind="engine", plain=gpu_errs[0])
             raise RuntimeError(f"No inference engines installed successfully to benchmark ({errs})")
 
         profile = p.get("profile") or "balanced"
@@ -2539,6 +2783,8 @@ class InstallJob:
                 extra.extend(["--lora-scaled", f"{stack['lora_path']}:0"])
             if int(run.get("n_cpu_moe") or 0) > 0:
                 extra.extend(["--n-cpu-moe", str(int(run["n_cpu_moe"]))])
+            kv_type = setup_plan.normalize_kv_type(run.get("kv_type")) or setup_plan.DEFAULT_KV_TYPE
+            extra.extend(["-ctk", kv_type, "-ctv", kv_type])
             if stack.get("spec_type"):
                 extra.extend(["--spec-type", stack["spec_type"]])
             env_path = os.path.join(cfg_dir, "llama-server.env")
@@ -2605,26 +2851,35 @@ class InstallJob:
 
         elif autostart and os_kind == "linux" and shutil.which("systemctl"):
             os.makedirs(self.paths["systemd_user"], exist_ok=True)
-            unit_names = []
-            for _, _, unit, desc, argv, _, extra_env, wdir in services:
-                exec_s = " ".join(f'"{a}"' if " " in a else a for a in argv)
+            sd_env = systemd_user_env()
+
+            def systemctl(*args):
+                return self.run_cmd(["systemctl", "--user", *args], capture_output=True, text=True, check=False, env=sd_env)
+
+            unit_names, unit_paths = [], []
+            has_server = any(unit == "shiel-server" for _, _, unit, *_ in services)
+            for _, _, unit, desc, argv, logf, extra_env, wdir in services:
                 upath = os.path.join(self.paths["systemd_user"], f"{unit}.service")
                 with open(upath, "w", encoding="utf-8") as f:
-                    f.write(render_systemd_unit(desc, exec_s, wdir, env={**base_env, **extra_env}))
+                    f.write(render_systemd_unit(desc, argv, wdir, env={**base_env, **extra_env}, log_path=logf,
+                                                after="shiel-server.service" if has_server and unit != "shiel-server" else None))
                 unit_names.append(f"{unit}.service")
-            r0 = self.run_cmd(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, check=False)
-            r1 = self.run_cmd(["systemctl", "--user", "enable", "--now", *unit_names], capture_output=True, text=True, check=False)
+                unit_paths.append(upath)
+            r0 = systemctl("daemon-reload")
+            r1 = systemctl("enable", "--now", *unit_names) if _rc_ok(r0) else r0
             if _rc_ok(r0) and _rc_ok(r1):
-                # user services stop at logout (and don't start at boot) unless the account lingers
-                if shutil.which("loginctl"):
-                    r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False)
-                    if getattr(r, "returncode", 0) != 0:
-                        self._log("  couldn't turn on lingering; Shiel stops when you log out. "
-                                  "Run: sudo loginctl enable-linger $USER")
+                self._enable_linger(idx, sd_env)
                 return
             autostart_failed = True
-            self._log(f"  couldn't register Shiel to start with this computer: {_cmd_text(r0, r1)}")
-            self.run_cmd(["systemctl", "--user", "disable", "--now", *unit_names], capture_output=True, check=False)
+            why = _cmd_text(r0, r1)
+            self._log("  couldn't register Shiel to start with this computer: "
+                      + (systemd_user_hint(why) or why or "systemctl --user failed"))
+            systemctl("disable", "--now", *unit_names)
+            for upath in unit_paths:   # a later login would otherwise start a second copy beside the ones started below
+                try:
+                    os.remove(upath)
+                except OSError:
+                    pass
 
         # Windows, autostart=False, or autostart registration failed: start directly via detached background processes
         pid_file = os.path.join(self.paths["config_dir"], "pids.json")
@@ -2656,6 +2911,22 @@ class InstallJob:
         if autostart_failed:
             self._log("  Shiel is running now but will not start by itself when you turn on the computer")
             self._update_item(idx, note="Shiel will not start by itself when you turn on the computer")
+
+    def _enable_linger(self, idx, env):
+        """Keep the user's services running after logout and start them at boot (loginctl enable-linger).
+        Needs no sudo for your own account on most desktops; if it is refused, say what to run."""
+        if not shutil.which("loginctl"):
+            return
+        user = os.environ.get("USER") or os.environ.get("LOGNAME") or "$USER"
+        shown = self.run_cmd(["loginctl", "show-user", user, "--property=Linger", "--value"],
+                             capture_output=True, text=True, check=False, env=env)
+        if _rc_ok(shown) and str(getattr(shown, "stdout", "") or "").strip().lower() == "yes":
+            return
+        r = self.run_cmd(["loginctl", "enable-linger"], capture_output=True, text=True, check=False, env=env)
+        if not _rc_ok(r):
+            self._log("  couldn't turn on lingering; Shiel stops when you log out. "
+                      f"Run: sudo loginctl enable-linger {user}")
+            self._update_item(idx, note=f"Shiel stops when you log out. To keep it running, run: sudo loginctl enable-linger {user}")
 
     @staticmethod
     def _port_of(url, default):
@@ -2727,10 +2998,12 @@ class InstallJob:
             self._update_item(idx, p=round(0.4 + 0.55 * min(1.0, (time.time() - started) / self.HEALTH_MODEL_SECONDS), 3))
             time.sleep(2.0)
         tail = self._log_tail(os.path.join(self.paths["logs_dir"], "llama-server.log"), 20)
+        gone = engine_scan.engine_path_problem(self.state_ctx.get("stack")) if engine_scan else ""
         raise SetupError(
-            f"The model server did not answer at {models_url} within {self.HEALTH_MODEL_SECONDS} s ({last_err})."
+            (gone + "\n" if gone else "")
+            + f"The model server did not answer at {models_url} within {self.HEALTH_MODEL_SECONDS} s ({last_err})."
             + (f"\nLast lines of its log:\n{tail}" if tail else ""),
-            kind="engine")
+            kind="engine", plain=gone or None)
 
     @staticmethod
     def _log_tail(path, n=20):

@@ -659,3 +659,10 @@ body[data-rail="off"][data-side="off"] .layout { grid-template-columns: minmax(0
 body[data-rail="off"][data-side="off"] .pane-col { margin-inline: auto; }
 /* phones: the detail-level switch needs the room the machine name used */
 @media (max-width: 760px) { .top-where { display: none; } }
+
+/* engines already on this computer (Technical mode): the .found list with a choice under each usable one */
+.found-path { overflow-wrap: anywhere; }
+.found-use { margin-top: var(--s2); max-width: 100%; flex-wrap: wrap; }
+.found-why { color: var(--signal-text); }
+.found-engine-line { overflow-wrap: anywhere; }
+@media (pointer: coarse) { .found-use span { min-height: 2.5rem; display: flex; align-items: center; } }

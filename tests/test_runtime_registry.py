@@ -159,6 +159,28 @@ class MemoryEstimationTests(unittest.TestCase):
         self.assertTrue(dense.slot_save)
         self.assertGreater(dense.est_total_gb, 4.0)
 
+    def test_estimate_follows_kv_type_and_extra_args(self):
+        def est(**kw):
+            spec = registry.ModelSpec(id="qwen3-8b", engine="llama", ctx=32768, parallel=1, **kw)
+            registry.estimate_model_memory(spec)
+            return spec.est_total_gb
+        default, f16 = est(), est(kv_type="f16")
+        self.assertLess(default, f16)
+        self.assertEqual(est(extra_args=["-ctk", "q8_0", "-ctv", "q8_0"]), default)
+        self.assertEqual(est(extra_args=["-ctk", "f16", "--cache-type-v=f16"]), f16)
+        self.assertEqual(est(kv_type="f16", extra_args=["-ctk", "q8_0", "-ctv", "q8_0"]), default)
+        self.assertGreater(est(extra_args=["-ctk", "f16"]), default)   # K only: mean of the two
+        self.assertLess(est(extra_args=["-ctk", "f16"]), f16)
+
+    def test_kv_type_validation_and_roundtrip(self):
+        spec = registry.ModelSpec(id="m", kv_type=" F16 ")
+        self.assertEqual(spec.kv_type, "f16")
+        self.assertEqual(registry.ModelSpec.from_dict(spec.to_dict()).kv_type, "f16")
+        self.assertNotIn("kv_type", registry.ModelSpec(id="m").to_dict())
+        bad = registry.ModelSpec(id="m", kv_type="q3_k")
+        self.assertEqual(bad.kv_type, "")
+        self.assertTrue(any("kv_type" in w for w in bad.warnings))
+
     def test_explicit_estimates_preserved(self):
         spec = registry.ModelSpec(
             id="qwen3-8b",

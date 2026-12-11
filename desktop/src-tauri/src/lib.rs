@@ -438,6 +438,43 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// WebKitGTK environment workarounds for machines where its default renderer shows a blank or
+/// white window: NVIDIA's proprietary driver and virtual machines without 3D (a missing render
+/// node means software GL). Returns the variables to set, skipping any the user already set and
+/// everything when `SHIEL_WEBKIT_NO_WORKAROUNDS` is set. DMA-BUF is always off (small cost);
+/// accelerated compositing only when there is no GPU render node, since that is slow with a GPU.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn webkit_env_workarounds(
+    has_render_node: bool,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    if is_set("SHIEL_WEBKIT_NO_WORKAROUNDS") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !is_set("WEBKIT_DISABLE_DMABUF_RENDERER") {
+        out.push(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"));
+    }
+    if !has_render_node && !is_set("WEBKIT_DISABLE_COMPOSITING_MODE") {
+        out.push(("WEBKIT_DISABLE_COMPOSITING_MODE", "1"));
+    }
+    out
+}
+
+/// Must run before the first webview is created (WebKitGTK reads these at process start-up).
+#[cfg(target_os = "linux")]
+fn apply_linux_webkit_workarounds() {
+    let has_render_node = std::fs::read_dir("/dev/dri")
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+        })
+        .unwrap_or(false);
+    for (k, v) in webkit_env_workarounds(has_render_node, |k| std::env::var_os(k).is_some()) {
+        std::env::set_var(k, v);
+    }
+}
+
 fn app_context() -> tauri::Context {
     tauri::generate_context!()
 }
@@ -447,6 +484,9 @@ pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
+
+    #[cfg(target_os = "linux")]
+    apply_linux_webkit_workarounds();
 
     // Single-instance must be registered first. A second launch focuses the running window instead
     // of opening another process that would fight over mirror.db and desktop.json.
@@ -502,6 +542,16 @@ pub fn run() {
             // Register global quick-toggle shortcut (best effort; never fatal if taken by another app)
             let _ = app.global_shortcut().register("CmdOrCtrl+Shift+Space");
 
+            // Linux: the tray library can panic when no indicator host is running; the app must
+            // still open (it has no hide-to-tray there, so a missing tray costs nothing).
+            #[cfg(target_os = "linux")]
+            {
+                let (h, st) = (app.handle().clone(), state.clone());
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| setup_tray(&h, st))).is_err() {
+                    tracing::warn!("system tray unavailable; continuing without it");
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             let _ = setup_tray(app.handle(), state.clone());
             updater::start(app.handle().clone(), state.clone());
 
@@ -594,6 +644,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webkit_workarounds_respect_user_env_and_gpu() {
+        let none = |_: &str| false;
+        // GPU present: only DMA-BUF is turned off.
+        assert_eq!(webkit_env_workarounds(true, none), vec![("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]);
+        // No render node (VM / software GL): compositing goes off too.
+        assert_eq!(webkit_env_workarounds(false, none).len(), 2);
+        // A variable the user set is never overridden.
+        let set_dmabuf = |k: &str| k == "WEBKIT_DISABLE_DMABUF_RENDERER";
+        assert_eq!(
+            webkit_env_workarounds(false, set_dmabuf),
+            vec![("WEBKIT_DISABLE_COMPOSITING_MODE", "1")]
+        );
+        // Opt-out wins over everything.
+        assert!(webkit_env_workarounds(false, |k| k == "SHIEL_WEBKIT_NO_WORKAROUNDS").is_empty());
+    }
 
     #[test]
     fn zoom_steps_clamp_and_reset() {

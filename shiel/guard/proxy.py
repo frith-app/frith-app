@@ -21,8 +21,12 @@ runs again on the original request; it now finds the stored entry, so this and e
 session render the same way.
 
 Model facts (per endpoint, probed once in the background; defaults until then):
-  n_ctx     GET /props default_generation_settings.n_ctx (per slot)
+  n_ctx     GET /props default_generation_settings.n_ctx (per slot); on another kind of server, the size
+            its model listing reports (shiel/runtime/compat.py: vLLM/SGLang max_model_len, LM Studio)
   special   tokens.Special.probe over POST /tokenize, plus the server's media marker from /props
+
+Other model servers: a summary request goes through compat.adapt_chat when compat.CACHE knows the endpoint
+as an "openai" server (vLLM, Ollama, ...), so it carries no llama-server-only fields.
 
 Freehand sessions: Code mode sends X-Shiel-Context-Dir (its per-session temp folder, writable inside the
 agent's sandbox). session_for() accepts it only from a local caller (no Cloudflare headers) and only when the
@@ -48,6 +52,7 @@ import time
 import urllib.parse
 
 import shiel.guard as guard
+from shiel.runtime import compat
 
 log = logging.getLogger("shiel.guard")
 
@@ -202,6 +207,11 @@ class GuardHost:
                 extra.append(props["media_marker"])
         except Exception as e:  # noqa: BLE001
             log.info("guard: no /props from %s (%s)", endpoint, e)
+        if not f["n_ctx"]:
+            try:
+                f["n_ctx"] = int(compat.CACHE.get(endpoint, api_key)["n_ctx"] or 0)
+            except Exception as e:  # noqa: BLE001
+                log.info("guard: no context size from %s (%s)", endpoint, e)
 
         def tokenize(text):
             try:
@@ -308,6 +318,8 @@ class GuardHost:
     def _run_job_now(self, job, fmt, endpoint, api_key, keepalive):
         def summarize(req, req_fmt):
             p = "/v1/messages" if req_fmt == guard.ANTHROPIC else "/v1/chat/completions"
+            if req_fmt != guard.ANTHROPIC and compat.CACHE.peek(endpoint)["kind"] == "openai":
+                req = compat.adapt_chat(req)
             return reply_text(_post(endpoint, p, req, api_key, SUMMARY_TIMEOUT), req_fmt)
 
         box = {"ok": False, "msg": "Shiel is compacting the conversation"}

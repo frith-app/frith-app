@@ -155,6 +155,49 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(s_ssm["load-mode"], "dio")
         self.assertNotIn("slot-save-path", s_ssm)
 
+    def test_preset_ini_carries_kv_cache_types(self):
+        ini = build_llama_preset_ini([
+            _make_spec(id="a"),
+            _make_spec(id="b", kv_type="f16"),
+            _make_spec(id="c", extra_args=["-ctk", "q4_0", "--cache-type-v=q5_1"]),
+        ])
+        cp = configparser.ConfigParser()
+        cp.read_string(ini)
+        self.assertEqual((cp["a"]["cache-type-k"], cp["a"]["cache-type-v"]), ("q8_0", "q8_0"))
+        self.assertEqual((cp["b"]["cache-type-k"], cp["b"]["cache-type-v"]), ("f16", "f16"))
+        self.assertEqual((cp["c"]["cache-type-k"], cp["c"]["cache-type-v"]), ("q4_0", "q5_1"))
+
+
+class TestLaunchSpecKvCache(unittest.TestCase):
+    def _argv(self, **over):
+        worker = StandaloneProcessWorker(llama_bin="/opt/bin/llama-server", paths={
+            "app_dir": "/a", "bin_dir": "/a/bin", "config_dir": "/a/config", "models_dir": "/a/models"})
+        return worker._build_launch_spec(_make_spec(**over), 21001)["argv"]
+
+    def test_default_is_q8_0(self):
+        argv = self._argv()
+        self.assertEqual(argv[argv.index("-ctk") + 1], "q8_0")
+        self.assertEqual(argv[argv.index("-ctv") + 1], "q8_0")
+
+    def test_kv_type_f16_opts_out_of_quantizing(self):
+        argv = self._argv(kv_type="f16")
+        self.assertEqual(argv[argv.index("-ctk") + 1], "f16")
+        self.assertEqual(argv[argv.index("-ctv") + 1], "f16")
+
+    def test_extra_args_win_without_duplicates(self):
+        argv = self._argv(extra_args=["-ctk", "q4_0", "-ctv", "q4_0"])
+        self.assertEqual(argv.count("-ctk"), 1)
+        self.assertEqual(argv.count("-ctv"), 1)
+        self.assertEqual(argv[argv.index("-ctk") + 1], "q4_0")
+        argv = self._argv(extra_args=["--cache-type-k=q4_0", "--cache-type-v", "q4_0"])
+        self.assertNotIn("-ctk", argv)
+        self.assertNotIn("-ctv", argv)
+        self.assertEqual(argv.count("--cache-type-v"), 1)
+        # one side only: the other still gets the default
+        argv = self._argv(extra_args=["-ctk", "q4_0"])
+        self.assertEqual(argv.count("-ctk"), 1)
+        self.assertEqual(argv[argv.index("-ctv") + 1], "q8_0")
+
 
 class TestLlamaRouterWorker(unittest.TestCase):
     def test_router_lifecycle_load_unload_and_slots(self):

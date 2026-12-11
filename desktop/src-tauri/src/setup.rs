@@ -19,6 +19,8 @@ pub const WIZARD_FILES: &[&str] = &[
     "filepicker.py",
     "gguf_header.py",
     "lora_gguf.py",
+    "engine_scan.py",
+    "radiance_fetch.py",
     "catalog.json",
 ];
 
@@ -673,8 +675,22 @@ fn friendly_bootstrap_step(raw: &str) -> &'static str {
     }
 }
 
+/// Child processes (bootstrap script, wizard, interpreter probes) must not inherit the library
+/// paths of an AppImage's bundled runtime: they would load Shiel's libraries into curl or Python.
+fn strip_appimage_env(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some() {
+        for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH"] {
+            cmd.env_remove(k);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 #[allow(unused_variables)]
 fn no_console_window(cmd: &mut Command) {
+    strip_appimage_env(cmd);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

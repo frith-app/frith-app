@@ -131,6 +131,7 @@ from shiel.importers import importer  # noqa: E402  (bring chats, notes, skills 
 from shiel.accounts import auth  # noqa: E402  (built-in authentication and GitHub/Discord SSO)
 from shiel.runtime import memctl  # noqa: E402  (memory/VRAM snapshot for runtime status)
 from shiel.runtime import registry  # noqa: E402  (multi-model registry and alias fallback)
+from shiel.runtime import compat  # noqa: E402  (non-llama model servers: kind, context size, request translation)
 from version import __version__  # noqa: E402  (VERSION file; releases are tagged v<version>)
 import filepicker  # noqa: E402  (the OS file/folder chooser behind the "Browse…" buttons)
 from shiel.ops import updater  # noqa: E402  (Settings → Data's "Check for updates": GitHub releases, on request only)
@@ -587,7 +588,28 @@ elif AUTH_MODE == "builtin":
 
 
 # ---------------------------------------------------------------- upstream
+def _direct_caps():
+    """compat caps of the model server Chat talks to directly; unknown ("") when Chat goes through the
+    broker, whose api_proxy translates per model instead."""
+    if _chat_upstream_parts() is not UP:
+        return compat.caps()
+    return compat.CACHE.get(CFG["upstream"], API_KEY, timeout=1.5)
+
+
+def _engine_body(body):
+    """Encoded chat-completions body, translated when the server is not llama-server (compat.adapt_chat)."""
+    if not body or _direct_caps()["kind"] != "openai":
+        return body
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return body
+    return json.dumps(compat.adapt_chat(doc)).encode()
+
+
 def upstream(method, path, body=None, timeout=900):
+    if method == "POST" and path.endswith("/chat/completions"):
+        body = _engine_body(body)
     target = _chat_upstream_parts()
     if target.scheme == "https":
         conn = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=timeout)
@@ -900,8 +922,9 @@ def _resolve_registry_spec(model_id):
 
 
 def context_window(model_id=None):
-    """Tokens one reply can use (llama-server /props: n_ctx of a slot, or RegistryStore spec.ctx for
-    other models), or None. Cached per model_id; a down server costs one short attempt per half minute."""
+    """Tokens one reply can use (llama-server /props: n_ctx of a slot; for another kind of server the
+    size its /v1/models reports, see shiel/runtime/compat.py; or RegistryStore spec.ctx for other
+    models), or None. Cached per model_id; a down server costs one short attempt per half minute."""
     mid = _clean_model_id(model_id) or MODEL_ID
     now = time.time()
     is_default = (mid == MODEL_ID)
@@ -919,6 +942,9 @@ def context_window(model_id=None):
             value = min(n, compaction.MAX_WINDOW) if isinstance(n, int) and n > 0 else None  # a slot can't pass Qwen's native context
         except (OSError, ValueError, AttributeError, http.client.HTTPException):
             pass
+        if value is None and is_default:
+            n = _direct_caps()["n_ctx"]    # another kind of server: what /v1/models reports
+            value = min(n, compaction.MAX_WINDOW) if n > 0 else None
         if value is None and spec is not None and isinstance(spec.ctx, int) and spec.ctx > 0:
             value = min(spec.ctx, compaction.MAX_WINDOW)
     cache.update(at=now, value=value)
@@ -2364,7 +2390,7 @@ class Job:
         if self.chat_id:
             headers["X-Shiel-Chat-Id"] = str(self.chat_id)
         headers["X-Shiel-Job-Id"] = str(self.id)   # the broker keeps this reply's model between rounds
-        self.conn.request("POST", "/v1/chat/completions", body=body, headers=headers)
+        self.conn.request("POST", "/v1/chat/completions", body=_engine_body(body), headers=headers)
         if self.cancelled or self.steered:
             raise ConnectionAbortedError
         r = self.conn.getresponse()
@@ -2407,13 +2433,17 @@ class Job:
                 raise UpstreamError(e.get("message") if isinstance(e, dict) else str(e))
             choice = (j.get("choices") or [{}])[0]
             delta = choice.get("delta") or {}
-            if delta.get("reasoning_content") and quiet:
-                reasoning += delta["reasoning_content"]
-            elif delta.get("reasoning_content"):
+            # llama-server says reasoning_content; vLLM, Ollama and others say reasoning
+            think = delta.get("reasoning_content") or delta.get("reasoning")
+            if not isinstance(think, str):
+                think = ""
+            if think and quiet:
+                reasoning += think
+            elif think:
                 if self.think_start is None:
                     self.think_start = time.time()
-                reasoning += delta["reasoning_content"]
-                self.emit({"r": delta["reasoning_content"]})
+                reasoning += think
+                self.emit({"r": think})
             if delta.get("content") and not stray:
                 piece, pending = pending + delta["content"], ""
                 cut = piece.find(TOOL_TAG)

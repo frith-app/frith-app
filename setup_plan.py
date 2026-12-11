@@ -16,6 +16,10 @@ try:
     import engine_bench
 except ImportError:
     engine_bench = None
+try:
+    import engine_scan
+except ImportError:
+    engine_scan = None
 
 
 def check_allowed_url(url, catalog):
@@ -211,6 +215,30 @@ def selected_images(probe, choices, catalog):
     return out
 
 
+def is_iquant(q):
+    """True for I-quants (IQ2_M, UD-IQ2_M, ...): they run at roughly half a K-quant's speed on a CPU."""
+    return str(q or "").upper().replace("UD-", "").startswith("IQ")
+
+
+SLOW_IQUANT_NOTE = ("This computer has no graphics card and too little memory for a better quality level, "
+                    "so replies will be slow.")
+
+
+def plan_notes(probe, choices):
+    """Warnings to show beside a plan: an I-quant on the processor alone makes replies slow."""
+    cpu = probe.get("accel", "cpu") == "cpu" or bool(choices.get("cpuOnly"))
+    notes = []
+    if choices.get("backend", "managed") == "managed" and cpu and is_iquant(choices.get("quant")):
+        notes.append(SLOW_IQUANT_NOTE)
+    acc = (probe.get("gpuInfo") or {}).get("access")
+    if probe.get("accel") == "rocm" and not cpu and acc and not acc.get("ok"):
+        notes.append("Restart the computer before Shiel can use the graphics card: you are in its device groups, "
+                     "but this login started earlier." if acc.get("relogin") else
+                     f"Shiel can't open the graphics card's device files from a service that starts at boot. "
+                     f"Run this once in a terminal, then restart the computer: {acc.get('fix', 'sudo usermod -aG render,video $USER')}")
+    return notes
+
+
 def llama_ctx_tokens(ctx, parallel):
     """Total KV slots llama-server allocates: `-c` in build_plan's llama_run.
 
@@ -224,20 +252,78 @@ def runtime_overhead_gb(tokens):
     """Compute buffers and runtime overhead on top of the KV cache: 1.2 GB at 16K tokens or more.
 
     llama-server's compute buffers grow with the context it is started with, so a small context
-    (the 4K and 8K Express uses on 8 GB computers) needs less: half of the 1.2 GB is a fixed
+    (the 8K Express uses on 8 GB computers) needs less: half of the 1.2 GB is a fixed
     cost, the other half scales with the context up to 16K. Contexts of 16K and up are unchanged."""
     return 0.6 + 0.6 * min(1.0, max(0, int(tokens)) / 16384.0)
 
 
-def kv_cache_gb(model, ctx, parallel):
+# KV cache type llama-server runs with unless a model says otherwise (`-ctk/-ctv`). Since
+# llama.cpp PR #21038 quantized K/V are Hadamard-rotated, so q8_0 is near-lossless at about half
+# the memory of f16.
+DEFAULT_KV_TYPE = "q8_0"
+
+# Bytes per cached value for each cache type llama.cpp accepts for `-ctk/-ctv`.
+KV_TYPE_BYTES = {
+    "f32": 4.0, "f16": 2.0, "bf16": 2.0,
+    "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
+    "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32,
+}
+
+
+def normalize_kv_type(kv_type):
+    """Lower-cased cache type name if llama.cpp supports it for the KV cache, else None."""
+    t = str(kv_type or "").strip().lower()
+    return t if t in KV_TYPE_BYTES else None
+
+
+def kv_types_from_args(args):
+    """(k, v) cache types named by `-ctk/--cache-type-k` and `-ctv/--cache-type-v` in an argv list.
+
+    Each is the last value given (`--cache-type-k X` or `--cache-type-k=X` form, lower-cased) or
+    None when the flag is absent."""
+    found = {"k": None, "v": None}
+    names = {"-ctk": "k", "--cache-type-k": "k", "-ctv": "v", "--cache-type-v": "v"}
+    items = [str(a) for a in (args or [])]
+    for i, a in enumerate(items):
+        flag, eq, val = a.partition("=")
+        if flag in names:
+            if not eq:
+                val = items[i + 1] if i + 1 < len(items) else ""
+            found[names[flag]] = val.strip().lower() or None
+    return found["k"], found["v"]
+
+
+def effective_kv_types(kv_type, extra_args=None):
+    """(k, v) cache types a llama-server launch ends up with: the model's `kv_type` (None or
+    invalid = DEFAULT_KV_TYPE), each overridden by `-ctk/-ctv` in `extra_args`."""
+    base = normalize_kv_type(kv_type) or DEFAULT_KV_TYPE
+    k, v = kv_types_from_args(extra_args)
+    return k or base, v or base
+
+
+def kv_type_factor(kv_type):
+    """KV cache size relative to f16 (1.0) for a type name or a (k, v) pair of names.
+
+    A pair averages the two, since K and V are the same size. An unknown or empty type counts
+    as f16, the conservative choice."""
+    pair = kv_type if isinstance(kv_type, (tuple, list)) else (kv_type, kv_type)
+    k, v = (pair[0], pair[-1]) if pair else (None, None)
+    bk = KV_TYPE_BYTES.get(normalize_kv_type(k), 2.0)
+    bv = KV_TYPE_BYTES.get(normalize_kv_type(v), 2.0)
+    return (bk + bv) / 2.0 / 2.0
+
+
+def kv_cache_gb(model, ctx, parallel, kv_type=None):
     """KV cache + compute buffer estimate in GB.
 
     With exact facts (`model["kv"]`, from catalog.json or a custom repo's GGUF header): f16
     K+V bytes per token summed over the layers that cache keys, for the `-c` tokens
     llama-server allocates (ctx per chat x chats); sliding-window layers only hold
     min(all tokens, window * chats + ubatch). Otherwise ctx * parallel * kvKB (KiB per
-    token, f16) is used.
+    token, f16) is used. The cache term is scaled by `kv_type` (None = DEFAULT_KV_TYPE; a
+    name or a (k, v) pair, see kv_type_factor); the compute buffer is not.
     """
+    f = kv_type_factor(DEFAULT_KV_TYPE if kv_type is None else kv_type)
     kv = model.get("kv")
     if kv and kv.get("kvBytesPerToken") is not None:
         tokens = llama_ctx_tokens(ctx, parallel)
@@ -246,19 +332,25 @@ def kv_cache_gb(model, ctx, parallel):
         if kv.get("swaBytesPerToken"):
             swa_tokens = min(tokens, win * int(parallel) + 512) if win else tokens
             b += swa_tokens * float(kv["swaBytesPerToken"])
-        return b / (1024.0 ** 3) + runtime_overhead_gb(tokens)
-    return (float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0
+        return b * f / (1024.0 ** 3) + runtime_overhead_gb(tokens)
+    return (float(ctx) * float(parallel) * float(model.get("kvKB", 64)) / 1024.0 * f
             + runtime_overhead_gb(llama_ctx_tokens(ctx, parallel)))
 
 
-_SMALL_CTX = (4, 8)
+# Smallest context (K tokens per chat) a plan may ever use. Shiel's own system prompt plus the
+# tool definitions measured ~3,650 tokens on the first request of a real run (llama-server logged
+# "n_tokens = 2048, progress = 0.56" mid-prompt), so a 4K context was full before the user typed.
+# 8K leaves ~4.5K for the question, history, tool results and the reply. Setup steps down quant,
+# then model, before it goes under this; when even that doesn't fit, the computer is "too small".
+MIN_CHAT_CTX_K = 8
+_SMALL_CTX = (MIN_CHAT_CTX_K,)
 
 
 def _ctx_candidates(choices, catalog, small_ctx=False):
     """(ctx, parallel) settings to try, roomiest first, starting from the choices' own.
 
     Keeps at least 32K per chat by going to one chat at once before cutting context further.
-    `small_ctx` (Express on a computer with 10 GB or less) also tries 8K and 4K at the end.
+    `small_ctx` (Express on a computer with 10 GB or less) also tries 8K (MIN_CHAT_CTX_K) at the end, never less.
     """
     sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16, 32, 64, 128])}
                    | (set(_SMALL_CTX) if small_ctx else set()))
@@ -308,7 +400,7 @@ def lora_adapter(model):
     return None
 
 
-def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
+def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None, kv_type=None):
     quants = catalog.get("quants") or []
     q_info = next((x for x in quants if x["q"] == quant), quants[3] if len(quants) > 3 else {"bpw": 4.85})
     custom_files = model.get("files") or {}
@@ -325,7 +417,7 @@ def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None):
         w += 0.9
     if lora and lora_adapter(model):
         w += float(lora_adapter(model).get("gb") or 0.35)
-    ctx_gb = kv_cache_gb(model, ctx, parallel)
+    ctx_gb = kv_cache_gb(model, ctx, parallel, kv_type)
     return {"w": round(w, 2), "file": round(file_gb, 2), "ctx": round(ctx_gb, 2)}
 
 
@@ -384,6 +476,7 @@ def fit_layout(probe, choices, catalog, quant=None, with_images=True):
             bool(choices.get("lora", False)),
             catalog,
             local=local,
+            kv_type=normalize_kv_type(choices.get("kvType")),
         )
         w, ctx_gb = parts["w"], parts["ctx"]
         if main:
@@ -561,8 +654,9 @@ _EXPRESS_SKIP = frozenset({"gemma3-27b"})
 _OFFLOAD_QUANTS = frozenset({"Q5_K_M", "Q4_K_M", "Q3_K_M", "IQ2_M"})
 
 # Express limits (the Customize path has none of these).
-_EXPRESS_SMALL_GB = 10.0       # at or under this, Express may use 8K and 4K contexts
+_EXPRESS_SMALL_GB = 10.0       # at or under this, Express may use an 8K context
 _EXPRESS_COMFORT_GB = 0.8      # free memory a small computer must keep after loading the model
+_EXPRESS_FLOOR_COMFORT_GB = 0.4  # ...relaxed to this at MIN_CHAT_CTX_K when 0.8 can't be had (an 8 GB Mac)
 _EXPRESS_SMALL_QUANTS = ("Q4_K_M", "Q3_K_M")
 _EXPRESS_Q5_MAX_GB = 5.0       # Q5_K_M only when the model download is under this
 _EXPRESS_RAM_FLOOR_GB = 2.0    # free system RAM an offload pick must leave
@@ -605,7 +699,8 @@ def _express_eval(probe, t, catalog, model, q, lim):
     lay = fit_layout(probe, t, catalog, quant=q, with_images=shared)
     state = _state_of_layout(lay)
     local = match_local_gguf(probe, model, q) if t.get("useLocal", True) else None
-    parts = llm_parts(model, q, int(t["ctx"]), int(t["parallel"]), bool(t.get("vision")), False, catalog, local=local)
+    parts = llm_parts(model, q, int(t["ctx"]), int(t["parallel"]), bool(t.get("vision")), False, catalog, local=local,
+                      kv_type=normalize_kv_type(t.get("kvType")))
     dl = 0.0 if local else parts["w"]
     if lim and state != "no":
         ram = next((p for p in lay["pools"] if p["id"] == "ram"), None)
@@ -660,23 +755,23 @@ def _express_fit(probe, base, catalog, model, quants, states, local_tight=False,
 
 def _express_small_fit(probe, base, catalog, models, lim):
     """Pick for computers with 10 GB or less: Q4_K_M, then Q3_K_M, at the roomiest context that
-    leaves _EXPRESS_COMFORT_GB free in every memory pool. 4K is only for the smallest model, so a
-    bigger model never trades its usefulness for a context too short to chat in, and a computer
-    with a separate GPU skips 4K because the processor can still run a roomier context."""
-    smallest = min(models, key=lambda m: float(m.get("params") or 0)) if models else None
-    has_gpu = any(p["id"] == "vram" for p in probe.get("pools") or [])
-    for q in _EXPRESS_SMALL_QUANTS:
-        for m in models:
-            c = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, quant=None)
-            for ctx, par in _ctx_candidates(c, catalog, small_ctx=True):
-                if ctx < 8 and (m is not smallest or (has_gpu and not base.get("cpuOnly"))):
-                    continue
-                t = dict(c, ctx=ctx, parallel=par)
-                state, lay, _ = _express_eval(probe, t, catalog, m, q, lim)
-                if state not in ("ok", "tight") or lay["mode"] != "ok":
-                    continue
-                if min(p["free"] for p in lay["pools"]) >= _EXPRESS_COMFORT_GB:
-                    return dict(t, quant=q)
+    leaves _EXPRESS_COMFORT_GB free in every memory pool. Contexts never go below MIN_CHAT_CTX_K:
+    when 8K doesn't fit, the next quant, then the next (smaller) model, is tried instead."""
+    for comfort in (_EXPRESS_COMFORT_GB, _EXPRESS_FLOOR_COMFORT_GB):
+        for q in _EXPRESS_SMALL_QUANTS:
+            for m in models:
+                c = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, quant=None)
+                for ctx, par in _ctx_candidates(c, catalog, small_ctx=True):
+                    if ctx < MIN_CHAT_CTX_K:
+                        continue
+                    if comfort < _EXPRESS_COMFORT_GB and ctx > MIN_CHAT_CTX_K:
+                        continue  # the relaxed margin is only for the floor itself
+                    t = dict(c, ctx=ctx, parallel=par)
+                    state, lay, _ = _express_eval(probe, t, catalog, m, q, lim)
+                    if state not in ("ok", "tight") or lay["mode"] != "ok":
+                        continue
+                    if min(p["free"] for p in lay["pools"]) >= comfort:
+                        return dict(t, quant=q)
     return None
 
 
@@ -723,7 +818,7 @@ def express_model_choice(probe, choices, catalog, models=None, strict=False):
     leaves at least 2 GB of RAM free when part of the model sits there, and on a computer with
     no graphics card prefers the smaller, faster model.
 
-    On 10 GB or less the first pass is Q4_K_M, then Q3_K_M, at 8K or 4K context with at least
+    On 10 GB or less the first pass is Q4_K_M, then Q3_K_M, at 8K or more context with at least
     0.8 GB left over. Then, walking the Express models best first and shrinking context (then
     chats at once) before stepping down a model:
       1. a good quant (Q4_K_M or better) that fits comfortably ("ok", or MoE experts in RAM
@@ -755,10 +850,14 @@ def express_model_choice(probe, choices, catalog, models=None, strict=False):
     hit = _express_search(probe, base, catalog, models, low_pass=True)
     if hit:
         return hit
-    for m in reversed(models):
-        hit = _express_fit(probe, base, catalog, m, quants, ("ok", "offload", "tight", "slow"))
-        if hit:
-            return hit
+    # On the processor an I-quant (IQ2_M) prompts about half as fast as a K-quant, so it is the
+    # last resort: every K-quant of every model is tried first.
+    cpu = probe.get("accel", "cpu") == "cpu" or bool(base.get("cpuOnly"))
+    for qs in ([[q for q in quants if not is_iquant(q)], [q for q in quants if is_iquant(q)]] if cpu else [quants]):
+        for m in reversed(models):
+            hit = qs and _express_fit(probe, base, catalog, m, qs, ("ok", "offload", "tight", "slow"))
+            if hit:
+                return hit
     # Nothing fits: report it rather than return a plan validate_choices would reject.
     m = models[-1]
     sizes = sorted({int(x) for x in (catalog.get("context_sizes") or [16])} | set(_SMALL_CTX))
@@ -766,7 +865,7 @@ def express_model_choice(probe, choices, catalog, models=None, strict=False):
                quant=_EXPRESS_SMALL_QUANTS[0])
     lay = fit_layout(probe, out, catalog, quant=out["quant"], with_images=False)
     sys_gb = max((float(p.get("sys", 0.0)) for p in lay["pools"] if p["id"] != "vram"), default=3.0)
-    parts = llm_parts(m, out["quant"], sizes[0], 1, False, False, catalog)
+    parts = llm_parts(m, out["quant"], sizes[0], 1, False, False, catalog, kv_type=normalize_kv_type(out.get("kvType")))
     need = max(_EXPRESS_MIN_NEED_GB, 2 * int(-(-(sys_gb + parts["w"] + parts["ctx"]) // 2)))
     out["tooSmall"] = True
     out["tooSmallMsg"] = (
@@ -929,7 +1028,8 @@ def build_plan(probe, choices, catalog):
         adapter = lora_adapter(model)
         lora = bool(c.get("lora", False)) and adapter is not None
         local = match_local_gguf(probe, model, quant) if c.get("useLocal", True) else None
-        parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=local)
+        kv_type = normalize_kv_type(c.get("kvType")) or DEFAULT_KV_TYPE
+        parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=local, kv_type=kv_type)
         llama_info = probe.get("llama") or {"build": probe.get("llamaTarget", "cpu"), "mb": 35}
         lay = fit_layout(probe, c, catalog, quant=quant, with_images=False)
         n_cpu_moe = (int(lay.get("nCpuMoe", 12)) if lay["mode"] == "offload" else 0)
@@ -938,9 +1038,16 @@ def build_plan(probe, choices, catalog):
         # On Linux NVIDIA/AMD GPUs, bundle eligible multi-engine candidates and auto-benchmark.
         if engine_bench and os_kind == "linux" and accel in ("cuda", "rocm") and not c.get("cpuOnly"):
             cands = engine_bench.eligible_engines(probe, model["id"], catalog, choices=c)
+            found_pin = None
+            if engine_scan:
+                # engines already on this computer take the place of the download with the same family and backend
+                cands, found_pin = engine_scan.merge_bench_candidates(cands, probe, c, catalog, model["id"])
             req_eng = str(c.get("engine") or "auto").strip()
-            if req_eng and req_eng != "auto":
-                chosen = [e for e in cands if e["id"] == req_eng]
+            if found_pin:
+                selected_engines = [e for e in cands if e["id"] == found_pin["id"]]
+                auto_bench = False
+            elif req_eng and req_eng != "auto":
+                chosen = [e for e in cands if e["id"] == req_eng or e.get("replaces") == req_eng]
                 if not chosen:
                     spec = (catalog.get("inference_engines") or {}).get(req_eng)
                     if spec:
@@ -964,8 +1071,9 @@ def build_plan(probe, choices, catalog):
         if selected_engines:
             needs_rocm_rt = (
                 accel == "rocm"
-                and not has.get("rocm")
-                and any(e.get("family") == "llama" and e.get("backend") == "rocm" for e in selected_engines)
+                and not (engine_bench and engine_bench.system_rocm_ok(probe))
+                and any(e.get("family") == "llama" and e.get("backend") == "rocm" and e.get("source") != "found"
+                        for e in selected_engines)
             )
             if needs_rocm_rt:
                 rocm_runtime_planned = True
@@ -974,10 +1082,22 @@ def build_plan(probe, choices, catalog):
                     "kind": "rocm_runtime_install",
                     "what": "Bundle ROCm user-space runtime",
                     "detail": "Installs pip ROCm libraries into Shiel's private runtime (no sudo, no /opt/rocm needed)",
-                    "gb": 0.9,
+                    "gb": 1.2,
                     "params": {"gfx_target": (probe.get("gpuInfo") or {}).get("gfx_target", "")},
                 })
             for eng in selected_engines:
+                if eng.get("source") == "found":
+                    actions.append({
+                        "id": f"engine-{eng['id']}",
+                        "kind": "engine_install",
+                        "what": "Use the " + {"llama": "llama.cpp", "radiance": "Radiance"}.get(eng["family"], eng["family"])
+                                + " already on this computer",
+                        "detail": f"{eng['path']}"
+                                  + (f", build {eng['build']}" if eng.get("build") else "") + ", nothing to download",
+                        "gb": 0.0,
+                        "params": {"engine_id": eng["id"], "engine": eng},
+                    })
+                    continue
                 actions.append({
                     "id": f"engine-{eng['id']}",
                     "kind": "engine_install",
@@ -987,14 +1107,25 @@ def build_plan(probe, choices, catalog):
                     "params": {"engine_id": eng["id"], "engine": eng},
                 })
         else:
-            actions.append({
-                "id": "llama",
-                "kind": "llama_download",
-                "what": "Download llama.cpp",
-                "detail": f"{llama_info['build']} build from ggml-org/llama.cpp",
-                "gb": round(float(llama_info["mb"]) / 1024.0, 3),
-                "params": {"target": probe.get("llamaTarget", "linux-cpu")},
-            })
+            found_llama = engine_scan.pick_llama_to_use(probe, c, catalog) if engine_scan else None
+            if found_llama:
+                actions.append({
+                    "id": "llama",
+                    "kind": "llama_download",
+                    "what": "Use the llama.cpp already on this computer",
+                    "detail": f"{found_llama['path']}, build {found_llama.get('build')}, nothing to download",
+                    "gb": 0.0,
+                    "params": {"target": probe.get("llamaTarget", "linux-cpu"), "found": found_llama},
+                })
+            else:
+                actions.append({
+                    "id": "llama",
+                    "kind": "llama_download",
+                    "what": "Download llama.cpp",
+                    "detail": f"{llama_info['build']} build from ggml-org/llama.cpp",
+                    "gb": round(float(llama_info["mb"]) / 1024.0, 3),
+                    "params": {"target": probe.get("llamaTarget", "linux-cpu")},
+                })
         # Plan optimal model format(s) per selected engine family:
         # - llama.* uses GGUF (+ mmproj)
         # - strata / basalt / radiance use their native HF pack when available & fitting,
@@ -1118,7 +1249,8 @@ def build_plan(probe, choices, catalog):
         model_id = model["id"]
         model_name = model.get("display_name") or model["name"]
         upstream = "http://127.0.0.1:8080"
-        llama_run = {"ctx": llama_ctx_tokens(ctx, parallel), "parallel": parallel, "ngl": ngl, "n_cpu_moe": n_cpu_moe, "vision": vision, "lora": lora}
+        llama_run = {"ctx": llama_ctx_tokens(ctx, parallel), "parallel": parallel, "ngl": ngl, "n_cpu_moe": n_cpu_moe, "vision": vision, "lora": lora,
+                     "kv_type": kv_type}
         if auto_bench and len(selected_engines) >= 2:
             names = ", ".join(e["name"] for e in selected_engines)
             actions.append({
@@ -1475,6 +1607,18 @@ def build_plan(probe, choices, catalog):
 
     total_gb = round(sum(float(a.get("gb") or 0.0) for a in actions), 2)
     disk_gb = float(probe.get("disk") or 0.0)
+    used_found = [e for e in selected_engines if e.get("source") == "found"]
+    for a in actions:
+        if a.get("kind") == "llama_download" and (a.get("params") or {}).get("found"):
+            used_found.append(a["params"]["found"])
+    engine_notes = []
+    if engine_scan and backend == "managed":
+        engine_notes = engine_scan.skipped_notes(probe, c, catalog, used_ids={f["id"] for f in used_found})
+        # the llama.cpp download says why a copy already on the computer wasn't used
+        llama_why = next((n for n in engine_notes if n.startswith("Found llama.cpp")), "")
+        for a in actions:
+            if llama_why and a.get("kind") == "llama_download" and not (a.get("params") or {}).get("found"):
+                a["detail"] = f"{a['detail']}. {llama_why}"
     return {
         "actions": actions,
         "total_gb": total_gb,
@@ -1487,4 +1631,10 @@ def build_plan(probe, choices, catalog):
         "engines": [e["id"] for e in selected_engines],
         "auto_bench": auto_bench,
         "bench_profile": bench_profile,
+        "notes": plan_notes(probe, c),
+        "found_engine": ({"id": used_found[0]["id"], "family": used_found[0]["family"], "path": used_found[0]["path"],
+                          "build": used_found[0].get("build"), "backend": used_found[0].get("backend", ""),
+                          "benchmarked": bool(auto_bench),
+                          "summary": engine_scan.found_summary(used_found[0], bool(auto_bench))} if used_found and engine_scan else None),
+        "engine_notes": engine_notes,
     }

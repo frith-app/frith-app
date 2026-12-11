@@ -1155,6 +1155,7 @@
   // Shows or hides the empty-chat greeting. Animated only when `fx`: the greeting fades out as the first message
   // goes in and back in on a new chat; a show during that fade reverses it (Anim.enter). Returns the seconds
   // the greeting still needs to leave, which the first messages wait out.
+  let greetLeaving = false;   // the fade-out below is running (its promise settles when it ends or is reversed)
   function showGreeting(show, fx) {
     const g = els.empty, A = window.Anim;
     if (!A || !fx) { if (A) A.cancel(g); g.hidden = !show; return 0; }
@@ -1162,8 +1163,12 @@
       const was = g.hidden;
       g.hidden = false;
       if (was || g.inert) A.enter(g, "item");
-    } else if (!g.hidden && !g.inert) {
-      A.leave(g, "item", { then: () => { g.hidden = true; } });
+    } else if (!g.hidden && !greetLeaving) {
+      // a touch screen's step-aside fade (greeting-home.js) is running: it is nearly gone, so hide it now
+      if (g.inert) { A.cancel(g); g.hidden = true; return 0; }
+      greetLeaving = true;
+      A.leave(g, "item", { then: () => { g.hidden = true; } })
+        .then(() => { greetLeaving = false; });
       return A.reduced() ? 0 : .1;
     }
     return 0;

@@ -19,7 +19,9 @@
    12px upward drift (the same spring both ways), so it runs on the compositor beside the keyboard glide in
    app.js, continues from where it is when focus flips mid-fade, and is a plain cross-fade under reduced
    motion. Only opacity and translate change, never layout, so the composer and the top bar do not move.
-   The state is re-read whenever the greeting is shown again, so a draft cleared in code cannot leave it hidden. */
+   The state is re-read whenever the greeting is shown again, so a draft cleared in code cannot leave it hidden.
+   While the page itself is fading the greeting out (a message was sent), focus changes leave it alone: the blur
+   that follows a send must not bring it back over the new messages. */
 (() => {
   "use strict";
   const MIN = 6e4, HOUR = 36e5, DAY = 864e5;
@@ -106,11 +108,16 @@
   const TOUCH = window.matchMedia ? matchMedia("(hover: none) and (pointer: coarse)") : { matches: false };
   const DRIFT = -12;             // px, up: what the greeting always did when it stepped aside
   const asideOf = new WeakMap(); // greeting -> true while it is (or is on its way to being) aside
+  const stepping = new WeakSet(); // greetings mid step-aside fade (our own Anim.leave, not the page's)
   const watched = new WeakSet();
 
   // want: aside or not. `fx`: animate (a focus change); otherwise apply at once (the greeting was just shown).
   function setAside(g, want, fx) {
     const A = window.Anim, has = g.hasAttribute("data-aside");
+    // The page is taking the greeting away (a message was sent: app.js fades it out, then hides it). The send
+    // usually blurs the emptied box, and stepping back in here would cancel that fade, leaving the greeting on
+    // top of the new messages. Leave it alone: showing it again re-reads the composer (see sync).
+    if (g.inert && !g.hidden && !stepping.has(g)) return;
     const now = !!asideOf.get(g);
     if (!fx || !A || g.hidden) {
       asideOf.set(g, want);
@@ -122,8 +129,11 @@
     if (want === now) return;
     asideOf.set(g, want);
     if (want) {
-      A.leave(g, "item", { dy: DRIFT, then: () => { g.setAttribute("data-aside", ""); } });
+      stepping.add(g);
+      A.leave(g, "item", { dy: DRIFT, then: () => { stepping.delete(g); g.setAttribute("data-aside", ""); },
+                           onCancel: () => stepping.delete(g) });
     } else {
+      stepping.delete(g);
       g.removeAttribute("data-aside");
       A.enter(g, "item", { dy: DRIFT });   // mid-exit it continues from where it is: no restart, no blink
     }

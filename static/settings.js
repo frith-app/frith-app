@@ -364,8 +364,9 @@
     const adminLink = el("a", "set-link", "Admin dashboard");
     adminLink.href = "/admin";
     // a browser tab opens it beside the app; the installed app opens it in the same window (a new one is a
-    // separate Safari sheet on iPhone, with its own sign-in), and the Admin page's back arrow returns here
-    if (!window.nav?.standalone) { adminLink.target = "_blank"; adminLink.rel = "noopener"; adminLink.append(el("span", "set-ext")); }
+    // separate Safari sheet on iPhone, with its own sign-in), and the Admin page's back arrow returns here.
+    // Shiel Desktop opens it in place too: its webview has no tabs and drops new-window links.
+    if (!window.nav?.standalone && !window.__TAURI_INTERNALS__) { adminLink.target = "_blank"; adminLink.rel = "noopener"; adminLink.append(el("span", "set-ext")); }
     adminItem.append(adminLink);
     // signed-in accounts get a sign-out button at the end of the menu (sidebar wide, first-layer menu narrow)
     const canSignOut = authMode === "builtin" || authMode === "cloudflare";

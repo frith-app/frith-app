@@ -1,102 +1,160 @@
-/* First-visit welcome (static/welcome.js): one tile over a black scrim, centred on wide screens,
-   a bottom sheet (still a tile, inset by the gutter) on phones. */
-.welcome {
-  width: min(32rem, calc(100vw - 2rem)); max-width: none;
-  max-height: calc(100dvh - 2rem); overflow: auto; overscroll-behavior: contain;
-  margin: auto; padding: var(--s8) var(--s8) var(--s6);
-  border: 0; border-radius: var(--r-tile);
-  background: var(--tile); color: var(--ink); font-family: var(--font);
-  box-shadow: none;
+/* First-run onboarding (static/welcome.js): a full-screen dialog on the ground with two tiles, a scene tile
+   (onboarding-scene.js, or a still doorway without WebGL) and the step tile. Wide: side by side. Phone
+   (<= 860px): the scene as a band above the steps. Tokens only; motion is Anim's. */
+.welcome.onboarding {
+  position: fixed; inset: 0; box-sizing: border-box;
+  width: 100vw; max-width: none; height: var(--app-h, 100dvh); max-height: none; margin: 0;
+  padding: calc(var(--gap) + env(safe-area-inset-top)) calc(var(--gap) + env(safe-area-inset-right))
+           calc(var(--gap) + env(safe-area-inset-bottom)) calc(var(--gap) + env(safe-area-inset-left));
+  border: 0; border-radius: 0; overflow: hidden;
+  background: var(--ground); color: var(--ink); font-family: var(--font); box-shadow: none;
 }
-.welcome::backdrop { background: var(--scrim); }
-.welcome:focus-visible { outline: none; }
+.welcome.onboarding::backdrop { background: var(--ground); }
+.welcome.onboarding::before { display: none; }
+.welcome.onboarding:focus-visible { outline: none; }
+.welcome.onboarding[open] {
+  display: grid; gap: var(--gap);
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); grid-template-rows: minmax(0, 1fr);
+}
+.kb-open .welcome.onboarding { padding-bottom: var(--gap); }
+.ob-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* the doorway, ~56px tall. The 216 artwork keeps room for its shadow around a 132×162 doorway:
-   the negative margins put the doorway itself flush with the text edge */
-.welcome-mark {
-  display: block; width: 4.6875rem; height: 4.6875rem;
-  margin: -.5859rem 0 calc(var(--s5) - .5859rem) -.9115rem;
-}
-.welcome h2 { margin: 0 0 var(--s4); }
-.welcome-def {
-  margin: 0 0 var(--s5);
-  padding: var(--s3) var(--s4);
-  border-radius: var(--r-card);
-  background: var(--fill-1);
-}
-.welcome-def .shiel-def-head { align-items: baseline; }
-.welcome-def .shiel-def-pos { margin-left: auto; }
-.welcome-def .shiel-def-gloss { max-width: none; }
-.welcome-lead { margin: 0 0 var(--s5); max-width: 60ch; color: var(--ink-2); font-size: var(--t-base); line-height: 1.5; letter-spacing: var(--track-body); }
+/* the macOS desktop app: a ground strip above both tiles clears the window buttons and drags the window */
+.ob-strip { display: none; }
+body.shiel-desktop.platform-macos .welcome.onboarding[open] { grid-template-rows: var(--bar-h) minmax(0, 1fr); }
+body.shiel-desktop.platform-macos .ob-strip { display: block; grid-column: 1 / -1; -webkit-app-region: drag; }
+body.shiel-desktop.platform-macos .welcome.onboarding { padding-top: 0; }
 
-/* what else it does: closed by default, then a plain list between hairlines */
-.welcome-more { margin: 0; }
-.welcome-more summary {
+/* scene tile */
+.ob-scene { position: relative; min-height: 0; overflow: hidden; border-radius: var(--r-tile); background: var(--stage); isolation: isolate; }
+.ob-scene-host { position: absolute; inset: 0; }
+.ob-door {
+  position: absolute; left: 50%; top: 50%; translate: -50% -58%;
+  width: 6rem; aspect-ratio: 108 / 138; border-radius: 3rem 3rem 0 0; overflow: hidden;
+}
+.ob-door-light { position: absolute; inset: 0; border-radius: inherit; background: var(--dawn); }
+.ob-door-light::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: linear-gradient(90deg, rgb(0 0 0 / .07), transparent 27%, transparent 73%, rgb(0 0 0 / .07));
+}
+
+/* step tile: a bar, the scrolling step, the footer */
+.ob-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--r-tile); background: var(--tile); }
+.ob-bar, .ob-foot, .ob-body > * { width: 100%; max-width: 31rem; margin-inline: auto; box-sizing: border-box; }
+.ob-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: var(--s5) var(--s6) var(--s2); }
+.ob-progress { display: flex; align-items: center; gap: var(--s3); min-width: 0; }
+.ob-bars { display: flex; gap: var(--s1); }
+.ob-bars i {
+  --c: var(--fill-3); display: block; width: 1.25rem; height: .25rem; border-radius: var(--r-pill);
+  background: linear-gradient(var(--c), var(--c)) no-repeat left / 0 100%, var(--fill-3);
+  transition: background-size var(--dur-3) var(--ease);
+}
+.ob-bars i.done { --c: var(--ink-2); background-size: 100% 100%, auto; }
+.ob-bars i.now { --c: var(--accent); background-size: 100% 100%, auto; }
+.ob-count { color: var(--muted); font: 500 var(--t-xs)/1 var(--font); letter-spacing: var(--track-body); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ob-skip { flex: none; }
+
+.ob-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-block: var(--s6) var(--s6); }
+.ob-body > .ob-step, .ob-body > .ob-err { padding-inline: var(--s6); }
+.ob-step { display: flex; flex-direction: column; gap: var(--s6); }
+.ob-head-text { display: flex; flex-direction: column; gap: var(--s3); }
+.ob-title { margin: 0; font-size: var(--t-xl); line-height: 1.15; letter-spacing: var(--track-xl); outline: none; }
+.ob-lead { margin: 0; color: var(--ink-2); font-size: var(--t-base); line-height: 1.5; letter-spacing: var(--track-body); max-width: 60ch; }
+/* the doorway beside the first greeting; its artwork keeps room for a shadow, so the margins pull it flush */
+.ob-mark { display: block; width: 3.5rem; height: 3.5rem; margin: -.4375rem 0 -.1rem -.6811rem; }
+.ob-note { margin: 0; }
+.ob-note code, .ob-lead code { font-size: var(--t-xs); }
+.ob-err { margin-top: var(--s3); color: var(--danger); }
+
+.ob-rows { display: flex; flex-direction: column; }
+.ob-rows > * { padding-block: var(--s3); }
+.ob-rows > * + * { border-top: 1px solid var(--line); }
+.ob-rows > [hidden] { display: none; }
+.ob-nested { padding-left: var(--s5); }
+.ob-switch { min-height: 2.75rem; }
+.ob-step .field > .segmented { align-self: flex-start; max-width: 100%; }
+
+/* reply style chips and the closed section holding them */
+.ob-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.ob-more { margin: 0; }
+.ob-more > summary {
   display: inline-flex; align-items: center; min-height: 2rem; cursor: pointer;
   color: var(--accent-text); font: 500 var(--t-sm)/1.3 var(--font);
 }
-.welcome-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
-.welcome-more[open] summary { margin-bottom: var(--s2); }
-.welcome-more-note { margin: 0 0 var(--s3); color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
+.ob-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+.ob-more[open] > summary { margin-bottom: var(--s3); }
+.ob-more-body { display: flex; flex-direction: column; gap: var(--s5); }
+.ob-vault { display: flex; flex-direction: column; gap: var(--s3); }
+.ob-vault:empty { display: none; }
 
-/* what else it does: a plain list between hairlines */
-.welcome-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
-.welcome-list li {
-  display: flex; align-items: flex-start; gap: var(--s4);
-  padding: var(--s4) 0; border-bottom: 1px solid var(--line);
+/* step 2: the sample sits in a well cut into the tile */
+.ob-preview { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4); border-radius: var(--r-card); background: var(--sunk); }
+.ob-bubble {
+  align-self: flex-end; max-width: 85%; padding: var(--s2) var(--s3); border-radius: var(--r-card);
+  background: var(--raised); color: var(--ink); font-size: var(--t-base); line-height: 1.45; letter-spacing: var(--track-body);
 }
-.welcome-ico {
-  flex: none; display: grid; place-items: center; width: 2.5rem; height: 2.5rem;
-  border-radius: 50%; background: var(--fill-1); color: var(--ink);
-}
-.welcome-ico svg {
-  width: 1.125rem; height: 1.125rem;
-  fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
-}
-.welcome-text { flex: 1; min-width: 0; padding-top: .1rem; }
-/* row titles are small: Inter, not the display voice */
-.welcome-text h3 {
-  margin: 0 0 .15rem; font: 600 var(--t-base)/1.35 var(--font); letter-spacing: var(--track-body);
+.ob-reply { color: var(--ink); font-size: var(--reply-size, var(--t-md)); line-height: 1.5; letter-spacing: var(--track-md); }
+.ob-reply p { margin: 0; }
+/* the sample follows the theme and the size choice smoothly (micro state) */
+.ob-preview, .ob-bubble, .ob-reply { transition: background-color var(--dur-3) var(--ease), color var(--dur-3) var(--ease), font-size var(--dur-3) var(--ease), letter-spacing var(--dur-3) var(--ease); }
+.ob-panel, .welcome.onboarding { transition: background-color var(--dur-3) var(--ease), color var(--dur-3) var(--ease); }
+.ob-speed { display: none; margin-top: var(--s2); color: var(--muted); font: 400 var(--t-xs)/1.2 var(--font); font-variant-numeric: tabular-nums; }
+:root[data-details="on"] .ob-speed { display: block; }
 
-}
-.welcome-text p { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
-.welcome-actions { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin-top: var(--s2); }
-.welcome-link {
-  display: inline-flex; align-items: center; min-height: 1.5rem; padding: 0;
-  border: 0; border-radius: var(--r-sm); background: none;
-  color: var(--accent-text); font: 500 var(--t-sm)/1.3 var(--font); cursor: pointer;
-  text-decoration: underline; text-decoration-color: transparent; text-decoration-thickness: 1px; text-underline-offset: .2em;
-  transition: text-decoration-color var(--dur-1) var(--ease);
-}
-.welcome-link:hover { text-decoration-color: currentColor; }
-.welcome-link:active { opacity: .75; }
+/* step 4 */
+.ob-push { display: flex; flex-direction: column; gap: var(--s3); }
+.ob-push:empty { min-height: 2.5rem; }
+.ob-status { margin: 0; color: var(--ink); font-size: var(--t-base); line-height: 1.45; }
+.ob-status[data-state="on"] { color: var(--ok); }
+.ob-status[data-state="attention"] { color: var(--signal-text); }
+.ob-steps { margin: 0; padding-left: var(--s5); color: var(--ink-2); font-size: var(--t-sm); line-height: 1.5; }
+.ob-steps li + li { margin-top: var(--s1); }
+.ob-zone { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s5); border-top: 1px solid var(--line); }
+.ob-zone-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
+.ob-zone-line { margin: 0; color: var(--ink-2); font-size: var(--t-sm); line-height: 1.45; }
+.ob-zone-row .btn-quiet { flex: none; }
+.ob-zone-pick select { max-width: 100%; }
 
-.welcome-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); margin-top: var(--s6); }
-.welcome-foot .btn-primary { min-height: 2.75rem; padding: 0 var(--s6); font-size: var(--t-base); }
+/* step 5: plain rows between hairlines */
+.ob-cards { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.ob-card { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding-block: var(--s5); border-bottom: 1px solid var(--line); }
+.ob-card.ob-code { flex-direction: column; align-items: stretch; }
+.ob-card-text h3 { margin: 0 0 .15rem; font: 600 var(--t-base)/1.35 var(--font); letter-spacing: var(--track-body); }
+.ob-card-text p { margin: 0; color: var(--muted); font-size: var(--t-sm); line-height: 1.5; }
+.ob-card > .btn-quiet { flex: none; }
+.ob-projects { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.ob-projects li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.ob-path { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--t-xs); font-variant-ligatures: none; color: var(--ink-2); }
 
-/* touch: every control in the sheet is a finger-sized target (the Simple / Technical toggle and the buttons
-   already are, from shiel.css and .btn) */
+.ob-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: var(--s3) var(--s6) var(--s6); }
+.ob-foot .ob-next { margin-left: auto; min-height: 2.75rem; padding: 0 var(--s6); font-size: var(--t-base); }
+.ob-foot .ob-back { min-height: 2.75rem; }
+
+/* touch: finger-sized targets (fields are 16px from shiel.css); the keyboard hides what it covers */
 @media (pointer: coarse) {
-  .welcome-more summary { min-height: 2.5rem; }
-  .welcome-link { min-height: 2.5rem; }
+  .ob-more > summary { min-height: 2.5rem; }
+  .ob-chips .pill { min-height: 2.5rem; padding-inline: var(--s4); }
+  .ob-bar .btn-quiet, .ob-card > .btn-quiet, .ob-zone-row .btn-quiet, .ob-projects .btn-quiet { min-height: 2.5rem; }
+  .ob-enter { display: none; }
+  .onboarding .segmented span, .onboarding .segmented button { min-height: 2.25rem; }
 }
 
-/* the grab bar (shiel.css) belongs to the phone sheet only */
-@media (min-width: 561px) { .welcome::before { display: none; } }
-
-/* phones: a bottom sheet tile, inset by the gutter */
-@media (max-width: 560px) {
-  .welcome {
-    width: auto; max-height: calc(100dvh - var(--bar-h) - env(safe-area-inset-top));
-    margin: auto var(--gap) calc(var(--gap) + env(safe-area-inset-bottom));
-    padding: var(--s6) var(--s5) var(--s5);
-  }
-  .welcome .display { font-size: var(--t-xl); letter-spacing: var(--track-xl); }
-  .welcome-lead { font-size: var(--t-base); margin-bottom: var(--s5); }
-  .welcome-link { min-height: 2.5rem; }
-  .welcome-actions { margin-top: 0; }
-  .welcome-foot { margin-top: var(--s5); }
-  .welcome-foot .btn-primary { flex: 1; min-height: 3rem; }
+/* phone and narrow windows: the scene is a band above the steps */
+@media (max-width: 860px) {
+  .welcome.onboarding[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: clamp(4.5rem, calc(var(--app-h, 100dvh) * .3), 15rem) minmax(0, 1fr); }
+  body.shiel-desktop.platform-macos .welcome.onboarding[open] { grid-template-rows: var(--bar-h) clamp(4.5rem, calc(var(--app-h, 100dvh) * .24), 13rem) minmax(0, 1fr); }
+  .kb-open .welcome.onboarding[open] { grid-template-rows: 3.5rem minmax(0, 1fr); }
+  .ob-door { width: 3.25rem; border-radius: 1.625rem 1.625rem 0 0; translate: -50% -50%; }
+  .ob-mark { display: none; }
+  .ob-bar { padding: var(--s4) var(--s5) var(--s1); }
+  .ob-body > .ob-step, .ob-body > .ob-err { padding-inline: var(--s5); }
+  .ob-foot { padding: var(--s3) var(--s5) var(--s5); }
+  .ob-foot .ob-next { flex: 1; min-height: 3rem; }
+  .ob-title { font-size: var(--t-lg); letter-spacing: var(--track-lg); }
+  .ob-step { gap: var(--s5); }
+}
+@media (max-width: 860px) and (max-height: 700px) {
+  .welcome.onboarding[open] { grid-template-rows: clamp(3.5rem, calc(var(--app-h, 100dvh) * .2), 8rem) minmax(0, 1fr); }
 }
 
 /* first-use starters: three larger buttons, one per line on narrow screens */

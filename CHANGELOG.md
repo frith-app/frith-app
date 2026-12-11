@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### Sign out
+- Settings now ends its menu with a Sign out button that shows the signed-in account, on the sidebar on wide screens and at the bottom of the menu on phones. It appears for built-in accounts and Cloudflare Access, signs out the same way as the button under Account, and clears unsent drafts on this device.
+
 ### Memory graph
 - Pointing at a node in the Memory graph now only lights it and its links; the page no longer jumps when a long memory is under the pointer. Clicking a node opens its memory as formatted text in a bubble beside it (Esc or a click elsewhere closes it), and on a phone tapping one opens a bottom sheet with a Close button.
 

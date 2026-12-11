@@ -16,6 +16,7 @@
   overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   background: var(--tile); color: var(--ink); border-radius: var(--r-tile);
   container-type: inline-size; container-name: settings;
+  isolation: isolate;
 }
 
 #view-settings .set-layout {
@@ -90,6 +91,7 @@
 #view-settings .set-chev { display: none; }
 #view-settings .set-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #view-settings .set-desc { display: none; }
+#view-settings .set-desc:empty { display: none; }
 #view-settings .set-link {
   display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 2.25rem; padding: 0 .75rem;
   border-radius: var(--r-ctl); color: var(--ink-2); text-decoration: none;
@@ -101,6 +103,16 @@
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17L17 7M8 7h9v9'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17L17 7M8 7h9v9'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+#view-settings .set-nav button.set-logout { justify-content: space-between; color: var(--danger); }
+#view-settings .set-nav button.set-logout:hover { background: var(--danger-soft); color: var(--danger); }
+#view-settings .set-nav button.set-logout:active { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+#view-settings .set-nav button.set-logout:disabled { opacity: .6; cursor: default; }
+#view-settings .set-logout-ico {
+  flex: none; width: .875rem; height: .875rem; background: currentColor; opacity: .8;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#view-settings .set-nav button.set-logout:hover .set-logout-ico { opacity: 1; }
 
 /* ----------------------------------------------------------- sections: one page at a time */
 #view-settings .set-page[data-current="false"] { display: none; }
@@ -310,6 +322,7 @@
   #view-settings .set-text { gap: .15rem; text-align: left; white-space: normal; }
   #view-settings .set-desc { display: block; color: var(--muted); font-size: var(--t-sm); line-height: 1.4; letter-spacing: 0; }
   #view-settings .set-link { min-height: 3.25rem; padding: 0 var(--s4); border-radius: inherit; font-size: var(--t-md); color: var(--ink); }
+  #view-settings .set-logout-ico { width: 1rem; height: 1rem; }
   #view-settings .set-chev {
     display: block; width: 1rem; height: 1rem; background: var(--muted);
     -webkit-mask: var(--chevron) center / 1rem no-repeat; mask: var(--chevron) center / 1rem no-repeat;

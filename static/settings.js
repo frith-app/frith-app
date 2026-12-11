@@ -3,6 +3,7 @@
   "use strict";
   const root = document.getElementById("view-settings");
   let account = "";
+  let authMode = "";
   let loraAvailable = false;
   let editing = null;   // id of the profile open in the editor
 
@@ -233,9 +234,13 @@
     paintControls();
     const agents = agentsSection();
     window.Api.req("GET", "/api/config").then((c) => {
-      account = c.user || ""; paintAccount(c.auth_mode);
+      account = c.user || ""; authMode = c.auth_mode || "local"; paintAccount(authMode);
       if (c.version) { verText.textContent = "Shiel " + c.version; checkUpd.hidden = false; }
-      if (c.auth_mode === "builtin") loadAuthAccount(authBox);
+      if (authMode === "builtin") loadAuthAccount(authBox);
+      if (authMode === "builtin" || authMode === "cloudflare") {
+        logoutDesc.textContent = account;
+        logoutItem.hidden = logoutGroup.hidden = false;
+      }
       if (c.api_access) agents.load();
       if (c.code) codeSection(codeSec);
       if (c.admin) adminItem.hidden = adminGroup.hidden = false;
@@ -362,7 +367,19 @@
     // separate Safari sheet on iPhone, with its own sign-in), and the Admin page's back arrow returns here
     if (!window.nav?.standalone) { adminLink.target = "_blank"; adminLink.rel = "noopener"; adminLink.append(el("span", "set-ext")); }
     adminItem.append(adminLink);
-    nav.querySelector("ul").append(adminGroup, adminItem);
+    // signed-in accounts get a sign-out button at the end of the menu (sidebar wide, first-layer menu narrow)
+    const canSignOut = authMode === "builtin" || authMode === "cloudflare";
+    const logoutGroup = el("li", "set-group"); logoutGroup.setAttribute("role", "presentation"); logoutGroup.hidden = !canSignOut;
+    const logoutItem = el("li", "set-item first last"); logoutItem.hidden = !canSignOut;
+    const logoutBtn = el("button", "set-logout"); logoutBtn.type = "button";
+    const logoutText = el("span", "set-text");
+    const logoutDesc = el("span", "set-desc", account);
+    logoutText.append(el("span", "set-name", "Sign out"), logoutDesc);
+    const logoutIco = el("span", "set-logout-ico"); logoutIco.setAttribute("aria-hidden", "true");
+    logoutBtn.append(logoutText, logoutIco);
+    logoutBtn.addEventListener("click", () => signOut(logoutBtn));
+    logoutItem.append(logoutBtn);
+    nav.querySelector("ul").append(adminGroup, adminItem, logoutGroup, logoutItem);
     layout.append(nav, col);
     page.append(layout);
     root.append(page);
@@ -457,6 +474,25 @@
   }
 
   // ---------------------------------------------------------------- built-in auth controls (Settings -> Account)
+  // signing out leaves no half-written messages on this device
+  async function signOut(btn) {
+    if (authMode !== "cloudflare") {
+      btn.disabled = true;
+      try {
+        await window.Api.req("POST", "/api/auth/logout", {});
+        window.ChatApp?.wipeDrafts();
+        location.href = "/login";
+      } catch (e) {
+        if (e?.signedOut) { window.ChatApp?.wipeDrafts(); location.href = "/login"; return; }
+        window.appShell?.toast?.(e.message || "Couldn't sign out.", { error: true });
+        btn.disabled = false;
+      }
+      return;
+    }
+    window.ChatApp?.wipeDrafts();
+    location.href = "/cdn-cgi/access/logout";
+  }
+
   async function loadAuthAccount(host) {
     let me;
     try { me = await window.Api.req("GET", "/api/auth/me"); }
@@ -477,14 +513,7 @@
     who.append(el("span", "field-label", "Signed in as"), el("span", "field-hint", me.user.email));
     const outBtn = el("button", "btn-quiet", "Sign out");
     outBtn.type = "button";
-    outBtn.addEventListener("click", async () => {
-      outBtn.disabled = true;
-      try {
-        await window.Api.req("POST", "/api/auth/logout", {});
-        window.ChatApp?.wipeDrafts();   // signing out leaves no half-written messages on this device
-        location.href = "/login";
-      } catch (e) { toast(e.message, { error: true }); outBtn.disabled = false; }
-    });
+    outBtn.addEventListener("click", () => signOut(outBtn));
     signoutRow.append(who, outBtn);
 
     // Password change / set

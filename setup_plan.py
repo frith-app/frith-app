@@ -337,12 +337,31 @@ def kv_types_from_args(args):
     return found["k"], found["v"]
 
 
+def catalog_kv_type(model):
+    """The cache type a `catalog.json` entry asks for (its top-level `kv_type`), or None for the default.
+
+    Gemma 4 sets "f16": with a q8_0 cache its global layers (head dim 512) fall off llama.cpp's fast
+    Metal flash-attention path, which costs 20-30% decode speed for about 0.5 GiB of memory."""
+    return normalize_kv_type((model or {}).get("kv_type"))
+
+
+def kv_args_mixed(args):
+    """True when `args` name both `-ctk` and `-ctv` with different types."""
+    k, v = kv_types_from_args(args)
+    return bool(k and v and k != v)
+
+
 def effective_kv_types(kv_type, extra_args=None):
-    """(k, v) cache types a llama-server launch ends up with: the model's `kv_type` (None or
-    invalid = DEFAULT_KV_TYPE), each overridden by `-ctk/-ctv` in `extra_args`."""
+    """(k, v) cache types a llama-server launch ends up with. Always the same type twice.
+
+    llama.cpp on Metal runs 5-9x slower with K and V in different types, so they are never mixed.
+    The type is the model's `kv_type` (None or invalid = DEFAULT_KV_TYPE), overridden by `-ctk/-ctv`
+    in `extra_args`. If only one of them is given the other side follows it. If both are given and
+    differ, K wins."""
     base = normalize_kv_type(kv_type) or DEFAULT_KV_TYPE
     k, v = kv_types_from_args(extra_args)
-    return k or base, v or base
+    t = k or v or base
+    return t, t
 
 
 def kv_type_factor(kv_type):
@@ -364,10 +383,11 @@ def kv_cache_gb(model, ctx, parallel, kv_type=None):
     K+V bytes per token summed over the layers that cache keys, for the `-c` tokens
     llama-server allocates (ctx per chat x chats); sliding-window layers only hold
     min(all tokens, window * chats + ubatch). Otherwise ctx * parallel * kvKB (KiB per
-    token, f16) is used. The cache term is scaled by `kv_type` (None = DEFAULT_KV_TYPE; a
-    name or a (k, v) pair, see kv_type_factor); the compute buffer is not.
+    token, f16) is used. The cache term is scaled by `kv_type` (None = the model's catalog
+    `kv_type`, else DEFAULT_KV_TYPE; a name or a (k, v) pair, see kv_type_factor); the compute
+    buffer is not.
     """
-    f = kv_type_factor(DEFAULT_KV_TYPE if kv_type is None else kv_type)
+    f = kv_type_factor((catalog_kv_type(model) or DEFAULT_KV_TYPE) if kv_type is None else kv_type)
     kv = model.get("kv")
     if kv and kv.get("kvBytesPerToken") is not None:
         tokens = llama_ctx_tokens(ctx, parallel)
@@ -1071,7 +1091,7 @@ def build_plan(probe, choices, catalog):
         adapter = lora_adapter(model)
         lora = bool(c.get("lora", False)) and adapter is not None
         local = match_local_gguf(probe, model, quant) if c.get("useLocal", True) else None
-        kv_type = normalize_kv_type(c.get("kvType")) or DEFAULT_KV_TYPE
+        kv_type = normalize_kv_type(c.get("kvType")) or catalog_kv_type(model) or DEFAULT_KV_TYPE
         parts = llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=local, kv_type=kv_type)
         llama_info = probe.get("llama") or {"build": probe.get("llamaTarget", "cpu"), "mb": 35}
         lay = fit_layout(probe, c, catalog, quant=quant, with_images=False)

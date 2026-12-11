@@ -375,7 +375,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(setup_plan.normalize_kv_type(" Q8_0 "), "q8_0")
         self.assertIsNone(setup_plan.normalize_kv_type("q3_k"))
         self.assertEqual(setup_plan.kv_types_from_args(["-ctk", "Q4_0", "--cache-type-v=q5_1"]), ("q4_0", "q5_1"))
-        self.assertEqual(setup_plan.effective_kv_types(None, ["-ctv", "f16"]), ("q8_0", "f16"))
+        self.assertEqual(setup_plan.effective_kv_types(None, ["-ctv", "f16"]), ("f16", "f16"))   # one side set: the other follows
+        self.assertEqual(setup_plan.effective_kv_types("f16", ["-ctk", "q4_0", "-ctv", "q8_0"]), ("q4_0", "q4_0"))
+        self.assertTrue(setup_plan.kv_args_mixed(["-ctk", "f16", "-ctv", "q8_0"]))
+        self.assertFalse(setup_plan.kv_args_mixed(["-ctk", "f16"]))
+        self.assertEqual(setup_plan.catalog_kv_type({"kv_type": "F16"}), "f16")
+        self.assertIsNone(setup_plan.catalog_kv_type({}))
+        m = {"kvKB": 64, "kv_type": "f16"}   # catalog default drives the estimate when no type is given
+        self.assertAlmostEqual(setup_plan.kv_cache_gb(m, 32, 2), setup_plan.kv_cache_gb(m, 32, 2, "f16"))
 
     def test_kv_type_choice_and_plan(self):
         g = gh.model_facts(gh.parse_metadata(make_gguf(llama_like()))["kv"])

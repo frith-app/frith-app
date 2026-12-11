@@ -221,7 +221,7 @@ class TestSetupPlan(unittest.TestCase):
 
     def test_express_by_nvidia_vram_and_cpu(self):
         # (vram GB, RAM GB) -> model; the fit machinery decides the quant and context
-        for vram, ram, want in [(8, 16, "gemma-4-e4b"), (12, 32, "qwen3.5-9b"), (16, 32, "qwen3.5-9b"),
+        for vram, ram, want in [(8, 16, "qwen3.5-4b"), (12, 32, "qwen3.5-9b"), (16, 32, "qwen3.5-9b"),
                                 (24, 64, "qwen4-35b-a3b")]:
             with self.subTest(vram=vram):
                 p = _nvidia(vram, ram)
@@ -230,7 +230,7 @@ class TestSetupPlan(unittest.TestCase):
                 self.assertEqual(setup_plan.validate_choices(p, ex, CATALOG), "")
                 self.assertEqual(ex["model"], want, (ex["quant"], ex["ctx"]))
                 self.assertEqual(hwprobe.recommend_defaults(p, CATALOG)["model"],
-                                 want if vram != 8 else "gemma-4-e4b")
+                                 want if vram != 8 else "gemma-4-e4b")   # hwprobe's static fallback for under 10 GB
         # No graphics card: the 4B model, which answers fastest on a processor.
         p = _cpu_linux(16)
         ex = setup_plan.express_choices(p, CATALOG)
@@ -240,14 +240,35 @@ class TestSetupPlan(unittest.TestCase):
         # CPU-only keeps K-quants ahead of I-quants.
         self.assertFalse(setup_plan.is_iquant(ex["quant"]))
 
-    def test_sixteen_gb_picks_by_memory_bandwidth(self):
-        # Gemma 4 12B decodes ~23 tok/s at 400 GB/s (2026-12-11 rerun with --cache-ram capped); the catalog wants 10 tok/s before it takes the 16 GB pick.
+    def test_gemma_12b_kv_estimate_uses_f16(self):
         m12 = setup_plan._find_model("gemma-4-12b", {}, CATALOG)
-        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 400), 23.0, places=1)
-        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 120), 6.9, places=1)   # a base M4 Mac
+        self.assertEqual(m12.get("kv_type"), "f16")
+        q9 = setup_plan._find_model("qwen3.5-9b", {}, CATALOG)
+        self.assertNotIn("kv_type", q9)
+        def ctx_gb(m, kv=None):
+            return setup_plan.llm_parts(m, "Q4_K_M", 32, 1, False, False, CATALOG, kv_type=kv)["ctx"]
+        default = ctx_gb(m12)
+        self.assertEqual(default, ctx_gb(m12, "f16"))
+        self.assertGreater(default, ctx_gb(m12, "q8_0"))
+        # An explicit kvType choice beats the model's own type; other models keep q8_0.
+        self.assertAlmostEqual(ctx_gb(m12, "q8_0"), setup_plan.kv_cache_gb(m12, 32, 1, "q8_0"), places=1)
+        self.assertEqual(ctx_gb(q9), ctx_gb(q9, "q8_0"))
+        p = _mac(16, bandwidth=400)
+        base = dict(setup_plan.express_choices(p, CATALOG), model="gemma-4-12b", ctx=32, parallel=1)
+        kv = lambda c: next(a["params"]["llama_run"]["kv_type"] for a in setup_plan.build_plan(p, c, CATALOG)["actions"]
+                            if a["kind"] == "write_config")
+        self.assertEqual(kv(base), "f16")
+        self.assertEqual(kv(dict(base, kvType="q8_0")), "q8_0")
+        self.assertEqual(kv(dict(base, model="qwen3.5-9b")), "q8_0")
+
+    def test_sixteen_gb_picks_by_memory_bandwidth(self):
+        # Gemma 4 12B decodes ~26 tok/s at 400 GB/s with an f16 KV cache (2026-12-11 rerun); the catalog wants 10 tok/s before it takes the 16 GB pick, so about 154 GB/s.
+        m12 = setup_plan._find_model("gemma-4-12b", {}, CATALOG)
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 400), 26.0, places=1)
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 120), 7.8, places=1)   # a base M4 Mac
         self.assertIsNone(setup_plan.est_decode_tok_s(m12, None))
-        for bw, want in [(None, "qwen3.5-9b"), (120, "qwen3.5-9b"), (150, "qwen3.5-9b"), (173, "qwen3.5-9b"),
-                         (175, "gemma-4-12b"), (200, "gemma-4-12b"), (273, "gemma-4-12b"), (400, "gemma-4-12b")]:
+        for bw, want in [(None, "qwen3.5-9b"), (120, "qwen3.5-9b"), (150, "qwen3.5-9b"), (153, "qwen3.5-9b"),
+                         (155, "gemma-4-12b"), (175, "gemma-4-12b"), (200, "gemma-4-12b"), (273, "gemma-4-12b"), (400, "gemma-4-12b")]:
             with self.subTest(bandwidth=bw):
                 p = _mac(16, bandwidth=bw)
                 ex = setup_plan.express_choices(p, CATALOG)

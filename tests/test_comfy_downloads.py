@@ -35,7 +35,7 @@ def _probe(accel):
                   {"id": "ram", "label": "System RAM", "gb": 64.0, "sys": 6.0}] if accel != "cpu" else
                  [{"id": "ram", "label": "System RAM", "gb": 64.0, "sys": 6.0}],
         "has": {}, "details": {}, "ollamaTags": [], "tailscaleDns": "",
-        "defaults": {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"},
+        "defaults": {"model": "qwen3.5-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"},
     }
 
 

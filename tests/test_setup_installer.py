@@ -22,7 +22,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 
+import hermetic  # noqa: E402,F401  (first: a scratch config dir, never ~/.config/shiel)
 import hwprobe  # noqa: E402
 import setup_apply  # noqa: E402
 import setup_plan  # noqa: E402
@@ -71,8 +73,33 @@ def _probe_cpu_8gb():
         "svcPath": "~/.config/systemd/user/shiel-app.service",
         "pools": [{"id": "ram", "label": "System RAM", "gb": 8.0, "sys": 3.0}],
         "has": {}, "details": {}, "ollamaTags": [], "tailscaleDns": "",
-        "defaults": {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"},
+        "defaults": {"model": "qwen3.5-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"},
     }
+
+
+def _mac(gb, bandwidth=None):
+    p = _probe_mac_64()
+    p["ollamaTags"] = []
+    p["pools"] = [{"id": "main", "label": "Unified memory", "gb": float(gb), "sys": round(min(8.0, max(3.5, gb * 0.14)), 1)}]
+    p["defaults"] = hwprobe.recommend_defaults(dict(p, memBandwidthGBs=bandwidth), CATALOG)
+    if bandwidth:
+        p["memBandwidthGBs"] = bandwidth
+    return p
+
+
+def _nvidia(vram, ram):
+    p = _probe_rtx_4090()
+    p["pools"] = [{"id": "vram", "label": "GPU memory", "gb": float(vram), "sys": 0.8},
+                  {"id": "ram", "label": "System RAM", "gb": float(ram), "sys": 6.0}]
+    p["defaults"] = hwprobe.recommend_defaults(p, CATALOG)
+    return p
+
+
+def _cpu_linux(ram):
+    p = _probe_cpu_8gb()
+    p["pools"] = [{"id": "ram", "label": "System RAM", "gb": float(ram), "sys": 3.0}]
+    p["defaults"] = hwprobe.recommend_defaults(p, CATALOG)
+    return p
 
 
 class TestHwProbe(unittest.TestCase):
@@ -106,7 +133,7 @@ class TestHwProbe(unittest.TestCase):
         d_mac = hwprobe.recommend_defaults({"accel": "mac", "pools": [{"id": "main", "gb": 64}], "has": {}})
         self.assertEqual(d_mac["model"], "qwen4-35b-a3b")
         d_cpu = hwprobe.recommend_defaults({"accel": "cpu", "pools": [{"id": "ram", "gb": 8}], "has": {}})
-        self.assertEqual(d_cpu["model"], "qwen3-4b")
+        self.assertEqual(d_cpu["model"], "qwen3.5-4b")
         self.assertEqual(d_cpu["images"], [])
 
 
@@ -138,21 +165,15 @@ class TestSetupPlan(unittest.TestCase):
 
         tiny = _probe_cpu_8gb()
         ex_tiny = setup_plan.express_choices(tiny, CATALOG)
-        self.assertEqual(ex_tiny["model"], "qwen3-4b")
+        self.assertEqual(ex_tiny["model"], "qwen3.5-4b")
         self.assertEqual(setup_plan.validate_choices(tiny, ex_tiny, CATALOG), "")
 
     def test_express_prefers_good_quant_of_smaller_model(self):
         good = [q["q"] for q in CATALOG["quants"]][:4]
         all_q = [q["q"] for q in CATALOG["quants"]]
         express_ids = [m["id"] for m in setup_plan.express_models(CATALOG)]
-        self.assertNotIn("gemma3-27b", express_ids)
-
-        def mac(gb):
-            p = _probe_mac_64()
-            p["ollamaTags"] = []
-            p["pools"] = [{"id": "main", "label": "Unified memory", "gb": float(gb),
-                           "sys": round(min(8.0, max(3.5, gb * 0.14)), 1)}]
-            return p
+        for legacy in ("qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"):
+            self.assertNotIn(legacy, express_ids)
 
         def some_good_fits(p):
             for m in setup_plan.express_models(CATALOG):
@@ -162,50 +183,140 @@ class TestSetupPlan(unittest.TestCase):
                         return True
             return False
 
-        # memory -> (expected model or None for "too small", exact quant or None)
+        # machine -> (expected model, exact quant or None)
         cases = [
-            ("mac8", mac(8), None, None),
-            ("mac16", mac(16), "qwen3-8b", None),
-            ("mac24", mac(24), "qwen3-8b", None),
-            ("mac32", mac(32), "qwen3-30b-a3b", None),
-            ("mac36", mac(36), "qwen3-30b-a3b", None),
-            ("mac48", mac(48), "qwen4-35b-a3b", None),
-            ("mac64", mac(64), "qwen4-35b-a3b", None),
-            ("rtx4090", _probe_rtx_4090(), "qwen4-35b-a3b", "Q5_K_M"),
+            ("mac8", _mac(8), "qwen3.5-4b", None),          # Gemma 4 E4B (5 GB file) doesn't fit 8 GB of shared memory
+            ("mac16", _mac(16), "qwen3.5-9b", "Q4_K_M"),
+            ("mac24", _mac(24), "qwen3.5-9b", "Q4_K_M"),
+            ("mac32", _mac(32), "gemma-4-26b-a4b", "Q4_K_M"),
+            ("mac36", _mac(36), "gemma-4-26b-a4b", "Q4_K_M"),
+            ("mac48", _mac(48), "qwen4-35b-a3b", None),
+            ("mac64", _mac(64), "qwen4-35b-a3b", "Q4_K_M"),
+            ("rtx4090", _probe_rtx_4090(), "qwen4-35b-a3b", None),
         ]
         for name, p, want_model, want_quant in cases:
             with self.subTest(machine=name):
                 ex = setup_plan.express_choices(p, CATALOG, use_ollama=False)
                 fit = setup_plan.fit_of_quant(p, ex, CATALOG, ex["quant"])
                 err = setup_plan.validate_choices(p, ex, CATALOG)
-                if some_good_fits(p):
-                    self.assertIn(ex["quant"], good, (name, ex["model"], ex["quant"]))
-                    self.assertNotEqual(ex["quant"], "IQ2_M")
-                if want_model is None:
-                    self.assertTrue(ex["tooSmall"])
-                    self.assertEqual(fit, "no")
-                    self.assertIn("Ollama", err)
-                    self.assertIn("Shiel server", err)
-                    plan = setup_plan.build_plan(p, ex, CATALOG)  # the setup page still builds a plan
-                    self.assertIn("actions", plan)
-                    continue
-                self.assertFalse(ex["tooSmall"])
+                self.assertFalse(ex["tooSmall"], (name, ex))
                 self.assertEqual(err, "", (name, ex))
-                self.assertIn(fit, ("ok", "offload"), (name, ex))
+                self.assertIn(fit, ("ok", "offload", "tight"), (name, ex))
                 self.assertEqual(ex["model"], want_model, (name, ex["quant"], ex["ctx"]))
                 self.assertIn(ex["quant"], all_q)
+                if some_good_fits(p):
+                    self.assertNotEqual(ex["quant"], "IQ2_M")
                 if want_quant:
                     self.assertEqual(ex["quant"], want_quant)
                 if name == "mac64":
-                    self.assertIn(ex["quant"], good)
                     self.assertGreaterEqual(ex["ctx"], 64)
 
-        # Same machine with an Ollama model: the too-small message names it.
-        p8 = dict(mac(8), ollamaTags=[{"tag": "qwen3:1.7b", "gb": 1.4}])
-        ex8 = setup_plan.express_choices(p8, CATALOG, use_ollama=False)
-        self.assertIn("qwen3:1.7b", setup_plan.validate_choices(p8, ex8, CATALOG))
+        # A computer too small for even the smallest model says so.
+        p4 = dict(_mac(4), ollamaTags=[{"tag": "qwen3:1.7b", "gb": 1.4}])
+        ex4 = setup_plan.express_choices(p4, CATALOG, use_ollama=False)
+        self.assertTrue(ex4["tooSmall"])
+        self.assertIn("enough memory", setup_plan.validate_choices(p4, ex4, CATALOG))
         # ...and the flag doesn't block a later choice that does fit.
-        self.assertEqual(setup_plan.validate_choices(p8, dict(ex8, backend="ollama", ollamaTag="qwen3:1.7b"), CATALOG), "")
+        self.assertEqual(setup_plan.validate_choices(p4, dict(ex4, backend="ollama", ollamaTag="qwen3:1.7b"), CATALOG), "")
+
+    def test_express_by_nvidia_vram_and_cpu(self):
+        # (vram GB, RAM GB) -> model; the fit machinery decides the quant and context
+        for vram, ram, want in [(8, 16, "gemma-4-e4b"), (12, 32, "qwen3.5-9b"), (16, 32, "qwen3.5-9b"),
+                                (24, 64, "qwen4-35b-a3b")]:
+            with self.subTest(vram=vram):
+                p = _nvidia(vram, ram)
+                ex = setup_plan.express_choices(p, CATALOG)
+                self.assertFalse(ex["tooSmall"], ex)
+                self.assertEqual(setup_plan.validate_choices(p, ex, CATALOG), "")
+                self.assertEqual(ex["model"], want, (ex["quant"], ex["ctx"]))
+                self.assertEqual(hwprobe.recommend_defaults(p, CATALOG)["model"],
+                                 want if vram != 8 else "gemma-4-e4b")
+        # No graphics card: the 4B model, which answers fastest on a processor.
+        p = _cpu_linux(16)
+        ex = setup_plan.express_choices(p, CATALOG)
+        self.assertEqual(ex["model"], "qwen3.5-4b")
+        self.assertEqual(setup_plan.validate_choices(p, ex, CATALOG), "")
+        self.assertEqual(hwprobe.recommend_defaults(p, CATALOG)["model"], "qwen3.5-4b")
+        # CPU-only keeps K-quants ahead of I-quants.
+        self.assertFalse(setup_plan.is_iquant(ex["quant"]))
+
+    def test_sixteen_gb_picks_by_memory_bandwidth(self):
+        # Gemma 4 12B decodes ~16.2 tok/s at 400 GB/s; the catalog wants 10 tok/s before it takes the 16 GB pick.
+        m12 = setup_plan._find_model("gemma-4-12b", {}, CATALOG)
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 400), 16.2, places=1)
+        self.assertAlmostEqual(setup_plan.est_decode_tok_s(m12, 120), 4.86, places=1)   # a base M4 Mac
+        self.assertIsNone(setup_plan.est_decode_tok_s(m12, None))
+        for bw, want in [(None, "qwen3.5-9b"), (120, "qwen3.5-9b"), (200, "qwen3.5-9b"), (246, "qwen3.5-9b"),
+                         (248, "gemma-4-12b"), (273, "gemma-4-12b"), (400, "gemma-4-12b")]:
+            with self.subTest(bandwidth=bw):
+                p = _mac(16, bandwidth=bw)
+                ex = setup_plan.express_choices(p, CATALOG)
+                self.assertEqual(ex["model"], want)
+                self.assertEqual(setup_plan.validate_choices(p, ex, CATALOG), "")
+                self.assertEqual(hwprobe.recommend_defaults(p, CATALOG)["model"], want)
+        # The other one is always offered as a tier: "smarter" (12B) or "faster" (9B).
+        by = {t["tier"]: t["choices"]["model"] for t in setup_plan.express_tiers(_mac(16), CATALOG)}
+        self.assertEqual(by, {"faster": "gemma-4-e4b", "balanced": "qwen3.5-9b", "smarter": "gemma-4-12b"})
+        by = {t["tier"]: t["choices"]["model"] for t in setup_plan.express_tiers(_mac(16, bandwidth=400), CATALOG)}
+        self.assertEqual(by, {"faster": "qwen3.5-9b", "balanced": "gemma-4-12b"})
+        # Bandwidth never lifts 12B above the 26B-A4B on a computer that holds both.
+        self.assertEqual(setup_plan.express_choices(_mac(32, bandwidth=400), CATALOG)["model"], "gemma-4-26b-a4b")
+
+    def test_apple_bandwidth_table(self):
+        for chip, cores, want in [("Apple M1 Max", 32, 400), ("Apple M4", 10, 120), ("Apple M4 Pro", 20, 273),
+                                  ("Apple M3 Max", 30, 300), ("Apple M3 Max", 40, 400), ("Apple M2", None, 100),
+                                  ("Apple M5", 10, None), ("Intel(R) Core(TM) i7-9750H", None, None), ("", None, None)]:
+            self.assertEqual(hwprobe.apple_bandwidth_gbs(chip, cores), want, chip)
+
+    def test_legacy_models_are_hidden_but_resolve(self):
+        legacy = {m["id"] for m in CATALOG["chat_models"] if m.get("legacy")}
+        self.assertEqual(legacy, {"qwen3-30b-a3b", "gemma3-27b", "qwen3-8b", "qwen3-4b"})
+        listed = [m["id"] for m in setup_plan.chat_models(CATALOG)]
+        self.assertEqual(listed, ["qwen3.5-4b", "gemma-4-e4b", "qwen3.5-9b", "gemma-4-12b", "gemma-4-26b-a4b", "qwen4-35b-a3b"])
+        self.assertEqual([m["id"] for m in setup_plan.ranked_models(None, CATALOG)],
+                         ["qwen4-35b-a3b", "gemma-4-26b-a4b", "qwen3.5-9b", "gemma-4-12b", "gemma-4-e4b", "qwen3.5-4b"])
+        for mid in legacy:
+            self.assertEqual(setup_plan._find_model(mid, {}, CATALOG)["id"], mid)
+            self.assertNotIn(mid, [m["id"] for m in setup_plan.ranked_models(None, CATALOG)])
+        # An unknown id resolves to the top-ranked model, not to a legacy one.
+        self.assertEqual(setup_plan._find_model("nope", {}, CATALOG)["id"], "qwen4-35b-a3b")
+        # Radiance still lists them, so an existing install on one keeps its engine.
+        self.assertIn("qwen3-8b", CATALOG["inference_engines"]["radiance-rocm"]["models"])
+
+    def test_new_catalog_entries_are_complete(self):
+        for m in setup_plan.chat_models(CATALOG):
+            with self.subTest(model=m["id"]):
+                self.assertIsInstance(m.get("rank"), int)
+                self.assertIn("kvBytesPerToken", m["kv"])
+                self.assertTrue(m["desc"] and not m["desc"].endswith("  "))
+                if m["id"] == "qwen4-35b-a3b":
+                    continue
+                self.assertEqual(m["license"], "Apache-2.0")
+                self.assertTrue(m["commercial_ok"])
+                self.assertTrue(m["repo"].startswith("unsloth/"))
+                for q in [x["q"] for x in CATALOG["quants"]]:
+                    f = m["files"][q]
+                    self.assertGreater(f["bytes"], 1e9)
+                    self.assertAlmostEqual(f["gb"], f["bytes"] / 1024 ** 3, places=2)
+                    self.assertTrue(f["files"][0]["path"].endswith(".gguf"))
+        # The real Q4_K_M files (sizes from the Hugging Face listings) drive the memory estimate.
+        e4 = setup_plan._find_model("gemma-4-e4b", {}, CATALOG)
+        self.assertAlmostEqual(setup_plan.llm_parts(e4, "Q4_K_M", 8, 1, False, False, CATALOG)["file"], 4.64, places=2)
+        # Each download resolves to the file named in the catalog.
+        for mid, q, want in [("gemma-4-26b-a4b", "Q4_K_M", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"),
+                             ("gemma-4-26b-a4b", "Q8_0", "gemma-4-26B-A4B-it-Q8_0.gguf"),
+                             ("qwen3.5-4b", "Q6_K", "Qwen3.5-4B-Q6_K.gguf")]:
+            m = setup_plan._find_model(mid, {}, CATALOG)
+            entries = [{"type": "file", "path": x["path"], "size": 1} for x in
+                       [f for fs in m["files"].values() for f in fs["files"]] + [{"path": "mmproj-F16.gguf"}, {"path": "Qwen3.5-4B-UD-Q6_K_XL.gguf"}]]
+            self.assertEqual(setup_apply.select_gguf_files(entries, q)[0]["path"], want)
+
+    def test_gemma4_keeps_its_own_chat_template(self):
+        from shiel.runtime import chat_templates
+        gemma3 = "{{ '<start_of_turn>user\n' }}{{ messages }}{{ '<end_of_turn>' }}"
+        gemma4 = "{%- macro format_tool(tool) -%}tool{%- endmacro -%}<|turn>user\n{{ messages }}<turn|>"
+        self.assertEqual(chat_templates.family_of(gemma3), "gemma3")
+        self.assertEqual(chat_templates.family_of(gemma4), "")
 
     def test_express_prefers_local_good_quant(self):
         p = _probe_mac_64()

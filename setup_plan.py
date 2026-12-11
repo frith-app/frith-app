@@ -56,7 +56,51 @@ def _find_model(model_id, choices, catalog):
             "commercial_ok": bool(custom.get("commercial_ok")),
         }
     models = catalog.get("chat_models") or []
-    return next((m for m in models if m["id"] == model_id), models[0])
+    found = next((m for m in models if m["id"] == model_id), None)
+    if found:
+        return found
+    # An id the catalog doesn't know: the model the catalog ranks first.
+    return (ranked_models(None, catalog) or models)[0]
+
+
+def chat_models(catalog, legacy=False):
+    """The catalog's chat models; `legacy` entries (kept so existing installs and engines that only
+    run them still resolve) are left out unless `legacy` is true."""
+    return [m for m in (catalog or {}).get("chat_models") or [] if legacy or not m.get("legacy")]
+
+
+def est_decode_tok_s(model, bandwidth_gbs):
+    """Estimated decode speed of `model` on a computer with `bandwidth_gbs` GB/s of memory bandwidth,
+    from the catalog's benchmark (bench.tok_s measured at bench.ref_gbs; decode speed follows bandwidth).
+    None when either is unknown."""
+    b = model.get("bench") or {}
+    try:
+        tps, ref, bw = float(b.get("tok_s") or 0), float(b.get("ref_gbs") or 0), float(bandwidth_gbs or 0)
+    except (TypeError, ValueError):
+        return None
+    return tps * bw / ref if tps > 0 and ref > 0 and bw > 0 else None
+
+
+def ranked_models(probe, catalog):
+    """Wizard chat models (no legacy ones), most recommended first.
+
+    The order is each entry's catalog `rank`. A model with `prefer_over` moves ahead of the first of
+    those models when this computer's measured memory bandwidth (`probe["memBandwidthGBs"]`) puts its
+    estimated decode speed at `catalog["recommend"]["min_tok_s"]` or more; with no reading it stays put.
+    """
+    models = sorted(chat_models(catalog), key=lambda m: (m.get("rank") is None, m.get("rank") or 0))
+    bw = (probe or {}).get("memBandwidthGBs")
+    floor = float(((catalog or {}).get("recommend") or {}).get("min_tok_s") or 0)
+    for m in list(models):
+        over = m.get("prefer_over") or []
+        tps = est_decode_tok_s(m, bw)
+        if not over or tps is None or tps < floor:
+            continue
+        at = [i for i, x in enumerate(models) if x["id"] in over]
+        if at and models.index(m) > min(at):
+            models.remove(m)
+            models.insert(min(at), m)
+    return models
 
 
 # ------------------------------------------------------------------ reuse of GGUF files already on disk
@@ -414,7 +458,7 @@ def llm_parts(model, quant, ctx, parallel, vision, lora, catalog, local=None, kv
         file_gb = float(model.get("sizeParams") or model["params"]) * float(q_info["bpw"]) / 8.0
     w = file_gb
     if vision and model.get("vision"):
-        w += 0.9
+        w += float(model.get("mmprojGB") or 0.9)
     if lora and lora_adapter(model):
         w += float(lora_adapter(model).get("gb") or 0.35)
     ctx_gb = kv_cache_gb(model, ctx, parallel, kv_type)
@@ -642,12 +686,9 @@ def _express_base(probe, catalog, use_ollama=False):
     }
 
 
-# Chat models Express never picks on its own (still offered in Customize). Gemma 3 27B is
-# left out: it is dense, so it runs several times slower than the Qwen mixtures of experts
-# that fit in the same memory, and it has no Unfiltered adapter (lora) like Qwen4 35B. Its
-# one edge, reading images, doesn't outweigh that for a beginner's default, so the Qwen
-# line wins. A catalog entry can also opt out with "express": false.
-_EXPRESS_SKIP = frozenset({"gemma3-27b"})
+# Chat models Express never picks on its own (still offered in Customize). A catalog entry
+# can opt out with "express": false; "legacy" entries are never offered at all.
+_EXPRESS_SKIP = frozenset()
 
 # Quants whose experts may spill from a separate GPU into system RAM ("offload"); Q8_0 and
 # Q6_K would put so much in RAM that a smaller quant fully on the GPU side is the better trade.
@@ -667,9 +708,9 @@ _EXPRESS_CTX_CAP_GB = 16.0     # at or under this much memory, Express uses at m
 _EXPRESS_MIN_NEED_GB = 8       # "needs at least N GB" never says less than this
 
 
-def express_models(catalog):
-    """Chat models Express may pick, best first (catalog order)."""
-    return [m for m in catalog.get("chat_models") or []
+def express_models(catalog, probe=None):
+    """Chat models Express may pick, best first (see ranked_models)."""
+    return [m for m in ranked_models(probe, catalog)
             if m.get("express", True) is not False and m["id"] not in _EXPRESS_SKIP]
 
 
@@ -756,11 +797,13 @@ def _express_fit(probe, base, catalog, model, quants, states, local_tight=False,
 def _express_small_fit(probe, base, catalog, models, lim):
     """Pick for computers with 10 GB or less: Q4_K_M, then Q3_K_M, at the roomiest context that
     leaves _EXPRESS_COMFORT_GB free in every memory pool. Contexts never go below MIN_CHAT_CTX_K:
-    when 8K doesn't fit, the next quant, then the next (smaller) model, is tried instead."""
-    for comfort in (_EXPRESS_COMFORT_GB, _EXPRESS_FLOOR_COMFORT_GB):
-        for q in _EXPRESS_SMALL_QUANTS:
-            for m in models:
-                c = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, quant=None)
+    when 8K doesn't fit, the next quant, then the next (smaller) model, is tried instead.
+    A model gets the relaxed margin (_EXPRESS_FLOOR_COMFORT_GB, at 8K only) before the next, smaller
+    model is tried at the same quant, so the best-ranked model that fits at all keeps the pick."""
+    for q in _EXPRESS_SMALL_QUANTS:
+        for m in models:
+            c = dict(base, model=m["id"], vision=bool(m.get("vision")), lora=False, quant=None)
+            for comfort in (_EXPRESS_COMFORT_GB, _EXPRESS_FLOOR_COMFORT_GB):
                 for ctx, par in _ctx_candidates(c, catalog, small_ctx=True):
                     if ctx < MIN_CHAT_CTX_K:
                         continue
@@ -836,7 +879,7 @@ def express_model_choice(probe, choices, catalog, models=None, strict=False):
     fits; express_tiers uses both.
     """
     base = dict(choices, tooSmall=False, tooSmallMsg="")
-    all_models = express_models(catalog) or (catalog.get("chat_models") or [])[-1:]
+    all_models = express_models(catalog, probe) or (catalog.get("chat_models") or [])[-1:]
     models = models if models is not None else all_models
     quants = [x["q"] for x in (catalog.get("quants") or [])] or ["Q4_K_M"]
     hit = _express_search(probe, base, catalog, models, strict)
@@ -897,7 +940,7 @@ def express_tiers(probe, catalog):
     bal = express_choices(probe, catalog)
     if bal.get("tooSmall"):
         return []
-    models = express_models(catalog)
+    models = express_models(catalog, probe)
     bal_model = _find_model(bal["model"], {}, catalog)
     size = float(bal_model.get("params") or 0)
 
@@ -1220,7 +1263,7 @@ def build_plan(probe, choices, catalog):
                 "kind": "mmproj_download",
                 "what": "Use your existing image reader" if local_mm else "Download the image reader",
                 "detail": local_mm["path"] if local_mm else "mmproj GGUF, lets the model see pictures you upload",
-                "gb": 0.0 if local_mm else 0.9,
+                "gb": 0.0 if local_mm else float(model.get("mmprojGB") or 0.9),
                 "params": mm_params,
             })
         if lora:

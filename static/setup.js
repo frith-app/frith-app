@@ -71,7 +71,7 @@
       llama: { build: "Linux x64, CPU", mb: 28 }, torch: "PyTorch for CPU",
       svc: "systemd user unit", svcPath: "~/.config/systemd/user/shiel-app.service", paths: LINUX_PATHS,
       ip: "192.168.1.52", ollamaTags: [],
-      defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
+      defaults: { model: "qwen3.5-4b", ctx: 16, parallel: 1, images: [], comfy: "install" },
     },
     win: {
       name: "Windows laptop, no GPU, 16 GB RAM", os: "Windows 11", osKind: "windows", host: "laptop",
@@ -85,7 +85,7 @@
       svc: "Windows scheduled task", svcPath: "Task Scheduler, Shiel", paths: [["Settings", "%APPDATA%\\shiel"], ["App and data", "%LOCALAPPDATA%\\shiel-app"],
         ["Models", "%LOCALAPPDATA%\\shiel-app\\models"], ["Logs", "%LOCALAPPDATA%\\shiel-app\\logs"]],
       ip: "192.168.1.60", ollamaTags: [],
-      defaults: { model: "qwen3-8b", ctx: 16, parallel: 1, images: [], comfy: "install" },
+      defaults: { model: "qwen3.5-4b", ctx: 16, parallel: 1, images: [], comfy: "install" },
     },
   };
 
@@ -139,19 +139,14 @@
       links: [["https://docs.comfy.org/installation/manual_install", "ComfyUI manual install"], ["https://github.com/Comfy-Org/ComfyUI", "ComfyUI on GitHub"]] },
   };
 
+  // Static-preview fallback, small to large; live setup replaces it with the server catalog (which also lists legacy models).
   let CHAT_MODELS = [
-    { id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B", license: "unknown", commercial_ok: false, repo: "Qwen/Qwen4-35B-A3B-GGUF", params: 35, sizeParams: 55.4, moe: true, vision: true, lora: true, kvKB: 20,
-      kv: { kvBytesPerToken: 20480, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 256, used: 8, expertFrac: 0.555, moeLayers: 41, leadingDense: 0 } },
-      desc: "A mixture of experts, so it's quick for its size. Reads images." },
-    { id: "qwen3-30b-a3b", name: "Qwen3 30B-A3B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-30B-A3B-GGUF", params: 30.5, moe: true, kvKB: 96,
-      kv: { kvBytesPerToken: 98304, swaBytesPerToken: 0, swaWindow: 0, moe: { experts: 128, used: 8, expertFrac: 0.95, moeLayers: 48, leadingDense: 0 } },
-      desc: "A mixture of experts too. Text only." },
-    { id: "gemma3-27b", name: "Gemma 3 27B", license: "Gemma", commercial_ok: true, repo: "unsloth/gemma-3-27b-it-GGUF", params: 27, vision: true, kvKB: 80, kv: { kvBytesPerToken: 81920, swaBytesPerToken: 425984, swaWindow: 1024 },
-      desc: "Dense and reads images. Slower than a mixture of experts of the same size." },
-    { id: "qwen3-8b", name: "Qwen3 8B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-8B-GGUF", params: 8.2, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
-      desc: "Small and quick. The pick for a processor or a small GPU." },
-    { id: "qwen3-4b", name: "Qwen3 4B", license: "Apache-2.0", commercial_ok: true, repo: "Qwen/Qwen3-4B-GGUF", params: 4.0, kvKB: 144, kv: { kvBytesPerToken: 147456, swaBytesPerToken: 0, swaWindow: 0 },
-      desc: "Lightweight and fast. Fits easily on 8 GB laptops and mini PCs." },
+    {"id": "qwen3.5-4b", "name": "Qwen3.5 4B", "license": "Apache-2.0", "commercial_ok": true, "repo": "unsloth/Qwen3.5-4B-GGUF", "params": 4.0, "sizeParams": 4.2, "moe": false, "vision": true, "lora": false, "mmprojGB": 0.63, "kvKB": 32, "kv": {"kvBytesPerToken": 32768, "swaBytesPerToken": 0, "swaWindow": 0}, "files": {"Q8_0": {"gb": 4.17}, "Q6_K": {"gb": 3.28}, "Q5_K_M": {"gb": 2.93}, "Q4_K_M": {"gb": 2.55}, "Q3_K_M": {"gb": 2.14}, "IQ2_M": {"gb": 1.64}}, "rank": 6, "alt_for": ["gemma-4-e4b"], "alt_tag": "Faster", "desc": "The fastest model here, for everyday chat on 8 GB. Weaker at code and long agent tasks. Reads images."},
+    {"id": "gemma-4-e4b", "name": "Gemma 4 E4B", "license": "Apache-2.0", "commercial_ok": true, "repo": "unsloth/gemma-4-E4B-it-GGUF", "params": 7.5, "sizeParams": 7.6, "moe": false, "vision": true, "lora": false, "mmprojGB": 0.92, "kvKB": 28, "kv": {"kvBytesPerToken": 28672, "swaBytesPerToken": 143360, "swaWindow": 512}, "files": {"Q8_0": {"gb": 7.63}, "Q6_K": {"gb": 6.59}, "Q5_K_M": {"gb": 5.11}, "Q4_K_M": {"gb": 4.64}, "Q3_K_M": {"gb": 3.78}, "IQ2_M": {"gb": 3.3}}, "rank": 5, "desc": "The strongest small model, and the best of the small ones at code. Reads images."},
+    {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "license": "Apache-2.0", "commercial_ok": true, "repo": "unsloth/Qwen3.5-9B-GGUF", "params": 9.0, "sizeParams": 8.7, "moe": false, "vision": true, "lora": false, "mmprojGB": 0.86, "kvKB": 32, "kv": {"kvBytesPerToken": 32768, "swaBytesPerToken": 0, "swaWindow": 0}, "files": {"Q8_0": {"gb": 8.87}, "Q6_K": {"gb": 6.95}, "Q5_K_M": {"gb": 6.13}, "Q4_K_M": {"gb": 5.29}, "Q3_K_M": {"gb": 4.35}, "IQ2_M": {"gb": 3.4}}, "rank": 3, "alt_for": ["gemma-4-12b"], "alt_tag": "Faster", "desc": "Fast, and strong at multi-step agent tasks. Weaker at one-shot code. Reads images."},
+    {"id": "gemma-4-12b", "name": "Gemma 4 12B", "license": "Apache-2.0", "commercial_ok": true, "repo": "unsloth/gemma-4-12b-it-GGUF", "params": 12.0, "sizeParams": 10.0, "moe": false, "vision": true, "lora": false, "mmprojGB": 0.16, "kvKB": 16, "kv": {"kvBytesPerToken": 16384, "swaBytesPerToken": 655360, "swaWindow": 1024}, "files": {"Q8_0": {"gb": 11.8}, "Q6_K": {"gb": 9.11}, "Q5_K_M": {"gb": 7.84}, "Q4_K_M": {"gb": 6.63}, "Q3_K_M": {"gb": 5.3}, "IQ2_M": {"gb": 3.92}}, "rank": 4, "prefer_over": ["qwen3.5-9b"], "alt_for": ["qwen3.5-9b"], "alt_tag": "Better answers, slower", "desc": "The best answers at 16 GB, but the slowest model here because it is dense. Reads images."},
+    {"id": "gemma-4-26b-a4b", "name": "Gemma 4 26B-A4B", "license": "Apache-2.0", "commercial_ok": true, "repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "params": 26, "sizeParams": 26.0, "moe": true, "vision": true, "lora": false, "mmprojGB": 1.11, "kvKB": 20, "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 409600, "swaWindow": 1024, "moe": {"experts": 128, "used": 8, "expertFrac": 0.8784, "moeLayers": 30, "leadingDense": 0}}, "files": {"Q8_0": {"gb": 25.02}, "Q6_K": {"gb": 21.58}, "Q5_K_M": {"gb": 19.7}, "Q4_K_M": {"gb": 15.78}, "Q3_K_M": {"gb": 11.85}, "IQ2_M": {"gb": 9.33}}, "rank": 2, "desc": "A mixture of experts, close to Qwen4 35B at about half the memory. Reads images."},
+    {"id": "qwen4-35b-a3b", "name": "Qwen4 35B-A3B", "license": "unknown", "commercial_ok": false, "repo": "Qwen/Qwen4-35B-A3B-GGUF", "params": 35, "sizeParams": 55.4, "moe": true, "vision": true, "lora": true, "kvKB": 20, "kv": {"kvBytesPerToken": 20480, "swaBytesPerToken": 0, "swaWindow": 0, "moe": {"experts": 256, "used": 8, "expertFrac": 0.555, "moeLayers": 41, "leadingDense": 0}}, "rank": 1, "desc": "A mixture of experts, so it's quick for its size. Reads images."},
   ];
   let QUANTS = [
     { q: "Q8_0", bpw: 8.5, qual: "Same as the original" }, { q: "Q6_K", bpw: 6.6, qual: "No difference you'd notice" },
@@ -296,6 +291,15 @@
   const chatModel = () => {
     if (S.model === "custom" && S.customModel) return S.customModel;
     return CHAT_MODELS.find((m) => m.id === S.model) || CHAT_MODELS[0];
+  };
+  // The wizard's model list: small to large, without legacy entries (kept only so existing installs and
+  // engines that run them still resolve).
+  const listedModels = () => CHAT_MODELS.filter((m) => !m.legacy);
+  const smallestModel = () => listedModels().reduce((a, b) => (b.params < a.params ? b : a));
+  // What Express would install (the server fitted it to this computer), else this computer's default.
+  const recommendedModel = () => {
+    const c = LIVE && LIVE_EXPRESS?.choices;
+    return c && c.backend === "managed" && !c.tooSmall && c.model ? c.model : M().defaults.model;
   };
   const ollamaTags = () => M().ollamaTags || [];
   const has = (k) => !!M().has[k] || S.fixed.has(k);
@@ -499,7 +503,7 @@
     const m = chatModel(), Q = QUANTS.find((x) => x.q === q) || QUANTS[3], local = localFor(q);
     let file = local?.sizeBytes ? local.sizeBytes / GiB : (m.files && m.files[q]?.gb) ? m.files[q].gb : ((m.sizeParams || m.params) * Q.bpw / 8);
     let w = file;
-    if (S.vision && m.vision) w += 0.9;
+    if (S.vision && m.vision) w += m.mmprojGB || 0.9;
     if (S.lora && m.lora) w += m.lora_adapter?.gb || 0.35;
     return { w, file, ctx: kvGb(m), local };
   }
@@ -614,7 +618,7 @@
   function rangePlans() {
     const d = M().defaults;
     // The smallest setup: the smallest chat model at the context floor, with the quantization that fits it.
-    const low = withState({ backend: "managed", model: "qwen3-4b", quant: "Q4_K_M", ctx: MIN_CTX_K, parallel: 1, vision: false, lora: false, wantImages: false, code: false },
+    const low = withState({ backend: "managed", model: smallestModel().id, quant: "Q4_K_M", ctx: MIN_CTX_K, parallel: 1, vision: false, lora: false, wantImages: false, code: false },
       () => { if (fitOf(S.quant) === "no") S.quant = recommend(); return { L: layout(), dl: downloadGb() }; });
     // The setup Express would install when the server sent one (it already fits); otherwise this computer's default,
     // stepped down until it fits.
@@ -773,8 +777,9 @@
   };
   function mockTiers() {
     const d = M().defaults;
-    const spec = M().accel === "cpu" ? [["faster", "qwen3-4b"], ["balanced", d.model]]
-      : [["faster", "qwen3-8b"], ["balanced", "qwen3-30b-a3b"], ["smarter", d.model]];
+    // Neighbors of the recommended model by size, as setup_plan.express_tiers picks them.
+    const sized = listedModels().slice().sort((a, b) => a.params - b.params), at = sized.findIndex((x) => x.id === d.model);
+    const spec = [["faster", sized[at - 1]?.id], ["balanced", d.model], ["smarter", sized[at + 1]?.id]].filter(([, id]) => id);
     const seen = new Set(), out = [];
     for (const [tier, model] of spec) {
       if (seen.has(model)) continue;
@@ -1068,7 +1073,8 @@
         </div></fieldset>` : "";
       return head("Chat model", lead + " The memory plan shows what fits.") + backends + `
         <fieldset class="group"><legend class="group-title">Model</legend><div class="choices">
-          ${CHAT_MODELS.map((x) => choice("model", x.id, esc(x.name), esc(x.desc) + licenseLine(x), { checked: S.model === x.id, tag: x.id === mc.defaults.model ? "Recommended" : "", tagCls: "accent" })).join("")}
+          ${listedModels().map((x) => { const rec = x.id === recommendedModel(), alt = !rec && (x.alt_for || []).includes(recommendedModel()) ? x.alt_tag : "";
+            return choice("model", x.id, esc(x.name), esc(x.desc) + licenseLine(x), { checked: S.model === x.id, tag: rec ? "Recommended" : esc(alt || ""), tagCls: rec ? "accent" : "" }); }).join("")}
           ${choice("model", "custom", "Another model from Hugging Face", "Paste any GGUF repository. Setup reads its files and sizes before anything downloads.", { checked: S.model === "custom", disabled: !LIVE, why: LIVE ? "" : "Available in live setup.", more: customMore })}
         </div></fieldset>
         ${foundSection}${engineSection}

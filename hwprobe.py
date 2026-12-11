@@ -1538,6 +1538,42 @@ def assess_found_engines(found, probe, catalog=None):
         return []
 
 
+# Memory bandwidth of Apple Silicon, GB/s, by chip name. Decode speed follows it, so it lets setup tell a
+# 16 GB Mac that runs Gemma 4 12B at a usable speed from one that doesn't (catalog "recommend").
+# A chip not listed (or a name that doesn't parse) gives no reading, and setup falls back to the safe pick.
+_APPLE_BANDWIDTH_GBS = {
+    ("m1", ""): 68, ("m1", "pro"): 200, ("m1", "max"): 400, ("m1", "ultra"): 800,
+    ("m2", ""): 100, ("m2", "pro"): 200, ("m2", "max"): 400, ("m2", "ultra"): 800,
+    ("m3", ""): 100, ("m3", "pro"): 150, ("m3", "ultra"): 800,
+    ("m4", ""): 120, ("m4", "pro"): 273,
+}
+
+
+def apple_bandwidth_gbs(chip, gpu_cores=None):
+    """Memory bandwidth in GB/s of an Apple Silicon chip ("Apple M1 Max"), or None when unknown.
+    The M3 Max and M4 Max come in two bandwidth bins, told apart by their GPU core count."""
+    m = re.search(r"\bM(\d)(?:\s+(Pro|Max|Ultra))?\b", str(chip or ""), re.I)
+    if not m:
+        return None
+    gen, tier = f"m{m.group(1)}", (m.group(2) or "").lower()
+    if (gen, tier) == ("m3", "max"):
+        return 400 if (gpu_cores or 0) >= 40 else 300 if gpu_cores else None
+    if (gen, tier) == ("m4", "max"):
+        return 546 if (gpu_cores or 0) >= 40 else 410 if gpu_cores else None
+    return _APPLE_BANDWIDTH_GBS.get((gen, tier))
+
+
+def _mid_model(probe, catalog):
+    """The 16 GB-class pick: Qwen3.5 9B, or Gemma 4 12B when this computer's memory bandwidth is known and
+    the catalog's speed floor is met (setup_plan.ranked_models)."""
+    try:
+        import setup_plan
+        ids = [m["id"] for m in setup_plan.ranked_models(probe, catalog or load_catalog())]
+        return next(i for i in ids if i in ("qwen3.5-9b", "gemma-4-12b"))
+    except Exception:  # noqa: BLE001
+        return "qwen3.5-9b"
+
+
 def recommend_defaults(probe, catalog=None):
     """Pick sensible, safe one-click defaults tailored to the probed hardware."""
     accel = probe["accel"]
@@ -1552,24 +1588,26 @@ def recommend_defaults(probe, catalog=None):
         if main >= 48:
             return {"model": "qwen4-35b-a3b", "ctx": 128, "parallel": 2, "images": ["wai", "flux2"], "comfy": comfy_def}
         if main >= 28:
-            return {"model": "qwen4-35b-a3b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
-        if main >= 16:
-            return {"model": "qwen3-8b", "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
-        return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
+            return {"model": "gemma-4-26b-a4b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
+        if main >= 14:
+            return {"model": _mid_model(probe, catalog), "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
+        return {"model": "gemma-4-e4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
 
     if accel == "rocm" and not vram and main:
         # An AMD APU: the model lives in shared memory like on a Mac, but no images by default.
-        if main >= 28:
+        if main >= 48:
             return {"model": "qwen4-35b-a3b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
+        if main >= 28:
+            return {"model": "gemma-4-26b-a4b", "ctx": 64, "parallel": 2, "images": [], "comfy": comfy_def}
         if main >= 12:
-            return {"model": "qwen3-8b", "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
-        return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
+            return {"model": _mid_model(probe, catalog), "ctx": 32, "parallel": 1, "images": [], "comfy": comfy_def}
+        return {"model": "gemma-4-e4b", "ctx": 16, "parallel": 1, "images": [], "comfy": comfy_def}
 
     if accel in ("cuda", "rocm"):
         if vram >= 20:
             imgs = ["wai", "flux2"] if (accel == "cuda" and vram >= 24) else (["wai"] if (accel == "cuda" or has.get("rocm")) else [])
             return {
-                "model": "qwen4-35b-a3b" if (vram + ram >= 48) else "qwen3-8b",
+                "model": "qwen4-35b-a3b" if (vram + ram >= 48) else "gemma-4-26b-a4b",
                 "ctx": 64,
                 "parallel": 2,
                 "images": imgs,
@@ -1578,18 +1616,16 @@ def recommend_defaults(probe, catalog=None):
         if vram >= 10:
             imgs = ["wai"] if (accel == "cuda" or has.get("rocm")) else []
             return {
-                "model": "qwen3-8b",
+                "model": _mid_model(probe, catalog),
                 "ctx": 32,
                 "parallel": 1,
                 "images": imgs,
                 "comfy": "existing" if has.get("comfy") else "install",
             }
-        return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"}
+        return {"model": "gemma-4-e4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"}
 
-    # CPU only
-    if ram >= 14:
-        return {"model": "qwen3-8b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"}
-    return {"model": "qwen3-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"}
+    # CPU only: the 4B model answers fastest, and there is no GPU to hide a bigger one's cost.
+    return {"model": "qwen3.5-4b", "ctx": 16, "parallel": 1, "images": [], "comfy": "install"}
 
 
 def _paths_and_service(os_kind):
@@ -1777,6 +1813,10 @@ def _probe_machine(catalog=None, _sequential=False):
         "localGguf": local_gguf,
         "ramKnown": bool(sysinfo.get("ram_known", True)),
     }
+    if gpu["accel"] == "mac":
+        bw = apple_bandwidth_gbs(sysinfo.get("cpu"), (gpu["gpus"][0] if gpu.get("gpus") else {}).get("cores"))
+        if bw:
+            probe["memBandwidthGBs"] = bw
     probe["foundEngines"] = assess_found_engines(found_engines, probe, cat)
     probe["defaults"] = recommend_defaults(probe, cat)
     return probe

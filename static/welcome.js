@@ -302,11 +302,16 @@
 
     async function paintPush(box) {
       const P = window.Push;
-      const put = (...kids) => { if (!S.disposed && box.isConnected) box.replaceChildren(...kids); };
+      // paints even while the box is not attached yet: the step is built before it goes into the page, and
+      // the branches below without an await paint at once (a stale box from a left step is simply discarded)
+      const put = (...kids) => { if (!S.disposed) box.replaceChildren(...kids); };
+      const unavailable = () => put(h("p", { class: "field-hint" }, tauri()
+        ? "System notifications aren't available here. Shiel still shows alerts in the app."
+        : "This browser can't show system notifications. Shiel still shows alerts in the app."));
       const alerts = `Shiel notifies you about finished replies, images${cfg.code ? ", reminders and Code approval requests" : " and reminders"}.`;
       const steps = (items) => h("ol", { class: "ob-steps" }, ...items.map((t) => h("li", null, t)));
       if (!P || (!P.supported && !P.needsInstall)) {
-        put(h("p", { class: "field-hint" }, "This browser can't show system notifications. Shiel still shows alerts in the app."));
+        unavailable();
         return;
       }
       if (P.needsInstall) {
@@ -315,7 +320,7 @@
         return;
       }
       // shown at once, so the row is never empty while the status loads; replaced below
-      if (!S.disposed) box.replaceChildren(h("p", { class: "field-hint" }, alerts));  // box may not be attached yet
+      put(h("p", { class: "field-hint" }, alerts));
       // Push.status() waits on the service worker, which never registers in some webviews
       // (WebKitGTK in Shiel Desktop on Linux): give up after a moment and say so
       const SLOW = {};
@@ -323,7 +328,7 @@
       try { st = await Promise.race([P.status(), new Promise((ok) => setTimeout(ok, 2500, SLOW))]); }
       catch { st = { on: false, permission: "default" }; }
       if (st === SLOW) {
-        put(h("p", { class: "field-hint" }, "System notifications aren't available here. Shiel still shows alerts in the app."));
+        unavailable();
         return;
       }
       if (st.permission === "denied") {

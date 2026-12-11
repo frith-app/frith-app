@@ -50,7 +50,19 @@
         "files": {
           "/usr/share/metainfo/works.feng.shiel.metainfo.xml": "linux/works.feng.shiel.metainfo.xml",
           "/usr/share/doc/shiel/copyright": "../../LICENSE"
-        }
+        },
+        "depends": [
+          "python3",
+          "python3-venv",
+          "curl",
+          "tar",
+          "xz-utils",
+          "ca-certificates"
+        ],
+        "recommends": [
+          "git",
+          "zenity"
+        ]
       }
     },
     "icon": [

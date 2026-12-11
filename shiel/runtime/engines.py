@@ -457,7 +457,11 @@ class LlamaRouterWorker(EngineWorker):
                 argv.extend(["--sleep-idle-seconds", str(self.sleep_idle_s)])
 
             self._loaded_models.clear()
-            self._proc = self._popen(argv, env=self.env or None, cwd=self.working_dir)
+            try:
+                self._proc = self._popen(argv, env=self.env or None, cwd=self.working_dir)
+            except FileNotFoundError as exc:
+                self._base_url = None
+                raise RuntimeError(f"The engine at {self.llama_bin} is missing ({exc}).") from exc
             try:
                 self._wait_router_ready(
                     self._base_url,

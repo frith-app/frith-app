@@ -51,7 +51,32 @@ say()  { printf '\n\033[1m==>\033[0m %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 fail() { printf '\n\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 
-export PATH="$LOCAL_BIN:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# The command that installs system packages $* on this Linux (Shiel never runs sudo itself).
+pkg_install_cmd() {
+  if command -v apt-get >/dev/null 2>&1; then echo "sudo apt install -y $*"
+  elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install -y $*"
+  elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S --needed $*"
+  elif command -v zypper >/dev/null 2>&1; then echo "sudo zypper install -y $*"
+  else echo "install these with your package manager: $*"
+  fi
+}
+
+# Stop with the exact command for any of the tools named in $* that are missing (Linux only; macOS ships them).
+require_tools() {
+  local missing=() t
+  for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+  [[ ${#missing[@]} -eq 0 ]] && return 0
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    fail "Missing: ${missing[*]}. Run: $(pkg_install_cmd "${missing[@]}")   Then run the Shiel setup again."
+  fi
+  fail "Missing: ${missing[*]}. Install ${missing[*]} and run the Shiel setup again."
+}
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  export PATH="$LOCAL_BIN:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+else
+  export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$PATH"   # /usr/local/bin is already on a Linux PATH
+fi
 mkdir -p "$LOCAL_BIN"
 
 # 1. Detect if we're already running from inside a local checkout of Shiel
@@ -89,7 +114,8 @@ lock_is_stale() {
   fi
   local now mtime
   now="$(date +%s)"
-  mtime="$(stat -f %m "$LOCK_DIR" 2>/dev/null || stat -c %Y "$LOCK_DIR" 2>/dev/null || echo "$now")"
+  # GNU stat first: on Linux `stat -f` means "filesystem status" and prints several lines with exit 0 or 1.
+  mtime="$(stat -c %Y "$LOCK_DIR" 2>/dev/null || stat -f %m "$LOCK_DIR" 2>/dev/null || echo "$now")"
   (( now - mtime > 15 ))
 }
 
@@ -183,8 +209,7 @@ if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then CURL_RETR
 # and anything else Shiel didn't ship stay.
 install_archive() {
   local tar_url extracted name
-  command -v curl >/dev/null 2>&1 || fail "curl is required to download Shiel."
-  command -v tar >/dev/null 2>&1 || fail "tar is required to unpack Shiel."
+  require_tools curl tar
   TMP_DIR="$(mktemp -d)"
   tar_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/${REPO_BRANCH}.tar.gz"   # a branch or a tag
   note "Fetching $tar_url"
@@ -278,9 +303,9 @@ VENV_PY="$VENV_DIR/bin/python"
 say "Setting up Shiel's private Python environment"
 if [[ -n "$UV_BIN" ]]; then
   if [[ ! -x "$VENV_PY" ]]; then
-    "$UV_BIN" venv --python 3.12 "$VENV_DIR"
+    "$UV_BIN" venv --python 3.12 "$VENV_DIR" || fail "uv could not set up Python 3.12 (it downloads it from github.com; check the internet connection and re-run)."
   fi
-  "$UV_BIN" pip install --python "$VENV_PY" -r "$APP_DIR/requirements.txt"
+  "$UV_BIN" pip install --python "$VENV_PY" -r "$APP_DIR/requirements.txt" || fail "Could not install Shiel's Python packages (check the internet connection and re-run)."
 else
   SYS_PY=""
   for cand in python3.12 python3.11 python3; do
@@ -295,12 +320,24 @@ else
       fi
     fi
   done
-  [[ -n "$SYS_PY" ]] || fail "Python 3.11+ was not found and uv could not be installed. Install Python 3.12 from python.org and re-run."
+  if [[ -z "$SYS_PY" ]]; then
+    if [[ "$(uname -s)" == "Linux" ]]; then
+      fail "Python 3.11+ was not found and uv could not be installed (is curl installed and the internet reachable?). Run: $(pkg_install_cmd python3 python3-venv python3-pip curl)   Then run the Shiel setup again."
+    fi
+    fail "Python 3.11+ was not found and uv could not be installed. Install Python 3.12 from python.org and re-run."
+  fi
   if [[ ! -x "$VENV_PY" ]]; then
-    "$SYS_PY" -m venv "$VENV_DIR"
+    # Debian and Ubuntu ship python3 without venv/ensurepip: catch that before `-m venv` leaves a half-made venv.
+    if ! "$SYS_PY" -c 'import ensurepip, venv' >/dev/null 2>&1 || ! "$SYS_PY" -m venv "$VENV_DIR"; then
+      rm -rf "$VENV_DIR"
+      if [[ "$(uname -s)" == "Linux" ]]; then
+        fail "Python can't create a virtual environment here (ensurepip is missing). Run: $(pkg_install_cmd python3-venv python3-pip)   Then run the Shiel setup again."
+      fi
+      fail "Python at $SYS_PY can't create a virtual environment. Install Python 3.12 from python.org and re-run."
+    fi
   fi
   "$VENV_PY" -m pip install --upgrade pip >/dev/null 2>&1 || true
-  "$VENV_PY" -m pip install -r "$APP_DIR/requirements.txt"
+  "$VENV_PY" -m pip install -r "$APP_DIR/requirements.txt" || fail "Could not install Shiel's Python packages (pip failed; check the internet connection)."
 fi
 
 # 3b. On Linux, bundle standalone Node.js 22 LTS into $APP_DIR/node (no sudo, works inside bwrap)

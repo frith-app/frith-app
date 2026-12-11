@@ -673,6 +673,20 @@ async fn desktop_setup_complete(
                 rt.last_error = Some("Shiel is still starting. This can take a minute.".into());
             }
             state.trigger_sync();
+            // The service can take longer than the wait above to start listening (a systemd user
+            // unit, or a cold first import). Keep nudging the sync loop, which probes the server, so
+            // the app connects the moment it answers instead of at the next 30 s+ sync tick.
+            let watch_state = state.clone();
+            let watch_url = normalized.clone();
+            tokio::spawn(async move {
+                for _ in 0..100 {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if watch_state.current_config().server_url != watch_url || watch_state.current_runtime().connected {
+                        return;
+                    }
+                    watch_state.trigger_sync();
+                }
+            });
             Json(json!({"ok": true, "connected": false, "starting": true, "server_url": normalized})).into_response()
         }
     }
@@ -787,6 +801,10 @@ async fn handle_static(State(state): State<Arc<AppState>>, req: Request) -> Resp
         "index.html"
     } else if path == "/setup" {
         "setup.html"
+    } else if path == "/admin" {
+        // Settings links to /admin, as on the server (which serves admin.html only there). The page
+        // reads /api/admin/*, which the server still limits to admins.
+        "admin.html"
     } else {
         path.trim_start_matches('/')
     };
@@ -1759,6 +1777,7 @@ mod tests {
         let data = tempdir().unwrap();
         let static_dir = tempdir().unwrap();
         std::fs::write(static_dir.path().join("setup.html"), "<html><body>Shiel Setup</body></html>").unwrap();
+        std::fs::write(static_dir.path().join("admin.html"), "<html><body>Shiel Admin</body></html>").unwrap();
 
         let state = AppState::new(data.path().to_path_buf(), static_dir.path().to_path_buf()).unwrap();
         let app = build_router(state.clone());
@@ -1779,6 +1798,16 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
         assert!(html.contains("Shiel Setup"));
+
+        // /admin serves admin.html (Settings links there)
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/admin").header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains("Shiel Admin"));
 
         // /_desktop/setup/status reports idle before launch
         let res = app

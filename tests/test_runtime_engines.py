@@ -14,6 +14,7 @@ try:
         WorkerFactory,
         build_llama_preset_ini,
         create_worker_for_spec,
+        default_cache_ram_mib,
         pick_free_port,
     )
 except ModuleNotFoundError as exc:
@@ -37,6 +38,7 @@ except ModuleNotFoundError as exc:
     build_llama_preset_ini = _mod.build_llama_preset_ini
     create_worker_for_spec = _mod.create_worker_for_spec
     pick_free_port = _mod.pick_free_port
+    default_cache_ram_mib = _mod.default_cache_ram_mib
 
 
 class _FakeProc:
@@ -165,7 +167,7 @@ class TestHelpers(unittest.TestCase):
         cp.read_string(ini)
         self.assertEqual((cp["a"]["cache-type-k"], cp["a"]["cache-type-v"]), ("q8_0", "q8_0"))
         self.assertEqual((cp["b"]["cache-type-k"], cp["b"]["cache-type-v"]), ("f16", "f16"))
-        self.assertEqual((cp["c"]["cache-type-k"], cp["c"]["cache-type-v"]), ("q4_0", "q5_1"))
+        self.assertEqual((cp["c"]["cache-type-k"], cp["c"]["cache-type-v"]), ("q4_0", "q4_0"))   # mixed types: K wins
 
 
 class TestLaunchSpecKvCache(unittest.TestCase):
@@ -193,10 +195,21 @@ class TestLaunchSpecKvCache(unittest.TestCase):
         self.assertNotIn("-ctk", argv)
         self.assertNotIn("-ctv", argv)
         self.assertEqual(argv.count("--cache-type-v"), 1)
-        # one side only: the other still gets the default
+        # one side only: the other follows it, never the default
         argv = self._argv(extra_args=["-ctk", "q4_0"])
         self.assertEqual(argv.count("-ctk"), 1)
-        self.assertEqual(argv[argv.index("-ctv") + 1], "q8_0")
+        self.assertEqual(argv[argv.index("-ctv") + 1], "q4_0")
+        argv = self._argv(kv_type="f16", extra_args=["--cache-type-v=q8_0"])
+        self.assertEqual(argv[argv.index("-ctk") + 1], "q8_0")
+
+    def test_mixed_extra_args_use_k_for_both(self):
+        argv = self._argv(extra_args=["-ctk", "f16", "--cache-type-v", "q8_0", "--foo"])
+        self.assertEqual(argv[argv.index("-ctk") + 1], "f16")
+        self.assertEqual(argv.count("-ctv"), 1)
+        self.assertEqual(argv[argv.index("-ctv") + 1], "f16")
+        self.assertNotIn("--cache-type-v", argv)
+        self.assertNotIn("q8_0", argv)
+        self.assertIn("--foo", argv)
 
 
 class TestLlamaRouterWorker(unittest.TestCase):
@@ -652,6 +665,88 @@ class TestWorkerFactory(unittest.TestCase):
         self.assertIsInstance(factory.worker_for_spec(strata_spec), StandaloneProcessWorker)
         self.assertIsInstance(factory.worker_for_spec(ext_spec), ExternalEndpointWorker)
         factory.stop_all()
+
+
+class TestCacheRam(unittest.TestCase):
+    PATHS = {"app_dir": "/a", "bin_dir": "/a/bin", "config_dir": "/a/config", "models_dir": "/a/models"}
+
+    @staticmethod
+    def _memctl(total_gb):
+        return types.SimpleNamespace(snapshot=lambda: types.SimpleNamespace(total_ram_gb=total_gb))
+
+    def _argv(self, memctl=None, cache_ram_mib=None, **over):
+        worker = StandaloneProcessWorker(
+            llama_bin="/opt/bin/llama-server", paths=self.PATHS, memctl=memctl, cache_ram_mib=cache_ram_mib)
+        return worker._build_launch_spec(_make_spec(**over), 21001)["argv"]
+
+    def test_table_boundaries(self):
+        for gb, want in ((0, None), (-1, None), (8, 512), (11.9, 512), (12, 2048), (16, 2048), (24, 2048),
+                         (28, 4096), (32, 4096), (36, 4096), (56, None), (64, None)):
+            self.assertEqual(default_cache_ram_mib(gb), want, gb)
+
+    def test_small_machine_gets_cap(self):
+        argv = self._argv(self._memctl(8.0))
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "512")
+        self.assertLess(argv.index("-ctk"), argv.index("--cache-ram"))
+
+    def test_big_machine_or_unknown_ram_gets_no_flag(self):
+        self.assertNotIn("--cache-ram", self._argv(self._memctl(64.0)))
+        self.assertNotIn("--cache-ram", self._argv(None))
+
+    def test_memctl_failure_means_no_flag(self):
+        def boom():
+            raise RuntimeError("no snapshot")
+        self.assertNotIn("--cache-ram", self._argv(types.SimpleNamespace(snapshot=boom)))
+
+    def test_extra_args_win_without_duplicates(self):
+        mc = self._memctl(8.0)
+        argv = self._argv(mc, extra_args=["--cache-ram", "1024"])
+        self.assertEqual(argv.count("--cache-ram"), 1)
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "1024")
+        argv = self._argv(mc, extra_args=["-cram", "1024"])
+        self.assertNotIn("--cache-ram", argv)
+        self.assertEqual(argv.count("-cram"), 1)
+        argv = self._argv(mc, extra_args=["--cache-ram=1024"])
+        self.assertNotIn("--cache-ram", argv)
+
+    def test_policy_override_passes_through(self):
+        argv = self._argv(self._memctl(8.0), cache_ram_mib=-1)
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "-1")
+        argv = self._argv(self._memctl(64.0), cache_ram_mib=0)
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "0")
+        argv = self._argv(None, cache_ram_mib=1536)
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "1536")
+
+    def test_other_engines_get_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {k: os.path.join(tmp, k) for k in self.PATHS}
+            for engine in ("strata", "basalt", "radiance"):
+                worker = StandaloneProcessWorker(paths=paths, memctl=self._memctl(8.0))
+                argv = worker._build_launch_spec(_make_spec(engine=engine), 21001)["argv"]
+                self.assertNotIn("--cache-ram", argv, engine)
+
+    def test_router_gets_server_wide_cap(self):
+        spawned = []
+
+        def fake_popen(argv, env=None, cwd=None):
+            spawned.append(argv)
+            return _FakeProc(pid=1)
+
+        router = LlamaRouterWorker(
+            memctl=self._memctl(16.0), popen_fn=fake_popen, port=21000,
+            http_fn=lambda *a, **k: (200, {"status": "ok"}))
+        router.ensure_running([_make_spec(id="ll")])
+        argv = spawned[0]
+        self.assertEqual(argv[argv.index("--cache-ram") + 1], "2048")
+        router.stop_all()
+
+    def test_factory_forwards_to_llama_workers_only(self):
+        factory = WorkerFactory(memctl=self._memctl(8.0), cache_ram_mib=-1)
+        worker = factory.worker_for_spec(_make_spec(id="ll"))
+        self.assertEqual(worker.cache_ram_mib, -1)
+        self.assertIsInstance(
+            factory.worker_for_spec(_make_spec(id="ext", engine="external", upstream_url="http://127.0.0.1:9")),
+            ExternalEndpointWorker)
 
 
 if __name__ == "__main__":

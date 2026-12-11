@@ -169,8 +169,13 @@ class MemoryEstimationTests(unittest.TestCase):
         self.assertEqual(est(extra_args=["-ctk", "q8_0", "-ctv", "q8_0"]), default)
         self.assertEqual(est(extra_args=["-ctk", "f16", "--cache-type-v=f16"]), f16)
         self.assertEqual(est(kv_type="f16", extra_args=["-ctk", "q8_0", "-ctv", "q8_0"]), default)
-        self.assertGreater(est(extra_args=["-ctk", "f16"]), default)   # K only: mean of the two
-        self.assertLess(est(extra_args=["-ctk", "f16"]), f16)
+        self.assertEqual(est(extra_args=["-ctk", "f16"]), f16)   # K only: V follows, never mixed
+        self.assertEqual(est(extra_args=["-ctk", "f16", "-ctv", "q8_0"]), f16)   # mixed: K wins
+
+    def test_mixed_extra_args_warn(self):
+        self.assertTrue(any("-ctk/-ctv" in w for w in registry.ModelSpec(
+            id="m", extra_args=["-ctk", "f16", "-ctv", "q8_0"]).warnings))
+        self.assertFalse(any("-ctk/-ctv" in w for w in registry.ModelSpec(id="m", extra_args=["-ctk", "f16"]).warnings))
 
     def test_kv_type_validation_and_roundtrip(self):
         spec = registry.ModelSpec(id="m", kv_type=" F16 ")

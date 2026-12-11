@@ -401,6 +401,25 @@ class PlanTests(unittest.TestCase):
         args = setup_apply.llama_server_args(stack, paths)
         self.assertEqual(args[args.index("-ctk") + 1:args.index("-ctk") + 4:2], ["q8_0", "q8_0"])
 
+    def test_desktop_wizard_plan_gives_gemma4_f16_kv(self):
+        """The desktop app runs setup_server.py with the bundled setup_plan.py and catalog.json, so a
+        catalog model with kv_type f16 gets f16 in both -ctk/-ctv and the memory estimate."""
+        paths = {"bin_dir": "/b", "config_dir": "/c", "app_dir": "/a", "models_dir": "/m"}
+        for mid in ("gemma-4-e4b", "gemma-4-12b", "gemma-4-26b-a4b"):
+            c = {"backend": "managed", "model": mid, "ctx": 32, "parallel": 1, "vision": False}
+            plan = setup_plan.build_plan(MAC, c, CATALOG)
+            run = next(a for a in plan["actions"] if a["kind"] == "write_config")["params"]["llama_run"]
+            self.assertEqual(run["kv_type"], "f16", mid)
+            stack = {"llama_bin": "/b/llama-server", "model_path": "/m.gguf", "model_id": mid, "llama_run": run}
+            args = setup_apply.llama_server_args(stack, paths)
+            self.assertEqual((args[args.index("-ctk") + 1], args[args.index("-ctv") + 1]), ("f16", "f16"), mid)
+            m = next(x for x in CATALOG["chat_models"] if x["id"] == mid)
+            self.assertGreaterEqual(setup_plan.kv_cache_gb(m, 32, 1), setup_plan.kv_cache_gb(m, 32, 1, "q8_0"))
+        # a model without a catalog kv_type keeps the default
+        c = {"backend": "managed", "model": "qwen3-8b", "ctx": 32, "parallel": 1, "vision": False}
+        run = next(a for a in setup_plan.build_plan(MAC, c, CATALOG)["actions"] if a["kind"] == "write_config")["params"]["llama_run"]
+        self.assertEqual(run["kv_type"], "q8_0")
+
     def test_plan_ctx_matches_kv_math(self):
         g = gh.model_facts(gh.parse_metadata(make_gguf(llama_like()))["kv"])
         plan = setup_plan.build_plan(MAC, custom_choices(g, quant="Q4_K_M"), CATALOG)

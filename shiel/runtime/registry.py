@@ -72,7 +72,7 @@ class ModelSpec:
     thinking: bool = True
     slot_save: bool = False
     extra_args: list = field(default_factory=list)
-    kv_type: str = ""   # llama KV cache type (-ctk/-ctv); "" = setup_plan.DEFAULT_KV_TYPE, "f16" opts out
+    kv_type: str = ""   # llama KV cache type (-ctk/-ctv, always both); "" = setup_plan.DEFAULT_KV_TYPE, "f16" opts out; discovery copies it from the catalog entry's kv_type
     chat_template: str = "auto"   # shiel/runtime/chat_templates.py: auto | none | a shipped family | a file
     upstream_url: str = ""
     api_key: str = ""
@@ -114,6 +114,9 @@ class ModelSpec:
         self.kv_type = setup_plan.normalize_kv_type(raw_kv) or ""
         if raw_kv and not self.kv_type:
             self.warnings.append(f"unknown kv_type {raw_kv!r}; using {setup_plan.DEFAULT_KV_TYPE}")
+        if setup_plan.kv_args_mixed(self.extra_args):
+            k_t, _ = setup_plan.effective_kv_types(self.kv_type, self.extra_args)
+            self.warnings.append(f"extra_args set different -ctk/-ctv types; mixed cache types are slow, using {k_t} for both")
         self.chat_template = str(self.chat_template or "auto").strip() or "auto"
         self.upstream_url = str(self.upstream_url or "")
         self.api_key = str(self.api_key or "")
@@ -836,6 +839,34 @@ class RegistryStore:
             lora["active"] = adapter_id
             self.save(data)
 
+    def set_default_model(self, model_id):
+        """Point the `shiel:default` alias at a configured model and persist it to models.json.
+
+        Edits the file as written: every other model, alias and key stays exactly as it was, and an
+        existing alias keeps its form (string or object with a lora override). Raises KeyError for an
+        unknown model id (aliases don't count), ValueError when models.json doesn't exist yet.
+        """
+        model_id = str(model_id or "").strip()
+        with self._lock:
+            self.reload()
+            if model_id not in self._models:
+                raise KeyError(f"Unknown model {model_id!r}")
+            if not os.path.exists(self.config_path):
+                raise ValueError("models.json does not exist yet")
+            data = _read_json(self.config_path)
+            raw_aliases = data.get("aliases")
+            if not isinstance(raw_aliases, dict):
+                raw_aliases = {}
+                data["aliases"] = raw_aliases
+            cur = raw_aliases.get("shiel:default")
+            if isinstance(cur, dict):
+                cur.pop("target", None)
+                cur["model"] = model_id
+            else:
+                raw_aliases["shiel:default"] = model_id
+            self.save(data)
+            return model_id
+
     def list_models(self):
         with self._lock:
             self.reload()
@@ -1162,6 +1193,9 @@ def discover_local_models(probe=None, catalog=None, extra_dirs=None):
             path=p,
             mmproj=mm_path,
             vision=bool(mm_path),
+            # the catalog's cache type (Gemma 4: "f16"); "" keeps the q8_0 default
+            kv_type=setup_plan.catalog_kv_type(
+                _match_catalog_entry(mid, str(e.get("name") or g["stem"]), p, cat)) or "",
         )
         estimate_model_memory(spec, catalog=cat)
         # If files didn't exist on disk (e.g. mocked probe), reflect summed shard sizeBytes.

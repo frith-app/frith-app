@@ -390,12 +390,20 @@ def _is_worker_checkpointed(worker: Any, model_id: str) -> bool:
 def _engine_kwargs_from_policy(pol: dict[str, Any]) -> dict[str, Any]:
     """Worker settings a host sets in `models.json` policy: `llama_bin` (a service's PATH rarely
     has llama-server), `api_key_file` (spawned servers require the master key), and
-    `engine_log_dir` (each spawned engine logs to `<dir>/<model id>.log`)."""
+    `engine_log_dir` (each spawned engine logs to `<dir>/<model id>.log`), and `cache_ram_mib`
+    (int llama-server `--cache-ram` override in MiB; -1 = no limit, 0 = off; missing or non-int
+    keeps the cap sized to the host's RAM)."""
     out: dict[str, Any] = {}
     for key, kw in (("llama_bin", "llama_bin"), ("api_key_file", "api_key_file"), ("engine_log_dir", "log_dir")):
         val = str(pol.get(key) or "").strip()
         if val:
             out[kw] = os.path.expanduser(val)
+    raw = pol.get("cache_ram_mib")
+    if isinstance(raw, (int, str)) and not isinstance(raw, bool) and str(raw).strip():
+        try:
+            out["cache_ram_mib"] = int(str(raw).strip())
+        except ValueError:
+            pass
     return out
 
 
@@ -1764,6 +1772,7 @@ class ModelBroker:
         return {
             "models": models_out,
             "aliases": aliases,
+            "default": self.registry.default_model_id(),
             "policy": policy,
             "memory": snap.to_dict(),
             "active_gpu_leases": gpu_leases,

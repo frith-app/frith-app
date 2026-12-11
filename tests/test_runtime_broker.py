@@ -932,6 +932,16 @@ class TestEnginePolicyKwargs(unittest.TestCase):
         self.assertEqual(broker_mod._engine_kwargs_from_policy({"llama_bin": "  ", "engine_log_dir": None}), {})
 
 
+    def test_cache_ram_policy_key(self):
+        f = broker_mod._engine_kwargs_from_policy
+        self.assertEqual(f({"cache_ram_mib": 1024}), {"cache_ram_mib": 1024})
+        self.assertEqual(f({"cache_ram_mib": -1}), {"cache_ram_mib": -1})
+        self.assertEqual(f({"cache_ram_mib": 0}), {"cache_ram_mib": 0})
+        self.assertEqual(f({"cache_ram_mib": "2048"}), {"cache_ram_mib": 2048})
+        for bad in (None, "", "  ", "lots", 1.5, True, [], {}):
+            self.assertEqual(f({"cache_ram_mib": bad}), {}, bad)
+
+
 
 if __name__ == "__main__":
     unittest.main()

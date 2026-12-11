@@ -10,11 +10,18 @@ Provides a unified `EngineWorker` abstraction across:
   - `ExternalEndpointWorker`: routes requests to an externally managed endpoint
     (e.g., Ollama, LM Studio, or an external llama-server).
 
+llama-server's host prompt cache (`--cache-ram`) defaults to 8 GiB, which pushes every llama
+model about 8 GB past its memory budget. Both llama workers therefore cap it to the host's RAM
+class (`default_cache_ram_mib`: 512 MiB under 12 GB, 2048 under 28 GB, 4096 under 56 GB, none
+above), unless the model's `extra_args` name `--cache-ram` / `-cram` or the `models.json` policy
+sets `cache_ram_mib` (-1 = no limit, 0 = off). Strata, Basalt and Radiance never get the flag.
+
 Standard library + repo imports only.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,6 +47,8 @@ except ImportError:  # pragma: no cover - defensive fallback if imported standal
 from shiel.runtime import chat_templates
 
 
+log = logging.getLogger(__name__)
+
 _ALLOWED_LOAD_MODES = ("mmap", "none", "dio")
 _ENGINE_DEFAULT_BINS = {
     "llama": "llama-server",
@@ -49,21 +58,89 @@ _ENGINE_DEFAULT_BINS = {
 }
 
 
+# (upper bound of total host RAM in GB, --cache-ram MiB), first match wins; at or above the last
+# bound the flag is left off and llama.cpp keeps its 8192 MiB default. The default 8 GiB prompt
+# cache pushed every model about 8 GB past its budget in the 2026-12-11 tier benchmark, and an
+# 8 GB-class machine has only ~5.5 GB for the model.
+_CACHE_RAM_TABLE_MIB = ((12.0, 512), (28.0, 2048), (56.0, 4096))
+
+
+def default_cache_ram_mib(total_ram_gb: float) -> int | None:
+    """`--cache-ram` MiB for a host with `total_ram_gb` of RAM; None = unknown or big enough to
+    keep llama.cpp's own default (no flag emitted)."""
+    try:
+        gb = float(total_ram_gb or 0)
+    except (TypeError, ValueError):
+        return None
+    if gb <= 0:
+        return None
+    for limit, mib in _CACHE_RAM_TABLE_MIB:
+        if gb < limit:
+            return mib
+    return None
+
+
+def _cache_ram_args(
+    extra_args: list[str] | None,
+    total_ram_gb: float,
+    override_mib: int | None = None,
+) -> list[str]:
+    """`--cache-ram` for a llama launch: skipped when `extra_args` already name it (`--cache-ram`,
+    `-cram`, or the `=N` form), else the policy `override_mib` (-1 and 0 pass through), else the
+    default for the host's RAM class."""
+    for arg in extra_args or ():
+        a = str(arg)
+        if a in ("--cache-ram", "-cram") or a.startswith("--cache-ram="):
+            return []
+    mib = int(override_mib) if override_mib is not None else default_cache_ram_mib(total_ram_gb)
+    return [] if mib is None else ["--cache-ram", str(mib)]
+
+
+def _host_ram_gb(memctl: Any) -> float:
+    """Total host RAM from `memctl.snapshot()`; 0.0 (unknown) when there is no memctl or it fails."""
+    if memctl is None:
+        return 0.0
+    try:
+        return float(memctl.snapshot().total_ram_gb or 0.0)
+    except Exception:
+        return 0.0
+
+
 def _kv_cache_args(spec: Any, extra_args: list[str] | None = None) -> list[str]:
     """`-ctk/-ctv` for a llama launch from the spec's `kv_type` (default q8_0; "f16" opts out).
 
-    A side already named by `-ctk/--cache-type-k` (or the V form) in `extra_args` is skipped, so
-    the explicit flag wins and nothing is emitted twice."""
+    K and V always get the same type (mixed types are 5-9x slower on Metal), see
+    `setup_plan.effective_kv_types`: a side named in `extra_args` wins, a lone `-ctk` or `-ctv`
+    sets both, and if both are given and differ K wins. Flags already in `extra_args` with the right
+    value are not emitted twice; a differing one is replaced by `_fix_kv_extra_args`."""
     if setup_plan is None:
         return []
-    kv_type = setup_plan.normalize_kv_type(_spec_get(spec, "kv_type")) or setup_plan.DEFAULT_KV_TYPE
+    k_t, v_t = setup_plan.effective_kv_types(_spec_get(spec, "kv_type"), extra_args or [])
     k_set, v_set = setup_plan.kv_types_from_args(extra_args or [])
     out: list[str] = []
     if not k_set:
-        out += ["-ctk", kv_type]
+        out += ["-ctk", k_t]
     if not v_set:
-        out += ["-ctv", kv_type]
+        out += ["-ctv", v_t]
     return out
+
+
+def _fix_kv_extra_args(extra_args: list[str] | None) -> list[str]:
+    """`extra_args` with a conflicting V cache type removed (logged), so K and V match."""
+    args = list(extra_args or [])
+    if setup_plan is None or not setup_plan.kv_args_mixed(args):
+        return args
+    log.warning("extra_args set different -ctk/-ctv types (%s); using the K type for both",
+                setup_plan.kv_types_from_args(args))
+    out, i = [], 0
+    while i < len(args):
+        flag, eq, _ = str(args[i]).partition("=")
+        if flag in ("-ctv", "--cache-type-v"):
+            i += 1 if eq else 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out + ["-ctv", setup_plan.kv_types_from_args(args)[0]]
 
 
 def _spec_get(spec: Any, key: str, default: Any = None) -> Any:
@@ -358,7 +435,8 @@ class LlamaRouterWorker(EngineWorker):
 
     Starts `llama-server` with `--models-preset` and `--no-models-autoload` so
     Shiel's broker can serialize all loads/unloads and avoid upstream `unload_lru()`
-    TOCTOU races.
+    TOCTOU races. `--cache-ram` is a server-wide flag, so the router gets one capped value
+    (see `default_cache_ram_mib`; `cache_ram_mib` overrides) in its own argv.
     """
 
     def __init__(
@@ -373,6 +451,8 @@ class LlamaRouterWorker(EngineWorker):
         api_key: str = "",
         slot_save_dir: str = "",
         sleep_idle_s: int = -1,
+        memctl: Any = None,
+        cache_ram_mib: int | None = None,
         env: dict[str, str] | None = None,
         working_dir: str | None = None,
         popen_fn=None,
@@ -393,6 +473,8 @@ class LlamaRouterWorker(EngineWorker):
         self.api_key = _read_api_key(api_key, api_key_file)
         self.slot_save_dir = slot_save_dir
         self.sleep_idle_s = int(sleep_idle_s)
+        self.memctl = memctl
+        self.cache_ram_mib = cache_ram_mib
         self.env = dict(env or {})
         self.working_dir = working_dir
         self._popen = popen_fn or _default_popen_fn
@@ -487,6 +569,7 @@ class LlamaRouterWorker(EngineWorker):
                 argv.extend(["--slot-save-path", self.slot_save_dir])
             if self.sleep_idle_s > 0:
                 argv.extend(["--sleep-idle-seconds", str(self.sleep_idle_s)])
+            argv.extend(_cache_ram_args(None, _host_ram_gb(self.memctl), self.cache_ram_mib))
 
             self._loaded_models.clear()
             try:
@@ -674,7 +757,11 @@ class LlamaRouterWorker(EngineWorker):
 
 
 class StandaloneProcessWorker(EngineWorker):
-    """Manages per-model subprocesses across `llama`, `strata`, `basalt`, and `radiance`."""
+    """Manages per-model subprocesses across `llama`, `strata`, `basalt`, and `radiance`.
+
+    llama launches also get `--cache-ram` sized to the host's total RAM (`default_cache_ram_mib`,
+    read once from `memctl.snapshot()`; `cache_ram_mib` overrides, -1 = no limit, 0 = off). Other
+    engines never get it."""
 
     def __init__(
         self,
@@ -690,6 +777,7 @@ class StandaloneProcessWorker(EngineWorker):
         slot_save_dir: str = "",
         sleep_idle_s: int = -1,
         memctl: Any = None,
+        cache_ram_mib: int | None = None,
         popen_fn=None,
         http_fn=None,
         port_fn=None,
@@ -711,6 +799,8 @@ class StandaloneProcessWorker(EngineWorker):
         self.slot_save_dir = slot_save_dir
         self.sleep_idle_s = int(sleep_idle_s)
         self.memctl = memctl
+        self.cache_ram_mib = cache_ram_mib
+        self._host_ram: float | None = None
         self._popen = popen_fn or _default_popen_fn
         self._http = http_fn or _default_http_fn
         self._pick_port = port_fn or pick_free_port
@@ -743,6 +833,12 @@ class StandaloneProcessWorker(EngineWorker):
             "basalt": self.basalt_bin,
             "radiance": self.radiance_bin,
         }.get(engine, _ENGINE_DEFAULT_BINS.get(engine, engine))
+
+    def _host_ram_gb(self) -> float:
+        """Total host RAM in GB, read once (0.0 when unknown)."""
+        if self._host_ram is None:
+            self._host_ram = _host_ram_gb(self.memctl)
+        return self._host_ram
 
     def _build_launch_spec(self, spec: Any, port: int) -> dict[str, Any]:
         engine = str(_spec_get(spec, "engine", "llama") or "llama").strip().lower()
@@ -796,7 +892,9 @@ class StandaloneProcessWorker(EngineWorker):
             key_file = pack_meta.get("api_key_file") or self.api_key_file
             if key_file:
                 argv.extend(["--api-key-file", str(key_file)])
+            extra_args = _fix_kv_extra_args(extra_args)
             argv.extend(_kv_cache_args(spec, extra_args))
+            argv.extend(_cache_ram_args(extra_args, self._host_ram_gb(), self.cache_ram_mib))
             argv.extend(chat_templates.launch_args(spec))   # Gemma 3 / Phi-4-mini: a template that carries tools
             if extra_args:
                 argv.extend(extra_args)
@@ -1238,6 +1336,8 @@ _ROUTER_KWARGS = {
     "api_key",
     "slot_save_dir",
     "sleep_idle_s",
+    "memctl",
+    "cache_ram_mib",
     "env",
     "working_dir",
     "popen_fn",
@@ -1260,6 +1360,7 @@ _STANDALONE_KWARGS = {
     "slot_save_dir",
     "sleep_idle_s",
     "memctl",
+    "cache_ram_mib",
     "popen_fn",
     "http_fn",
     "port_fn",

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shiel DMG background</title>
+<style>
+@font-face { font-family: "Inter"; src: url("../../static/vendor/inter-4.1/InterVariable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Uncut Sans"; src: url("../../static/vendor/uncut-sans/UncutSans-Variable.woff2") format("woff2"); font-weight: 100 900; }
+html, body { margin: 0; padding: 0; width: 640px; height: 440px; overflow: hidden; background: #FFFFFF; }
+.stage { position: relative; width: 640px; height: 440px; overflow: hidden; }
+svg.art { position: absolute; left: 0; top: 0; width: 640px; height: 440px; }
+.lockup { position: absolute; left: 0; top: 30px; width: 640px; height: 28px; display: flex; justify-content: center; align-items: center; gap: 9px; }
+.lockup svg { height: 28px; width: auto; display: block; }
+.lockup span { font: 600 25px/28px "Uncut Sans", sans-serif; letter-spacing: -0.01em; color: #0C0C0D; }
+.caption { position: absolute; left: 0; top: 287px; width: 640px; text-align: center; font: 500 13px/16px "Inter", sans-serif; letter-spacing: 0; color: #6E6E73; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <svg class="art" viewBox="0 0 640 440" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+            <linearGradient id="dawnH" x1="252" y1="0" x2="388" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#56A3FB"/><stop offset="0.25" stop-color="#8FA6F0"/><stop offset="0.5" stop-color="#C9A3C4"/><stop offset="0.75" stop-color="#E9A6A0"/><stop offset="1" stop-color="#E39C77"/>
+      </linearGradient>
+    </defs>
+    <!-- arrow -->
+    <g fill="none" stroke="url(#dawnH)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M252 160H388"/>
+      <path d="M380 153L388 160L380 167"/>
+    </g>
+  </svg>
+  <div class="lockup">
+    <svg viewBox="42 27 132 162" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <linearGradient id="dg" x1="0" y1="39" x2="0" y2="177" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#56A3FB"/><stop offset="0.12" stop-color="#73ABFD"/><stop offset="0.257" stop-color="#9FB8FA"/><stop offset="0.33" stop-color="#B5BEF7"/><stop offset="0.467" stop-color="#D6CAEB"/><stop offset="0.583" stop-color="#E9D0DE"/><stop offset="0.62" stop-color="#EFD2D9"/><stop offset="0.793" stop-color="#F9CDBE"/><stop offset="0.851" stop-color="#F7C7B3"/><stop offset="0.888" stop-color="#F5C3AB"/><stop offset="0.946" stop-color="#F1BCA0"/><stop offset="1" stop-color="#EBB495"/>
+        </linearGradient>
+      <filter id="s" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="12.6" result="b"/><feFlood flood-color="#263D50" flood-opacity="0.254"/><feComposite operator="in" in2="b"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <path d="M42 189V93a66 66 0 0 1 132 0v96z" fill="#FFFFFF" filter="url(#s)"/>
+      <path d="M54 177V93a54 54 0 0 1 108 0v84z" fill="url(#dg)"/>
+    </svg>
+    <span>Shiel</span>
+  </div>
+  <div class="caption">Drag Shiel to Applications</div>
+</div>
+</body>
+</html>

@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### Desktop installer
+- Open the macOS disk image on a designed window: the Shiel mark on white, with the app and Applications side by side and a drag arrow between them.
+
 ## [0.1.0-beta.3] - 2026-12-09
 
 ### Character interactions in images

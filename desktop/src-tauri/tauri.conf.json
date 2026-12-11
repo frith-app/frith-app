@@ -45,6 +45,14 @@
     "homepage": "https://shiel.app",
     "shortDescription": "Private AI workspace client",
     "longDescription": "Shiel Desktop connects to your private AI workspace, with offline access to chat history, Code sessions, attachments, and the Image Gallery.",
+    "macOS": {
+      "dmg": {
+        "background": "../dmg/background.tiff",
+        "windowSize": { "width": 640, "height": 400 },
+        "appPosition": { "x": 170, "y": 160 },
+        "applicationFolderPosition": { "x": 470, "y": 160 }
+      }
+    },
     "linux": {
       "deb": {
         "files": {

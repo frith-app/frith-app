@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Build Shiel.app and a compressed .dmg without Tauri's bundle_dmg.sh, which
 # drives Finder over AppleScript and hangs ~120 s in non-interactive shells
-# (CI, ssh, agents).
+# (CI, ssh, agents). The DMG window (background, icon positions, volume icon)
+# is laid out by dmgbuild, which writes .DS_Store directly: see dmg/ and
+# bundle.macOS.dmg in src-tauri/tauri.conf.json. SHIEL_DMG_PYTHON picks the
+# python that creates the dmgbuild venv (default python3).
 #
 # Output:
 #   src-tauri/target/release/bundle/macos/Shiel.app
@@ -82,9 +85,20 @@ mkdir -p "$DMG_DIR"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
+
+DMGBUILD_VENV="${CARGO_TARGET_DIR:-src-tauri/target}/dmgbuild-venv"
+DMGBUILD_PIN="$(grep -E '^dmgbuild==' dmg/requirements.txt | head -n1)"
+[ -n "$DMGBUILD_PIN" ] || { echo "error: dmgbuild is not pinned in dmg/requirements.txt" >&2; exit 1; }
+if [ "$("$DMGBUILD_VENV/bin/python" -m pip freeze 2>/dev/null | grep -i '^dmgbuild==' || true)" != "$DMGBUILD_PIN" ]; then
+  echo "==> installing $DMGBUILD_PIN into $DMGBUILD_VENV"
+  "${SHIEL_DMG_PYTHON:-python3}" -m venv "$DMGBUILD_VENV"
+  "$DMGBUILD_VENV/bin/python" -m pip install --quiet --disable-pip-version-check -r dmg/requirements.txt
+fi
+
 rm -f "$DMG"
-hdiutil create -volname "$PRODUCT" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+"$DMGBUILD_VENV/bin/dmgbuild" -s dmg/dmgbuild-settings.py \
+  -D conf="$DESKTOP_DIR/$CONF" -D app="$STAGE/$PRODUCT.app" -D icon="$DESKTOP_DIR/src-tauri/icons/icon.icns" \
+  "$PRODUCT" "$DMG" >/dev/null
 
 if [ -n "${SHIEL_REQUIRE_NOTARIZATION:-}" ]; then
   MOUNT="$STAGE/mounted"

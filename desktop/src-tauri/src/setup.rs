@@ -19,6 +19,8 @@ pub const WIZARD_FILES: &[&str] = &[
     "filepicker.py",
     "gguf_header.py",
     "lora_gguf.py",
+    "engine_scan.py",
+    "radiance_fetch.py",
     "catalog.json",
 ];
 

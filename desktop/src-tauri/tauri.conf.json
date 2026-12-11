@@ -85,6 +85,8 @@
       "../../filepicker.py": "wizard/filepicker.py",
       "../../gguf_header.py": "wizard/gguf_header.py",
       "../../lora_gguf.py": "wizard/lora_gguf.py",
+      "../../engine_scan.py": "wizard/engine_scan.py",
+      "../../radiance_fetch.py": "wizard/radiance_fetch.py",
       "../../catalog.json": "wizard/catalog.json"
     },
     "windows": {

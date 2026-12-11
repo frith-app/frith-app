@@ -35,6 +35,11 @@ on:
       - "catalog.json"
       - "shielctl.py"
   workflow_dispatch:
+    inputs:
+      install_ref:
+        description: "Branch or tag whose server code a test build installs (default: main)"
+        type: string
+        default: ""
   # release.yml calls this to build the bundles it attaches to a GitHub Release
   workflow_call:
     inputs:
@@ -105,7 +110,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # set only when release.yml calls this for a tag: the app then installs that tag's server code
-      SHIEL_RELEASE_REF: ${{ inputs.ref }}
+      # a manual test run can point its app at a branch with install_ref instead (no release signing)
+      SHIEL_RELEASE_REF: ${{ inputs.ref || inputs.install_ref }}
     defaults:
       run:
         shell: bash

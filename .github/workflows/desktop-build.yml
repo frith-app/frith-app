@@ -35,6 +35,11 @@ on:
       - "catalog.json"
       - "shielctl.py"
   workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign and notarize the macOS app as a release build would, without publishing"
+        type: boolean
+        default: false
   # release.yml calls this to build the bundles it attaches to a GitHub Release
   workflow_call:
     inputs:
@@ -153,7 +158,7 @@ jobs:
         run: cargo test
 
       - name: Import Developer ID certificate (release only)
-        if: runner.os == 'macOS' && inputs.ref != ''
+        if: runner.os == 'macOS' && (inputs.ref != '' || inputs.sign)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -180,7 +185,7 @@ jobs:
           security find-identity -v -p codesigning "$keychain" | grep -F -- "$APPLE_SIGNING_IDENTITY"
 
       - name: Build notarized release bundle (macOS)
-        if: runner.os == 'macOS' && inputs.ref != ''
+        if: runner.os == 'macOS' && (inputs.ref != '' || inputs.sign)
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -191,7 +196,7 @@ jobs:
         run: npm run build:macos
 
       - name: Build test bundle (macOS)
-        if: runner.os == 'macOS' && inputs.ref == ''
+        if: runner.os == 'macOS' && (inputs.ref == '' && !inputs.sign)
         working-directory: desktop
         run: npm run build:macos
 
@@ -223,7 +228,7 @@ jobs:
       # Informational on Windows until it has a measured baseline.
       - name: Benchmark regression check
         # informational on Windows, and on release builds (a noisy runner must not block a release)
-        continue-on-error: ${{ runner.os == 'Windows' || inputs.ref != '' }}
+        continue-on-error: ${{ runner.os == 'Windows' || (inputs.ref != '' || inputs.sign) }}
         env:
           SHIEL_DESKTOP_NO_PREWARM: "1"
         run: python scripts/bench_desktop.py --platform ci --json bench-report.json

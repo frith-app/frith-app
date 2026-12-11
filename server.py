@@ -797,12 +797,13 @@ def chat_context(owner, chat, prof, refresh=False):
     return ctx
 
 
-def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowledge="", owner=None):
+def system_prompt(web, settings, has_docs=False, profile=None, ctx=None, knowledge="", owner=None, model_id=None):
     """Everything here must stay the same from turn to turn (the date changes once a day), so the
     model server can reuse its cache of the conversation. The time goes on each user message.
+    model_id names the model the chat runs on; it only changes when the model does, which resets the cache anyway.
     ctx is the chat's frozen memory and skills blocks (chat_context)."""
     p = (f"You are Shiel, a helpful multimodal assistant running on the user's own hardware. "
-         f"The model behind you is {CFG['model_name']}. "
+         f"The model behind you is {_model_display_name(model_id)}. "
          "You can see images the user attaches (and still frames sampled from their videos) and read their "
          "documents. Format answers in Markdown. Write math in LaTeX between $...$ (inline) or $$...$$ "
          "(display). You can draw diagrams (flowcharts, sequences, timelines) in ```mermaid code blocks. "
@@ -921,6 +922,20 @@ def _resolve_registry_spec(model_id):
     return spec
 
 
+def _model_display_name(model_id):
+    """The name the composer shows for model_id (registry spec name), else the server's default model name."""
+    try:
+        mid = _clean_model_id(model_id)
+        if mid and mid != MODEL_ID:
+            spec = _resolve_registry_spec(mid)
+            name = str(getattr(spec, "name", "") or "").strip()
+            if name:
+                return name
+    except Exception:
+        pass
+    return CFG["model_name"]
+
+
 def context_window(model_id=None):
     """Tokens one reply can use (llama-server /props: n_ctx of a slot; for another kind of server the
     size its /v1/models reports, see shiel/runtime/compat.py; or RegistryStore spec.ctx for other
@@ -977,6 +992,29 @@ def _broker_loaded_models():
                    if isinstance(m, dict) and m.get("model_id") and m.get("state") in ("loaded", "loading")]
     _BROKER_LOADED.update(at=now, ids=ids)
     return ids
+
+
+_DEFAULT_MODEL = {"at": 0.0, "id": ""}
+DEFAULT_MODEL_TTL = 5.0
+
+
+def default_model_id():
+    """The model a request that names none runs on: the broker's default (the shiel:default alias,
+    set from Admin > Models), else MODEL_ID when the broker is unreachable or has none. Cached
+    DEFAULT_MODEL_TTL seconds so a chat turn doesn't cost a broker call."""
+    now = time.time()
+    if _DEFAULT_MODEL["id"] and now - _DEFAULT_MODEL["at"] < DEFAULT_MODEL_TTL:
+        return _DEFAULT_MODEL["id"]
+    found = ""
+    if broker_origin():
+        try:
+            st, data = broker_json("GET", "/api/runtime/models", timeout=2.0)
+            if st == 200 and isinstance(data, dict):
+                found = _clean_model_id(data.get("default")) or ""
+        except Exception:  # noqa: BLE001
+            found = ""
+    _DEFAULT_MODEL.update(at=now, id=found or MODEL_ID)
+    return _DEFAULT_MODEL["id"]
 
 
 def _prefer_loaded_model(mid):
@@ -1121,7 +1159,7 @@ def resolve_chat_mode(mode, msgs, uses_lora):
         loaded = _broker_ready_models()
     except Exception:  # noqa: BLE001
         loaded = frozenset()
-    return modes.resolve(mode, default_model=MODEL_ID, fast_model=fast, quality_model=quality,
+    return modes.resolve(mode, default_model=default_model_id(), fast_model=fast, quality_model=quality,
                          vision_model=vision, loaded=loaded, vision_models=vision_ids,
                          needs_vision=_turn_has_images(msgs), uses_lora=uses_lora,
                          effort_levels=_effort_levels, thinks=_model_thinks)
@@ -1344,9 +1382,10 @@ def chat_panel(owner, chat, prof, settings):
     usage["context_pct"] = round(usage["last_prompt"] * 100.0 / window, 1) if window else None
     tool_stats, connector_stats = _tool_activity(owner, path)
     model_label = CFG["model_name"]
-    if chat_model and chat_model != MODEL_ID:
-        spec = _resolve_registry_spec(chat_model)
-        model_label = spec.name if spec else chat_model
+    shown_model = chat_model or default_model_id()
+    if shown_model and shown_model != MODEL_ID:
+        spec = _resolve_registry_spec(shown_model)
+        model_label = spec.name if spec else shown_model
     return {
         "chat": (chat or {}).get("id"),
         "profile": {"id": prof["id"], "name": prof["name"], "unfiltered": prof.get("lora", 0) > 0,
@@ -1396,7 +1435,7 @@ def _fmt_t(s):
     return f"{s // 60}:{s % 60:02d}"
 
 
-def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=False):
+def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=False, model_id=None):
     """Turns a stored chat (messages before index `upto`) into the model's message list.
     Takes the chat's context snapshot (chat["ctx"]) if it has none yet, or refresh_ctx asks."""
     msgs = chat["messages"][:upto]
@@ -1481,7 +1520,8 @@ def build_messages(owner, chat, upto, settings, web, prof=None, refresh_ctx=Fals
     knowledge = knowledge_prompt(owner, prof)
     has_docs = has_docs or bool(knowledge)
     ctx = chat_context(owner, chat, prof, refresh_ctx)
-    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner)})
+    out.insert(0, {"role": "system", "content": system_prompt(web, settings, has_docs, prof, ctx, knowledge, owner,
+                                                                    model_id or chat.get("model"))})
     if summary:
         compaction.apply(out, summary)
     return out, has_docs
@@ -1676,7 +1716,7 @@ def make_title(chat, account=None):
                   and isinstance(m.get("content"), str) and m["content"].strip()), "")
     convo = f"User:\n{text}" + (f"\n\nAssistant:\n{reply.strip()[:1200]}" if reply else "")
     fast = fast_model_id()
-    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    models_to_try = [fast] if fast == default_model_id() else [fast, default_model_id()]
     for mid in models_to_try:
         try:
             st, r = upstream_json("/v1/chat/completions", "POST", {
@@ -1708,7 +1748,7 @@ def make_code_title(text, account=None):
     if not text:
         return None
     fast = fast_model_id()
-    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    models_to_try = [fast] if fast == default_model_id() else [fast, default_model_id()]
     for mid in models_to_try:
         try:
             st, r = upstream_json("/v1/chat/completions", "POST", {
@@ -1773,7 +1813,7 @@ def greeting_line(owner, prof, settings, account=None):
     if hit and hit[0] == fp and time.time() - hit[1] < GREETING_TTL_S:
         return hit[2]
     fast = fast_model_id()
-    models_to_try = [fast] if fast == MODEL_ID else [fast, MODEL_ID]
+    models_to_try = [fast] if fast == default_model_id() else [fast, default_model_id()]
     msgs = [
         {"role": "system", "content": GREETING_PROMPT},
         {"role": "user", "content": f"The user's first name: {first or 'unknown'}.\nProfile: {prof['name']}."
@@ -1942,7 +1982,7 @@ class Job:
         self.tps = None
         self.think_start = self.think_ms = None
         self.content_len = 0
-        self.model = _clean_model_id(req.get("model")) or MODEL_ID
+        self.model = _clean_model_id(req.get("model")) or default_model_id()
         # Where fetch_url may go: sites the user typed, and exact links from the user, search results
         # and pages already read — so a prompt-injected page can't smuggle the conversation out in a URL.
         self.links = tools.LinkPolicy(user_texts or ())
@@ -2790,7 +2830,7 @@ def start_routine_run(owner, doc, due, now, retry=False, manual=False):
             body["reasoning_budget_tokens"] = resolved["reasoning_budget_tokens"]
         body.update(resolved["sampling"])
     else:
-        body["model"] = MODEL_ID
+        body["model"] = default_model_id()
     messages, has_docs = routine_messages(owner, saved, idx, settings, web, prof, doc["title"])
     job.routine, job.routine_due, job.routine_late, job.routine_retry = doc["id"], due, late, retry
     job.routine_title, job.quiet_ok = doc["title"], doc.get("quiet_ok") is not False
@@ -3548,7 +3588,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if path == "/api/chat":  # endpoint of the previous page version, which may still be cached
             return self._json(410, {"error": "This page is out of date. Reload it to get the latest version."})
-        if path in ("/api/models/load", "/api/models/unload", "/api/models/sleep", "/api/models/lora"):
+        if path in ("/api/models/load", "/api/models/unload", "/api/models/sleep", "/api/models/lora", "/api/models/default"):
             return self._model_action(email, path.rsplit("/", 1)[-1])
         if path == "/api/models/discover":
             return self._models_discover(email)
@@ -4126,12 +4166,18 @@ class Handler(BaseHTTPRequestHandler):
         models_info = _models_payload(online=info["online"])
         info["models"] = models_info["models"]
         info["multi_model"] = models_info["multi_model"]
-        info["thinking"] = _model_thinks(MODEL_ID)   # False: Chat hides its Answers / Thinking control
+        # the broker's default (Admin > Models > Make default), not the static webui.json model
+        default_id = _clean_model_id(models_info.get("default")) or MODEL_ID
+        if default_id != MODEL_ID:
+            named = next((m.get("name") for m in info["models"] if m["id"] == default_id and m.get("name")), None)
+            info["model_id"] = default_id
+            info["model"] = named or default_id
+        info["thinking"] = _model_thinks(default_id)   # False: Chat hides its Answers / Thinking control
         # the reasoning_effort levels each model's template honors ([] = thinks but ignores levels; null =
         # unknown). Asked only of the default model and loaded ones: /props must never make a model load.
-        info["effort_levels"] = {MODEL_ID: _effort_levels(MODEL_ID) if info["online"] else None}
+        info["effort_levels"] = {default_id: _effort_levels(default_id) if info["online"] else None}
         for m in info["models"]:
-            if m["id"] != MODEL_ID and m.get("state") == "loaded":
+            if m["id"] != default_id and m.get("state") == "loaded":
                 info["effort_levels"][m["id"]] = _effort_levels(m["id"])
         self._json(200, info)
 
@@ -4158,6 +4204,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, {
             "models": models_out,
             "aliases": reg.aliases(),
+            "default": reg.default_model_id(),
             "policy": reg.policy(),
             "memory": memctl.snapshot().to_dict(),
             "active_gpu_leases": [],
@@ -4330,8 +4377,8 @@ class Handler(BaseHTTPRequestHandler):
                 body.setdefault(k, v)
             msgs[idx]["mode"] = resolved["mode"]
         else:
-            chosen_model = raw_model or chat_model or MODEL_ID
-            if raw_model or chat_model or chosen_model != MODEL_ID:
+            chosen_model = raw_model or chat_model or default_model_id()
+            if raw_model or chat_model:
                 chat["model"] = chosen_model
         body["model"] = chosen_model
         if "lora" in body:  # the page sends it only while the adapter is loaded; the profile sets the strength
@@ -4350,12 +4397,13 @@ class Handler(BaseHTTPRequestHandler):
         if msgs[idx - 1].get("role") == "user" and focus is None:
             CONN.expand(owner, email, msgs[idx - 1])   # a /command: expanded once, kept for later turns
         try:   # refresh_ctx: take the chat's memory and skills afresh (else kept from its first turn)
-            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, req.get("refresh_ctx") is True)
+            messages, has_docs = build_messages(owner, chat, idx, settings, web, prof, req.get("refresh_ctx") is True,
+                                             model_id=chosen_model)
         except Exception as e:
             sys.stderr.write(f"build_messages: {type(e).__name__}: {e}\n")
             return self._json(400, {"error": "This chat has a message the server can't read."})
         if focus is not None:   # "/compact": summarize everything before it, no reply
-            source = build_messages(owner, chat, idx - 1, settings, web, prof)[0]
+            source = build_messages(owner, chat, idx - 1, settings, web, prof, model_id=chosen_model)[0]
             compact = {"through": msg_id, "focus": focus, "auto": False, "source": source if len(source) > 1 else None}
         else:
             compact = compact_plan(owner, chat, idx, settings, web, prof, messages, has_docs)

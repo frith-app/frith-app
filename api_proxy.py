@@ -62,6 +62,9 @@ With the Model Broker, a model in models.json may declare several named LoRA ada
 (registry.lora_adapters). Adapter id 0 in a request then means "the Unfiltered adapter": the
 proxy rewrites it to whichever adapter is active, at its configured strength. Admin picks the
 active one with POST /api/runtime/models/lora {"model": id, "adapter": adapter id}; no reload.
+POST /api/runtime/models/default {"model": id} points the shiel:default alias at a configured model
+(persisted to models.json; loads nothing) and returns {"default": id, "ok": true}. The default also
+rides on GET /api/runtime/models and on the status payload as "default".
 """
 import copy
 import http.client
@@ -1146,6 +1149,18 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as exc:
                 return self._error(409 if isinstance(exc, ValueError) else 500, f"Couldn't switch the LoRA: {exc}")
             return self._json_response(200, broker.status())
+
+        if self.command == "POST" and path == "/api/runtime/models/default":
+            # {"model": id}: make it the broker's default (the shiel:default alias). Loads nothing.
+            if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():
+                return self._error(400, "Missing 'model' field.")
+            try:
+                new_default = broker.registry.set_default_model(doc["model"].strip())
+            except KeyError as exc:
+                return self._error(404, str(exc.args[0] if exc.args else exc))
+            except (ValueError, OSError) as exc:
+                return self._error(409 if isinstance(exc, ValueError) else 500, f"Couldn't set the default model: {exc}")
+            return self._json_response(200, {"default": new_default, "ok": True})
 
         if self.command == "POST" and path == "/api/runtime/models/load":
             if not isinstance(doc, dict) or not isinstance(doc.get("model"), str) or not doc["model"].strip():

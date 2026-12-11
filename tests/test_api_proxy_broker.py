@@ -579,6 +579,37 @@ class ApiProxyBrokerRoutingTests(unittest.TestCase):
         ids = {m["id"] for m in json.loads(raw)["data"]}
         self.assertIn("reloaded-alias", ids)
 
+    def test_make_default_sets_alias_persists_and_rejects_unknown_or_alias(self):
+        with open(self.models_path, encoding="utf-8") as f:
+            before = json.load(f)
+        st, _, raw = self._call("POST", "/api/runtime/models/default", {"model": "model-b"})
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["default"], "model-b")
+        with open(self.models_path, encoding="utf-8") as f:
+            after = json.load(f)
+        self.assertEqual(after["aliases"]["shiel:default"], "model-b")
+        self.assertEqual(after["aliases"]["shiel:fast"], before["aliases"]["shiel:fast"])
+        self.assertEqual(after["aliases"]["model-a-unfiltered"], before["aliases"]["model-a-unfiltered"])
+        self.assertEqual(after["models"], before["models"])
+        self.assertEqual(self.reg.default_model_id(), "model-b")
+        # the default rides on the models list and the status payload; nothing was loaded
+        st, _, raw = self._call("GET", "/api/runtime/models")
+        self.assertEqual(json.loads(raw)["default"], "model-b")
+        st, _, raw = self._call("GET", "/api/runtime/status")
+        self.assertEqual(json.loads(raw)["default"], "model-b")
+        self.assertEqual(self.worker.loaded, set())
+        # unknown ids and aliases are refused, and the default stays
+        for bad in ("nope", "shiel:fast", "model-a-unfiltered"):
+            st, _, _ = self._call("POST", "/api/runtime/models/default", {"model": bad})
+            self.assertEqual(st, 404, bad)
+        st, _, _ = self._call("POST", "/api/runtime/models/default", {})
+        self.assertEqual(st, 400)
+        self.assertEqual(self.reg.default_model_id(), "model-b")
+        # an account key can't change it
+        st, _, _ = self._call("POST", "/api/runtime/models/default", {"model": "model-a"}, key=self.account_key)
+        self.assertIn(st, (401, 403))
+        self.assertEqual(self.reg.default_model_id(), "model-b")
+
     def test_runtime_gpu_acquire_release_and_loopback_ssrf_validation(self):
         # Load model-a first so exclusive GPU acquire must yield it
         self.broker.load_model("model-a")

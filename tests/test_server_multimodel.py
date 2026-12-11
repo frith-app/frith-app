@@ -542,6 +542,44 @@ class HandlerMultiModelEndpointsTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual([m["state"] for m in live["models"]], ["loaded", "sleeping"])
 
+    def test_config_and_chat_default_follow_the_broker_default(self):
+        broker_reply = {
+            "default": "coder-7b",
+            "aliases": {},
+            "models": [
+                {"id": server.MODEL_ID, "name": "Primary 35B", "state": "sleeping"},
+                {"id": "coder-7b", "name": "Coder 7B", "state": "loaded"},
+            ],
+        }
+        asked = []
+
+        def levels(mid):
+            asked.append(mid)
+            return ["low"]
+        server._DEFAULT_MODEL.update(at=0.0, id="")
+        self.addCleanup(server._DEFAULT_MODEL.update, at=0.0, id="")
+        with mock.patch.dict(server.CFG, {"broker": "http://127.0.0.1:8088"}, clear=False), \
+                mock.patch.object(server, "broker_json", return_value=(200, broker_reply)) as bj, \
+                mock.patch.object(server, "_effort_levels", levels), \
+                mock.patch.object(server, "upstream_json", lambda *a, **k: (200, {"data": []})), \
+                mock.patch.object(server, "_probe_lora_upstream", lambda **k: False):
+            st, cfg_doc = self.req("GET", "/api/config", email="user@x")
+            self.assertEqual(st, 200)
+            self.assertEqual((cfg_doc["model_id"], cfg_doc["model"]), ("coder-7b", "Coder 7B"))
+            self.assertEqual(asked, ["coder-7b"])
+            self.assertIn("coder-7b", cfg_doc["effort_levels"])
+            # requests that name no model use it too, cached between calls
+            server._DEFAULT_MODEL.update(at=0.0, id="")
+            bj.reset_mock()
+            self.assertEqual(server.default_model_id(), "coder-7b")
+            self.assertEqual(server.default_model_id(), "coder-7b")
+            self.assertEqual(bj.call_count, 1)
+        # an unreachable broker falls back to the configured model
+        server._DEFAULT_MODEL.update(at=0.0, id="")
+        with mock.patch.dict(server.CFG, {"broker": "http://127.0.0.1:8088"}, clear=False), \
+                mock.patch.object(server, "broker_json", return_value=(0, None)):
+            self.assertEqual(server.default_model_id(), server.MODEL_ID)
+
     def test_runtime_status_and_discover_enforce_admin_and_fallback(self):
         self.assertEqual(self.req("GET", "/api/runtime/status", email="user@x")[0], 403)
         self.assertEqual(self.req("POST", "/api/models/discover", {}, email="user@x")[0], 403)

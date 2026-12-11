@@ -1633,7 +1633,7 @@
           const name = m.name || id || "—";
           const wrap = el("span", "cell-text");
           wrap.append(el("span", "primary", name));
-          const sub = [id && id !== name ? id : "", m.pinned ? "pinned" : "", m.last_error || ""].filter(Boolean).join(" · ");
+          const sub = [id && id !== name ? id : "", id && id === rt.default ? "default" : "", m.pinned ? "pinned" : "", m.last_error || ""].filter(Boolean).join(" · ");
           if (sub) wrap.append(el("span", "secondary", sub));
           return wrap;
         },
@@ -1652,15 +1652,18 @@
           const loadBtn = el("button", "btn small", "Load");
           const sleepBtn = el("button", "btn small", "Sleep");
           const unloadBtn = el("button", "btn small", "Unload");
-          for (const b of [loadBtn, sleepBtn, unloadBtn]) b.type = "button";
+          const defaultBtn = el("button", "btn small", "Make default");
+          for (const b of [loadBtn, sleepBtn, unloadBtn, defaultBtn]) b.type = "button";
+          defaultBtn.disabled = !id || id === rt.default;
           loadBtn.disabled = !id || st === "loaded" || st === "loading";
           sleepBtn.disabled = !id || st === "sleeping" || st === "unloaded" || st === "unloading";
           unloadBtn.disabled = !id || st === "unloaded" || st === "unloading";
-          const btns = [loadBtn, sleepBtn, unloadBtn];
+          const btns = [loadBtn, sleepBtn, unloadBtn, defaultBtn];
           loadBtn.addEventListener("click", () => runtimeAction("load", id, btns));
           sleepBtn.addEventListener("click", () => runtimeAction("sleep", id, btns));
           unloadBtn.addEventListener("click", () => runtimeAction("unload", id, btns));
-          row.append(loadBtn, sleepBtn, unloadBtn);
+          defaultBtn.addEventListener("click", () => runtimeAction("default", id, btns));
+          row.append(loadBtn, sleepBtn, unloadBtn, defaultBtn);
           return row;
         },
       },

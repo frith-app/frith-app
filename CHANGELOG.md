@@ -8,20 +8,29 @@ pre-releases.
 
 ## [Unreleased]
 
+- Gemma 4 models use a full-size (f16) KV cache, which decodes 20-30% faster on Apple GPUs for about 0.5 GiB more memory at 32K context; new entries get it from the catalog's `kv_type`, and an existing `models.json` entry opts in with `"kv_type": "f16"`
+- The model server's K and V cache types are never mixed (5-9x slower on Apple GPUs): a lone `-ctk` or `-ctv` in `extra_args` sets both sides, and if they differ, K wins with a warning
+- The model server's prompt cache is now sized to the machine's memory (512 MB on 8 GB, 2 GB on 16 GB, 4 GB on 32 GB) instead of 8 GB, so models stay within their memory budget; `cache_ram_mib` in `models.json` overrides it.
+- Chat tells the model its own name, so a chat on Gemma no longer says it runs on Qwen4.
+- On phones, sending the first message of a new chat now hides the greeting; it used to stay on top of the conversation when the message box lost focus.
+
 ### Setup model lineup
 - Setup now offers Qwen3.5 4B, Gemma 4 E4B, Qwen3.5 9B, Gemma 4 12B, Gemma 4 26B-A4B and Qwen4 35B-A3B (small to large), picked from Shiel's own overnight benchmark. Express recommends Qwen3.5 4B on 8 GB graphics cards, Macs and laptops (Gemma 4 E4B and its image reader no longer fit 8 GB with an f16 KV cache), Qwen3.5 9B on 16 GB, Gemma 4 26B-A4B on 32 GB and Qwen4 35B-A3B on 64 GB or more, still stepping down the quantization and context to fit; the model list marks the pick and tags the other one for the size ("Better answers, slower" for Gemma 4 12B next to Qwen3.5 9B).
 - On a Mac with fast enough memory (about 154 GB/s or more: M1, M2 and M4 Pro and every Max and Ultra chip; M3 Pro and the base chips stay below it), the 16 GB pick is Gemma 4 12B instead of Qwen3.5 9B. All Gemma 4 models run with an f16 KV cache, since q8_0 slows them by 20 to 30%, and decodes about 26 tokens a second at 400 GB/s but only about 8 on a base M4, so setup reads the chip name and keeps Qwen3.5 9B when the speed is lower or unknown.
 - Express on a small Linux or Windows computer without a graphics card no longer picks a Q3_K_M model with no memory to spare; it takes the next smaller IQ2_M quant of the same model, which keeps at least 0.4 GB free.
 - Qwen3 30B-A3B, Gemma 3 27B, Qwen3 8B and Qwen3 4B left the list. They stay in `catalog.json` as `"legacy": true`, so installs that already use them, and Radiance, which runs only those and Qwen4, keep working. The catalog entries carry the file sizes of every quantization and the image reader size, so the memory estimate uses the real files.
 
+### Default model
+- Admin > Models has a Make default button on each model, and the default is marked in the table. Chat and its header follow the Model Broker's default instead of always showing the model from the web UI config, so loading another model no longer gets replaced by Qwen4 on the next message.
+
 ### Sign out
 - Settings now ends its menu with a Sign out button that shows the signed-in account, on the sidebar on wide screens and at the bottom of the menu on phones. It appears for built-in accounts and Cloudflare Access, signs out the same way as the button under Account, and clears unsent drafts on this device.
 
-### Memory graph
-- Pointing at a node in the Memory graph now only lights it and its links; the page no longer jumps when a long memory is under the pointer. Clicking a node opens its memory as formatted text in a bubble beside it (Esc or a click elsewhere closes it), and on a phone tapping one opens a bottom sheet with a Close button.
-
 ### First-run onboarding
 - The first visit after sign-in or install now opens a full-screen, five-step setup over an animated doorway scene: your name and detail level, appearance with a live sample, answer, web search and memory defaults, notifications and time zone, then a workspace step for importing from another app and adding Code project folders. Each choice saves as you go, and Skip setup (or Esc) closes it at any point. It adapts to the account: server installs say "this server", and Code folders, host notes and setup hints appear only where the account can use them.
+
+### Memory graph
+- Pointing at a node in the Memory graph now only lights it and its links; the page no longer jumps when a long memory is under the pointer. Clicking a node opens its memory as formatted text in a bubble beside it (Esc or a click elsewhere closes it), and on a phone tapping one opens a bottom sheet with a Close button.
 
 ### KV cache memory
 - The model's context memory (KV cache) now defaults to 8-bit (`q8_0`), roughly half the size of before with little quality loss, so setup fits more context on smaller computers. In `models.json`, `"kv_type"` sets it per model and `"f16"` keeps the old size; a `-ctk`/`-ctv` in `extra_args` still wins. Changing it discards a model's saved conversation slots.
@@ -74,6 +83,7 @@ pre-releases.
 ### Setup and Settings
 - The setup wizard in Shiel Desktop no longer opens empty on a new install (a script error stopped it before it loaded).
 - Choose options myself starts from the plan setup recommends, so it fits: on an 8 GB computer it opens on Qwen3 4B Q3_K_M with an 8K context instead of a setup that doesn't fit with Continue turned off. Read images and video is off for models that read text only, the recommended quantization matches setup's own, Where it runs offers an engine already on the computer, and the first step's download size and memory estimate are right.
+- Admin dashboard opens from Settings in Shiel Desktop. It opens in the same window, and its back arrow returns to Settings.
 - Setup picks the next free port when 8090 (web) or 8080 (model server) is busy, and says which one it used.
 - Windows with an NVIDIA GPU: setup downloads the CUDA runtime with the llama.cpp CUDA build. If it can't, setup falls back to the build that works on any graphics card and says so.
 - Settings has a Simple | Technical switch, shared with setup and the welcome screen. Simple opens on Appearance and puts Image, Code, Coding agents and Obsidian Vault under Advanced.
@@ -130,6 +140,9 @@ pre-releases.
 - Adding a local folder in Shiel Desktop no longer fails with "Local Code is unavailable", and no longer restarts this computer's own Code service.
 - Chatting in Code on a local folder in Shiel Desktop no longer stops with "Connection error" when the model is on a remote server: the sandboxed agent now reaches it through a relay on this computer.
 - In Shiel Desktop, the local Code service now keeps each account's chats, data and jobs in that account's own folder instead of the app's shared store.
+
+### Desktop installer
+- Open the macOS disk image on a designed window: the Shiel mark on white, with the app and Applications side by side and a drag arrow between them.
 
 ## [0.1.0-beta.3] - 2026-12-09
 

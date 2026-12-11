@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### First-run onboarding
+- The first visit after sign-in or install now opens a full-screen, five-step setup over an animated doorway scene: your name and detail level, appearance with a live sample, answer, web search and memory defaults, notifications and time zone, then a workspace step for importing from another app and adding Code project folders. Each choice saves as you go, and Skip setup (or Esc) closes it at any point. It adapts to the account: server installs say "this server", and Code folders, host notes and setup hints appear only where the account can use them.
+
 ### Two-step sign-in and remote Code
 - Two-step sign-in with an authenticator app and ten single-use recovery codes, under Settings → Data. Admins and Code users must turn it on to use Code and admin settings from another device. Without it they keep a chat-only session until they do.
 - From outside the computer running Shiel, Code, Admin, model changes and connectors that run commands ask you to confirm it's you with a fresh code: after 15 minutes idle, and at least every 12 hours. Turning the Code sandbox off from another device asks too.

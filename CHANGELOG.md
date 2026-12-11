@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### Memory graph
+- Pointing at a node in the Memory graph now only lights it and its links; the page no longer jumps when a long memory is under the pointer. Clicking a node opens its memory as formatted text in a bubble beside it (Esc or a click elsewhere closes it), and on a phone tapping one opens a bottom sheet with a Close button.
+
 ### First-run onboarding
 - The first visit after sign-in or install now opens a full-screen, five-step setup over an animated doorway scene: your name and detail level, appearance with a live sample, answer, web search and memory defaults, notifications and time zone, then a workspace step for importing from another app and adding Code project folders. Each choice saves as you go, and Skip setup (or Esc) closes it at any point. It adapts to the account: server installs say "this server", and Code folders, host notes and setup hints appear only where the account can use them.
 

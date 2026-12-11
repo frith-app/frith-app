@@ -1,6 +1,6 @@
 name: release
-# Push a tag v<VERSION> (e.g. v0.1.0-beta.1) to build Shiel Desktop for macOS, Windows and
-# Linux and publish it as a GitHub Release. Tags with a pre-release suffix (-alpha/-beta/-rc)
+# Push a tag v<VERSION> (e.g. v0.1.0-beta.1) to build Shiel Desktop for macOS and Linux
+# (Windows is off for now) and publish it as a GitHub Release. Tags with a pre-release suffix (-alpha/-beta/-rc)
 # are published as pre-releases. Notes come from the tag's section in CHANGELOG.md.
 on:
   push:
@@ -75,7 +75,7 @@ jobs:
           ls -la dist
           test -n "$(ls dist/*.dmg 2>/dev/null)" || { echo "no .dmg built"; exit 1; }
           test -n "$(ls dist/*.deb 2>/dev/null)" || { echo "no .deb built"; exit 1; }
-          test -n "$(ls dist/*-setup.exe 2>/dev/null)" || { echo "no Windows installer built"; exit 1; }
+          # no Windows installer check: the Windows build is off in desktop-build.yml for now
       - name: Release notes from CHANGELOG.md
         run: |
           v="${{ needs.verify.outputs.version }}"

@@ -261,6 +261,20 @@ class TestSetupPlan(unittest.TestCase):
         self.assertEqual(kv(dict(base, kvType="q8_0")), "q8_0")
         self.assertEqual(kv(dict(base, model="qwen3.5-9b")), "q8_0")
 
+    def test_headless_5_8gb_cpu_takes_the_roomier_iquant_not_a_zero_free_k_quant(self):
+        # Q3_K_M at 8K leaves 0.00 GB free here; IQ2_M of the same model leaves the 0.4 GB floor.
+        p = _probe_cpu_8gb()
+        p["pools"] = [{"id": "ram", "label": "System RAM", "gb": 5.8, "sys": 2.0}]
+        p["defaults"] = hwprobe.recommend_defaults(p, CATALOG)
+        c = setup_plan.express_choices(p, CATALOG)
+        self.assertFalse(c.get("tooSmall"))
+        self.assertEqual((c["model"], c["quant"], c["ctx"]), ("qwen3.5-4b", "IQ2_M", 8))
+        self.assertEqual(setup_plan.validate_choices(p, c, CATALOG), "")
+        plan = setup_plan.build_plan(p, c, CATALOG)
+        self.assertEqual(plan["notes"], [setup_plan.SLOW_IQUANT_NOTE])
+        lay = setup_plan.fit_layout(p, c, CATALOG, quant=c["quant"], with_images=False)
+        self.assertGreaterEqual(min(x["free"] for x in lay["pools"]), 0.4)
+
     def test_sixteen_gb_picks_by_memory_bandwidth(self):
         # Gemma 4 12B decodes ~26 tok/s at 400 GB/s with an f16 KV cache (2026-12-11 rerun); the catalog wants 10 tok/s before it takes the 16 GB pick, so about 154 GB/s.
         m12 = setup_plan._find_model("gemma-4-12b", {}, CATALOG)

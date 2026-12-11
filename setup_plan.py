@@ -784,8 +784,9 @@ def _express_quant_ok(model, q, catalog, lim):
     return llm_parts(model, q, 16, 1, False, False, catalog)["file"] < _EXPRESS_Q5_MAX_GB
 
 
-def _express_fit(probe, base, catalog, model, quants, states, local_tight=False, lim=None):
-    """First (ctx, parallel, quant) for `model`, roomiest context first, whose fit is in `states`.
+def _express_fit(probe, base, catalog, model, quants, states, local_tight=False, lim=None, floor=0.0):
+    """First (ctx, parallel, quant) for `model`, roomiest context first, whose fit is in `states`
+    and (with `floor`) that leaves at least `floor` GB free in every memory pool.
 
     A quant already on disk wins over a download at the same setting (as in recommend_quant),
     and with `local_tight` it may also be "tight". With `lim` (Express limits) quants above
@@ -803,7 +804,9 @@ def _express_fit(probe, base, catalog, model, quants, states, local_tight=False,
 
     for ctx, par in _ctx_candidates(c, catalog, small_ctx=bool(lim and lim["small"])):
         t = dict(c, ctx=ctx, parallel=par)
-        st = {q: _express_eval(probe, t, catalog, model, q, lim)[0] for q in quants}
+        ev = {q: _express_eval(probe, t, catalog, model, q, lim) for q in quants}
+        st = {q: ev[q][0] if not floor or min(p["free"] for p in ev[q][1]["pools"]) >= floor else "no"
+              for q in quants}
         if use_local:
             for q in quants:
                 if accepts(q, st[q], True) and match_local_gguf(probe, model, q):
@@ -840,7 +843,9 @@ def _express_small_fit(probe, base, catalog, models, lim):
 
 def _express_search(probe, base, catalog, models, strict=False, low_pass=False):
     """Run the Express passes (see express_model_choice) over `models`; a choices update or None.
-    `low_pass` runs only the Q3_K_M and IQ2_M passes, otherwise the others."""
+    `low_pass` runs only the Q3_K_M and IQ2_M passes, otherwise the others. Those first need
+    _EXPRESS_FLOOR_COMFORT_GB free, so a roomier IQ2_M beats a Q3_K_M with nothing to spare; only
+    when no model meets that does the tightest plan that validates win."""
     quants = [x["q"] for x in (catalog.get("quants") or [])] or ["Q4_K_M"]
     good, low = quants[:4], quants[4:]
     lim = _express_limits(probe, base, catalog)
@@ -850,19 +855,20 @@ def _express_search(probe, base, catalog, models, strict=False, low_pass=False):
         # No graphics card to help: the smaller model answers noticeably faster.
         models = [m for m in models if float(m.get("params") or 0) <= 5] or models
     if low_pass:
-        passes = [([q], ("ok", "offload", "tight"), False) for q in low]
+        passes = [([q], ("ok", "offload", "tight"), False, fl)
+                  for fl in (_EXPRESS_FLOOR_COMFORT_GB, 0.0) for q in low]
     else:
-        passes = [(good, ("ok", "offload"), True)]
+        passes = [(good, ("ok", "offload"), True, 0.0)]
         if not strict:
-            passes += [(good, ("tight",), False)]
+            passes += [(good, ("tight",), False, 0.0)]
     for _ in (0, 1):  # the second round ignores disk, so a full disk is reported as a disk problem
         if lim["small"] and not strict and not low_pass:
             hit = _express_small_fit(probe, base, catalog, models, lim)
             if hit:
                 return hit
-        for qs, states, local_tight in passes:
+        for qs, states, local_tight, floor in passes:
             for m in models:
-                hit = _express_fit(probe, base, catalog, m, qs, states, local_tight, lim)
+                hit = _express_fit(probe, base, catalog, m, qs, states, local_tight, lim, floor)
                 if hit:
                     return hit
         if not lim["disk"]:

@@ -8,6 +8,9 @@ pre-releases.
 
 ## [Unreleased]
 
+### First-run onboarding
+- The first visit after sign-in or install now opens a full-screen, five-step setup over an animated doorway scene: your name and detail level, appearance with a live sample, answer, web search and memory defaults, notifications and time zone, then a workspace step for importing from another app and adding Code project folders. Each choice saves as you go, and Skip setup (or Esc) closes it at any point. It adapts to the account: server installs say "this server", and Code folders, host notes and setup hints appear only where the account can use them.
+
 ### Engines already on this computer
 - Setup looks for llama.cpp and Radiance already installed (on `PATH`, `~/llama.cpp/build*/bin`, `/opt/...`), checks each one starts, sees the graphics card and is new enough (llama.cpp build 12977 or newer), and uses it in place of a download; where setup benchmarks engines, it competes with the downloads. Simple mode says which one it uses; Technical mode lists them under Engines on this computer, with Let setup decide, Use this one and Don't use.
 - Shiel never changes an engine it didn't install. One that is too old or doesn't work is left alone and Shiel uses its own copy. Shiel's own llama.cpp and Radiance can be updated in place, keeping the previous copy until the new one passes its check.

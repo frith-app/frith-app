@@ -314,8 +314,18 @@
           steps(["In Safari, tap the Share button.", "Choose Add to Home Screen, then Add.", "Open Shiel from your Home Screen and turn notifications on there."]));
         return;
       }
+      // shown at once, so the row is never empty while the status loads; replaced below
+      if (!S.disposed) box.replaceChildren(h("p", { class: "field-hint" }, alerts));  // box may not be attached yet
+      // Push.status() waits on the service worker, which never registers in some webviews
+      // (WebKitGTK in Shiel Desktop on Linux): give up after a moment and say so
+      const SLOW = {};
       let st;
-      try { st = await P.status(); } catch { st = { on: false, permission: "default" }; }
+      try { st = await Promise.race([P.status(), new Promise((ok) => setTimeout(ok, 2500, SLOW))]); }
+      catch { st = { on: false, permission: "default" }; }
+      if (st === SLOW) {
+        put(h("p", { class: "field-hint" }, "System notifications aren't available here. Shiel still shows alerts in the app."));
+        return;
+      }
       if (st.permission === "denied") {
         put(h("p", { class: "ob-status", "data-state": "attention" }, "Notifications are blocked for this site."),
           steps([P.isIOS ? "Open the Settings app, then Notifications, then Shiel, and allow notifications."
